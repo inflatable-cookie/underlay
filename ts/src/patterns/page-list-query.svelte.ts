@@ -50,7 +50,7 @@ export function createPageListQueryState(options: PageListQueryStateOptions): Pa
 			return { ...localQuery, limit: localQuery.limit ?? pageSize };
 		}
 
-		const parsed = parseQueryParams(page.url.searchParams);
+		const parsed = parseQueryParams(new URLSearchParams(page.url.search));
 		return { ...parsed, limit: parsed.limit ?? pageSize };
 	});
 
@@ -60,7 +60,7 @@ export function createPageListQueryState(options: PageListQueryStateOptions): Pa
 			return;
 		}
 
-		const url = new URL(page.url);
+		const url = new URL(page.url.href);
 		for (const key of Array.from(url.searchParams.keys())) {
 			if (isListQueryParam(key)) {
 				url.searchParams.delete(key);
@@ -72,11 +72,9 @@ export function createPageListQueryState(options: PageListQueryStateOptions): Pa
 		}
 
 		try {
-			void Promise.resolve(goto(url.toString(), { replaceState: true, keepFocus: true })).catch(
-				() => {
-					// Ignore cancelled or rejected navigations so callers never see unhandled rejections.
-				},
-			);
+			void Promise.resolve(goto(url.toString(), { replaceState: true, reset: false })).catch(() => {
+				// Ignore cancelled or rejected navigations so callers never see unhandled rejections.
+			});
 		} catch {
 			// Ignore synchronous navigation errors.
 		}

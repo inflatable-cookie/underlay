@@ -17,10 +17,7 @@ export default defineConfig({
 	resolve: {
 		conditions: ["browser", "module", "import", "default"],
 		alias: {
-			"$app/environment": resolve(
-				import.meta.dirname,
-				"./ts/tests/setup/sveltekit-environment.mock.ts",
-			),
+			"$app/env": resolve(import.meta.dirname, "./ts/tests/setup/sveltekit-environment.mock.ts"),
 			"$app/navigation": resolve(
 				import.meta.dirname,
 				"./ts/tests/setup/sveltekit-navigation.mock.ts",

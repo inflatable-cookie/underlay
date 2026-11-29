@@ -1001,7 +1001,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 ```typescript
 // src/hooks.server.ts
-import type { Handle } from '@sveltejs/kit';
+import type { Handle } from '@sveltejs/kit/hooks';
 import { isPublicPath, createLoginRedirect } from '@inflatable-cookie/underlay/client/route-protection';
 import { authCommands } from 'my-api-client';
 
@@ -1500,13 +1500,13 @@ For list components that refetch when URL search params change (sorting, filteri
 <script lang="ts">
   import { useAuthenticatedData } from '@inflatable-cookie/underlay/runtime/auth';
   import { dataSearchParams } from '$lib/utils/list-query';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
 
   const pageData = useAuthenticatedData(
     async (fetch, token) => listItemsAdmin(fetch, token, query),
     {
       defaultValue: { data: [], total: 0 },
-      queryKey: () => dataSearchParams($page.url.searchParams).toString()
+      queryKey: () => dataSearchParams(page.url.searchParams).toString()
     }
   );
 </script>

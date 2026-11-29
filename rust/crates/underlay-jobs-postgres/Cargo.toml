@@ -9,7 +9,7 @@ description = "PostgreSQL adapter for Underlay jobs"
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
-cron = "0.16"
+cron = "0.17"
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }

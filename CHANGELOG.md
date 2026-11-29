@@ -7,6 +7,17 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** Upgrade consumers to SvelteKit 3, Vite 8, TypeScript 6,
+  Svelte >=5.57.1 <6, Poodle >=0.5.0 <0.6 and Nightfire >=0.7.0 <0.8.
+  Install Poodle and Nightfire as peers and use the Nightfire Rust v0.7.0 tag.
+  Follow the SvelteKit 3 migration guide for app configuration and navigation;
+  review the Poodle 0.5 default appearance in each consumer.
+- Pin the next Underlay release across each consumer workspace and refresh its
+  lockfiles. Run the consumer's checks and visually review its UI. There is no
+  deprecation window; roll back all pins to v0.11.3 if needed.
+
 ## [0.11.3] - 2026-11-26
 
 ### Added

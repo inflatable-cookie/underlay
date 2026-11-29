@@ -18,7 +18,7 @@ chrono = { workspace = true, features = ["serde"] }
 rand = { workspace = true }
 underlay-core = { path = "../underlay-core" }
 argon2 = { version = "0.5.3", optional = true }
-getrandom = { version = "0.4.2", optional = true }
+getrandom = { version = "0.4.3", optional = true }
 
 [features]
 hashing = ["dep:argon2", "dep:getrandom"]

@@ -602,7 +602,7 @@ Configure the client at module load and set up response header filtering for uni
 ```ts
 // apps/front/src/hooks.server.ts
 
-import type { Handle } from "@sveltejs/kit";
+import type { Handle } from "@sveltejs/kit/hooks";
 import { createCookieTokenStore } from "@inflatable-cookie/underlay/client/sveltekit";
 import { configureClient, authCommands } from "@myorg/client";
 import { env } from "$env/dynamic/public";
@@ -770,7 +770,7 @@ Convert `UnderlayHttpError` to SvelteKit errors with proper status codes:
 
 ```ts
 // hooks.server.ts
-import { type HandleServerError } from "@sveltejs/kit";
+import { type HandleServerError } from "@sveltejs/kit/hooks";
 import { UnderlayHttpError } from "@inflatable-cookie/underlay/client/errors";
 
 export const handleError: HandleServerError = async ({ error: err }) => {
@@ -807,19 +807,19 @@ declare global {
 ```svelte
 <!-- routes/+error.svelte -->
 <script lang="ts">
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
 
   const isAuthError = $derived(
-    $page.error?.status === 401 ||
-    $page.error?.code?.startsWith("auth.session_") ||
-    $page.error?.code?.startsWith("auth.token_")
+    page.error?.status === 401 ||
+    page.error?.code?.startsWith("auth.session_") ||
+    page.error?.code?.startsWith("auth.token_")
   );
 
   onMount(() => {
     if (isAuthError) {
-      const returnUrl = encodeURIComponent($page.url.pathname + $page.url.search);
+      const returnUrl = encodeURIComponent(page.url.pathname + page.url.search);
       goto(`/login?returnTo=${returnUrl}`);
     }
   });
@@ -828,8 +828,8 @@ declare global {
 {#if isAuthError}
   <p>Session expired. Redirecting to login...</p>
 {:else}
-  <h1>Error {$page.status}</h1>
-  <p>{$page.error?.message}</p>
+  <h1>Error {page.status}</h1>
+  <p>{page.error?.message}</p>
 {/if}
 ```
 

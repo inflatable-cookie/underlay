@@ -618,8 +618,8 @@ Here's a complete example of building an autonomous list component:
 <!-- AreasList.svelte -->
 <script lang="ts">
   import { goto } from "$app/navigation";
-  import { page } from "$app/stores";
-  import { browser } from "$app/environment";
+  import { page } from "$app/state";
+  import { browser } from "$app/env";
   import { useAuthenticatedData } from "@inflatable-cookie/underlay/runtime/auth";
   import { useBatchActions } from "@inflatable-cookie/underlay/runtime/data";
   import { useToasts } from "@inflatable-cookie/underlay/runtime/feedback";

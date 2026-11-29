@@ -1,63 +1,57 @@
 import { goto } from "$app/navigation";
-import { browser } from "$app/environment";
+import { browser } from "$app/env";
 import {
-  pushNavigationContext,
-  popNavigationContext,
-  deriveParentPath,
-  storePageState,
-  consumePageState,
-  type NavigationContext,
+	pushNavigationContext,
+	popNavigationContext,
+	deriveParentPath,
+	storePageState,
+	consumePageState,
+	type NavigationContext,
 } from "../patterns/navigation";
 
 // Re-export types and state functions for convenience
 export type { NavigationContext } from "../patterns/navigation";
-export {
-  storePageState,
-  retrievePageState,
-  consumePageState,
-} from "../patterns/navigation";
+export { storePageState, retrievePageState, consumePageState } from "../patterns/navigation";
 
 /**
  * Navigate to a URL while pushing the current location as context.
  */
 export async function gotoWithContext(
-  targetHref: string,
-  context: NavigationContext,
-  options?: Parameters<typeof goto>[1],
+	targetHref: string,
+	context: NavigationContext,
+	options?: Parameters<typeof goto>[1],
 ): Promise<void> {
-  if (context.state) {
-    const origin = globalThis?.location?.origin;
-    const pathname = context.href.startsWith("/")
-      ? context.href.split("?")[0]
-      : origin
-        ? new URL(context.href, origin).pathname
-        : context.href.split("?")[0];
-    storePageState(pathname, context.state);
-  }
+	if (context.state) {
+		const origin = globalThis?.location?.origin;
+		const pathname = context.href.startsWith("/")
+			? context.href.split("?")[0]
+			: origin
+				? new URL(context.href, origin).pathname
+				: context.href.split("?")[0];
+		storePageState(pathname, context.state);
+	}
 
-  pushNavigationContext({
-    ...context,
-    targetHref,
-  });
-  await goto(targetHref, options);
+	pushNavigationContext({
+		...context,
+		targetHref,
+	});
+	await goto(targetHref, options);
 }
 
 /**
  * Navigate back using the navigation context stack.
  */
 export function navigateBack(fallbackHref?: string): string {
-  const context = popNavigationContext();
+	const context = popNavigationContext();
 
-  if (context) {
-    void goto(context.href);
-    return context.href;
-  }
+	if (context) {
+		void goto(context.href);
+		return context.href;
+	}
 
-  const target =
-    fallbackHref ??
-    (browser ? deriveParentPath(window.location.pathname) : "/");
-  void goto(target);
-  return target;
+	const target = fallbackHref ?? (browser ? deriveParentPath(window.location.pathname) : "/");
+	void goto(target);
+	return target;
 }
 
 /**
@@ -66,26 +60,26 @@ export function navigateBack(fallbackHref?: string): string {
  * Prefer `navigateBack()` for context-aware navigation in new callers.
  */
 export function navigateOnCancel(cancelHref: string | undefined): void {
-  if (!browser) return;
+	if (!browser) return;
 
-  if (cancelHref) {
-    window.location.href = cancelHref;
-    return;
-  }
+	if (cancelHref) {
+		window.location.href = cancelHref;
+		return;
+	}
 
-  const parentPath = deriveParentPath(window.location.pathname);
-  if (parentPath !== "/") {
-    const url = new URL(window.location.href);
-    url.pathname = parentPath;
-    window.location.href = url.toString();
-    return;
-  }
+	const parentPath = deriveParentPath(window.location.pathname);
+	if (parentPath !== "/") {
+		const url = new URL(window.location.href);
+		url.pathname = parentPath;
+		window.location.href = url.toString();
+		return;
+	}
 
-  if (window.history.length > 1) {
-    window.history.back();
-  } else {
-    window.location.href = "/";
-  }
+	if (window.history.length > 1) {
+		window.history.back();
+	} else {
+		window.location.href = "/";
+	}
 }
 
 /**
@@ -93,27 +87,23 @@ export function navigateOnCancel(cancelHref: string | undefined): void {
  * The state is consumed (removed) after retrieval, so it won't be
  * restored again on subsequent visits unless saved again.
  */
-export function initPageState<T extends Record<string, unknown>>(
-  defaults: T,
-): T {
-  if (!browser) return defaults;
+export function initPageState<T extends Record<string, unknown>>(defaults: T): T {
+	if (!browser) return defaults;
 
-  const restored = consumePageState<Partial<T>>();
-  if (!restored) return defaults;
+	const restored = consumePageState<Partial<T>>();
+	if (!restored) return defaults;
 
-  const result = { ...defaults };
-  for (const key of Object.keys(defaults) as (keyof T)[]) {
-    if (key in restored && restored[key] !== undefined) {
-      result[key] = restored[key] as T[keyof T];
-    }
-  }
+	const result = { ...defaults };
+	for (const key of Object.keys(defaults) as (keyof T)[]) {
+		if (key in restored && restored[key] !== undefined) {
+			result[key] = restored[key] as T[keyof T];
+		}
+	}
 
-  return result;
+	return result;
 }
 
 /** Capture page state for `gotoWithContext`. */
-export function capturePageState<T extends Record<string, unknown>>(
-  stateValues: T,
-): T {
-  return stateValues;
+export function capturePageState<T extends Record<string, unknown>>(stateValues: T): T {
+	return stateValues;
 }

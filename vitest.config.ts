@@ -37,10 +37,7 @@ export default defineConfig({
 				"./ts/tests/setup/sveltekit-navigation.mock.ts",
 			),
 			"$app/state": resolve(import.meta.dirname, "./ts/tests/setup/sveltekit-state.mock.ts"),
-			"$app/environment": resolve(
-				import.meta.dirname,
-				"./ts/tests/setup/sveltekit-environment.mock.ts",
-			),
+			"$app/env": resolve(import.meta.dirname, "./ts/tests/setup/sveltekit-environment.mock.ts"),
 		},
 	},
 });

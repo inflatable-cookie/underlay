@@ -705,7 +705,7 @@ Static pre-rendered pages can't know auth state at build time. If you show logge
 <!-- src/routes/modules/[slug]/+page.svelte -->
 <script lang="ts">
   import AuthAwarePage from '$lib/components/AuthAwarePage.svelte';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
 
   export let data;  // Pre-rendered module data
 </script>
@@ -753,14 +753,16 @@ Static pre-rendered pages can't know auth state at build time. If you show logge
 bun add -D @sveltejs/adapter-static
 ```
 
-### Configure svelte.config.js
+### Configure vite.config.js
 
 ```javascript
-// svelte.config.js
+// vite.config.js
 import adapter from '@sveltejs/adapter-static';
+import { sveltekit } from '@sveltejs/kit/vite';
+import { defineConfig } from 'vite';
 
-export default {
-  kit: {
+export default defineConfig({
+  plugins: [sveltekit({
     adapter: adapter({
       pages: 'build',
       assets: 'build',
@@ -774,8 +776,8 @@ export default {
       // Ignore dynamic routes during prerendering - they're handled client-side
       handleUnseenRoutes: 'ignore',
     },
-  },
-};
+  })],
+});
 ```
 
 **Why `200.html` instead of `index.html`?**

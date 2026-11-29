@@ -5,7 +5,7 @@
  * application using Underlay.
  */
 
-import type { Handle } from "@sveltejs/kit";
+import type { Handle } from "@sveltejs/kit/hooks";
 import { createLoginRedirect, isPublicPath } from "@inflatable-cookie/underlay/client/route-protection";
 import { createCookieTokenStore } from "@inflatable-cookie/underlay/client/sveltekit";
 import {

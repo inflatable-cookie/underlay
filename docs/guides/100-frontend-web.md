@@ -92,16 +92,15 @@ Acowtancy deploys SvelteKit frontends with `@sveltejs/adapter-static` and uses:
 - a short dev-time import alias to the TS client’s `src/` folder (e.g. `@cattle-grid`)
 - CSP headers via Underlay’s server helpers (report-only while iterating)
 
-### 1) Adapter + Aliases (`svelte.config.js`)
+### 1) Adapter + Aliases (`vite.config.js`)
 
 ```js
 import adapter from "@sveltejs/adapter-static";
-import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import { sveltekit } from "@sveltejs/kit/vite";
+import { defineConfig } from "vite";
 
-/** @type {import('@sveltejs/kit').Config} */
-const config = {
-  preprocess: vitePreprocess(),
-  kit: {
+export default defineConfig({
+  plugins: [sveltekit({
     adapter: adapter({
       fallback: "200.html",
       strict: true
@@ -113,10 +112,8 @@ const config = {
     prerender: {
       handleUnseenRoutes: "ignore"
     }
-  }
-};
-
-export default config;
+  })]
+});
 ```
 
 ### 2) SPA-First Layout Defaults (`src/routes/+layout.ts`)
@@ -141,7 +138,7 @@ configureCattleGrid({
 ### 4) CSP Headers (`src/hooks.server.ts`)
 
 ```ts
-import type { Handle } from "@sveltejs/kit";
+import type { Handle } from "@sveltejs/kit/hooks";
 import {
   createCspConfig,
   generateNonce,
@@ -216,7 +213,7 @@ export {};
 Create `apps/web/src/hooks.server.ts`:
 
 ```typescript
-import type { Handle } from "@sveltejs/kit";
+import type { Handle } from "@sveltejs/kit/hooks";
 
 export const handle: Handle = async ({ event, resolve }) => {
   const token = event.cookies.get("myapp_access_token") ?? null;
@@ -1265,13 +1262,13 @@ For list components that refetch when URL search params change:
 ```svelte
 <script lang="ts">
   import { dataSearchParams } from '$lib/utils/list-query';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
 
   const pageData = useAuthenticatedData(
-    async (fetch, token) => listItems(fetch, token, $page.url.searchParams),
+    async (fetch, token) => listItems(fetch, token, page.url.searchParams),
     {
       defaultValue: { data: [], total: 0 },
-      queryKey: () => dataSearchParams($page.url.searchParams).toString()
+      queryKey: () => dataSearchParams(page.url.searchParams).toString()
     }
   );
   // No $effect needed — auto-fetch and queryKey watching handled internally
@@ -1284,7 +1281,7 @@ Use `onSuccess` to handle URL parameters or other initialization after data load
 
 ```svelte
 <script lang="ts">
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
 
   let selectedTab = $state('general');
 
@@ -1293,7 +1290,7 @@ Use `onSuccess` to handle URL parameters or other initialization after data load
     {
       onSuccess: (data) => {
         // Handle URL parameters after data loads
-        const tab = $page.url.searchParams.get('tab');
+        const tab = page.url.searchParams.get('tab');
         if (tab && ['general', 'advanced'].includes(tab)) {
           selectedTab = tab;
         }

@@ -69,13 +69,13 @@ import {
  * <script lang="ts">
  *   import { useAuthenticatedData } from '@inflatable-cookie/underlay/runtime/auth';
  *   import { dataSearchParams } from '$lib/utils/list-query';
- *   import { page } from '$app/stores';
+ *   import { page } from '$app/state';
  *
  *   const pageData = useAuthenticatedData(
  *     async (fetch, token) => listItemsAdmin(fetch, token, query),
  *     {
  *       defaultValue: { data: [], total: 0 },
- *       queryKey: () => dataSearchParams($page.url.searchParams).toString()
+ *       queryKey: () => dataSearchParams(page.url.searchParams).toString()
  *     }
  *   );
  * </script>
@@ -154,7 +154,7 @@ export interface AuthenticatedDataOptions<T> {
 	 * This eliminates the manual previousQueryKey / previousUrl boilerplate.
 	 *
 	 * @example
-	 * queryKey: () => dataSearchParams($page.url.searchParams).toString()
+	 * queryKey: () => dataSearchParams(page.url.searchParams).toString()
 	 */
 	queryKey?: () => string;
 
