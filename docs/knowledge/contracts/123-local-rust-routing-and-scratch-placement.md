@@ -92,32 +92,15 @@ These are classified, not pending migrations. Do not mechanically rewrite them.
 
 ## Scratch placement
 
-Agent and proof scratch belongs on the Builds volume, never in a home
-directory, a drive root, or the checkout.
+Use a unique directory under `AGENTS_SCRATCH_DIR` from the ignored
+`.agents.local.env` when set; otherwise use system temp via `mktemp -d`.
+`.agents.local.env.example` lists the admitted machine-local variables, including
+`AGENTS_WORKTREE_CONTAINER_DIR` for worktree placement. Environment values take
+precedence over the local file.
 
-- Place scratch in a unique directory below
-  `/Volumes/Builds/scratch/underlay/`, for example
-  `mktemp -d /Volumes/Builds/scratch/underlay/<label>.XXXXXXXX`.
-- If the volume is unavailable, refuse and report it. Do not fall back to
-  `$TMPDIR`, `$HOME`, a drive root or the checkout, and do not create a
-  directory or link that pretends the volume is mounted.
 - Delete only scratch your own run created. Preserve unknown state.
-- CI-only exception: the proof scripts
-  `scripts/test-consumer-conformance-fixtures.sh` and
-  `rust/scripts/test-check-coverage.sh` use `${RUNNER_TEMP}/underlay-scratch`
-  when `GITHUB_ACTIONS` is `true`. If `RUNNER_TEMP` is unset or empty in that
-  case they refuse. Outside GitHub Actions (`GITHUB_ACTIONS` unset or not
-  `true`) the Builds-volume rule applies unchanged, and a local run never uses
-  `RUNNER_TEMP` as a substitute.
 - Evidence records key presence and outcomes, never raw secret values.
-- A generic `HOME` override is not a scratch strategy.
-- Product-managed temp files are not agent scratch. Runtime algorithms and guest
-  `/tmp` files stay as they are; this rule governs the agent/proof surface, not
-  shipped behavior.
-- The retired `~/ur.*` fixtures do not come back.
-- Small historical scratch was archived to
-  `/Volumes/Builds/home-scratch-archive/2026-10-25/`. That is a location fact
-  only: it grants no cleanup, replay, adoption or relocation authority.
+- Product-managed temp files are not agent scratch; runtime behavior is separate.
 
 ## Proof
 
@@ -125,9 +108,7 @@ directory, a drive root, or the checkout.
   argument pass-through, stdout/stderr and exit preservation, threshold
   handling, and the missing-`cargo-tarpaulin` refusal, with fake executables and
   no real coverage run.
-- `effigy check:consumer-conformance-fixtures` exercises the scratch placement
-  end to end when the Builds volume is mounted. In hosted CI it runs on every
-  pull request through the CI-only exception above.
+- `effigy check:consumer-conformance-fixtures` exercises scratch placement end to end locally and in hosted CI.
 
 ## Related
 

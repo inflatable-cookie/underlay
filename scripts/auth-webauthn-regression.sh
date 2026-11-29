@@ -1,8 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SONGSPROUT_BLOOM_DIR="/Users/tom/Dev/projects/songsprout/bloom"
-ACOWTANCY_DAIRY_DIR="/Users/tom/Dev/projects/acowtancy/dairy"
+# Read unset paths from the ignored machine-local configuration.
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+read_local_path() (
+  if [[ -f "$REPO_ROOT/.agents.local.env" ]]; then
+    # shellcheck source=/dev/null
+    source "$REPO_ROOT/.agents.local.env"
+    printf '%s' "${!1-}"
+  fi
+)
+
+SONGSPROUT_BLOOM_DIR="${SONGSPROUT_BLOOM_DIR:-$(read_local_path SONGSPROUT_BLOOM_DIR)}"
+: "${SONGSPROUT_BLOOM_DIR:?Set SONGSPROUT_BLOOM_DIR to the relevant checkout path}"
+ACOWTANCY_DAIRY_DIR="${ACOWTANCY_DAIRY_DIR:-$(read_local_path ACOWTANCY_DAIRY_DIR)}"
+: "${ACOWTANCY_DAIRY_DIR:?Set ACOWTANCY_DAIRY_DIR to the relevant checkout path}"
 
 printf 'Auth WebAuthn Regression\n'
 printf 'Date: %s\n\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"

@@ -158,12 +158,12 @@ graph:
 
 Copyable template artifact:
 
-- [`docs/guides/code/077-media-library/media-usage-template.sql`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/media-usage-template.sql)
-- [`docs/guides/code/077-media-library/migrated-attachment-binding-template.sql`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/migrated-attachment-binding-template.sql)
-- [`docs/guides/code/077-media-library/locator-aware-rollout-recipe.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/locator-aware-rollout-recipe.md)
-- [`docs/guides/code/077-media-library/media-usage-vocabulary.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/media-usage-vocabulary.md)
-- [`docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md)
-- [`docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md)
+- [`docs/guides/code/077-media-library/media-usage-template.sql`](code/077-media-library/media-usage-template.sql)
+- [`docs/guides/code/077-media-library/migrated-attachment-binding-template.sql`](code/077-media-library/migrated-attachment-binding-template.sql)
+- [`docs/guides/code/077-media-library/locator-aware-rollout-recipe.md`](code/077-media-library/locator-aware-rollout-recipe.md)
+- [`docs/guides/code/077-media-library/media-usage-vocabulary.md`](code/077-media-library/media-usage-vocabulary.md)
+- [`docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md`](code/077-media-library/nightfire-save-sync-resolve-recipe.md)
+- [`docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md`](code/077-media-library/nightfire-block-media-handler-recipe.md)
 
 ```sql
 -- Media items (images, PDFs, etc.)
@@ -409,9 +409,9 @@ let report = extractor
 
 For a fuller recipe, including nested Nightfire child values inside blocks, use:
 
-- [`docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md)
+- [`docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md`](code/077-media-library/nightfire-block-media-handler-recipe.md)
 - and pair it with the broader block-module assembly guide:
-  [`docs/guides/code/076-nightfire/nightfire-block-module-pattern.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/076-nightfire/nightfire-block-module-pattern.md)
+  [`docs/guides/code/076-nightfire/nightfire-block-module-pattern.md`](code/076-nightfire/nightfire-block-module-pattern.md)
 
 Later, when an audit or detail UI needs to follow a stored locator back into
 the structured content, use the shared resolver instead of reimplementing the
@@ -430,13 +430,13 @@ let current_value = resolve_nightfire_media_usage(
 If you want one short copyable reference for the whole Nightfire lifecycle,
 use:
 
-- [`docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md`](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md)
+- [`docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md`](code/077-media-library/nightfire-save-sync-resolve-recipe.md)
 - pair it with the TS save-boundary guidance in
-  [`docs/guides/076-nightfire.md`](/Users/tom/Dev/projects/underlay/docs/guides/076-nightfire.md),
+  [`docs/guides/076-nightfire.md`](076-nightfire.md),
   especially `writePreparedNightfireToFormData(...)` and the rule that inner
   Nightfire block keys stay verbatim on the wire
 - and the API ingest recipe in
-  [`docs/guides/070-api-handlers.md`](/Users/tom/Dev/projects/underlay/docs/guides/070-api-handlers.md),
+  [`docs/guides/070-api-handlers.md`](070-api-handlers.md),
   which shows the server-side order: ensure ids -> persist exact JSON ->
   extract and sync
 

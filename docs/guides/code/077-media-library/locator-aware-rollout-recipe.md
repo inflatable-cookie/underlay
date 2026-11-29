@@ -84,9 +84,9 @@ Do not:
 
 End-to-end Nightfire recipe:
 
-- [nightfire-save-sync-resolve-recipe.md](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md)
+- [nightfire-save-sync-resolve-recipe.md](nightfire-save-sync-resolve-recipe.md)
 
 ## Template artifacts
 
-- [media-usage-template.sql](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/media-usage-template.sql)
-- [migrated-attachment-binding-template.sql](/Users/tom/Dev/projects/underlay/docs/guides/code/077-media-library/migrated-attachment-binding-template.sql)
+- [media-usage-template.sql](media-usage-template.sql)
+- [migrated-attachment-binding-template.sql](migrated-attachment-binding-template.sql)
