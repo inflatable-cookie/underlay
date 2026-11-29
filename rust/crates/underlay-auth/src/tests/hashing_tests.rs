@@ -32,3 +32,20 @@ fn needs_rehash_detects_algorithm_and_params() {
     let weaker = Argon2Hasher::with_params(32768, 2, 4);
     assert!(weaker.needs_rehash(&hash));
 }
+
+// Generated through Argon2Hasher 0.5; these are synthetic passwords only.
+#[test]
+fn verifies_argon2_05_hashes_and_preserves_new_hash_parameters() {
+    let fixtures: serde_json::Value =
+        serde_json::from_str(include_str!("argon2_05_fixtures.json")).unwrap();
+    let verifier = Argon2Hasher::new();
+    for fixture in fixtures.as_array().unwrap() {
+        let password = fixture["password"].as_str().unwrap();
+        let hash = fixture["hash"].as_str().unwrap();
+        assert!(verifier.verify_password(password.as_bytes(), hash).unwrap());
+        assert!(!verifier.verify_password(b"wrong", hash).unwrap());
+    }
+    let hash = verifier.hash_password(b"new password").unwrap();
+    assert!(hash.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
+    assert!(!verifier.needs_rehash(&hash));
+}

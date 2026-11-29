@@ -1,0 +1,14 @@
+[
+  {
+    "password": "correct horse battery staple",
+    "hash": "$argon2id$v=19$m=65536,t=3,p=4$PR+N4h6ajWCat84syRMyrw$lhGZfw+qWS66+6E1XPXUgcz87TMIKhy6hyCqBe2nEUw"
+  },
+  {
+    "password": "pässword 🦀",
+    "hash": "$argon2id$v=19$m=32768,t=2,p=2$F205dqg/ntsWrJ05ZpbZwA$6RFtgU2gYP+yMUSAZiZyjRmBrO73NJbz4MkxJGmtICM"
+  },
+  {
+    "password": "a\u0000b",
+    "hash": "$argon2id$v=19$m=8192,t=1,p=1$tpZd+nedPi3KUGp4Me3kMg$s4r5eyZBHUC+uge/ArUW3nwW0wtI4T3TTbeLv0uIg6Y"
+  }
+]

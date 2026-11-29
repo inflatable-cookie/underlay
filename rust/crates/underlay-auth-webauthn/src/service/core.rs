@@ -18,7 +18,7 @@ impl WebAuthnService {
                 user_id.into_inner(),
                 user_name,
                 display_name,
-                exclude_credential_ids,
+                exclude_credential_ids.map(|ids| ids.into_iter().map(Into::into).collect()),
             )
             .map_err(|err| {
                 tracing::warn!(error = ?err, "webauthn start passkey registration failed");
@@ -27,7 +27,7 @@ impl WebAuthnService {
     }
 
     pub fn credential_id_from_passkey(passkey: &Passkey) -> CredentialId {
-        passkey.cred_id().clone()
+        passkey.cred_id().clone().into()
     }
 
     pub fn finish_passkey_registration(
@@ -109,13 +109,13 @@ impl WebAuthnService {
         state: &DiscoverableAuthentication,
         allowed_credentials: Vec<Passkey>,
     ) -> AuthResult<AuthenticationResult> {
-        let discoverable_keys = allowed_credentials
+        let passkey = allowed_credentials
             .iter()
-            .map(DiscoverableKey::from)
-            .collect::<Vec<_>>();
+            .find(|passkey| passkey.cred_id().as_slice() == response.get_credential_id())
+            .ok_or(AuthError::from(WebAuthnError::AuthenticationFailed))?;
 
         self.inner
-            .finish_discoverable_authentication(response, state.clone(), &discoverable_keys)
+            .finish_discoverable_authentication_v2(response, state.clone(), passkey)
             .map_err(|err| {
                 tracing::warn!(error = ?err, "webauthn finish discoverable authentication failed");
                 match err {

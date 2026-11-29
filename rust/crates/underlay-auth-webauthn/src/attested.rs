@@ -76,7 +76,7 @@ impl WebAuthnService {
         passkey: &AttestedPasskey,
     ) -> AuthResult<StoredAttestedPasskey> {
         let attested_passkey_json = self.encode_attested_passkey(passkey)?;
-        let credential_id = Self::credential_id_to_base64url(&passkey.cred_id().clone())?;
+        let credential_id = Self::credential_id_to_base64url(&passkey.cred_id().clone().into())?;
         let counter = Self::passkey_counter_from_json(&attested_passkey_json);
 
         Ok(StoredAttestedPasskey {
@@ -107,7 +107,7 @@ impl WebAuthnService {
                 user_id.into_inner(),
                 user_name,
                 display_name,
-                exclude_credential_ids,
+                exclude_credential_ids.map(|ids| ids.into_iter().map(Into::into).collect()),
                 attestation_ca_list,
                 ui_hint_authenticator_attachment,
             )

@@ -47,17 +47,14 @@ describe("svelte peer range", () => {
 		path.join(repoRoot, "docs/knowledge/contracts/023-release-and-compatibility-rollout.md"),
 		"utf8",
 	);
-	const changelog = readFileSync(
-		path.join(repoRoot, "changelog.d/dependency-majors.breaking.md"),
-		"utf8",
-	);
+	const changelog = readFileSync(path.join(repoRoot, "CHANGELOG.md"), "utf8");
 	const lockSource = readFileSync(path.join(repoRoot, "bun.lock"), "utf8");
 	const locked = lockedSvelteVersion(lockSource);
 
 	it("declares >=5.57.1 <6 in package.json, contract 023, and the unreleased changelog", () => {
 		expect(manifest.peerDependencies?.svelte).toBe(sveltePeerRange);
 		expect(contract).toContain(`\`${sveltePeerRange}\``);
-		expect(changelog).toContain("Svelte 5.57.1 or newer");
+		expect(changelog).toContain("Svelte >=5.57.1 <6");
 	});
 
 	it("includes the floor and the newest locked Svelte 5, and excludes the versions beside the range", () => {

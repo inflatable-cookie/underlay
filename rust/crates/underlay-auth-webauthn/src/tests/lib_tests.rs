@@ -192,3 +192,84 @@ fn auth_error_mapping_is_stable() {
         "auth.passkey_counter_regression"
     );
 }
+
+// Captured through the 0.5 Underlay serializers using the synthetic passkey fixture.
+#[cfg(feature = "danger-allow-state-serialisation")]
+#[test]
+fn legacy_webauthn_state_and_passkey_round_trip() {
+    let svc = service();
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("webauthn_05_fixtures.json")).unwrap();
+    let passkey = svc.decode_passkey(&fixture["passkey"].to_string()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&svc.encode_passkey(&passkey).unwrap()).unwrap(),
+        fixture["passkey"]
+    );
+    let (options, _) = svc.start_passkey_authentication(vec![passkey]).unwrap();
+    assert_eq!(options.public_key.allow_credentials.len(), 1);
+    let registration =
+        WebAuthnService::decode_registration_state(&fixture["registration"].to_string()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &WebAuthnService::encode_registration_state(&registration).unwrap()
+        )
+        .unwrap(),
+        fixture["registration"]
+    );
+    let authentication =
+        WebAuthnService::decode_authentication_state(&fixture["authentication"].to_string())
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &WebAuthnService::encode_authentication_state(&authentication).unwrap()
+        )
+        .unwrap(),
+        fixture["authentication"]
+    );
+    let discoverable = WebAuthnService::decode_discoverable_authentication_state(
+        &fixture["discoverable"].to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &WebAuthnService::encode_discoverable_authentication_state(&discoverable).unwrap()
+        )
+        .unwrap(),
+        fixture["discoverable"]
+    );
+}
+
+// Captured through the 0.5 attested registration and authentication paths.
+#[cfg(all(feature = "attestation", feature = "danger-allow-state-serialisation"))]
+#[test]
+fn legacy_attested_state_and_passkey_round_trip() {
+    use webauthn_rs::prelude::{AttestedPasskeyAuthentication, AttestedPasskeyRegistration};
+
+    let svc = service();
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("attested_05_fixtures.json")).unwrap();
+    let passkey = svc
+        .decode_attested_passkey(&fixture["passkey"].to_string())
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&svc.encode_attested_passkey(&passkey).unwrap())
+            .unwrap(),
+        fixture["passkey"]
+    );
+    let (options, _) = svc
+        .start_attested_passkey_authentication(vec![passkey])
+        .unwrap();
+    assert_eq!(options.public_key.allow_credentials.len(), 1);
+    let registration: AttestedPasskeyRegistration =
+        serde_json::from_value(fixture["registration"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(registration).unwrap(),
+        fixture["registration"]
+    );
+    let authentication: AttestedPasskeyAuthentication =
+        serde_json::from_value(fixture["authentication"].clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(authentication).unwrap(),
+        fixture["authentication"]
+    );
+}

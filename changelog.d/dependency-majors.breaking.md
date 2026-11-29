@@ -1,1 +1,0 @@
-Consumers must upgrade to SvelteKit 3, Vite 8, TypeScript 6, Svelte 5.57.1 or newer, Poodle 0.5 and Nightfire 0.7. Install Poodle and Nightfire as peers. Kit 3 requires migration of app configuration and navigation APIs. Poodle 0.5 changes the default appearance; review consumer interfaces visually.
