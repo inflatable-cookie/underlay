@@ -144,13 +144,7 @@ impl WebAuthnService {
     pub fn authentication_result_credential_id_base64url(
         result: &AuthenticationResult,
     ) -> AuthResult<String> {
-        let value = serde_json::to_value(result.cred_id())
-            .map_err(|_| WebAuthnError::InvalidPasskeyEncoding)?;
-
-        match value {
-            serde_json::Value::String(s) => Ok(s),
-            _ => Err(WebAuthnError::InvalidPasskeyEncoding.into()),
-        }
+        Self::credential_id_to_base64url(&result.cred_id().clone().into())
     }
 
     pub fn find_stored_passkey_by_credential_id<'a>(

@@ -444,7 +444,7 @@ import {
 ### Basic Setup
 
 ```typescript
-import type { Handle } from "@sveltejs/kit";
+import type { Handle } from "@sveltejs/kit/hooks";
 import {
   createCspConfig,
   generateNonce,

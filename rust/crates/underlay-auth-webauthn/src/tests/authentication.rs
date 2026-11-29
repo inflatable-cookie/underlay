@@ -73,12 +73,10 @@ fn http_start_with_stored_credentials_preserves_the_allow_list() {
         )
         .unwrap();
     assert_eq!(result.state_id, "allow-listed-state");
-    let allowed_credentials = result.options.public_key.allow_credentials;
+    let options = serde_json::to_value(&result.options).unwrap();
+    let allowed_credentials = options["publicKey"]["allowCredentials"].as_array().unwrap();
     assert_eq!(allowed_credentials.len(), 1);
-    assert_eq!(
-        serde_json::to_value(&allowed_credentials[0].id).unwrap(),
-        fixture["assertion"]["id"]
-    );
+    assert_eq!(allowed_credentials[0]["id"], fixture["assertion"]["id"]);
 }
 
 #[cfg(feature = "danger-allow-state-serialisation")]
@@ -107,7 +105,7 @@ fn http_finish_discoverable_authentication_verifies_signature_and_updates_counte
             },
             |user_id, credential_id| {
                 assert_eq!(user_id.to_string(), fixture["user_id"].as_str().unwrap());
-                assert_eq!(credential_id, passkey.cred_id());
+                assert_eq!(credential_id.as_ref(), passkey.cred_id().as_slice());
                 Ok(passkey.clone())
             },
         )

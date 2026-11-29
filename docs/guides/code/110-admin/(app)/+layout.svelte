@@ -5,7 +5,7 @@ import {
 } from "@inflatable-cookie/underlay/runtime/feedback";
 import {
   setContext } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { ToastHost } from "@inflatable-cookie/poodle-svelte";
   import Menu from "lucide-svelte/icons/menu";
   import X from "lucide-svelte/icons/x";
@@ -34,7 +34,7 @@ import {
   };
 
   const currentSection = $derived.by(() => {
-    const path = $page.url.pathname;
+    const path = page.url.pathname;
     if (path.startsWith("/content")) return "content";
     if (path.startsWith("/system")) return "system";
     return "overview";
@@ -77,7 +77,7 @@ import {
       <nav class="admin-mobile-overlay__nav" aria-label="Main">
         <AdminNavList
           currentSection={data?.currentSection ?? currentSection}
-          currentPath={$page.url.pathname}
+          currentPath={page.url.pathname}
           onNavigate={closeMobileMenu}
           variant="mobile"
         />
@@ -95,7 +95,7 @@ import {
         </a>
         <AdminNavList
           currentSection={data?.currentSection ?? currentSection}
-          currentPath={$page.url.pathname}
+          currentPath={page.url.pathname}
           variant="desktop"
         />
         <AdminUserMenu variant="desktop" />

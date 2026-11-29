@@ -8,7 +8,7 @@ vi.mock("$app/navigation", () => ({
 	goto: mocks.goto,
 }));
 
-vi.mock("$app/environment", () => ({
+vi.mock("$app/env", () => ({
 	browser: true,
 }));
 
@@ -85,7 +85,7 @@ describe("client/navigation", () => {
 				type: "list",
 				state: { tab: "active", page: 2 },
 			},
-			{ replaceState: true }
+			{ replaceState: true },
 		);
 
 		expect(mocks.goto).toHaveBeenCalledWith("/items/1/edit", { replaceState: true });
@@ -242,7 +242,7 @@ describe("client/navigation", () => {
 	it("uses safe fallbacks when browser mode is disabled", async () => {
 		(globalThis as { window?: unknown }).window = createWindowMock("/reports");
 		vi.resetModules();
-		vi.doMock("$app/environment", () => ({ browser: false }));
+		vi.doMock("$app/env", () => ({ browser: false }));
 		const clientNav = await import("../../src/client/navigation");
 
 		expect(clientNav.navigateBack()).toBe("/");

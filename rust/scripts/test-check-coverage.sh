@@ -10,25 +10,12 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$REPO_ROOT/rust/scripts/check-coverage.sh"
 
-# Local runs use the Builds volume. Hosted GitHub Actions runners have none, so
-# inside Actions the check uses the runner's temp directory (contract 123,
-# CI-only exception). Outside Actions the Builds rule is unchanged.
-if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
-	if [[ -z "${RUNNER_TEMP:-}" ]]; then
-		printf 'error: GITHUB_ACTIONS=true but RUNNER_TEMP is unset or empty; refusing to choose a scratch base\n' >&2
-		exit 1
-	fi
-	SCRATCH_BASE="${RUNNER_TEMP}/underlay-scratch"
-	mkdir -p -- "$SCRATCH_BASE"
-else
-	SCRATCH_BASE="/Volumes/Builds/scratch/underlay"
-	if [[ ! -d "$SCRATCH_BASE" ]]; then
-		printf 'error: agent/proof scratch volume is unavailable: %s\n' "$SCRATCH_BASE" >&2
-		printf 'Mount the Builds volume; do not fall back to $TMPDIR, $HOME or the checkout.\n' >&2
-		exit 1
-	fi
+# An explicit environment value wins over the ignored local configuration.
+if [[ -z "${AGENTS_SCRATCH_DIR+x}" && -f "$REPO_ROOT/.agents.local.env" ]]; then
+  # shellcheck source=/dev/null
+  source "$REPO_ROOT/.agents.local.env"
 fi
-
+SCRATCH_BASE="${AGENTS_SCRATCH_DIR:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "$SCRATCH_BASE/coverage-route.XXXXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 

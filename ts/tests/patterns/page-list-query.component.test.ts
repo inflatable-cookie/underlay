@@ -42,7 +42,7 @@ describe("patterns/page-list-query.svelte.ts (compiled)", () => {
 		expect(nextUrl.searchParams.get("filter[role]")).toBe("admin");
 		expect(nextUrl.searchParams.get("filter[status]")).toBeNull();
 		expect(nextUrl.searchParams.get("sort")).toBeNull();
-		expect(options).toEqual({ replaceState: true, keepFocus: true });
+		expect(options).toEqual({ replaceState: true, reset: false });
 	});
 
 	it("swallows rejected goto promises without unhandled rejection", async () => {

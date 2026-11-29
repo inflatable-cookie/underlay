@@ -854,13 +854,13 @@ is feeding `EntityListPage` or another page-shaped admin list, prefer the
     Select,
     TextInput
   } from "@inflatable-cookie/poodle-svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { authLoading, currentUser } from "$lib/stores/auth";
   import { getItemsPaginated } from "@cattle-grid";
 
   // Support ?limit=N for testing
   const initialPageSize = $derived(() => {
-    const limitParam = $page.url.searchParams.get("limit");
+    const limitParam = page.url.searchParams.get("limit");
     if (limitParam) {
       const parsed = parseInt(limitParam, 10);
       if (!isNaN(parsed) && parsed > 0) return parsed;

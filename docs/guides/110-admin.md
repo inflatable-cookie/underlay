@@ -75,16 +75,15 @@ destructive-action treatment that used to keep this surface in Underlay:
 inline `danger` slot content on wider containers and optional collapsed
 `dangerItems` overflow treatment on narrower containers.
 
-### 1) Adapter + Aliases (`svelte.config.js`)
+### 1) Adapter + Aliases (`vite.config.js`)
 
 ```js
 import adapter from "@sveltejs/adapter-static";
-import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
+import { sveltekit } from "@sveltejs/kit/vite";
+import { defineConfig } from "vite";
 
-/** @type {import('@sveltejs/kit').Config} */
-const config = {
-  preprocess: vitePreprocess(),
-  kit: {
+export default defineConfig({
+  plugins: [sveltekit({
     adapter: adapter({
       fallback: "index.html",
       strict: true
@@ -96,10 +95,8 @@ const config = {
     prerender: {
       handleUnseenRoutes: "ignore"
     }
-  }
-};
-
-export default config;
+  })]
+});
 ```
 
 ### 2) SPA Root Layout (`src/routes/+layout.ts`)
@@ -114,7 +111,7 @@ export const prerender = true;
 Convert Underlay HTTP errors into SvelteKit error metadata:
 
 ```ts
-import { type HandleServerError } from "@sveltejs/kit";
+import { type HandleServerError } from "@sveltejs/kit/hooks";
 import { UnderlayHttpError } from "@inflatable-cookie/underlay/client/errors";
 
 export const handleError: HandleServerError = async ({ error: err }) => {
@@ -283,7 +280,7 @@ how retained runtime services fit into that shell.
   import X from "lucide-svelte/icons/x";
   import PanelRight from "lucide-svelte/icons/panel-right";
   import { setContext } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { ToastHost } from "@inflatable-cookie/poodle-svelte";
   import { UNDERLAY_TOASTS_CONTEXT_KEY, createToastStore } from "@inflatable-cookie/underlay/runtime/feedback";
   import AdminNavList from "$lib/ui/AdminNavList.svelte";
@@ -310,7 +307,7 @@ how retained runtime services fit into that shell.
   };
 
   const currentSection = $derived.by(() => {
-    const path = $page.url.pathname;
+    const path = page.url.pathname;
     if (path.startsWith("/system")) return "system";
     return "overview";
   });
@@ -353,7 +350,7 @@ how retained runtime services fit into that shell.
       <nav class="admin-mobile-overlay__nav" aria-label="Main">
         <AdminNavList
           currentSection={data?.currentSection ?? currentSection}
-          currentPath={$page.url.pathname}
+          currentPath={page.url.pathname}
           onNavigate={closeMobileMenu}
           variant="mobile"
         />
@@ -373,7 +370,7 @@ how retained runtime services fit into that shell.
 
         <AdminNavList
           currentSection={data?.currentSection ?? currentSection}
-          currentPath={$page.url.pathname}
+          currentPath={page.url.pathname}
           variant="desktop"
         />
 
@@ -539,7 +536,7 @@ export {};
 Create `apps/admin/src/hooks.server.ts`:
 
 ```typescript
-import type { Handle } from "@sveltejs/kit";
+import type { Handle } from "@sveltejs/kit/hooks";
 
 export const handle: Handle = async ({ event, resolve }) => {
   const token = event.cookies.get("myapp_admin_token") ?? null;

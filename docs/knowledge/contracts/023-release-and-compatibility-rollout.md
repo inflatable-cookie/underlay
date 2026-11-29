@@ -171,9 +171,8 @@ Rules:
 
 ### Svelte peer range rule
 
-Underlay's `svelte` peer is `>=5.56.8 <6`. That is the same range Poodle
-declares, so a consumer that installs Underlay never meets a Poodle Svelte
-peer conflict.
+Underlay's `svelte` peer is `>=5.57.1 <6`, meeting the SvelteKit 3 minimum and
+Poodle peer range.
 
 Operator ruling 2026-09-27: Underlay moves its Svelte peer to meet Poodle.
 Poodle does not lower its floor to meet Underlay.
@@ -202,19 +201,12 @@ Rules:
 
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
-- the Poodle range is `>=0.4.4 <0.5` and the Nightfire range is
-  `>=0.6.0 <0.7`
-- dedupe holds only for a consumer pin inside the declared range; a pin below
-  a range floor, such as Nightfire `0.4.0`, still yields two copies next to
-  Underlay's
-- Poodle and Nightfire stay regular `dependencies`, not peers, so consumers
-  install nothing new
+- the Poodle range is `>=0.5.0 <0.6` and the Nightfire range is
+  `>=0.7.0 <0.8`
+- Poodle and Nightfire are peers; consumers install compatible versions
 - Underlay's own `bun.lock` and `Cargo.lock` keep exact resolutions; only the
   declared ranges widen
 - the Rust `nightfire` crate follows the matching released Nightfire tag
-- Nightfire `0.4.0` makes Poodle an optional peer of its editor entry points.
-  Underlay installs Poodle itself, so that break does not reach Underlay
-  consumers and the move is classified `additive`
 
 ### Release-note rule
 

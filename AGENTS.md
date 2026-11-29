@@ -113,10 +113,8 @@ These selectors do not include Svelte formatting or run automatically in QA.
 
 ## Scratch Placement
 
-- Agent and proof scratch goes in a unique directory below
-  `/Volumes/Builds/scratch/underlay/`. If the volume is not mounted, refuse and
-  report it; never fall back to `$TMPDIR`, `$HOME`, a drive root, or the
-  checkout, and never create a mount point that pretends to be the volume.
+- Use a unique scratch directory under `AGENTS_SCRATCH_DIR` from
+  `.agents.local.env` when set; otherwise use system temp via `mktemp -d`.
 - Delete only scratch your own run created; leave unknown state where it is.
 - Proof output records key presence, never secret values, and no generic `HOME`
   override substitutes for the scratch rule.

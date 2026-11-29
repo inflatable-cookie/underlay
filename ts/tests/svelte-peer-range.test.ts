@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const repoRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
-const sveltePeerRange = ">=5.56.8 <6";
-const floorVersion = "5.56.8";
-const newestLockedVersion = "5.57.1";
+const sveltePeerRange = ">=5.57.1 <6";
+const floorVersion = "5.57.1";
+const newestLockedVersion = "5.59.2";
 
 type Manifest = {
 	peerDependencies?: Record<string, string>;
@@ -51,18 +51,16 @@ describe("svelte peer range", () => {
 	const lockSource = readFileSync(path.join(repoRoot, "bun.lock"), "utf8");
 	const locked = lockedSvelteVersion(lockSource);
 
-	it("declares >=5.56.8 <6 in package.json, contract 023, and the unreleased changelog", () => {
+	it("declares >=5.57.1 <6 in package.json, contract 023, and the unreleased changelog", () => {
 		expect(manifest.peerDependencies?.svelte).toBe(sveltePeerRange);
 		expect(contract).toContain(`\`${sveltePeerRange}\``);
-		expect(changelog).toMatch(
-			/## \[Unreleased\][\s\S]*?`svelte` peer from `\^5\.0\.0` to `>=5\.56\.8 <6`/,
-		);
+		expect(changelog).toContain("Svelte >=5.57.1 <6");
 	});
 
 	it("includes the floor and the newest locked Svelte 5, and excludes the versions beside the range", () => {
 		expect(satisfiesSveltePeer(floorVersion)).toBe(true);
 		expect(satisfiesSveltePeer(newestLockedVersion)).toBe(true);
-		expect(satisfiesSveltePeer("5.56.7")).toBe(false);
+		expect(satisfiesSveltePeer("5.57.0")).toBe(false);
 		expect(satisfiesSveltePeer("6.0.0")).toBe(false);
 	});
 

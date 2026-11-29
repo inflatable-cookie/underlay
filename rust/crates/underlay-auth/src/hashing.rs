@@ -1,6 +1,6 @@
 //! Password hashing using Argon2id.
 
-use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use argon2::{password_hash::phc::PasswordHash, Argon2, PasswordHasher, PasswordVerifier};
 use std::io;
 
 /// Trait for hashing passwords securely.
@@ -78,14 +78,11 @@ impl PasswordHasherExt for Argon2Hasher {
             argon2::Version::V0x13,
             self.params()?,
         );
-        let mut salt_bytes = [0_u8; argon2::password_hash::Salt::RECOMMENDED_LENGTH];
+        let mut salt_bytes = [0_u8; 16];
         getrandom::fill(&mut salt_bytes)
             .map_err(|e| io::Error::other(format!("Failed to generate password salt: {e}")))?;
-        let salt = SaltString::encode_b64(&salt_bytes)
-            .map_err(|e| io::Error::other(format!("Failed to encode password salt: {e}")))?;
-
         let password_hash = argon2
-            .hash_password(password, &salt)
+            .hash_password_with_salt(password, &salt_bytes)
             .map_err(|e| io::Error::other(format!("Failed to hash password: {}", e)))?;
 
         Ok(password_hash.to_string())
@@ -138,7 +135,7 @@ impl PasswordVerifierExt for Argon2Hasher {
 
                 match result {
                     Ok(()) => Ok(true),
-                    Err(argon2::password_hash::Error::Password) => Ok(false),
+                    Err(argon2::password_hash::Error::PasswordInvalid) => Ok(false),
                     Err(e) => Err(io::Error::other(format!(
                         "Failed to verify password: {}",
                         e

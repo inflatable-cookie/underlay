@@ -46,7 +46,7 @@ describe("createPageListQueryState", () => {
 		const [url, options] = mocks.goto.mock.calls[0];
 		expect(url).toContain("page=3");
 		expect(url).toContain("limit=10");
-		expect(options).toEqual({ replaceState: true, keepFocus: true });
+		expect(options).toEqual({ replaceState: true, reset: false });
 	});
 
 	it("local mode keeps state in memory with default limit", () => {

@@ -1,0 +1,107 @@
+{
+  "passkey": {
+    "cred": {
+      "cred_id": "cNDsffcI00ppjU9HnnYJKB5NkAJN4q3Kesvo0a6alWk",
+      "cred": {
+        "type_": "ES256",
+        "key": {
+          "EC_EC2": {
+            "curve": "SECP256R1",
+            "x": "SgxUhHPgwa_iC1t_l8IxU5W2vaF7aDezGMy2omWmIYU",
+            "y": "KuDJzvK8yxdkHnnT_DF4oXdHvsj9Qlf88L57mGyXPsw"
+          }
+        }
+      },
+      "counter": 1,
+      "transports": [
+        "internal"
+      ],
+      "user_verified": true,
+      "backup_eligible": false,
+      "backup_state": false,
+      "registration_policy": "required",
+      "extensions": {
+        "cred_protect": "NotRequested",
+        "hmac_create_secret": "NotRequested",
+        "appid": "NotRequested",
+        "cred_props": "NotRequested"
+      },
+      "attestation": {
+        "data": "None",
+        "metadata": "None"
+      },
+      "attestation_format": "none"
+    }
+  },
+  "registration": {
+    "rs": {
+      "policy": "required",
+      "exclude_credentials": [],
+      "challenge": "BTnFwOlAUeqGI1hE8lu0dzL7GQpzqci1kcLNykpFo1M",
+      "credential_algorithms": [
+        "ES256",
+        "RS256"
+      ],
+      "require_resident_key": false,
+      "authenticator_attachment": null,
+      "extensions": {
+        "credentialProtectionPolicy": "userVerificationRequired",
+        "enforceCredentialProtectionPolicy": false,
+        "uvm": true,
+        "credProps": true
+      },
+      "allow_synchronised_authenticators": true
+    }
+  },
+  "authentication": {
+    "ast": {
+      "credentials": [
+        {
+          "cred_id": "cNDsffcI00ppjU9HnnYJKB5NkAJN4q3Kesvo0a6alWk",
+          "cred": {
+            "type_": "ES256",
+            "key": {
+              "EC_EC2": {
+                "curve": "SECP256R1",
+                "x": "SgxUhHPgwa_iC1t_l8IxU5W2vaF7aDezGMy2omWmIYU",
+                "y": "KuDJzvK8yxdkHnnT_DF4oXdHvsj9Qlf88L57mGyXPsw"
+              }
+            }
+          },
+          "counter": 1,
+          "transports": [
+            "internal"
+          ],
+          "user_verified": true,
+          "backup_eligible": false,
+          "backup_state": false,
+          "registration_policy": "required",
+          "extensions": {
+            "cred_protect": "NotRequested",
+            "hmac_create_secret": "NotRequested",
+            "appid": "NotRequested",
+            "cred_props": "NotRequested"
+          },
+          "attestation": {
+            "data": "None",
+            "metadata": "None"
+          },
+          "attestation_format": "none"
+        }
+      ],
+      "policy": "required",
+      "challenge": "n8PNAuR9bgGAYRMRUjKb_wapArw7FJaWRd_3hJvqMLY",
+      "appid": null,
+      "allow_backup_eligible_upgrade": true
+    }
+  },
+  "discoverable": {
+    "ast": {
+      "credentials": [],
+      "policy": "required",
+      "challenge": "9lWp04t7lAQ2vnSt1Se4gdMvmgH95tgN2i8DVwq14dI",
+      "appid": null,
+      "allow_backup_eligible_upgrade": false
+    }
+  }
+}

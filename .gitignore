@@ -9,6 +9,7 @@ coverage/
 .DS_Store
 
 # Local secrets and machine state
+.agents.local.env
 .env
 .env.*
 !.env.example
