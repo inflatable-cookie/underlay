@@ -7,6 +7,8 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-11-29
+
 ### Changed
 
 - **Breaking:** Upgrade consumers to SvelteKit 3, Vite 8, TypeScript 6,
