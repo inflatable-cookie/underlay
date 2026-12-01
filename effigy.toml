@@ -35,22 +35,19 @@ minimum_effigy_version = "0.7.0"
 setup = ["bootstrap:deps"]
 
 [tasks]
-"bootstrap:deps" = [
-    "bun install",
-    "oxide fetch",
-]
+"bootstrap:deps" = { visibility = "internal", run = ["bun install", "oxide fetch",] }
 
-check = "cd {repo} && bun x svelte-check --tsconfig ./ts/tsconfig.json"
-"check:types" = "cd {repo} && bun x tsc -p ./ts/tsconfig.json"
-"check:exports" = "cd {repo} && bun ts/scripts/check-exports.ts"
-"check:component-test-hygiene" = "cd {repo} && bun ts/scripts/check-component-test-hygiene.ts"
-"check:poodle-prop-names" = "cd {repo} && bun ts/scripts/check-poodle-prop-names.ts"
-"check:release-version-sync" = "cd {repo} && bun ts/scripts/check-release-version-sync.ts"
-"check:guardrails" = "cd {repo} && bun ts/src/tools/guardrails.ts"
-"check:workspace-shape" = "cd {repo} && bun x vitest run ts/tests/tools/workspace-shape.test.ts ts/tests/tools/merge-pr-closeout-cleanup.test.ts"
-"check:env-authority" = "cd {repo} && bun x vitest run ts/tests/tools/env-authority.test.ts"
-"check:consumer-conformance-fixtures" = "cd {repo} && bash scripts/test-consumer-conformance-fixtures.sh"
-"check:coverage-route" = "cd {repo} && bash rust/scripts/test-check-coverage.sh"
+check = { visibility = "public", group = "checks", description = "Check Svelte and TypeScript diagnostics", run = "cd {repo} && bun x svelte-check --tsconfig ./ts/tsconfig.json" }
+"check:types" = { visibility = "internal", run = "cd {repo} && bun x tsc -p ./ts/tsconfig.json" }
+"check:exports" = { visibility = "public", group = "checks", description = "Check TypeScript package exports", run = "cd {repo} && bun ts/scripts/check-exports.ts" }
+"check:component-test-hygiene" = { visibility = "public", group = "checks", description = "Check component test conventions", run = "cd {repo} && bun ts/scripts/check-component-test-hygiene.ts" }
+"check:poodle-prop-names" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-poodle-prop-names.ts" }
+"check:release-version-sync" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts" }
+"check:guardrails" = { visibility = "public", group = "checks", description = "Check workspace guardrails", run = "cd {repo} && bun ts/src/tools/guardrails.ts" }
+"check:workspace-shape" = { visibility = "internal", run = "cd {repo} && bun x vitest run ts/tests/tools/workspace-shape.test.ts ts/tests/tools/merge-pr-closeout-cleanup.test.ts" }
+"check:env-authority" = { visibility = "internal", run = "cd {repo} && bun x vitest run ts/tests/tools/env-authority.test.ts" }
+"check:consumer-conformance-fixtures" = { visibility = "public", group = "checks", description = "Verify consumer conformance fixtures", run = "cd {repo} && bash scripts/test-consumer-conformance-fixtures.sh" }
+"check:coverage-route" = { visibility = "public", group = "checks", description = "Verify coverage routes through Oxide", run = "cd {repo} && bash rust/scripts/test-check-coverage.sh" }
 # Rust goes through Oxide (Cargo with managed, budgeted build storage off the
 # laptop SSD). No selector keeps a plain-Cargo `:cargo` sibling: the only
 # escape is an operator decision (`EFFIGY_OXIDE_ESCAPE=cargo` on a routed
@@ -58,55 +55,25 @@ check = "cd {repo} && bun x svelte-check --tsconfig ./ts/tsconfig.json"
 # fallback. A tool that runs Cargo itself or needs its own target directory
 # goes through `oxide exec -- <tool>`. See
 # docs/knowledge/contracts/123-local-rust-routing-and-scratch-placement.md.
-"rust:build" = "cd {repo} && oxide build --workspace"
-"rust:check" = "cd {repo} && oxide check --workspace --all-features"
-"rust:clippy" = "cd {repo} && oxide clippy --workspace --all-targets --all-features -- -D warnings"
-"rust:test" = "cd {repo} && oxide test --workspace --all-features"
-"fmt:rust" = "cd {repo} && oxide fmt --all"
-"fmt:rust:check" = "cd {repo} && oxide fmt --all --check"
-"fmt:ts" = "cd {repo} && ./node_modules/.bin/prettier --write {args}"
-"fmt:ts:check" = "cd {repo} && ./node_modules/.bin/prettier --check {args}"
-"test:unit" = "cd {repo} && bun x vitest run {args}"
-"test:ui" = "cd {repo} && bun x vitest --ui {args}"
-"test:components" = "cd {repo} && bun x vitest run -c vitest.component.config.ts {args}"
+"rust:build" = { visibility = "public", group = "rust", description = "Build the Rust workspace", run = "cd {repo} && oxide build --workspace" }
+"rust:check" = { visibility = "public", group = "rust", description = "Check the Rust workspace with all features", run = "cd {repo} && oxide check --workspace --all-features" }
+"rust:clippy" = { visibility = "public", group = "rust", description = "Lint all Rust targets and features", run = "cd {repo} && oxide clippy --workspace --all-targets --all-features -- -D warnings" }
+"rust:test" = { visibility = "public", group = "rust", description = "Test the Rust workspace with all features", run = "cd {repo} && oxide test --workspace --all-features" }
+"fmt:rust" = { visibility = "public", group = "format", description = "Format Rust workspace sources", run = "cd {repo} && oxide fmt --all" }
+"fmt:rust:check" = { visibility = "public", group = "format", description = "Check Rust workspace formatting", run = "cd {repo} && oxide fmt --all --check" }
+"fmt:ts" = { visibility = "public", group = "format", description = "Format selected TypeScript files", run = "cd {repo} && ./node_modules/.bin/prettier --write {args}" }
+"fmt:ts:check" = { visibility = "public", group = "format", description = "Check formatting of selected TypeScript files", run = "cd {repo} && ./node_modules/.bin/prettier --check {args}" }
+"test:unit" = { visibility = "public", group = "tests", description = "Run unit tests", run = "cd {repo} && bun x vitest run {args}" }
+"test:ui" = { visibility = "public", group = "tests", description = "Open the unit test UI", run = "cd {repo} && bun x vitest --ui {args}" }
+"test:components" = { visibility = "public", group = "tests", description = "Run component tests", run = "cd {repo} && bun x vitest run -c vitest.component.config.ts {args}" }
 
-"qa:docs:links" = "cd {repo} && effigy docs check links README.md CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md"
-"qa:docs:agent-defaults" = "cd {repo} && effigy docs check forbidden AGENTS.md README.md package.json docs/README.md docs/guides/README.md --forbid '--repo .'"
-"qa:docs:contracts:local-paths" = "cd {repo} && effigy docs check forbidden docs/knowledge/contracts/*.md --forbid '/U''sers/' --forbid '/home/'"
-"qa:docs" = [
-    { task = "qa:docs:links" },
-    { task = "qa:docs:agent-defaults" },
-    { task = "qa:docs:contracts:local-paths" },
-]
+"qa:docs:links" = { visibility = "internal", run = "cd {repo} && effigy docs check links README.md CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md" }
+"qa:docs:agent-defaults" = { visibility = "public", group = "documentation", description = "Check agent documentation defaults", run = "cd {repo} && effigy docs check forbidden AGENTS.md README.md package.json docs/README.md docs/guides/README.md --forbid '--repo .'" }
+"qa:docs:contracts:local-paths" = { visibility = "internal", run = "cd {repo} && effigy docs check forbidden docs/knowledge/contracts/*.md --forbid '/U''sers/' --forbid '/home/'" }
+"qa:docs" = { visibility = "public", group = "documentation", description = "Run documentation checks", run = [{ task = "qa:docs:links" }, { task = "qa:docs:agent-defaults" }, { task = "qa:docs:contracts:local-paths" },] }
 
-health = [
-    { task = "check:exports" },
-    { task = "check:component-test-hygiene" },
-    { task = "check:poodle-prop-names" },
-    { task = "check:release-version-sync" },
-    { task = "check:guardrails" },
-]
+health = { visibility = "public", group = "validation", description = "Run the quick workspace checks", run = [{ task = "check:exports" }, { task = "check:component-test-hygiene" }, { task = "check:poodle-prop-names" }, { task = "check:release-version-sync" }, { task = "check:guardrails" },] }
 
-validate = [
-    { task = "health" },
-    { task = "check" },
-    { task = "check:types" },
-    { task = "test:unit" },
-    { task = "test:components" },
-]
+validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" },] }
 
-qa = [
-    { task = "validate" },
-    { task = "qa:docs" },
-]
-
-# Action-bearing deferred-work labels only. Compatibility deprecations stay on
-# Contract 023 and compiler tooling; ordinary words such as "security" or
-# "note" are not doctor errors.
-[scan.attention_markers]
-warning = ["TODO", "REVIEW", "placeholder"]
-high = ["FIXME", "HACK", "workaround", "tech debt"]
-critical = ["BUG:", "SECURITY:", "remove before release"]
-doctor = true
-fail_on_findings = false
-respect_gitignore = true
+qa = { visibility = "public", group = "validation", description = "Run validation and documentation checks", run = [{ task = "validate" }, { task = "qa:docs" },] }
