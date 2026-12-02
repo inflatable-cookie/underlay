@@ -56,9 +56,9 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 # goes through `oxide exec -- <tool>`. See
 # docs/knowledge/contracts/123-local-rust-routing-and-scratch-placement.md.
 "rust:build" = { visibility = "public", group = "rust", description = "Build the Rust workspace", run = "cd {repo} && oxide build --workspace" }
-"rust:check" = { visibility = "public", group = "rust", description = "Check the Rust workspace with all features", run = "cd {repo} && oxide check --workspace --all-features" }
-"rust:clippy" = { visibility = "public", group = "rust", description = "Lint all Rust targets and features", run = "cd {repo} && oxide clippy --workspace --all-targets --all-features -- -D warnings" }
-"rust:test" = { visibility = "public", group = "rust", description = "Test the Rust workspace with all features", run = "cd {repo} && oxide test --workspace --all-features" }
+"rust:check" = { visibility = "public", group = "rust", description = "Check the Rust workspace with all features", platform = "any", run = "cd {repo} && oxide check --workspace --all-features" }
+"rust:clippy" = { visibility = "public", group = "rust", description = "Lint all Rust targets and features", platform = "any", run = "cd {repo} && oxide clippy --workspace --all-targets --all-features -- -D warnings" }
+"rust:test" = { visibility = "public", group = "rust", description = "Test the Rust workspace with all features", platform = "any", run = "cd {repo} && oxide test --workspace --all-features" }
 "fmt:rust" = { visibility = "public", group = "format", description = "Format Rust workspace sources", run = "cd {repo} && oxide fmt --all" }
 "fmt:rust:check" = { visibility = "public", group = "format", description = "Check Rust workspace formatting", run = "cd {repo} && oxide fmt --all --check" }
 "fmt:ts" = { visibility = "public", group = "format", description = "Format selected TypeScript files", run = "cd {repo} && ./node_modules/.bin/prettier --write {args}" }
