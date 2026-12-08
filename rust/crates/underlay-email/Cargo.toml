@@ -16,7 +16,6 @@ config = ["dep:underlay-config"]
 async-trait = { workspace = true }
 chrono = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
 underlay-config = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["time"] }
@@ -33,6 +32,7 @@ underlay-aws = { workspace = true, optional = true }
 tera = { version = "2", features = ["glob_fs"], optional = true }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [lints]

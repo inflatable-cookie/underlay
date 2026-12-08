@@ -87,7 +87,9 @@ for the change and run each required check once; do not repeat a passing run.
 effigy health            # cheap baseline
 effigy rust:check        # oxide check --workspace --all-features
 effigy rust:clippy       # denies warnings
-effigy rust:test         # filter {args} to the touched crate/package
+effigy rust:test         # full Rust workspace
+effigy rust:test -- -p underlay-a -p underlay-b
+effigy rust:test -- -p underlay-config -- some_test
 effigy fmt:rust:check    # oxide fmt --all --check; read-only
 effigy fmt:rust          # oxide fmt --all; mutates the workspace
 effigy fmt:ts -- ts/src/client/format.ts        # format the named TypeScript files
@@ -136,14 +138,10 @@ These selectors do not include Svelte formatting or run automatically in QA.
 Use Effigy as the default command surface for supported project work.
 
 Route by job, not by startup ritual:
-- use `effigy graph` for code understanding
+- use `rg` and the documentation index (`docs/README.md`) for code and docs understanding
 - use `effigy tasks` for selector inventory
 - use `effigy doctor` for routing ambiguity or repo health
 - use `effigy test --plan` when test execution shape matters
-
-Use `effigy graph` when the job is code understanding: ownership, flow,
-implementation, or changed-file impact. Do not insert graph into unrelated
-deployment, state, docs, release, or direct task-execution work.
 
 Prefer `effigy <task>`, `effigy test`, and the matching built-in surface over
 raw package-manager or shell commands when Effigy covers the path. Use
@@ -159,9 +157,8 @@ contain the skill, report the ambiguity and choose one source explicitly.
 This repo's `.agents/skills/effigy` copy is optional project-local content,
 not the maintained guidance source. Preserve it if it exists; plain init does
 not create or refresh it. The named `skill.codex_project` init action is an
-explicit snapshot opt-in and may replace files at maintained paths. Named
-`effigy skill run` task lookup still gives an invocation project's local skill
-source precedence, as defined by contract 042.
+explicit snapshot opt-in and may replace files at maintained paths. Named-skill lookup (`effigy skill run <SKILL>/<task>`) still gives an
+invocation project's local skill source precedence, as defined by contract 042.
 
 If no installed Effigy Agent Skill is present, say so and suggest
 `npx skills add inflatable-cookie/effigy -g`; init does not download or install
@@ -169,20 +166,21 @@ skills. A filesystem check cannot prove what an already-running agent loaded;
 use a fresh agent context to verify discovery.
 
 Agent Skill guidance and the `effigy` executable are separate channels. A
-current skill does not prove the binary on `PATH` is current or admission-capable;
-check the binary independently with `command -v effigy` and
-`effigy admission status --json`.
+current skill does not prove the binary on `PATH` is current; check the
+resolved executable independently with `command -v effigy` and
+`effigy --version`. Heavy selectors route through the Queue/Nucleus scheduler;
+Effigy has no local admission capability query.
 
 Do not add a current-directory repo override while already inside the target
 repo. Do not edit
 `.github/workflows/` or run release mutations unless the user explicitly asks.
 
-Reference docs:
-- Effigy agent adoption: `docs/guides/047-agent-and-cross-repo-adoption.md`
-- Installed skill task sources: `docs/knowledge/contracts/042-external-skill-task-runner-contract.md`
-- Heavy validation admission: `docs/guides/080-host-wide-validation-admission.md`
-- Graph workflows: `docs/guides/076-code-graph-and-agent-workflows.md`
-- JSON contracts: `docs/guides/017-json-output-contracts.md`
+Upstream Effigy reference docs (in the Effigy repository, not paths in this
+repo):
+- [Effigy agent adoption](https://github.com/inflatable-cookie/effigy/blob/main/docs/guides/047-agent-and-cross-repo-adoption.md)
+- [Installed skill task sources](https://github.com/inflatable-cookie/effigy/blob/main/docs/knowledge/contracts/042-external-skill-task-runner-contract.md)
+- [Heavy validation admission](https://github.com/inflatable-cookie/effigy/blob/main/docs/guides/080-host-wide-validation-admission.md)
+- [JSON contracts](https://github.com/inflatable-cookie/effigy/blob/main/docs/guides/017-json-output-contracts.md)
 <!-- END EFFIGY AGENT CONTRACT -->
 
 <!-- oxide:begin -->
