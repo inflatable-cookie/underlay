@@ -127,6 +127,7 @@ pub struct FinishPasskeyAuthenticationResponse {
 pub struct WebAuthnConfig {
     rp_id: String,
     rp_origin: String,
+    additional_rp_origins: Vec<String>,
     rp_name: String,
 }
 
@@ -139,8 +140,23 @@ impl WebAuthnConfig {
         Self {
             rp_id: rp_id.into(),
             rp_origin: rp_origin.into(),
+            additional_rp_origins: Vec::new(),
             rp_name: rp_name.into(),
         }
+    }
+
+    /// Sets the additional, explicitly allowed relying party origins.
+    pub fn with_additional_rp_origins(
+        mut self,
+        origins: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.additional_rp_origins = origins.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Returns the additional origins configured for this relying party.
+    pub fn additional_rp_origins(&self) -> &[String] {
+        &self.additional_rp_origins
     }
 
     pub fn rp_id(&self) -> &str {

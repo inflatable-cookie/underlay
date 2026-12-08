@@ -204,3 +204,44 @@ fn attested_authentication_uses_the_stored_credential_and_checks_the_challenge()
         Err(AuthError::PassKeyAuthenticationFailed)
     ));
 }
+
+#[test]
+fn additional_origin_reaches_signature_verification_but_unlisted_origin_is_rejected() {
+    use base64urlsafedata::HumanBinaryData;
+    use webauthn_rs::prelude::WebauthnError;
+
+    let service = WebAuthnService::new(
+        WebAuthnConfig::new("example.com", "https://example.com", "Example")
+            .with_additional_rp_origins(["https://admin.example.com"]),
+    )
+    .unwrap();
+    let fixture = fixture();
+    let passkey: Passkey = serde_json::from_value(fixture["passkey"].clone()).unwrap();
+    let (options, state) = service.start_passkey_authentication(vec![passkey]).unwrap();
+    let challenge = serde_json::to_value(options).unwrap()["publicKey"]["challenge"].clone();
+    for (origin, allowed) in [
+        ("https://admin.example.com", true),
+        ("https://other.example.com", false),
+    ] {
+        let data = serde_json::to_vec(&serde_json::json!({
+            "type": "webauthn.get", "challenge": challenge, "origin": origin
+        }))
+        .unwrap();
+        let mut assertion = fixture["assertion"].clone();
+        assertion["response"]["clientDataJSON"] =
+            serde_json::to_value(HumanBinaryData::from(data)).unwrap();
+        let assertion: PublicKeyCredential = serde_json::from_value(assertion).unwrap();
+        let err = service
+            .inner
+            .finish_passkey_authentication(&assertion, &state)
+            .unwrap_err();
+        if allowed {
+            assert!(
+                matches!(err, WebauthnError::AuthenticationFailure),
+                "{err:?}"
+            );
+        } else {
+            assert!(matches!(err, WebauthnError::InvalidRPOrigin), "{err:?}");
+        }
+    }
+}

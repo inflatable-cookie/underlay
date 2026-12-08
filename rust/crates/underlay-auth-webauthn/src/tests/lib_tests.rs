@@ -273,3 +273,28 @@ fn legacy_attested_state_and_passkey_round_trip() {
         fixture["authentication"]
     );
 }
+
+#[test]
+fn additional_origins_are_validated() {
+    let config = WebAuthnConfig::new("example.com", "https://example.com", "Example")
+        .with_additional_rp_origins(["https://admin.example.com", "https://example.com"]);
+    assert_eq!(config.additional_rp_origins().len(), 2);
+    assert!(WebAuthnService::new(config).is_ok());
+    for origin in [
+        "not a url",
+        "http://admin.example.com",
+        "ftp://example.com",
+        "https://badexample.com",
+        "https://example.com.evil.test",
+    ] {
+        let config = WebAuthnConfig::new("example.com", "https://example.com", "Example")
+            .with_additional_rp_origins([origin]);
+        assert!(
+            matches!(WebAuthnService::new(config), Err(AuthError::Internal(message)) if message == "invalid webauthn configuration"),
+            "origin {origin}"
+        );
+    }
+    let local = WebAuthnConfig::new("localhost", "http://localhost:3000", "Local")
+        .with_additional_rp_origins(["http://localhost:3001"]);
+    assert!(WebAuthnService::new(local).is_ok());
+}

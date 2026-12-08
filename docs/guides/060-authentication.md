@@ -481,11 +481,8 @@ pub struct WebAuthnAuthService {
 
 impl WebAuthnAuthService {
     pub fn new(rp_id: &str, rp_origin: &str, rp_name: &str, state: AuthStateStore) -> AuthResult<Self> {
-        let config = WebAuthnConfig {
-            rp_id: rp_id.to_string(),
-            rp_origin: rp_origin.to_string(),
-            rp_name: rp_name.to_string(),
-        };
+        let config = WebAuthnConfig::new(rp_id, rp_origin, rp_name)
+            .with_additional_rp_origins(["https://admin.example.com"]);
         let webauthn = WebAuthnService::new(config)?;
         Ok(Self { webauthn, state })
     }
