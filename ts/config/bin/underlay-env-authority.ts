@@ -5,6 +5,6 @@
  * Imports the public `@inflatable-cookie/underlay/tools/env-authority` surface.
  */
 
-import { runEnvAuthorityCli } from '../src/tools/env-authority.js';
+import { runEnvAuthorityCli } from "../tools/env-authority.js";
 
 runEnvAuthorityCli();

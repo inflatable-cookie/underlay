@@ -249,7 +249,7 @@ impl ConfigLoader {
 
         let mut shared = decode_shared(&root, &mut report);
         check_top_level(&root, T::NAMESPACE, &shared.app.namespaces, &mut report);
-        if !env.is_local_dev() {
+        if env.is_deployed() {
             check_secrets_in_files(&files, keys, &mut report);
         }
 

@@ -14,7 +14,7 @@
  * ```
  */
 
-import { isCliEntrypoint } from "./cli-entrypoint.js";
+import { isCliEntrypoint } from "../../config/tools/cli-entrypoint.js";
 import { runWorkspaceShapeCli } from "./workspace-shape/cli.js";
 
 export { WORKSPACE_SHAPE_RULE_IDS } from "./workspace-shape/model.js";

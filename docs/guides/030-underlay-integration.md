@@ -233,7 +233,7 @@ A sibling `../underlay` checkout can use:
 
 ```toml
 [tasks."qa:env-authority"]
-run = "bun ../underlay/ts/bin/underlay-env-authority.ts ."
+run = "bun ../underlay/ts/config/bin/underlay-env-authority.ts ."
 ```
 
 The checker proves `config/env-manifest.txt` and `config/required-secrets.txt`

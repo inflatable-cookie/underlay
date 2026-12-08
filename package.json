@@ -9,7 +9,7 @@
   "bin": {
     "underlay-consumer-security": "./ts/bin/underlay-consumer-security.sh",
     "underlay-workspace-shape": "./ts/bin/underlay-workspace-shape.ts",
-    "underlay-env-authority": "./ts/bin/underlay-env-authority.ts"
+    "underlay-env-authority": "./ts/config/bin/underlay-env-authority.ts"
   },
   "exports": {
     "./patterns": {
@@ -213,16 +213,16 @@
       "default": "./ts/src/tools/workspace-shape.ts"
     },
     "./tools/env-authority": {
-      "types": "./ts/src/tools/env-authority.ts",
-      "default": "./ts/src/tools/env-authority.ts"
+      "types": "./ts/config/tools/env-authority.ts",
+      "default": "./ts/config/tools/env-authority.ts"
     },
     "./server": {
       "types": "./ts/src/server/index.ts",
       "default": "./ts/src/server/index.ts"
     },
     "./server/config-stack": {
-      "types": "./ts/src/server/config-stack.ts",
-      "default": "./ts/src/server/config-stack.ts"
+      "types": "./ts/config/config-stack.ts",
+      "default": "./ts/config/config-stack.ts"
     },
     "./utils/webauthn": {
       "types": "./ts/src/utils/webauthn.ts",

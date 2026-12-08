@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { environmentName, loadConfigStack } from "../../src/server/config-stack";
+import { environmentName, loadConfigStack } from "@inflatable-cookie/underlay/server/config-stack";
 
 describe("loadConfigStack", () => {
 	let configDir: string;
@@ -18,9 +18,9 @@ describe("loadConfigStack", () => {
 	});
 
 	it("merges default, environment, and local overlay files", () => {
-		writeFileSync(join(configDir, "default.toml"), "[app]\nname = \"base\"\n");
+		writeFileSync(join(configDir, "default.toml"), '[app]\nname = "base"\n');
 		writeFileSync(join(configDir, "dev.toml"), "[app]\ndebug = true\n");
-		writeFileSync(join(configDir, "local.toml"), "[app]\nname = \"local\"\n");
+		writeFileSync(join(configDir, "local.toml"), '[app]\nname = "local"\n');
 
 		const config = loadConfigStack({ configDir, environment: "dev" });
 		expect(config.app).toEqual({ name: "local", debug: true });
@@ -36,14 +36,14 @@ describe("loadConfigStack", () => {
 	});
 
 	it("rejects env overrides with forbidden key segments", () => {
-		writeFileSync(join(configDir, "default.toml"), "[app]\nname = \"base\"\n");
+		writeFileSync(join(configDir, "default.toml"), '[app]\nname = "base"\n');
 
 		expect(() =>
 			loadConfigStack({
 				configDir,
 				localOverlay: false,
-				envOverrides: { "__proto__.polluted": true }
-			})
+				envOverrides: { "__proto__.polluted": true },
+			}),
 		).toThrow(/forbidden segment/);
 		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
 	});

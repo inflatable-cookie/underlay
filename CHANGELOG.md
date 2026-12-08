@@ -17,8 +17,12 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 - `Environment` and `LogFormat` are defined in `underlay-core`;
   `underlay-observability` re-exports them, so existing paths still compile.
 - Shared loader fixtures in `ts/config/fixtures/`.
-- `uat` is an alias for the Staging behavior tier; `Environment::is_deployed()`
-  identifies Staging and Prod, and `is_production()` identifies Prod alone.
+- `uat` is an alias for the Staging behavior tier. `Environment::is_deployed()`
+  covers all tiers outside Local, Effigy and Test, including Dev.
+  `is_production()` identifies Prod alone.
+- The Bun-only `@inflatable-cookie/underlay-config` package gets its own
+  `config-vX.Y.Z` tag. It provides `loadConfig`, a public config generator,
+  an SSR API URL resolver, and the env-authority bin without UI dependencies.
 
 ### Changed
 
@@ -30,7 +34,7 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 - Upgrade: set `ENVIRONMENT` to the raw overlay name, remove calls to
   `with_environment_from_env`, and add wildcard arms to external `Environment`
   matches. Replace `== Environment::Prod` with `is_deployed()` for behavior
-  required in both staging and production, such as HSTS; use `is_production()`
+  required in deployed environments, such as HSTS; use `is_production()`
   for production-only behavior. Pin and test each consumer workspace with the
   new release, checking its selected overlay and deployed security settings.
   Roll back by restoring all Underlay pins and the previous environment settings.
@@ -60,6 +64,14 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 - Reference docs:
   - `docs/knowledge/contracts/031-config-and-secrets.md`
   - `docs/guides/192-config-model.md`
+
+### Deprecated
+
+- `loadConfigStack` warns on first use and retains its legacy merging
+  behavior during 0.13, with retirement in 0.14. To adopt the strict stack,
+  pin the matching config tag and follow the [Bun build and runtime examples](docs/guides/120-configuration.md#recommended-project-layout).
+  Validate each app build against its selected overlay and test the SSR API
+  target. Roll back by restoring the previous Underlay pins and config.
 
 ## [0.12.1] - 2026-12-08
 

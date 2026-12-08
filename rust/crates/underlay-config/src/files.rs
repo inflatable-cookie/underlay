@@ -18,12 +18,14 @@ pub(crate) fn read_files(
     report: &mut Report,
 ) -> Option<Vec<(String, Value)>> {
     let mut wanted = vec![("default.toml".to_owned(), true)];
-    wanted.push((format!("{env_name}.toml"), !env.is_local_dev()));
+    wanted.push((format!("{env_name}.toml"), env.is_deployed()));
     if env_name != "local" {
-        if env.is_local_dev() {
+        if env.is_deployed() {
+            if dir.join("local.toml").exists() {
+                report.warn("local.toml is ignored when deployed");
+            }
+        } else {
             wanted.push(("local.toml".to_owned(), false));
-        } else if dir.join("local.toml").exists() {
-            report.warn("local.toml is ignored when deployed");
         }
     }
 

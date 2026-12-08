@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const securityCli = path.join(repoRoot, "ts/bin/underlay-consumer-security.sh");
 const workspaceShapeTool = path.join(repoRoot, "ts/src/tools/workspace-shape.ts");
-const envAuthorityTool = path.join(repoRoot, "ts/src/tools/env-authority.ts");
+const envAuthorityTool = path.join(repoRoot, "ts/config/tools/env-authority.ts");
 
 const tempDirs: string[] = [];
 

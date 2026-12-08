@@ -116,15 +116,12 @@ fn environment_helpers_select_expected_formats() {
 
 #[test]
 fn deployment_predicates_distinguish_tiers() {
-    for env in [
-        Environment::Local,
-        Environment::Effigy,
-        Environment::Dev,
-        Environment::Test,
-    ] {
+    for env in [Environment::Local, Environment::Effigy, Environment::Test] {
         assert!(!env.is_deployed(), "{env:?}");
         assert!(!env.is_production(), "{env:?}");
     }
+    assert!(Environment::Dev.is_deployed());
+    assert!(!Environment::Dev.is_production());
     assert!(Environment::Staging.is_deployed());
     assert!(!Environment::Staging.is_production());
     assert!(Environment::Prod.is_deployed());

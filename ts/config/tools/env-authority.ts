@@ -9,8 +9,8 @@
  *
  * @example
  * ```bash
- * bun underlay/ts/src/tools/env-authority.ts /path/to/consumer
- * bun underlay/ts/src/tools/env-authority.ts .
+ * bun underlay/ts/config/tools/env-authority.ts /path/to/consumer
+ * bun underlay/ts/config/tools/env-authority.ts .
  * ```
  */
 
@@ -368,7 +368,7 @@ Env authority - Consumer env/secret inventory conformance
 
 Usage:
   underlay-env-authority [path]
-  bun underlay/ts/bin/underlay-env-authority.ts [path]
+  bun underlay/ts/config/bin/underlay-env-authority.ts [path]
 
 Options:
   --help, -h        Show this help message

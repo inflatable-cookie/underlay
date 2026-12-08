@@ -15,9 +15,7 @@ pub(crate) fn validate(
     report: &mut Report,
 ) {
     always(config, report);
-    // Every environment outside local, effigy and test is a deployment here,
-    // including `dev`: wider than `Environment::is_deployed`, and fail closed.
-    if !env.is_local_dev() {
+    if env.is_deployed() {
         for service in services {
             match service {
                 Service::Postgres => deployed_postgres(config, report),

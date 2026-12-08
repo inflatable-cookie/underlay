@@ -45,7 +45,6 @@ Consumer fleet evidence:
 
 - `underlay-reference`
 - `acowtancy`
-- `compli-me`
 
 Operator ruling, 2026-10-15: `contact-patch` is no longer an Underlay consumer.
 It receives no rollouts; its mentions in other contracts are historical
@@ -55,7 +54,8 @@ Operator ruling, 2026-11-23: `songsprout` is retired (will be rebuilt from
 scratch). It receives no rollouts; its mentions in other contracts or
 changelogs are historical evidence, not current fleet membership.
 
-If these diverge, the contract plus the clearest modern rollout posture win.
+`compli-me` is also retired. The rollout boundary for live consumers is each
+repository root and its affected child packages.
 
 ## Contract Goal
 
@@ -82,7 +82,7 @@ In scope:
 - compatibility windows
 - released Git-tag consumer pins, hold-back, upgrade, and rollback
 - release and upgrade-note expectations
-- rollout order across Underlay and the four consumer repos
+- rollout order across Underlay and its live consumer repos
 - retirement proof for deprecated shared surfaces
 
 Out of scope:
@@ -301,7 +301,17 @@ can fetch `nightfire` without SSH deploy keys.
 Consumers with a local package also named `nightfire` use an explicit key such
 as `nightfire-core` plus `package = "nightfire"`.
 
-The only committed Cargo form is:
+Workspaces that need the Bun config tools without the UI package pin the
+split tag at the workspace root:
+
+```json
+"@inflatable-cookie/underlay-config": "git+ssh://git@github.com/inflatable-cookie/underlay.git#config-vX.Y.Z"
+```
+
+`vX.Y.Z` and `config-vX.Y.Z` carry the same version. The
+[release procedure](release.md) publishes both tags together.
+
+The committed Cargo form is:
 
 ```toml
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z" }
@@ -309,7 +319,8 @@ underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", t
 
 Rules:
 
-- pin one released Underlay tag on all Underlay declarations, one released
+- pin one released Underlay version across the root and config package tags
+  and Rust declarations, one released
   Nightfire npm version on the TypeScript declarations, and one released
   Nightfire tag on the Rust declarations in that consumer
 - consume the Nightfire TypeScript package from its released npm version, not
@@ -366,7 +377,7 @@ Good outcomes:
 - roadmap batches name the impact class and rollout posture clearly
 - compatibility aliases are time-boxed and documented
 - shared changes move through a visible repo order instead of surprise breakage
-- consumers pin the same released Git tag on both language surfaces
+- consumers pin the same released version across their Underlay tags
 - Underlay's Svelte peer matches Poodle's, so installing both is not a peer
   conflict
 - hold-back and rollback stay on known released tags

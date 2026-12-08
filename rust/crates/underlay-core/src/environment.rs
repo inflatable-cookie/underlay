@@ -125,9 +125,9 @@ impl Environment {
         )
     }
 
-    /// Returns true for staging and production deployments.
+    /// Returns true outside local, Effigy and test, including for Dev.
     pub fn is_deployed(&self) -> bool {
-        matches!(self, Environment::Staging | Environment::Prod)
+        !self.is_local_dev()
     }
 
     /// Returns true only for production.

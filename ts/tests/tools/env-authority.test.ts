@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -16,7 +17,8 @@ const fixturesRoot = path.join(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"../fixtures/env-authority",
 );
-const publishedBin = path.join(repoRoot, "ts/bin/underlay-env-authority.ts");
+const manifest = JSON.parse(readFileSync(path.join(repoRoot, "package.json"), "utf8"));
+const publishedBin = path.join(repoRoot, manifest.bin["underlay-env-authority"]);
 const execFileAsync = promisify(execFile);
 
 const tempDirs: string[] = [];
@@ -71,8 +73,9 @@ describe("tools/env-authority", () => {
 	it("flags a runtime env reader with no env-manifest", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("missing-manifest"));
 		expect(violations.map((v) => v.ruleId)).toContain(ENV_AUTHORITY_RULE_IDS.ENV_MANIFEST_MISSING);
-		expect(violations.find((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.ENV_MANIFEST_MISSING)?.detail)
-			.toContain("apps/api/src/main.rs");
+		expect(
+			violations.find((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.ENV_MANIFEST_MISSING)?.detail,
+		).toContain("apps/api/src/main.rs");
 	});
 
 	it("flags a runtime env reader with no required-secrets file", async () => {
