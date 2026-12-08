@@ -7,6 +7,11 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ## [Unreleased]
 
+### Security
+
+- Update `serde_json` to 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650
+  and RUSTSEC-2026-0659.
+
 ## [0.12.0] - 2026-11-29
 
 ### Changed
