@@ -15,6 +15,7 @@ hex = { workspace = true }
 thiserror = { workspace = true }
 underlay-query = { path = "../underlay-query" }
 tower-http = { workspace = true, features = ["cors"] }
+underlay-config = { workspace = true, optional = true }
 underlay-core = { path = "../underlay-core" }
 underlay-observability = { path = "../underlay-observability" }
 uuid = { workspace = true, features = ["v7"] }
@@ -36,6 +37,7 @@ default = []
 tracing = ["dep:tracing"]
 error-logging = ["underlay-db", "sqlx", "chrono", "tokio/rt", "tracing"]
 openapi = ["dep:utoipa"]
+config = ["dep:underlay-config"]
 opentelemetry = ["underlay-observability/opentelemetry"]
 
 [dev-dependencies]

@@ -8,6 +8,8 @@ mod adapter;
 pub mod adapters;
 mod error;
 mod manager;
+#[cfg(feature = "config")]
+mod section;
 #[cfg(feature = "templates")]
 mod templates;
 mod types;

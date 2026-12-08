@@ -1,3 +1,9 @@
+mod decoding;
+mod fixtures;
+mod overrides;
+mod support;
+mod validators;
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

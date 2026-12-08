@@ -1,0 +1,165 @@
+{
+  "cases": [
+    {
+      "name": "unset ENVIRONMENT is refused",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1"
+        ],
+        "uat.toml": [
+          "[server]",
+          "port = 2"
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {},
+      "expect": {
+        "errors": [
+          "ENVIRONMENT"
+        ]
+      }
+    },
+    {
+      "name": "uat is staging behaviour with its own overlay and no local.toml",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1"
+        ],
+        "uat.toml": [
+          "[server]",
+          "port = 2"
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "uat"
+      },
+      "expect": {
+        "env": "staging",
+        "envName": "uat",
+        "values": {
+          "server.port": 2
+        },
+        "warnings": [
+          "local.toml"
+        ]
+      }
+    },
+    {
+      "name": "a deployed environment needs its overlay",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1"
+        ],
+        "uat.toml": [
+          "[server]",
+          "port = 2"
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "production"
+      },
+      "expect": {
+        "errors": [
+          "production.toml"
+        ],
+        "warnings": [
+          "local.toml"
+        ]
+      }
+    },
+    {
+      "name": "dev is deployed too",
+      "files": {
+        "default.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "dev"
+      },
+      "expect": {
+        "errors": [
+          "dev.toml"
+        ]
+      }
+    },
+    {
+      "name": "an unknown name behaves as production",
+      "files": {
+        "default.toml": [],
+        "preview.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "preview"
+      },
+      "expect": {
+        "env": "prod",
+        "envName": "preview"
+      }
+    },
+    {
+      "name": "local-dev works without an overlay",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1"
+        ],
+        "uat.toml": [
+          "[server]",
+          "port = 2"
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "env": "test",
+        "values": {
+          "server.port": 3
+        }
+      }
+    },
+    {
+      "name": "ENVIRONMENT_NAME is a deprecated fallback",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1"
+        ],
+        "uat.toml": [
+          "[server]",
+          "port = 2"
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT_NAME": "test"
+      },
+      "expect": {
+        "envName": "test",
+        "warnings": [
+          "ENVIRONMENT_NAME"
+        ]
+      }
+    }
+  ]
+}

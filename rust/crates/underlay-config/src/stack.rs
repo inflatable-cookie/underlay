@@ -119,7 +119,7 @@ impl ConfigStack {
     }
 }
 
-fn read_toml_file(path: &Path) -> Result<Value, ConfigError> {
+pub(crate) fn read_toml_file(path: &Path) -> Result<Value, ConfigError> {
     let raw = fs::read_to_string(path).map_err(|source| ConfigError::Read {
         path: path.to_path_buf(),
         source,
@@ -131,7 +131,7 @@ fn read_toml_file(path: &Path) -> Result<Value, ConfigError> {
     })
 }
 
-fn validate_overlay_name(name: &str) -> Result<(), ConfigError> {
+pub(crate) fn validate_overlay_name(name: &str) -> Result<(), ConfigError> {
     let reason = if name.is_empty() {
         Some("name cannot be empty")
     } else if name.trim() != name {

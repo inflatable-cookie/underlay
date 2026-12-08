@@ -6,6 +6,8 @@ pub mod pagination;
 mod pool;
 mod reorder;
 mod schemas;
+#[cfg(feature = "config")]
+mod section;
 mod sql_dir;
 mod url;
 

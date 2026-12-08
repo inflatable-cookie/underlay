@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+config = ["dep:underlay-config"]
+
 [dependencies]
 base64 = { workspace = true }
 chrono = { workspace = true }
@@ -14,6 +18,7 @@ thiserror = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }
+underlay-config = { workspace = true, optional = true }
 underlay-core = { path = "../underlay-core" }
 url = { workspace = true }
 uuid = { workspace = true }
