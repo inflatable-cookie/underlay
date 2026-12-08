@@ -7,6 +7,26 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ## [Unreleased]
 
+### Added
+
+- `uat` is an alias for the Staging behavior tier; `Environment::is_deployed()`
+  identifies Staging and Prod, and `is_production()` identifies Prod alone.
+
+### Changed
+
+- **Breaking:** `Environment` is non-exhaustive, `uat` now parses as Staging,
+  and `ConfigStack` selects its default overlay from `ENVIRONMENT` instead of
+  defaulting unconditionally to `dev`. `DEFAULT_ENV_VAR` now names `ENVIRONMENT`;
+  the deprecated `with_environment_from_env` method is removed. Config stacks
+  retain `ENVIRONMENT_NAME` as a warned fallback until the next minor.
+- Upgrade: set `ENVIRONMENT` to the raw overlay name, remove calls to
+  `with_environment_from_env`, and add wildcard arms to external `Environment`
+  matches. Replace `== Environment::Prod` with `is_deployed()` for behavior
+  required in both staging and production, such as HSTS; use `is_production()`
+  for production-only behavior. Pin and test each consumer workspace with the
+  new release, checking its selected overlay and deployed security settings.
+  Roll back by restoring all Underlay pins and the previous environment settings.
+
 ## [0.12.1] - 2026-12-08
 
 ### Security

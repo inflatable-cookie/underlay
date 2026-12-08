@@ -140,8 +140,13 @@ Rules:
   `uat`, and `production`
 - `local.toml` is not an environment; it is a gitignored personal non-secret
   patch
-- runtime selection should use `ENVIRONMENT_NAME`, defaulting to `dev` when
-  unset; deployed services should set it to the matching environment name
+- use `ENVIRONMENT` for runtime selection; config stacks default to `dev` when
+  unset. Set it to the matching deployed overlay name. `ENVIRONMENT_NAME` is
+  a deprecated fallback when `ENVIRONMENT` is unset, for removal in the next minor.
+- Operator ruling (Tom, 2026-12-08): Staging is the single pre-production
+  tier; `uat` is an alias for Staging, while the raw name selects `uat.toml`.
+  Unknown behavior environments resolve to Prod. Use `is_deployed()` for
+  Staging or Prod and `is_production()` for Prod only.
 - fail fast on invalid config
 - log effective config in redacted form where useful
 - reject or warn on unknown app env keys

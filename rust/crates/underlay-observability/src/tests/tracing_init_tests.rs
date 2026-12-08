@@ -9,6 +9,8 @@ fn environment_parse_and_display_cover_known_values() {
     assert_eq!(Environment::parse("stage"), Environment::Staging);
     assert_eq!(Environment::parse("production"), Environment::Prod);
     assert_eq!(Environment::parse("test"), Environment::Test);
+    assert_eq!(Environment::parse("uat"), Environment::Staging);
+    assert_eq!(Environment::parse("UAT"), Environment::Staging);
     assert_eq!(Environment::parse("unknown"), Environment::Prod);
 
     assert_eq!(Environment::Local.to_string(), "local");
@@ -136,4 +138,21 @@ fn for_environment_uses_env_default_format() {
     let local = ObservabilityConfig::for_environment(Environment::Local);
     assert_eq!(local.format(), LogFormat::Pretty);
     assert_eq!(local.environment(), Some(Environment::Local));
+}
+
+#[test]
+fn deployment_predicates_distinguish_tiers() {
+    for env in [
+        Environment::Local,
+        Environment::Effigy,
+        Environment::Dev,
+        Environment::Test,
+    ] {
+        assert!(!env.is_deployed(), "{env:?}");
+        assert!(!env.is_production(), "{env:?}");
+    }
+    assert!(Environment::Staging.is_deployed());
+    assert!(!Environment::Staging.is_production());
+    assert!(Environment::Prod.is_deployed());
+    assert!(Environment::Prod.is_production());
 }

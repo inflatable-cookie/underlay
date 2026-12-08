@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { environmentName, loadConfigStack } from "../../src/server/config-stack";
 
@@ -50,12 +50,16 @@ describe("loadConfigStack", () => {
 });
 
 describe("environmentName", () => {
+	const originalEnvironment = process.env.ENVIRONMENT;
 	const PRIMARY = "UNDERLAY_TEST_ENV_NAME_PRIMARY";
 	const LEGACY = "ENVIRONMENT_NAME";
 
 	afterEach(() => {
 		delete process.env[PRIMARY];
 		delete process.env[LEGACY];
+		if (originalEnvironment === undefined) delete process.env.ENVIRONMENT;
+		else process.env.ENVIRONMENT = originalEnvironment;
+		vi.restoreAllMocks();
 	});
 
 	it("reads the requested var first; legacy fallback only applies without an override", () => {
@@ -72,9 +76,12 @@ describe("environmentName", () => {
 	});
 
 	it("defaults to ENVIRONMENT with ENVIRONMENT_NAME as legacy fallback", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		delete process.env.ENVIRONMENT;
 		process.env[LEGACY] = "staging";
 		expect(environmentName()).toBe("staging");
+		expect(environmentName()).toBe("staging");
+		expect(warn).toHaveBeenCalledTimes(1);
 
 		process.env.ENVIRONMENT = "effigy";
 		expect(environmentName()).toBe("effigy");

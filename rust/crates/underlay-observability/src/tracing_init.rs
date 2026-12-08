@@ -6,6 +6,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 /// - Local/Dev: Pretty text format for readability
 /// - Staging/Prod/Test: JSON format for log aggregation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Environment {
     /// Local development environment (legacy alias; prefer `Effigy` for the
     /// shared container dev stack).
@@ -32,7 +33,7 @@ impl Environment {
     /// - "local" -> Local
     /// - "effigy" -> Effigy (the shared container dev stack)
     /// - "dev", "development" -> Dev
-    /// - "staging", "stage" -> Staging
+    /// - "staging", "stage", "uat" -> Staging
     /// - "prod", "production" -> Prod
     /// - "test" -> Test
     ///
@@ -44,7 +45,7 @@ impl Environment {
             "local" => Environment::Local,
             "effigy" => Environment::Effigy,
             "dev" | "development" => Environment::Dev,
-            "staging" | "stage" => Environment::Staging,
+            "staging" | "stage" | "uat" => Environment::Staging,
             "prod" | "production" => Environment::Prod,
             "test" => Environment::Test,
             _ => Environment::Prod,
@@ -122,6 +123,16 @@ impl Environment {
             self,
             Environment::Local | Environment::Effigy | Environment::Test
         )
+    }
+
+    /// Returns true for staging and production deployments.
+    pub fn is_deployed(&self) -> bool {
+        matches!(self, Environment::Staging | Environment::Prod)
+    }
+
+    /// Returns true only for production.
+    pub fn is_production(&self) -> bool {
+        matches!(self, Environment::Prod)
     }
 
     /// Returns the recommended log format for this environment.

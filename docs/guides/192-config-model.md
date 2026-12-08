@@ -17,8 +17,9 @@ Not `local` (ambiguous — host vs container), not per-app names.
   task-rendered process via its env schema (`env/dev.env.schema`), including
   managed dev-session apps and (since effigy `6d958589`) the shell tab.
 - `local` stays a legacy alias; app-specific vars (`ACME_ENV`, `CP_ENV`,
-  `COMPLI_ENV`, `COMPOSER_ENV`, `ENVIRONMENT_NAME`) are deprecated
-  fallbacks and print a one-time warning when they win.
+  `COMPLI_ENV`, `COMPOSER_ENV`) are deprecated fallbacks. Config stacks also
+  accept `ENVIRONMENT_NAME` as a deprecated fallback, for removal in the next
+  minor; they warn once when it is used.
 - `Environment` (underlay-observability) has the `Effigy` variant; gates use
   `is_local_dev()` (`Local | Effigy | Test`) for dev-only behavior (seeds,
   CORS mirror, loopback defaults).
@@ -27,17 +28,18 @@ Not `local` (ambiguous — host vs container), not per-app names.
 
 ```rust
 // Behavior (fail closed: unset/unknown -> Prod):
-let env = Environment::resolve("ENVIRONMENT", Some("<APP>_ENV"));
+let env = Environment::resolve("ENVIRONMENT", None);
 
 // Config overlay name (raw string; overlay names like uat/production are
 // arbitrary and must NOT go through the enum):
-let name = Environment::resolve_name("ENVIRONMENT", Some("<APP>_ENV"))
+let name = Environment::resolve_name("ENVIRONMENT", None)
     .unwrap_or_else(|| "dev".to_string());
 ```
 
-`ENVIRONMENT` is always primary; the app-specific var is the deprecated
-fallback. Both helpers read the same vars in the same order, so behavior
-and overlay cannot diverge.
+`ENVIRONMENT` is the supported variable. Staging is the single pre-production
+tier: `uat` resolves to Staging but still selects `uat.toml`. Use
+`is_deployed()` for Staging and Prod, and `is_production()` for Prod only.
+Unknown behavior names resolve to Prod.
 
 ## Config file layering
 
@@ -54,8 +56,8 @@ allowlisted env vars       secrets and runtime wiring (env, vault)
   operator. Secrets never live here — they are in the effigy vault.
 - `config/local.toml` layers **last**, so stale copies silently override
   `effigy.toml`. Keep it to personal tweaks (or empty).
-- `ConfigStack` merges `default` → `<env>` (via `resolve_name`) → `local`.
-  Do not use the deprecated `with_environment_from_env`.
+- `ConfigStack` merges `default` → `<env>` → `local`. It selects the raw
+  overlay name from `ENVIRONMENT` by default; an explicit name can override it.
 
 ## CORS (admin APIs)
 

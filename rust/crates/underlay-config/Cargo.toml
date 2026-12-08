@@ -10,6 +10,7 @@ description = "Layered TOML configuration helpers for Underlay applications"
 serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }
