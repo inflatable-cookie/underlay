@@ -10,6 +10,8 @@ pub mod pagination;
 mod path;
 pub mod query;
 mod responses;
+#[cfg(feature = "config")]
+mod section;
 
 #[cfg(feature = "error-logging")]
 pub mod error_logging;

@@ -9,6 +9,14 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ### Added
 
+- Config framework ([Contract 031](docs/knowledge/contracts/031-config-and-secrets.md)):
+  `underlay-config` gains typed shared sections, `ConfigLoader`, `AppSection`,
+  one env override table, fail-closed validators and a redacting `Secret`.
+- `config` features on `underlay-db`, `-email`, `-blob`, `-aws`, `-http` and
+  `-auth-webauthn` add `from_section` constructors.
+- `Environment` and `LogFormat` are defined in `underlay-core`;
+  `underlay-observability` re-exports them, so existing paths still compile.
+- Shared loader fixtures in `ts/config/fixtures/`.
 - `uat` is an alias for the Staging behavior tier; `Environment::is_deployed()`
   identifies Staging and Prod, and `is_production()` identifies Prod alone.
 
@@ -26,6 +34,32 @@ While Underlay is `0.x`, breaking changes raise the minor version.
   for production-only behavior. Pin and test each consumer workspace with the
   new release, checking its selected overlay and deployed security settings.
   Roll back by restoring all Underlay pins and the previous environment settings.
+
+#### Adopting `ConfigLoader`
+
+- Impact class: `additive`, with `deprecation` of the bridged names below. No
+  app changes behaviour until it calls `ConfigLoader`.
+- Affected consumers: `underlay-reference`, `acowtancy`.
+- Required actions, when adopting:
+  - Move TOML to the Contract 031 schema, make `default.toml` environment
+    neutral, delete `app.environment`, and list app tables in `app.namespaces`.
+  - Add an overlay for every deployed environment, including `dev`, and set
+    `ENVIRONMENT` everywhere, including CI (`test`).
+  - Set `HOST` or `server.host` to `0.0.0.0` in containers.
+  - Replace `webauthn_rp_origin` and `webauthn_additional_rp_origins` with
+    `webauthn_rp_origins`.
+  - Declare app variables in `AppSection::env_keys` and remove
+    `std::env::var` reads.
+- Validation:
+  - Load each deployed overlay with placeholder secrets and read the report.
+  - `effigy rust:test`
+- Deprecation/removal date: 0.14.0 removes `ENVIRONMENT_NAME` and
+  `<APP>_ENV` fallbacks, `TRUSTED_PROXY_MODE`, `EMAIL_ADAPTER`, `SMTP_TLS`,
+  `SES_*`, `PUBLIC_HOST`/`_PORT`/`_SCHEME`, `LOG_LEVEL` and app key aliases, and
+  makes a deployed `local.toml` an error.
+- Reference docs:
+  - `docs/knowledge/contracts/031-config-and-secrets.md`
+  - `docs/guides/192-config-model.md`
 
 ## [0.12.1] - 2026-12-08
 

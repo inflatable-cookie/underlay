@@ -19,6 +19,8 @@
 //! let ses_client = aws_sdk_sesv2::Client::new(&sdk_config);
 //! ```
 
+#[cfg(feature = "config")]
+mod section;
 pub use aws_config::SdkConfig;
 use aws_credential_types::{provider::SharedCredentialsProvider, Credentials};
 pub use aws_types::region::Region;

@@ -1,0 +1,151 @@
+{
+  "cases": [
+    {
+      "name": "defaults, default.toml, overlay, then local.toml",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1",
+          "host = \"default\"",
+          "shutdown_timeout_secs = 1",
+          "",
+          "[app.urls]",
+          "front_url = \"https://default.test\""
+        ],
+        "effigy.toml": [
+          "[server]",
+          "port = 2",
+          "host = \"overlay\"",
+          "",
+          "[app.urls]",
+          "front_url = \"https://overlay.test\""
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy"
+      },
+      "expect": {
+        "values": {
+          "server.port": 3,
+          "server.host": "overlay",
+          "server.shutdown_timeout_secs": 1,
+          "server.trusted_proxy": "None",
+          "logging.level": "info",
+          "app.urls.front_url": "https://overlay.test"
+        }
+      }
+    },
+    {
+      "name": "an environment binding beats every file and an empty one does not",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1",
+          "host = \"default\"",
+          "shutdown_timeout_secs = 1",
+          "",
+          "[app.urls]",
+          "front_url = \"https://default.test\""
+        ],
+        "effigy.toml": [
+          "[server]",
+          "port = 2",
+          "host = \"overlay\"",
+          "",
+          "[app.urls]",
+          "front_url = \"https://overlay.test\""
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "PORT": "4",
+        "HOST": ""
+      },
+      "expect": {
+        "values": {
+          "server.port": 4,
+          "server.host": "overlay"
+        }
+      }
+    },
+    {
+      "name": "a profile URL beats the file value",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1",
+          "host = \"default\"",
+          "shutdown_timeout_secs = 1",
+          "",
+          "[app.urls]",
+          "front_url = \"https://default.test\""
+        ],
+        "effigy.toml": [
+          "[server]",
+          "port = 2",
+          "host = \"overlay\"",
+          "",
+          "[app.urls]",
+          "front_url = \"https://overlay.test\""
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://profile.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.front_url": "https://profile.test"
+        }
+      }
+    },
+    {
+      "name": "profile URLs are ignored outside effigy",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1",
+          "host = \"default\"",
+          "shutdown_timeout_secs = 1",
+          "",
+          "[app.urls]",
+          "front_url = \"https://default.test\""
+        ],
+        "effigy.toml": [
+          "[server]",
+          "port = 2",
+          "host = \"overlay\"",
+          "",
+          "[app.urls]",
+          "front_url = \"https://overlay.test\""
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://profile.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.front_url": "https://default.test",
+          "server.port": 3
+        }
+      }
+    }
+  ]
+}

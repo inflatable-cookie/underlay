@@ -20,44 +20,93 @@ Not `local` (ambiguous — host vs container), not per-app names.
   `COMPLI_ENV`, `COMPOSER_ENV`) are deprecated fallbacks. Config stacks also
   accept `ENVIRONMENT_NAME` as a deprecated fallback, for removal in the next
   minor; they warn once when it is used.
-- `Environment` (underlay-observability) has the `Effigy` variant; gates use
+- `Environment` (`underlay-core`, re-exported by `underlay-observability`) has
+  the `Effigy` variant; gates use
   `is_local_dev()` (`Local | Effigy | Test`) for dev-only behavior (seeds,
   CORS mirror, loopback defaults).
 
-## Resolving the environment (apps never parse env vars themselves)
+## Loading config (apps never read env vars themselves)
+
+Declare one struct for the app's own table and load everything with
+`ConfigLoader`. The rules are in
+[Contract 031](../knowledge/contracts/031-config-and-secrets.md).
 
 ```rust
-// Behavior (fail closed: unset/unknown -> Prod):
-let env = Environment::resolve("ENVIRONMENT", None);
+use serde::Deserialize;
+use underlay_config::{AppSection, ConfigLoader, Context, EnvKey, Report, Secret, Service};
 
-// Config overlay name (raw string; overlay names like uat/production are
-// arbitrary and must NOT go through the enum):
-let name = Environment::resolve_name("ENVIRONMENT", None)
-    .unwrap_or_else(|| "dev".to_string());
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Acme {
+    ai_enabled: bool,
+    ai_api_key: Option<Secret>,
+}
+
+impl AppSection for Acme {
+    const NAMESPACE: &'static str = "acme";
+
+    fn env_keys() -> &'static [EnvKey] {
+        const { &[EnvKey::secret("AI_ROUTER_API_KEY").binds("acme.ai_api_key")] }
+    }
+
+    fn validate(&self, _cx: &Context<'_>, report: &mut Report) {
+        if self.ai_enabled && self.ai_api_key.is_none() {
+            report.error("AI_ROUTER_API_KEY", "required when AI is enabled");
+        }
+    }
+}
+
+let config = ConfigLoader::new()
+    .legacy_environment_var("ACME_ENV")
+    .require(&[Service::Postgres, Service::Web, Service::Auth])
+    .load::<Acme>()?;
 ```
 
-`ENVIRONMENT` is the supported variable. Staging is the single pre-production
-tier: `uat` resolves to Staging but still selects `uat.toml`. Use
-`is_deployed()` for Staging and Prod, and `is_production()` for Prod only.
-Unknown behavior names resolve to Prod.
+Then build service configs from the sections, with each crate's `config`
+feature:
+
+```rust
+let db = DbConfig::from_section(&config.shared.services.postgres)?;
+let server = HttpServerConfig::from_section(&config.shared.server, &config.shared.app.urls)?;
+let cors = underlay_http::admin_cors_layer(
+    config.env,
+    config.shared.web.cors.allowed_origins.clone(),
+);
+let passkeys = WebAuthnConfig::from_section(&config.shared.auth, &config.shared.app.urls)?;
+```
+
+In tests, pass variables with `env_source` instead of changing the process
+environment.
+
+`ENVIRONMENT` is required. Staging is the single pre-production tier: `uat`
+resolves to Staging but still selects `uat.toml`. Use `is_deployed()` for
+Staging and Prod, and `is_production()` for Prod only. Unknown behavior names
+resolve to Prod.
 
 ## Config file layering
 
 ```
-config/default.toml        committed, safe defaults for all environments
+config/default.toml        committed, names no environment
 config/<env>.toml          committed, named overlay (effigy.toml, uat.toml, …)
-config/local.toml          gitignored, personal machine-local overrides only
-allowlisted env vars       secrets and runtime wiring (env, vault)
+config/local.toml          gitignored, personal overrides, local-dev only
+env bindings               secrets and runtime wiring (env, vault)
+dev-profile values         EFFIGY_PROFILE_*, ENVIRONMENT=effigy only
 ```
 
+- `default.toml` holds brand names, limits and tuning. URLs, hostnames,
+  adapters and endpoints go in the named overlays.
 - `config/effigy.toml` owns the shared dev-stack constants (dev DB URL,
-  minio/S3 dev settings, `.test` hostnames, webauthn dev origins). It is
-  committed because the container dev environment is identical for every
-  operator. Secrets never live here — they are in the effigy vault.
-- `config/local.toml` layers **last**, so stale copies silently override
-  `effigy.toml`. Keep it to personal tweaks (or empty).
-- `ConfigStack` merges `default` → `<env>` → `local`. It selects the raw
-  overlay name from `ENVIRONMENT` by default; an explicit name can override it.
+  object-store dev settings, `.test` hostnames, passkey dev origins). Real
+  secrets stay in the effigy vault.
+- `<env>.toml` is required outside `local`, `effigy` and `test`.
+- `config/local.toml` layers over both files, so stale copies silently override
+  `effigy.toml`.
+
+### Apps not yet on `ConfigLoader`
+
+`ConfigStack` still merges `default` → `<env>` → `local`, with every overlay
+optional and `dev` when `ENVIRONMENT` is unset. Such apps resolve behaviour with
+`Environment::resolve("ENVIRONMENT", None)`, which fails closed to Prod.
 
 ## CORS (admin APIs)
 
@@ -108,11 +157,12 @@ The extra header applies to this layer. The helper satisfies `cors-canonical`.
 
 1. Base it on the underlay-effigy-bundle (env schema injects
    `ENVIRONMENT=effigy`; catalog discovery already ignores `config/`).
-2. Resolve env via `Environment::resolve` / `resolve_name`; delete any
-   local env parsing.
+2. Load config with `ConfigLoader` and one `AppSection` struct; delete local
+   env parsing and `std::env::var` reads.
 3. Use a shared admin CORS layer constructor in place of any local builder.
-4. Commit `config/effigy.toml` with the app's dev-stack constants;
-   keep `local.toml` personal-only.
+4. Commit a neutral `config/default.toml`, `config/effigy.toml` with the
+   dev-stack constants, and an overlay for every deployed environment; keep
+   `local.toml` personal-only.
 5. Seed the shared dev credentials from `migrations_dev/`.
 6. Add `qa:security` using `bunx underlay-consumer-security .` when the
    pinned Underlay release exposes that bin; workspace-shape and env-authority

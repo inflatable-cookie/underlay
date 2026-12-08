@@ -66,6 +66,8 @@ mod config;
 mod error;
 mod owned;
 mod promotion;
+#[cfg(feature = "config")]
+mod section;
 mod sniff;
 mod types;
 

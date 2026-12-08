@@ -6,300 +6,367 @@ Depends on: `024-new-app-bootstrap-and-bring-up.md`, `025-rust-app-runtime-assem
 
 ## Purpose
 
-Define the shared config and secret posture for normal Underlay apps.
+Underlay owns the config framework. An app loads its whole config with one
+struct and `underlay_config::ConfigLoader`, and never calls `std::env::var`.
 
-This contract covers:
+This contract is normative for the schema, selection, env overrides, validation
+and secrets. [Guide 192](../../guides/192-config-model.md) shows how to use it.
+Live consumers: `underlay-reference` (`apps/acme-api`) and `acowtancy`
+(`apps/farmyard`).
 
-- config classes and where they belong
-- env naming and grouping
-- canonical config load order
-- typed config versus env ownership
-- local dev secret posture
-- app-local config package and file expectations
+`ConfigLoader` and the section types ship in 0.13.0 beside the older
+`ConfigStack`, which stays as the low-level file merger. The strict rules here
+apply to `ConfigLoader` only.
 
-It does not define app-domain settings themselves. It defines where those
-settings should live and how they should be loaded.
+## Config classes
 
-## Sources of Truth
+Classify every setting before adding it.
 
-Primary guidance and rollout evidence:
+| Class | Lives in |
+| --- | --- |
+| `secret` | environment or secret manager; a file only in local-dev, and only where listed below |
+| `runtime-env` | environment, because it varies by deploy or host; Effigy injects it locally |
+| `app-behavior` | typed config with committed defaults |
 
-- [`docs/guides/120-configuration.md`](../../guides/120-configuration.md)
-- [`docs/guides/121-consumer-config-rollout-kit.md`](../../guides/121-consumer-config-rollout-kit.md)
-- [`docs/guides/140-local-development.md`](../../guides/140-local-development.md)
-- [`024-new-app-bootstrap-and-bring-up.md`](024-new-app-bootstrap-and-bring-up.md)
-- [`030-auth-and-session-systems.md`](030-auth-and-session-systems.md)
+A value that is not secret and does not vary per environment does not belong in
+the environment.
 
-Reference consumer evidence:
+## Canonical schema
 
-- `underlay-reference/apps/acme-api`
-- `acowtancy/apps/farmyard`
-- `compli-me/apps/api`
-- `contact-patch/apps/cp-api`
-- `songsprout/apps/nursery`
+Underlay owns these tables. Everything else lives under a namespace the app
+lists in `app.namespaces`.
 
-If these diverge, the contract plus the clearest modern posture win.
+```toml
+[app]
+name = "Acme"
+namespaces = ["acme"]        # app-owned top-level tables
+profile_roles = []           # api | front | admin: dev-profile URLs that arrive together
 
-Promoted implementation reference:
+[app.urls]
+api_base_url = ""            # absolute URL, or root-relative such as "/api"
+front_url = ""
+admin_url = ""
+api_version = ""
+supported_versions = []      # empty = [api_version]
 
-- `acowtancy/apps/farmyard`
+[server]
+host = "127.0.0.1"
+port = 3000
+shutdown_timeout_secs = 15
+trusted_proxy = "none"       # none | cloudflare | real-ip | forwarded-for[:hops]
 
-For runtime assembly and local bring-up, Acowtancy is the promoted
-implementation. Other consumers should converge on its config posture unless a
-documented exception is promoted here first.
+[logging]
+level = "info"               # RUST_LOG wins
 
-## Contract Goal
+[web.cors]
+allowed_origins = []
 
-Underlay should make app config boring.
+[web.cookies]
+domain = ""
+secure = true
+same_site = "lax"            # lax | strict
+prefix = ""
+csrf_protection = true
 
-A normal app team should not have to rediscover:
+[services.postgres]
+url = ""                     # secret: files in local-dev only
+test_url = ""                # secret: files in local-dev only
+max_connections = 10
+min_connections = 1
+acquire_timeout_secs = 30
+idle_timeout_secs = 600
 
-- which values belong in env
-- which values belong in typed config files
-- how config should override across local and deployed environments
-- where secrets should live in local dev
-- where direct env reads are allowed
+[services.email]
+adapter = "noop"             # noop | smtp | ses
+default_from = ""
+support_email = ""
+app_name = ""                # empty = app.name
+app_url = ""                 # empty = app.urls.front_url
+templates_dir = "templates/emails"
+smtp_host = ""
+smtp_port = 587
+smtp_username = ""
+smtp_tls = "required"        # required | opportunistic | none
+ses_region = ""
+ses_configuration_set = ""
 
-The goal is one declared config model instead of six local habits.
+[services.s3]
+bucket = ""                  # default bucket; extra buckets are app-owned
+region = "us-east-1"
+endpoint_url = ""
+public_base_url = ""         # object keys are appended: include the bucket for path style
+presign_url_base = ""
+path_style = false
+public_read = false
+allow_noop = false
+access_key_id = ""           # secret: files in local-dev only
+secret_access_key = ""       # secret: files in local-dev only
 
-## Scope Boundary
+[auth]
+webauthn_rp_id = ""
+webauthn_rp_origins = []     # empty = front_url and admin_url origins
+webauthn_rp_name = ""        # empty = app.name
+google_client_id = ""
+google_redirect_uri = ""
+jwt_access_token_lifetime_minutes = 15
+jwt_refresh_token_lifetime_days = 30
+jwt_issuer = "underlay"
+jwt_audience = ""
+jwt_leeway_seconds = 30
+totp_issuer = ""             # empty = app.name
+password_min_length = 12
+argon2_memory_kb = 65536
+argon2_iterations = 3
+argon2_parallelism = 4
+login_rate_limit_per_hour = 10
+register_rate_limit_per_hour = 5
+password_change_rate_limit_per_hour = 5
+passkey_register_rate_limit_per_hour = 5
+passkey_login_rate_limit_per_hour = 10
+refresh_rate_limit_per_hour = 60
+refresh_fingerprint_strict = true
+max_totp_attempts = 5
+max_email_code_attempts = 5
+max_backup_code_attempts = 5
+max_email_codes_per_hour = 5
+rate_limit_cleanup_interval_secs = 300
+rate_limit_retry_after_short_secs = 60
+rate_limit_retry_after_long_secs = 300
+max_failed_logins = 5
+lockout_duration_secs = 900
+totp_state_timeout_secs = 300
+email_state_timeout_secs = 600
+verification_session_timeout_secs = 300
+email_code_expiry_secs = 600
+absolute_session_timeout_days = 30
+security_alert_window_secs = 600
+security_alert_cooldown_secs = 1800
+security_alert_failed_attempts_threshold = 20
+security_alert_distinct_users_threshold = 5
+security_alert_lockouts_threshold = 3
 
-In scope:
-
-- API config ownership
-- admin/front runtime-public config posture
-- env naming and grouping
-- env manifest and local config file expectations
-- secret versus non-secret classification
-- config bootstrap boundary
-
-Out of scope:
-
-- deployment secret manager implementation
-- app-domain config schema details
-- release rollout policy
-- migration-specific SQL/config interplay
-
-## Shared Boundary
-
-### Config class rule
-
-Every setting must be classified before it is added.
-
-Classes:
-
-- `secret`
-- `runtime-env`
-- `app-behavior`
+[observability.error_tracking]
+adapter = ""                 # the app validates adapter names
+public_ingest = ""
+connect_origin = ""
+public_auth = ""             # browser-public by design
+release = ""
+```
 
 Rules:
 
-- `secret` values live in environment or secret manager only
-- `runtime-env` values live in environment because they truly vary by deploy or
-  host, but for local Effigy-managed apps they should be injected by Effigy
-  rather than stored in `.env` files
-- `app-behavior` values live in typed config with committed defaults
-- if a value is not secret and does not need per-environment drift, it should
-  not live in `.env`
+- Unknown keys in shared tables, and top-level tables not listed in
+  `app.namespaces`, are errors. An app cannot add a field to a shared table.
+- `app.environment` is rejected. `ENVIRONMENT` is the only source.
+- An empty string is unset in shared tables and for bound app secrets. Other
+  app values decode as written.
+- Tables merge by key; arrays and scalars are replaced.
+- Credentials use the redacting `Secret` type. These have no file field:
+  SMTP password, JWT keys, `ENCRYPTION_KEY`, OAuth secrets, the AWS session
+  token, and the error-tracking DSN and auth.
+- App-domain settings (AI, video, commerce, publishing, extra buckets, Redis
+  and the like) are app-owned.
 
-### Typed-config rule
+## Composition
 
-Normal Underlay APIs should own a typed config layer for stable behavior.
+- Shared sections decode into `SharedConfig` (`ServerSection`,
+  `PostgresSection`, `S3Section`, …).
+- The app implements `AppSection` for one struct: `NAMESPACE`, `env_keys()`
+  and `validate(cx, report)`. Derive `Deserialize` with
+  `#[serde(default, deny_unknown_fields)]`.
+- `Loaded<T>` holds `env`, `env_name`, `shared` and `app`.
+  `Loaded::env_var(KEY)` returns a declared key and refuses any other.
+- `ConfigLoader::require(&[Service::..])` picks which deployed checks run, so
+  an API, a job runner and a tool can share files.
+- `ConfigLoader::env_source(..)` supplies variables in tests.
+- Load failures return one `ConfigReport` with every problem. Nothing panics,
+  and no message contains a value.
+- Warnings go to stderr, because config loads before tracing, and are also on
+  `Loaded::warnings()` and `ConfigReport::warnings()`.
 
-Expected posture:
+## Selection
 
-- a typed config crate or module
-- committed defaults
-- explicit config sections such as:
-  - server
-  - auth
-  - email
-  - storage
-  - app-domain behavior
-
-Rules:
-
-- behavior knobs, retries, limits, and default timeouts belong in typed config
-- auth behavior belongs in typed config unless the value is secret or truly
-  deployment-specific
-- do not scatter direct `std::env::var` reads through handlers and services
-
-### Config load-order rule
-
-Canonical precedence is lowest to highest:
-
-1. typed defaults
-2. committed default config file
-3. named environment config file
-4. optional local config override
-5. allowlisted env overrides
-
-Rules:
-
-- named environment overlays should use deploy-aligned names such as `dev`,
-  `uat`, and `production`
-- `local.toml` is not an environment; it is a gitignored personal non-secret
-  patch
-- use `ENVIRONMENT` for runtime selection; config stacks default to `dev` when
-  unset. Set it to the matching deployed overlay name. `ENVIRONMENT_NAME` is
-  a deprecated fallback when `ENVIRONMENT` is unset, for removal in the next minor.
+- `ENVIRONMENT` is required. `ConfigLoader` refuses to start without it. It
+  picks the behaviour class and the `<name>.toml` overlay.
+- Local-dev means `local`, `effigy` and `test`. For the loader every other
+  environment is deployed, **including `dev`**. This is wider than
+  `Environment::is_deployed()`, which means Staging or Prod.
+- `default.toml` is always required. `<name>.toml` is required when deployed.
+- `local.toml` is a gitignored personal patch, read in local-dev only. Deployed
+  processes ignore it with a warning in 0.13 and will reject it in 0.14.
+- `CONFIG_DIR` picks the directory; otherwise `config/` is discovered within the
+  checkout.
 - Operator ruling (Tom, 2026-12-08): Staging is the single pre-production
   tier; `uat` is an alias for Staging, while the raw name selects `uat.toml`.
   Unknown behavior environments resolve to Prod. Use `is_deployed()` for
   Staging or Prod and `is_production()` for Prod only.
-- fail fast on invalid config
-- log effective config in redacted form where useful
-- reject or warn on unknown app env keys
-- env override should be explicit and allowlisted, not open-ended
+- `ENVIRONMENT_NAME` is a deprecated fallback when `ENVIRONMENT` is unset.
+- `ConfigStack` and `Environment::resolve` keep their behaviour: the stack still
+  defaults to `dev` when unset, and `resolve` still returns Prod.
 
-### Runtime and browser-surface rule
+## Precedence
 
-Normal Underlay API apps must keep local HTTP runtime and browser auth surface
-settings in typed config, not ad hoc `.env` files.
+Lowest first:
 
-Required typed sections:
+1. struct defaults
+2. `default.toml`
+3. `<ENVIRONMENT>.toml`
+4. `local.toml` (local-dev only)
+5. env bindings, shared and app
+6. dev-profile values (`ENVIRONMENT=effigy` only)
 
-- `[<app>.runtime]`
-- `[<app>.cors]`
-- `[public_api]`
-- `[<app>.auth]`
-- `[<app>.email]`
-- `[<app>.database]`
+## Env overrides
 
-Rules:
+An empty variable is unset. An invalid value is an error naming the key, never
+the value. Booleans are `true`, `false`, `1` or `0`; lists are comma-separated.
 
-- `[<app>.runtime]` owns local bind host, bind port, and public API hostname
-- `[<app>.cors]` owns allowed origins, cookie domain, and cookie secure posture
-- safe production CORS posture: an explicit `allowed_origins` list built with
-  `CorsConfig::with_origins`/`try_with_origins`, credentials only alongside
-  that explicit list. `CorsConfig::default()` allows no cross-origin access;
-  wildcard (`with_any_origin`) is an explicit opt-in for credential-free
-  internal services only. Mirror-origin with credentials is a local-dev-only
-  posture: layers are built via `cors_layer_for_env`, which refuses that
-  combination outside `Environment::Local`/`Test`
-- `[public_api]` owns browser-visible API/front/admin base URLs
-- local WebAuthn RP values belong in typed auth config, not runtime env
-- local email app URL belongs in typed email config, not runtime env
-- the API bootstrap must read cookie/domain/port/host values from the loaded
-  typed config, with env only as an explicit allowlisted override path
-- Effigy bundles must not rely on generating repo `.env` files for normal
-  Underlay app bring-up
+| Variables | Sets | Honoured |
+| --- | --- | --- |
+| `ENVIRONMENT`, `CONFIG_DIR` | selection | all |
+| `HOST`, `PORT`, `SHUTDOWN_TIMEOUT_SECS`, `TRUSTED_PROXY`, `TRUSTED_PROXY_HOPS` | `server.*` | all |
+| `DATABASE_URL` | `services.postgres.url` | all |
+| `TEST_DATABASE_URL` | `services.postgres.test_url` | local-dev |
+| `CORS_ORIGINS`, `COOKIE_DOMAIN`, `COOKIE_SECURE`, `CSRF_PROTECTION` | `web.*` | all, then validated |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | `services.email.*` | all |
+| `BLOB_S3_BUCKET`, `BLOB_S3_REGION`, `BLOB_S3_ENDPOINT_URL`, `BLOB_S3_PUBLIC_URL_BASE`, `BLOB_S3_PATH_STYLE`, `BLOB_S3_PUBLIC_READ`, `ALLOW_NOOP_BLOB` | `services.s3.*` | all |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | static credentials | all |
+| `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`, `ENCRYPTION_KEY`, `AUTH_OAUTH_SECRET_KEY`, `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET`, `AUTH_GOOGLE_REDIRECT_URI` | `auth.*` | all |
+| `ERROR_TRACKING_ADAPTER`, `ERROR_TRACKING_DSN`, `ERROR_TRACKING_AUTH` | `observability.error_tracking.*` | all |
+| `EFFIGY_PROFILE_API_PUBLIC_URL`, `EFFIGY_PROFILE_FRONT_PUBLIC_URL`, `EFFIGY_PROFILE_ADMIN_PUBLIC_URL` | `app.urls.*` and the origin rewrite | `effigy` |
+| `EFFIGY_PROFILE_S3_ENDPOINT`, `EFFIGY_PROFILE_S3_PUBLIC_URL` (together) | `services.s3.*` | `effigy` |
 
-Promoted local shape:
+- Without `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, file credentials or
+  the SDK chain apply. With either set, the pair and token from the environment
+  replace the file pair as a whole.
+- Secret values are kept as given, apart from surrounding newlines. Other
+  values are trimmed.
+- Shared names cannot be redeclared by an app.
 
-```toml
-[public_api]
-base_url = "https://api.example.test"
-front_url = "https://example.test"
-admin_url = "https://admin.example.test"
+### App keys
 
-[app.runtime]
-host = "127.0.0.1"
-port = 3000
-public_host = "localhost"
+Declare each in `env_keys()` with `EnvKey::string`, `bool`, `integer`, `list` or
+`secret`. `.binds("<namespace>.<path>")` writes it into the app struct,
+`.sensitive()` marks a non-string key secret, and without a binding it is read
+with `env_var`. `EnvKey::alias(old, canonical)` accepts a deprecated name.
 
-[app.cors]
-allowed_origins = []
-cookie_secure = false
+The constructors are `const`; return them as `const { &[..] }`.
 
-[app.database]
-# url is optional in committed defaults
+### Bridged for one minor
 
-[app.email]
-app_url = "https://example.test"
+Each warns when used and is removed in 0.14.0.
 
-[app.auth]
-webauthn_rp_id = "localhost"
-webauthn_rp_origin = "http://localhost:4174"
-webauthn_rp_name = "Example"
-```
+| Deprecated | Replacement |
+| --- | --- |
+| `ENVIRONMENT_NAME`, and app names given to `legacy_environment_var` | `ENVIRONMENT` |
+| `TRUSTED_PROXY_MODE` | `TRUSTED_PROXY` |
+| `EMAIL_ADAPTER`, `SMTP_TLS`, `SES_REGION`, `SES_CONFIGURATION_SET` | `services.email.*` |
+| `LOG_LEVEL` | `logging.level` |
+| `PUBLIC_HOST`, `PUBLIC_PORT`, `PUBLIC_SCHEME` | `app.urls.api_base_url` |
+| app aliases such as `ACME_DATABASE_URL` | the canonical key |
 
-Promoted local override shape:
+### Dev-profile values and the origin rewrite
 
-```toml
-[app.runtime]
-host = "0.0.0.0"
-port = 41001
-public_host = "api.example.test"
+- Profile URLs must be https origins. If any role in `app.profile_roles` is
+  supplied, all of them must be.
+- A profile URL replaces that role's `app.urls` value, keeping its path.
+- Every other shared value on the declared origin moves with it, keeping its
+  path: the other `app.urls`, CORS origins, passkey origins, email `app_url`,
+  the Google redirect URI, error-tracking URLs and S3 URLs.
+- A passkey RP ID equal to the declared host, and a cookie domain equal to the
+  host or `.host`, are rewritten too.
+- When roles share a declared origin, front wins over admin, then API.
+- The S3 pair sets `endpoint_url`, `presign_url_base`, path style, and
+  `public_base_url` (public URL plus bucket).
 
-[app.cors]
-allowed_origins = ["https://example.test", "https://admin.example.test"]
-cookie_domain = ".example.test"
-cookie_secure = true
+Shared fixtures in `ts/config/fixtures/` define merge, precedence, selection and
+rewrite behaviour for every loader.
 
-[app.email]
-app_url = "https://admin.example.test"
+## Validation
 
-[app.auth]
-webauthn_rp_id = "example.test"
-webauthn_rp_origin = "https://admin.example.test"
-webauthn_additional_rp_origins = ["https://example.test"]
-webauthn_rp_name = "Example"
-```
+| When | Check |
+| --- | --- |
+| Always | parse and strict keys; URL shapes; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero Argon2 values and token lifetimes; S3 keys set as a pair |
+| Deployed | overlay present; no secrets in any file |
+| Deployed, `Postgres` | database URL set, so from the environment |
+| Deployed, `Web` | CORS origins present, https, no wildcard, loopback or `.test`; secure cookies; CSRF on; public URLs not local |
+| Deployed, `Auth` | JWT keys and `ENCRYPTION_KEY` present; RP ID not local |
+| Deployed, `Email` | no `noop`; SMTP host present and not loopback |
+| Deployed, `S3` | bucket set unless `allow_noop`; `public_read` false |
+| Production | SMTP uses `smtp_tls = "required"`; a UAT capture server stays allowed |
 
-The optional `webauthn_additional_rp_origins` list names explicitly allowed
-origins. Every origin must have the RP ID as its host or a parent domain.
+- "No secrets in any file" covers the shared secret fields and app keys that are
+  secret and bound.
+- Passkey origins must be https, or http on loopback, on the RP ID or a
+  subdomain. Passkeys rooted on an admin host set `webauthn_rp_origins`
+  explicitly, because the front origin would not match.
+- Apps add checks in `AppSection::validate`, with the whole loaded config
+  visible. They cannot remove a shared check.
 
-### Bootstrap boundary rule
+## Neutral `default.toml`
 
-Environment should be read at config/bootstrap time, not throughout the app.
+`default.toml` is read by every environment, so it names none.
 
-Rules:
+- Not allowed: URLs, hostnames, cookie domain, passkey RP ID or origins,
+  adapter choice, endpoints or credentials. Put them in `effigy.toml`,
+  `uat.toml` or `production.toml`.
+- Allowed: brand names, sender addresses, timeouts, limits and tuning.
 
-- direct env reads belong in config bootstrap only
-- downstream services should receive typed config, not read env themselves
-- local compatibility bridges for renamed keys may live in bootstrap during a
-  deprecation window, not in handlers
+The loader does not enforce this rule.
 
-### Env naming rule
+## Service configs
 
-Use the shared naming posture for keys that stay in env.
+Enable a crate's `config` feature to build its config from a section.
 
-Rules:
+| Crate | Conversions |
+| --- | --- |
+| `underlay-db` | `DbConfig` |
+| `underlay-email` | `EmailManagerConfig` |
+| `underlay-blob` (turns on `s3`) | `S3Config` |
+| `underlay-aws` | `AwsConfig`, including static credentials |
+| `underlay-http` | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig`, `AuthCookieConfig` |
+| `underlay-auth-webauthn` | `WebAuthnConfig` from `[auth]` and `[app.urls]` |
 
-- generic infrastructure keys stay unprefixed where the shared meaning is clear
-  enough:
-  - `DATABASE_URL`
-  - `HOST`
-  - `PORT`
-- auth keys use `AUTH_`
-- frontend public keys use `PUBLIC_`
-- app branding or domain-specific public messaging may use an app prefix where
-  that improves clarity
+- `underlay-config` depends on `underlay-core`, serde and TOML (plus
+  `thiserror` and `tracing`): no SQLx, Tokio or AWS.
+- To honour file or env S3 credentials, load `AwsConfig::from_section` and pass
+  the SDK config to `S3Adapter::from_aws_config`.
+- `server.host` defaults to loopback in every environment. A container sets
+  `HOST` or `server.host`.
 
-Do not invent app-local prefixes for generic shared infrastructure keys unless a
-clear conflict requires it.
+## Runtime and browser surface
 
-### Local-dev secret posture
+- Local HTTP runtime and browser-auth settings live in typed config, not `.env`
+  files, and the bootstrap reads them from the loaded config.
+- Safe production CORS is an explicit origin list with credentials.
+  `CorsConfig::default()` allows no cross-origin access; wildcard is an explicit
+  opt-in for credential-free internal services.
+- Mirror-origin with credentials is local-dev only; `cors_layer_for_env` refuses
+  it elsewhere.
+- Effigy bundles must not rely on generating repo `.env` files.
 
-Local development should keep secret handling simple but explicit.
+## Bootstrap boundary
 
-Expected posture:
+- Environment is read at config bootstrap only. Services receive typed config.
+- Generic infrastructure keys stay unprefixed (`DATABASE_URL`, `HOST`, `PORT`),
+  auth keys use `AUTH_`, frontend public keys use `PUBLIC_`. App prefixes are
+  for app-domain keys.
+- Log effective config only through types that redact secrets.
+- Renamed keys may be bridged temporarily: warn first, document the
+  replacement, then remove.
 
-- real secrets stay out of committed files
-- Effigy-managed apps declare true local secrets under root `[secrets.keys]`
-- local secret values are stored in an ignored Effigy vault, not committed files
-- optional `config/local.toml` or equivalent stays gitignored
-- `config/env-manifest.txt` documents the allowed env surface for runtime and
-  validation tooling
+## Local-dev secrets
 
-Rules:
-
-- do not keep `.env`, `.env.local`, or `.env.example` files in the target
-  posture for Effigy-managed Underlay apps
-- `config/local.toml.example` may document local non-secret overrides
-- do not commit real JWT keys, OAuth secrets, SMTP passwords, or database
-  credentials
-- non-secret local values such as ports, hostnames, service names, database
-  names, object-store bucket names, regions, and public URL bases should come
-  from typed config, bundle defaults, `config/dev.toml`, optional
-  `config/local.toml`, or generated runtime config
-- true secrets should be declared with explicit Effigy targets such as
-  `tasks`, `containers`, `state`, `artifacts`, and `deploy`
-- required sibling mounts and local setup expectations belong in bootstrap docs,
-  not hidden inside env folklore
-
-Effigy local vault shape:
+- Real secrets stay out of committed files. Do not commit JWT keys, OAuth
+  secrets, SMTP passwords or database credentials that open anything beyond a
+  local dev stack.
+- `config/effigy.toml` may hold the shared dev-stack credentials in the fields
+  that allow a file value.
+- Effigy-managed apps declare true local secrets under `[secrets.keys]`, stored
+  in an ignored Effigy vault, with explicit targets such as `tasks`,
+  `containers`, `state`, `artifacts` and `deploy`.
+- Do not keep `.env`, `.env.local` or `.env.example` files.
+- `config/env-manifest.txt` records the allowed env surface for validation
+  tooling.
 
 ```toml
 [secrets]
@@ -316,93 +383,14 @@ targets = ["tasks", "containers"]
 description = "Application database connection URL."
 ```
 
-Use `required = true` once the app posture is fully on Effigy vault plus typed
-config. If a consumer repo is still migrating, keep the temporary bridge local
-to that repo and remove it before calling the migration complete.
+## Admin and front apps
 
-### Admin and front config rule
-
-Admin and front apps should distinguish public runtime values from app behavior.
-
-Rules:
-
-- browser-visible runtime values use `PUBLIC_*`
-- stable app behavior should not be hidden in ad hoc frontend env keys
-- frontend apps should document required `PUBLIC_*` keys plainly in
-  `config/env-manifest.txt`, setup docs, or generated runtime-config docs
-
-### Auth-config split rule
-
-Auth settings must respect the secret versus behavior split.
-
-Keep in env:
-
-- signing keys
-- client secrets
-- encrypted-token keys
-- other true secrets
-
-Move to typed config:
-
-- token lifetimes
-- issuer and audience defaults
-- WebAuthn RP behavior
-- Argon2 tuning
-- provider scopes and other non-secret auth behavior
-
-Do not let non-secret auth behavior drift across ad hoc env setup.
-
-### Compatibility-window rule
-
-Renamed or migrated keys may use a temporary compatibility bridge.
-
-Rules:
-
-- warn first, remove later
-- document the replacement field or key explicitly
-- remove migrated behavior keys from `config/env-manifest.txt` as soon as typed
-  defaults exist
-- do not keep behavior fallbacks to legacy env keys indefinitely
-
-## Minimum App Shape
-
-A normal app should have:
-
-- `config/env-manifest.txt`
-- committed default config file for API behavior where applicable
-- optional local config example for non-secret local overrides
-- one typed config bootstrap layer
-- one allowlisted env surface
-
-Reference posture:
-
-- `config/default.toml`
-- `config/local.toml.example`
-- app-local config crate or module
-
-## What Good Looks Like
-
-Good outcomes:
-
-- secrets and runtime-only values stay in env
-- stable behavior defaults live in typed config
-- startup fails fast on invalid config
-- env usage is concentrated in bootstrap
-- the env manifest is short and honest
-- legacy key bridges are explicit and temporary
-
-Bad outcomes:
-
-- app behavior hidden in dozens of env keys
-- services reading env directly
-- unknown env keys silently accepted
-- committed files containing live secrets
-- config precedence only discoverable from code spelunking
+- Browser-visible runtime values use `PUBLIC_*` or generated public config.
+- Stable app behaviour is not hidden in frontend env keys.
+- Required `PUBLIC_*` keys are listed in `config/env-manifest.txt` or setup
+  docs.
 
 ## Next Task
 
-Use this contract when bootstrapping new apps, migrating behavior out of env,
-or auditing secret posture across the consumer fleet. The current rollout after
-`acowtancy` is `underlay-reference`, `compli-me`, and `songsprout`, with each
-root treated as a workspace
-boundary that includes all affected child packages.
+Move consumers onto `ConfigLoader`, and bring the TypeScript loader onto the
+same fixtures and rules.

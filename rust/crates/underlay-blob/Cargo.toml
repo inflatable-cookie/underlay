@@ -10,6 +10,7 @@ description = "Blob storage adapter for Underlay applications"
 default = []
 s3 = ["aws-sdk-s3", "aws-smithy-runtime-api", "underlay-aws"]
 local = ["tokio/fs", "tokio/io-util"]
+config = ["s3", "dep:underlay-config"]
 
 [dependencies]
 async-trait = { workspace = true }
@@ -20,6 +21,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
+underlay-config = { workspace = true, optional = true }
 url = { workspace = true }
 
 # AWS S3 adapter (optional)

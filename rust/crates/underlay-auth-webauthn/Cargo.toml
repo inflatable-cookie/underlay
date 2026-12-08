@@ -15,9 +15,13 @@ license.workspace = true
  webauthn-rs = { version = "0.6.2", features = ["conditional-ui"] }
  underlay-auth = { path = "../underlay-auth" }
  underlay-core = { path = "../underlay-core" }
+ underlay-config = { workspace = true, optional = true }
 
 
 [features]
+# `WebAuthnConfig::from_section` for `underlay-config`.
+config = ["dep:underlay-config"]
+
 # `webauthn-rs` treats state serialisation as dangerous; we keep it opt-in.
 danger-allow-state-serialisation = ["webauthn-rs/danger-allow-state-serialisation"]
 

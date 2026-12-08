@@ -13,6 +13,8 @@
 #[cfg(feature = "attestation")]
 mod attested;
 mod error;
+#[cfg(feature = "config")]
+mod section;
 mod service;
 mod types;
 
