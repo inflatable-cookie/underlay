@@ -30,9 +30,9 @@ apps, and design for the general case rather than the caller in front of you.
   without an explicit decision.
 - Treat the current consumer-app sweep family as:
   - `underlay-reference`
-  - `compli-me`
   - `acowtancy`
-  - Treat each root as the rollout boundary. When config, secrets, shared admin
+  - `compli-me` and `songsprout` are retired consumers.
+  - Treat each live root as the rollout boundary. When config, secrets, shared admin
     surfaces, or retained template behavior change, inspect the root and all
     affected child packages inside that consumer workspace.
 

@@ -12,10 +12,13 @@ const workspace = cargo.workspace as TomlTable | undefined;
 const workspacePackage = workspace?.package as TomlTable | undefined;
 const cargoVersion = workspacePackage?.version;
 
-const packageManifest = JSON.parse(
-	fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"),
-) as { version?: unknown };
-const packageVersion = packageManifest.version;
+function manifestVersion(file: string): unknown {
+	const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, file), "utf8"));
+	return manifest?.version;
+}
+
+const packageVersion = manifestVersion("package.json");
+const configVersion = manifestVersion("ts/config/package.json");
 
 const openapi = Bun.YAML.parse(
 	fs.readFileSync(path.join(repoRoot, "contracts/openapi/underlay.openapi.yaml"), "utf8"),
@@ -25,17 +28,22 @@ const openapiVersion: unknown = openapi?.info?.version;
 if (
 	typeof cargoVersion !== "string" ||
 	typeof packageVersion !== "string" ||
+	typeof configVersion !== "string" ||
 	typeof openapiVersion !== "string"
 ) {
 	console.error(
-		"Release version sync check failed: Cargo.toml, package.json, or OpenAPI info has no string version",
+		"Release version sync check failed: Cargo.toml, package.json, ts/config/package.json, or OpenAPI info has no string version",
 	);
 	process.exit(1);
 }
 
-if (cargoVersion !== packageVersion || cargoVersion !== openapiVersion) {
+if (
+	cargoVersion !== packageVersion ||
+	cargoVersion !== configVersion ||
+	cargoVersion !== openapiVersion
+) {
 	console.error(
-		`Release version sync check failed: Cargo.toml is ${cargoVersion}, package.json is ${packageVersion}, OpenAPI is ${openapiVersion}`,
+		`Release version sync check failed: Cargo.toml is ${cargoVersion}, package.json is ${packageVersion}, ts/config/package.json is ${configVersion}, OpenAPI is ${openapiVersion}`,
 	);
 	process.exit(1);
 }

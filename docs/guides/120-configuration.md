@@ -67,11 +67,12 @@ declaring the rollout complete.
 
 Use this precedence (lowest to highest):
 
-1. Rust struct defaults
+1. Shared defaults
 2. `config/default.toml` (committed)
-3. `config/<environment>.toml` (committed where shared)
-4. `config/local.toml` (optional personal patch, gitignored)
-5. Environment overrides (allowlisted keys only)
+3. `config/<environment>.toml` (required when deployed)
+4. `config/local.toml` (optional personal patch, local-dev only)
+5. Environment bindings
+6. Profile values in Effigy
 
 `<environment>` should match the named Effigy environment where one exists:
 
@@ -79,15 +80,11 @@ Use this precedence (lowest to highest):
 - `uat.toml`
 - `production.toml`
 
-Use `ENVIRONMENT` to select the named overlay at runtime. The config stack defaults
-to `dev` when unset. Set it to the deployed overlay name, such as `uat` or
-`production`. `ENVIRONMENT_NAME` is a deprecated fallback, to be removed in
-the next minor. `uat` maps to the Staging behavior tier while selecting
-`uat.toml`; use `is_deployed()` for Staging and Prod, or `is_production()`
-for Prod only.
-
-`local.toml` is not an environment. It is a developer-local last-mile override
-for non-secret values that should not be shared.
+Set `ENVIRONMENT` to the overlay name before running the Rust or Bun
+loader. `uat` selects `uat.toml` and uses Staging behavior. Only Local,
+Effigy and Test read `local.toml`. See the
+[selection rules](../knowledge/contracts/031-config-and-secrets.md#selection)
+for deployment behavior and the legacy fallback.
 
 Recommended behavior:
 
@@ -112,34 +109,40 @@ apps/api/
 
 `app-config` should expose typed sections such as `ServerConfig`, `AuthConfig`, `EmailConfig`, and app-domain sections for behavior toggles/limits.
 
-Apps may use `underlay-config` for file stacking:
-
-```rust
-use underlay_config::ConfigStack;
-
-let config: AppConfig = ConfigStack::from_project_root(".")
-    .with_optional_local_overlay("local")
-    .load()?;
-```
-
-`underlay-config` only owns TOML stacking. Apps still own typed structs,
-validation, redacted diagnostics, and explicit env override allowlists.
-
-SvelteKit or other TypeScript apps that need build-time public config can use
-the server-only TypeScript stack:
+Use [`ConfigLoader`](192-config-model.md) for Rust bootstrap. For Bun build
+and QA scripts, install [the standalone config package](../knowledge/contracts/023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin).
+Use its `loadConfig` for scripts that need the merged TOML stack. For a static
+or SSR browser build, import the generated module from client code.
 
 ```ts
-import {
-  loadConfigStack,
-  readDottedValue,
-} from "@inflatable-cookie/underlay/server/config-stack";
+import { generatePublicConfig } from "@inflatable-cookie/underlay-config";
 
-const config = loadConfigStack({ projectRoot: "." });
-const apiBaseUrl = readDottedValue<string>(config, "public_api.base_url");
+generatePublicConfig({
+  projectRoot: ".",
+  output: "apps/front/src/lib/public-config.generated.ts",
+  fields: { supportUrl: { key: "front.support.url", optional: true } },
+  secretPaths: ["front.support.token"],
+  include: ["errorTracking"],
+});
 ```
 
-Do not import the server config stack from browser modules. Generate a public
-module or runtime payload from allowlisted non-secret config instead.
+The SSR server can resolve its private API target at startup.
+
+```ts
+import { resolveServerApiBaseUrl } from "@inflatable-cookie/underlay-config";
+
+const inEffigy = process.env.ENVIRONMENT?.trim().toLowerCase() === "effigy";
+const apiTarget = resolveServerApiBaseUrl({
+  env: process.env,
+  urlKey: "APP_API_BASE_URL",
+  hostPortKey: "APP_API_HOSTPORT",
+  allowProfile: inEffigy,
+  devFallback: inEffigy ? "http://127.0.0.1:41001" : undefined,
+});
+```
+
+See the [public config contract](../knowledge/contracts/031-config-and-secrets.md#generated-public-config)
+for the emitted fields and runtime precedence.
 
 ## Environment Key Policy
 

@@ -1,306 +1,306 @@
 {
-  "name": "@inflatable-cookie/underlay",
-  "version": "0.12.1",
-  "private": true,
-  "type": "module",
-  "files": [
-    "ts"
-  ],
-  "bin": {
-    "underlay-consumer-security": "./ts/bin/underlay-consumer-security.sh",
-    "underlay-workspace-shape": "./ts/bin/underlay-workspace-shape.ts",
-    "underlay-env-authority": "./ts/bin/underlay-env-authority.ts"
-  },
-  "exports": {
-    "./patterns": {
-      "svelte": "./ts/src/patterns/index.ts",
-      "types": "./ts/src/patterns/index.ts",
-      "default": "./ts/src/patterns/index.ts"
-    },
-    "./templates": {
-      "svelte": "./ts/src/templates/index.ts",
-      "types": "./ts/src/templates/index.ts",
-      "default": "./ts/src/templates/index.ts"
-    },
-    "./runtime/auth": {
-      "svelte": "./ts/src/runtime/auth.ts",
-      "types": "./ts/src/runtime/auth.ts",
-      "default": "./ts/src/runtime/auth.ts"
-    },
-    "./runtime/browser": {
-      "svelte": "./ts/src/runtime/browser.ts",
-      "types": "./ts/src/runtime/browser.ts",
-      "default": "./ts/src/runtime/browser.ts"
-    },
-    "./runtime/collections": {
-      "svelte": "./ts/src/runtime/collections.ts",
-      "types": "./ts/src/runtime/collections.ts",
-      "default": "./ts/src/runtime/collections.ts"
-    },
-    "./runtime/forms": {
-      "svelte": "./ts/src/runtime/forms.ts",
-      "types": "./ts/src/runtime/forms.ts",
-      "default": "./ts/src/runtime/forms.ts"
-    },
-    "./runtime/navigation": {
-      "svelte": "./ts/src/runtime/navigation.ts",
-      "types": "./ts/src/runtime/navigation.ts",
-      "default": "./ts/src/runtime/navigation.ts"
-    },
-    "./runtime/feedback": {
-      "svelte": "./ts/src/runtime/feedback.ts",
-      "types": "./ts/src/runtime/feedback.ts",
-      "default": "./ts/src/runtime/feedback.ts"
-    },
-    "./runtime/data": {
-      "svelte": "./ts/src/runtime/data.ts",
-      "types": "./ts/src/runtime/data.ts",
-      "default": "./ts/src/runtime/data.ts"
-    },
-    "./runtime/relations": {
-      "svelte": "./ts/src/runtime/relations.ts",
-      "types": "./ts/src/runtime/relations.ts",
-      "default": "./ts/src/runtime/relations.ts"
-    },
-    "./runtime/media": {
-      "svelte": "./ts/src/runtime/media.ts",
-      "types": "./ts/src/runtime/media.ts",
-      "default": "./ts/src/runtime/media.ts"
-    },
-    "./runtime/media/types": {
-      "svelte": "./ts/src/runtime/media/types.ts",
-      "types": "./ts/src/runtime/media/types.ts",
-      "default": "./ts/src/runtime/media/types.ts"
-    },
-    "./runtime/media/upload": {
-      "svelte": "./ts/src/runtime/media/upload.ts",
-      "types": "./ts/src/runtime/media/upload.ts",
-      "default": "./ts/src/runtime/media/upload.ts"
-    },
-    "./runtime/media/detail": {
-      "svelte": "./ts/src/runtime/media/detail.ts",
-      "types": "./ts/src/runtime/media/detail.ts",
-      "default": "./ts/src/runtime/media/detail.ts"
-    },
-    "./runtime/reorder": {
-      "svelte": "./ts/src/runtime/reorder.ts",
-      "types": "./ts/src/runtime/reorder.ts",
-      "default": "./ts/src/runtime/reorder.ts"
-    },
-    "./runtime/selection": {
-      "svelte": "./ts/src/runtime/selection.ts",
-      "types": "./ts/src/runtime/selection.ts",
-      "default": "./ts/src/runtime/selection.ts"
-    },
-    "./runtime/ai": {
-      "svelte": "./ts/src/runtime/ai.ts",
-      "types": "./ts/src/runtime/ai.ts",
-      "default": "./ts/src/runtime/ai.ts"
-    },
-    "./runtime": {
-      "svelte": "./ts/src/runtime/index.ts",
-      "types": "./ts/src/runtime/index.ts",
-      "default": "./ts/src/runtime/index.ts"
-    },
-    "./nightfire/editor": {
-      "svelte": "./ts/src/nightfire/editor.ts",
-      "types": "./ts/src/nightfire/editor.ts",
-      "default": "./ts/src/nightfire/editor.ts"
-    },
-    "./nightfire/media": {
-      "types": "./ts/src/nightfire/media/context.ts",
-      "default": "./ts/src/nightfire/media/context.ts"
-    },
-    "./styles": {
-      "svelte": "./ts/src/styles/index.ts",
-      "types": "./ts/src/styles/index.ts",
-      "default": "./ts/src/styles/index.ts"
-    },
-    "./client/http": {
-      "types": "./ts/src/client/http.ts",
-      "default": "./ts/src/client/http.ts"
-    },
-    "./client/auth": {
-      "types": "./ts/src/client/auth.ts",
-      "default": "./ts/src/client/auth.ts"
-    },
-    "./client/errors": {
-      "types": "./ts/src/client/errors.ts",
-      "default": "./ts/src/client/errors.ts"
-    },
-    "./client/format": {
-      "types": "./ts/src/client/format.ts",
-      "default": "./ts/src/client/format.ts"
-    },
-    "./client/navigation": {
-      "types": "./ts/src/client/navigation.ts",
-      "default": "./ts/src/client/navigation.ts"
-    },
-    "./client/query": {
-      "types": "./ts/src/client/query.ts",
-      "default": "./ts/src/client/query.ts"
-    },
-    "./client/page-lists": {
-      "types": "./ts/src/client/page-lists.ts",
-      "default": "./ts/src/client/page-lists.ts"
-    },
-    "./client/pagination": {
-      "types": "./ts/src/client/pagination.ts",
-      "default": "./ts/src/client/pagination.ts"
-    },
-    "./client/suggestions": {
-      "types": "./ts/src/client/suggestions.ts",
-      "default": "./ts/src/client/suggestions.ts"
-    },
-    "./client/media": {
-      "types": "./ts/src/client/media.ts",
-      "default": "./ts/src/client/media.ts"
-    },
-    "./client/route-protection": {
-      "types": "./ts/src/client/route-protection.ts",
-      "default": "./ts/src/client/route-protection.ts"
-    },
-    "./client/auth-types": {
-      "types": "./ts/src/client/auth-types.ts",
-      "default": "./ts/src/client/auth-types.ts"
-    },
-    "./client/envelopes": {
-      "types": "./ts/src/client/envelopes.ts",
-      "default": "./ts/src/client/envelopes.ts"
-    },
-    "./client/restore": {
-      "types": "./ts/src/client/restore.ts",
-      "default": "./ts/src/client/restore.ts"
-    },
-    "./client/types": {
-      "types": "./ts/src/client/types.ts",
-      "default": "./ts/src/client/types.ts"
-    },
-    "./client/sveltekit": {
-      "types": "./ts/src/client/sveltekit.ts",
-      "default": "./ts/src/client/sveltekit.ts"
-    },
-    "./client/useAuth": {
-      "types": "./ts/src/client/useAuth.ts",
-      "default": "./ts/src/client/useAuth.ts"
-    },
-    "./client": {
-      "types": "./ts/src/client/index.ts",
-      "default": "./ts/src/client/index.ts"
-    },
-    "./testing": {
-      "types": "./ts/src/testing/index.ts",
-      "default": "./ts/src/testing/index.ts"
-    },
-    "./tools/guardrails": {
-      "types": "./ts/src/tools/guardrails.ts",
-      "default": "./ts/src/tools/guardrails.ts"
-    },
-    "./tools/guardrails-config": {
-      "types": "./ts/src/tools/guardrails-config.ts",
-      "default": "./ts/src/tools/guardrails-config.ts"
-    },
-    "./tools/templates/sveltekit-ssr": {
-      "types": "./ts/src/tools/templates/sveltekit-ssr.ts",
-      "default": "./ts/src/tools/templates/sveltekit-ssr.ts"
-    },
-    "./tools/templates/banned-apis": {
-      "types": "./ts/src/tools/templates/banned-apis.ts",
-      "default": "./ts/src/tools/templates/banned-apis.ts"
-    },
-    "./tools/workspace-shape": {
-      "types": "./ts/src/tools/workspace-shape.ts",
-      "default": "./ts/src/tools/workspace-shape.ts"
-    },
-    "./tools/env-authority": {
-      "types": "./ts/src/tools/env-authority.ts",
-      "default": "./ts/src/tools/env-authority.ts"
-    },
-    "./server": {
-      "types": "./ts/src/server/index.ts",
-      "default": "./ts/src/server/index.ts"
-    },
-    "./server/config-stack": {
-      "types": "./ts/src/server/config-stack.ts",
-      "default": "./ts/src/server/config-stack.ts"
-    },
-    "./utils/webauthn": {
-      "types": "./ts/src/utils/webauthn.ts",
-      "default": "./ts/src/utils/webauthn.ts"
-    },
-    "./utils/html": {
-      "types": "./ts/src/utils/html.ts",
-      "default": "./ts/src/utils/html.ts"
-    },
-    "./utils/sequence": {
-      "types": "./ts/src/utils/sequence.ts",
-      "default": "./ts/src/utils/sequence.ts"
-    },
-    "./utils/i18n": {
-      "types": "./ts/src/utils/i18n.ts",
-      "default": "./ts/src/utils/i18n.ts"
-    },
-    "./utils/slug": {
-      "types": "./ts/src/utils/slug.ts",
-      "default": "./ts/src/utils/slug.ts"
-    },
-    "./styles/base.css": "./ts/src/styles/base.css",
-    "./styles/forms.css": "./ts/src/styles/forms.css",
-    "./styles/tokens.css": "./ts/src/styles/tokens.css",
-    "./styles/optimistic.css": "./ts/src/styles/optimistic.css"
-  },
-  "peerDependencies": {
-    "@sveltejs/kit": "^3.0.0",
-    "bits-ui": "^2.0.0",
-    "lucide-svelte": "^0.563.0 || ^1.0.0",
-    "svelte": ">=5.57.1 <6",
-    "vite": "^8.0.12",
-    "zod": "^3.25.0 || ^4.0.0",
-    "@inflatable-cookie/nightfire": ">=0.7.0 <0.8",
-    "@inflatable-cookie/poodle-svelte": ">=0.5.0 <0.6"
-  },
-  "peerDependenciesMeta": {
-    "zod": {
-      "optional": true
-    }
-  },
-  "dependencies": {
-    "esm-env": "^1.2.2",
-    "isomorphic-dompurify": "^4.9.0",
-    "marked": "^18.3.0",
-    "smol-toml": "^1.9.1"
-  },
-  "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.2",
-    "@testing-library/dom": "^10.4.2",
-    "@testing-library/svelte": "^5.4.2",
-    "@types/node": "^26.6.11",
-    "@vitest/coverage-v8": "^5.1.2",
-    "@vitest/ui": "^5.1.2",
-    "bits-ui": "^2.22.0",
-    "lucide-static": "^1.84.0",
-    "lucide-svelte": "^1.0.1",
-    "prettier": "3.10.1",
-    "svelte": "^5.59.2",
-    "svelte-check": "^4.7.8",
-    "tsx": "^4.23.15",
-    "typescript": "6.0.3",
-    "vite": "^8.4.0",
-    "vitest": "^5.1.2",
-    "zod": "^4.6.7",
-    "jsdom": "^31.0.1",
-    "@inflatable-cookie/nightfire": "0.7.0",
-    "@inflatable-cookie/poodle-svelte": "0.5.0",
-    "@sveltejs/kit": "^3.4.1"
-  },
-  "guardrails": {
-    "srcDir": "./ts/src",
-    "extensions": [
-      ".ts",
-      ".svelte"
-    ],
-    "bannedPatterns": [],
-    "moduleScopeChecks": "@inflatable-cookie/underlay/tools/templates/sveltekit-ssr",
-    "suppressionPrefix": "guardrails-disable"
-  }
+	"name": "@inflatable-cookie/underlay",
+	"version": "0.12.1",
+	"private": true,
+	"type": "module",
+	"files": [
+		"ts"
+	],
+	"bin": {
+		"underlay-consumer-security": "./ts/bin/underlay-consumer-security.sh",
+		"underlay-workspace-shape": "./ts/bin/underlay-workspace-shape.ts",
+		"underlay-env-authority": "./ts/config/bin/underlay-env-authority.ts"
+	},
+	"exports": {
+		"./patterns": {
+			"svelte": "./ts/src/patterns/index.ts",
+			"types": "./ts/src/patterns/index.ts",
+			"default": "./ts/src/patterns/index.ts"
+		},
+		"./templates": {
+			"svelte": "./ts/src/templates/index.ts",
+			"types": "./ts/src/templates/index.ts",
+			"default": "./ts/src/templates/index.ts"
+		},
+		"./runtime/auth": {
+			"svelte": "./ts/src/runtime/auth.ts",
+			"types": "./ts/src/runtime/auth.ts",
+			"default": "./ts/src/runtime/auth.ts"
+		},
+		"./runtime/browser": {
+			"svelte": "./ts/src/runtime/browser.ts",
+			"types": "./ts/src/runtime/browser.ts",
+			"default": "./ts/src/runtime/browser.ts"
+		},
+		"./runtime/collections": {
+			"svelte": "./ts/src/runtime/collections.ts",
+			"types": "./ts/src/runtime/collections.ts",
+			"default": "./ts/src/runtime/collections.ts"
+		},
+		"./runtime/forms": {
+			"svelte": "./ts/src/runtime/forms.ts",
+			"types": "./ts/src/runtime/forms.ts",
+			"default": "./ts/src/runtime/forms.ts"
+		},
+		"./runtime/navigation": {
+			"svelte": "./ts/src/runtime/navigation.ts",
+			"types": "./ts/src/runtime/navigation.ts",
+			"default": "./ts/src/runtime/navigation.ts"
+		},
+		"./runtime/feedback": {
+			"svelte": "./ts/src/runtime/feedback.ts",
+			"types": "./ts/src/runtime/feedback.ts",
+			"default": "./ts/src/runtime/feedback.ts"
+		},
+		"./runtime/data": {
+			"svelte": "./ts/src/runtime/data.ts",
+			"types": "./ts/src/runtime/data.ts",
+			"default": "./ts/src/runtime/data.ts"
+		},
+		"./runtime/relations": {
+			"svelte": "./ts/src/runtime/relations.ts",
+			"types": "./ts/src/runtime/relations.ts",
+			"default": "./ts/src/runtime/relations.ts"
+		},
+		"./runtime/media": {
+			"svelte": "./ts/src/runtime/media.ts",
+			"types": "./ts/src/runtime/media.ts",
+			"default": "./ts/src/runtime/media.ts"
+		},
+		"./runtime/media/types": {
+			"svelte": "./ts/src/runtime/media/types.ts",
+			"types": "./ts/src/runtime/media/types.ts",
+			"default": "./ts/src/runtime/media/types.ts"
+		},
+		"./runtime/media/upload": {
+			"svelte": "./ts/src/runtime/media/upload.ts",
+			"types": "./ts/src/runtime/media/upload.ts",
+			"default": "./ts/src/runtime/media/upload.ts"
+		},
+		"./runtime/media/detail": {
+			"svelte": "./ts/src/runtime/media/detail.ts",
+			"types": "./ts/src/runtime/media/detail.ts",
+			"default": "./ts/src/runtime/media/detail.ts"
+		},
+		"./runtime/reorder": {
+			"svelte": "./ts/src/runtime/reorder.ts",
+			"types": "./ts/src/runtime/reorder.ts",
+			"default": "./ts/src/runtime/reorder.ts"
+		},
+		"./runtime/selection": {
+			"svelte": "./ts/src/runtime/selection.ts",
+			"types": "./ts/src/runtime/selection.ts",
+			"default": "./ts/src/runtime/selection.ts"
+		},
+		"./runtime/ai": {
+			"svelte": "./ts/src/runtime/ai.ts",
+			"types": "./ts/src/runtime/ai.ts",
+			"default": "./ts/src/runtime/ai.ts"
+		},
+		"./runtime": {
+			"svelte": "./ts/src/runtime/index.ts",
+			"types": "./ts/src/runtime/index.ts",
+			"default": "./ts/src/runtime/index.ts"
+		},
+		"./nightfire/editor": {
+			"svelte": "./ts/src/nightfire/editor.ts",
+			"types": "./ts/src/nightfire/editor.ts",
+			"default": "./ts/src/nightfire/editor.ts"
+		},
+		"./nightfire/media": {
+			"types": "./ts/src/nightfire/media/context.ts",
+			"default": "./ts/src/nightfire/media/context.ts"
+		},
+		"./styles": {
+			"svelte": "./ts/src/styles/index.ts",
+			"types": "./ts/src/styles/index.ts",
+			"default": "./ts/src/styles/index.ts"
+		},
+		"./client/http": {
+			"types": "./ts/src/client/http.ts",
+			"default": "./ts/src/client/http.ts"
+		},
+		"./client/auth": {
+			"types": "./ts/src/client/auth.ts",
+			"default": "./ts/src/client/auth.ts"
+		},
+		"./client/errors": {
+			"types": "./ts/src/client/errors.ts",
+			"default": "./ts/src/client/errors.ts"
+		},
+		"./client/format": {
+			"types": "./ts/src/client/format.ts",
+			"default": "./ts/src/client/format.ts"
+		},
+		"./client/navigation": {
+			"types": "./ts/src/client/navigation.ts",
+			"default": "./ts/src/client/navigation.ts"
+		},
+		"./client/query": {
+			"types": "./ts/src/client/query.ts",
+			"default": "./ts/src/client/query.ts"
+		},
+		"./client/page-lists": {
+			"types": "./ts/src/client/page-lists.ts",
+			"default": "./ts/src/client/page-lists.ts"
+		},
+		"./client/pagination": {
+			"types": "./ts/src/client/pagination.ts",
+			"default": "./ts/src/client/pagination.ts"
+		},
+		"./client/suggestions": {
+			"types": "./ts/src/client/suggestions.ts",
+			"default": "./ts/src/client/suggestions.ts"
+		},
+		"./client/media": {
+			"types": "./ts/src/client/media.ts",
+			"default": "./ts/src/client/media.ts"
+		},
+		"./client/route-protection": {
+			"types": "./ts/src/client/route-protection.ts",
+			"default": "./ts/src/client/route-protection.ts"
+		},
+		"./client/auth-types": {
+			"types": "./ts/src/client/auth-types.ts",
+			"default": "./ts/src/client/auth-types.ts"
+		},
+		"./client/envelopes": {
+			"types": "./ts/src/client/envelopes.ts",
+			"default": "./ts/src/client/envelopes.ts"
+		},
+		"./client/restore": {
+			"types": "./ts/src/client/restore.ts",
+			"default": "./ts/src/client/restore.ts"
+		},
+		"./client/types": {
+			"types": "./ts/src/client/types.ts",
+			"default": "./ts/src/client/types.ts"
+		},
+		"./client/sveltekit": {
+			"types": "./ts/src/client/sveltekit.ts",
+			"default": "./ts/src/client/sveltekit.ts"
+		},
+		"./client/useAuth": {
+			"types": "./ts/src/client/useAuth.ts",
+			"default": "./ts/src/client/useAuth.ts"
+		},
+		"./client": {
+			"types": "./ts/src/client/index.ts",
+			"default": "./ts/src/client/index.ts"
+		},
+		"./testing": {
+			"types": "./ts/src/testing/index.ts",
+			"default": "./ts/src/testing/index.ts"
+		},
+		"./tools/guardrails": {
+			"types": "./ts/src/tools/guardrails.ts",
+			"default": "./ts/src/tools/guardrails.ts"
+		},
+		"./tools/guardrails-config": {
+			"types": "./ts/src/tools/guardrails-config.ts",
+			"default": "./ts/src/tools/guardrails-config.ts"
+		},
+		"./tools/templates/sveltekit-ssr": {
+			"types": "./ts/src/tools/templates/sveltekit-ssr.ts",
+			"default": "./ts/src/tools/templates/sveltekit-ssr.ts"
+		},
+		"./tools/templates/banned-apis": {
+			"types": "./ts/src/tools/templates/banned-apis.ts",
+			"default": "./ts/src/tools/templates/banned-apis.ts"
+		},
+		"./tools/workspace-shape": {
+			"types": "./ts/src/tools/workspace-shape.ts",
+			"default": "./ts/src/tools/workspace-shape.ts"
+		},
+		"./tools/env-authority": {
+			"types": "./ts/config/tools/env-authority.ts",
+			"default": "./ts/config/tools/env-authority.ts"
+		},
+		"./server": {
+			"types": "./ts/src/server/index.ts",
+			"default": "./ts/src/server/index.ts"
+		},
+		"./server/config-stack": {
+			"types": "./ts/config/config-stack.ts",
+			"default": "./ts/config/config-stack.ts"
+		},
+		"./utils/webauthn": {
+			"types": "./ts/src/utils/webauthn.ts",
+			"default": "./ts/src/utils/webauthn.ts"
+		},
+		"./utils/html": {
+			"types": "./ts/src/utils/html.ts",
+			"default": "./ts/src/utils/html.ts"
+		},
+		"./utils/sequence": {
+			"types": "./ts/src/utils/sequence.ts",
+			"default": "./ts/src/utils/sequence.ts"
+		},
+		"./utils/i18n": {
+			"types": "./ts/src/utils/i18n.ts",
+			"default": "./ts/src/utils/i18n.ts"
+		},
+		"./utils/slug": {
+			"types": "./ts/src/utils/slug.ts",
+			"default": "./ts/src/utils/slug.ts"
+		},
+		"./styles/base.css": "./ts/src/styles/base.css",
+		"./styles/forms.css": "./ts/src/styles/forms.css",
+		"./styles/tokens.css": "./ts/src/styles/tokens.css",
+		"./styles/optimistic.css": "./ts/src/styles/optimistic.css"
+	},
+	"peerDependencies": {
+		"@sveltejs/kit": "^3.0.0",
+		"bits-ui": "^2.0.0",
+		"lucide-svelte": "^0.563.0 || ^1.0.0",
+		"svelte": ">=5.57.1 <6",
+		"vite": "^8.0.12",
+		"zod": "^3.25.0 || ^4.0.0",
+		"@inflatable-cookie/nightfire": ">=0.7.0 <0.8",
+		"@inflatable-cookie/poodle-svelte": ">=0.5.0 <0.6"
+	},
+	"peerDependenciesMeta": {
+		"zod": {
+			"optional": true
+		}
+	},
+	"dependencies": {
+		"esm-env": "^1.2.2",
+		"isomorphic-dompurify": "^4.9.0",
+		"marked": "^18.3.0",
+		"smol-toml": "^1.9.1"
+	},
+	"devDependencies": {
+		"@sveltejs/vite-plugin-svelte": "^7.3.2",
+		"@testing-library/dom": "^10.4.2",
+		"@testing-library/svelte": "^5.4.2",
+		"@types/node": "^26.6.11",
+		"@vitest/coverage-v8": "^5.1.2",
+		"@vitest/ui": "^5.1.2",
+		"bits-ui": "^2.22.0",
+		"lucide-static": "^1.84.0",
+		"lucide-svelte": "^1.0.1",
+		"prettier": "3.10.1",
+		"svelte": "^5.59.2",
+		"svelte-check": "^4.7.8",
+		"tsx": "^4.23.15",
+		"typescript": "6.0.3",
+		"vite": "^8.4.0",
+		"vitest": "^5.1.2",
+		"zod": "^4.6.7",
+		"jsdom": "^31.0.1",
+		"@inflatable-cookie/nightfire": "0.7.0",
+		"@inflatable-cookie/poodle-svelte": "0.5.0",
+		"@sveltejs/kit": "^3.4.1"
+	},
+	"guardrails": {
+		"srcDir": "./ts/src",
+		"extensions": [
+			".ts",
+			".svelte"
+		],
+		"bannedPatterns": [],
+		"moduleScopeChecks": "@inflatable-cookie/underlay/tools/templates/sveltekit-ssr",
+		"suppressionPrefix": "guardrails-disable"
+	}
 }

@@ -1,15 +1,21 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { parse, type TomlTable, type TomlValue } from "smol-toml";
+import { parse } from "smol-toml";
+import {
+	isTable,
+	mergeTables,
+	setDottedValue,
+	type ConfigTable,
+	type ConfigValue,
+} from "./tables.js";
+
+export { readDottedValue, type ConfigTable, type ConfigValue } from "./tables.js";
 
 export const DEFAULT_CONFIG_DIR = "config";
 export const DEFAULT_ENVIRONMENT = "dev";
 export const DEFAULT_ENV_VAR = "ENVIRONMENT";
 export const LEGACY_ENV_VAR = "ENVIRONMENT_NAME";
-
-export type ConfigValue = TomlValue;
-export type ConfigTable = TomlTable;
 
 export interface LoadConfigStackOptions {
 	projectRoot?: string;
@@ -21,6 +27,7 @@ export interface LoadConfigStackOptions {
 }
 
 let warnedLegacyEnvironment = false;
+let warnedLegacyStack = false;
 
 export function environmentName(options: LoadConfigStackOptions = {}): string {
 	let raw = options.environment ?? process.env[options.environmentVar ?? DEFAULT_ENV_VAR];
@@ -47,7 +54,14 @@ function assertSafeConfigName(name: string, kind: string): void {
 	}
 }
 
+/** @deprecated Use loadConfig from @inflatable-cookie/underlay-config. */
 export function loadConfigStack(options: LoadConfigStackOptions = {}): ConfigTable {
+	if (!warnedLegacyStack) {
+		warnedLegacyStack = true;
+		console.warn(
+			"loadConfigStack is deprecated; use loadConfig from @inflatable-cookie/underlay-config",
+		);
+	}
 	const configDir =
 		options.configDir ?? join(options.projectRoot ?? process.cwd(), DEFAULT_CONFIG_DIR);
 	const environment = environmentName(options);
@@ -71,27 +85,6 @@ export function loadConfigStack(options: LoadConfigStackOptions = {}): ConfigTab
 	return merged;
 }
 
-export function readDottedValue<T = ConfigValue>(
-	config: ConfigTable,
-	dottedKey: string,
-): T | undefined {
-	let current: ConfigValue | undefined = config;
-
-	for (const part of dottedKey.split(".")) {
-		if (
-			isUnsafeKey(part) ||
-			!isTable(current) ||
-			!Object.prototype.hasOwnProperty.call(current, part)
-		) {
-			return undefined;
-		}
-
-		current = current[part];
-	}
-
-	return current as T | undefined;
-}
-
 function mergeConfigFile(target: ConfigTable, path: string, required: boolean): void {
 	if (!existsSync(path)) {
 		if (required) {
@@ -106,54 +99,4 @@ function mergeConfigFile(target: ConfigTable, path: string, required: boolean): 
 	}
 
 	mergeTables(target, parsed);
-}
-
-function mergeTables(target: ConfigTable, overlay: ConfigTable): void {
-	for (const [key, value] of Object.entries(overlay)) {
-		if (isUnsafeKey(key)) {
-			continue;
-		}
-		const current = target[key];
-		if (isTable(current) && isTable(value)) {
-			mergeTables(current, value);
-		} else {
-			target[key] = value;
-		}
-	}
-}
-
-function setDottedValue(target: ConfigTable, dottedKey: string, value: ConfigValue): void {
-	const parts = dottedKey.split(".");
-	if (parts.some((part) => part.trim().length === 0)) {
-		throw new Error(`Config override key is empty: ${dottedKey}`);
-	}
-	if (parts.some(isUnsafeKey)) {
-		throw new Error(`Config override key contains a forbidden segment: ${dottedKey}`);
-	}
-
-	let current = target;
-	for (const part of parts.slice(0, -1)) {
-		const next = current[part];
-		if (next === undefined) {
-			const table: ConfigTable = {};
-			current[part] = table;
-			current = table;
-		} else if (isTable(next)) {
-			current = next;
-		} else {
-			throw new Error(`Config override cannot descend through non-table value: ${dottedKey}`);
-		}
-	}
-
-	current[parts[parts.length - 1]!] = value;
-}
-
-function isUnsafeKey(key: string): boolean {
-	return key === "__proto__" || key === "constructor" || key === "prototype";
-}
-
-function isTable(value: unknown): value is ConfigTable {
-	return (
-		value !== null && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date)
-	);
 }

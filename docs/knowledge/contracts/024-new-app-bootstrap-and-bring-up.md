@@ -31,8 +31,9 @@ Live workspace evidence:
   `packages/froyo`, root `docs/`, one root Bun manifest and lockfile, internal
   `workspace:*` edges, and released Underlay/Poodle dependencies.
 - `underlay-reference` — the conformant bootstrap fixture after `g09.025`.
-- `contact-patch`, `compli-me`, `songsprout` — consumers normalized and
-  independently checked through `g09.026`–`g09.030`.
+- Historical workspace evidence includes `contact-patch`, `compli-me` and
+  `songsprout`. [Contract 023](023-release-and-compatibility-rollout.md)
+  owns the live rollout roster.
 
 Supporting shared contracts:
 
@@ -173,6 +174,9 @@ Rules:
   `"@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#vX.Y.Z"`
   for JavaScript, and `{ git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z" }`
   for Cargo;
+- pin the standalone Bun config package at the same release version when
+  using `loadConfig`, build-time public config or the env-authority bin
+  without the UI package. See the [install forms](023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin);
 - depend on Poodle through released package versions;
 - use `workspace:*` for internal JavaScript dependencies between `apps/*` and
   `packages/*`;
@@ -308,11 +312,9 @@ A normal workspace exposes at least:
 - `config/required-secrets.txt` for startup-critical secret/runtime keys
 - API config layering notes where the API supports typed config files
 
-Expected API config posture when applicable:
-
-1. committed defaults
-2. local override file
-3. env injection highest precedence
+Use the [canonical loader order](031-config-and-secrets.md#precedence) for
+layered configuration. Static and SSR apps can generate a browser config
+module from the same stack during the build.
 
 Rules:
 

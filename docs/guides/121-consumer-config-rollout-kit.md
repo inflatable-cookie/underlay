@@ -22,7 +22,9 @@ Underlay-consuming app.
 - [ ] Add typed behavior defaults in `config/default.toml`
 - [ ] Add named shared overlays as needed: `config/dev.toml`, `config/uat.toml`, `config/production.toml`
 - [ ] Keep `config/local.toml` as a gitignored personal override only
-- [ ] Wire bootstrap to typed config for `app-behavior` keys
+- [ ] Wire bootstrap to [`ConfigLoader`](192-config-model.md) for `app-behavior` keys
+- [ ] Set `ENVIRONMENT` for runtime, builds and CI
+- [ ] Generate browser config during static and SSR builds using [the Bun config package](120-configuration.md#recommended-project-layout)
 - [ ] Keep only `secret` + `runtime-env` in env bootstrap
 - [ ] Declare true secrets under root `[secrets.keys]` with Effigy targets
 - [ ] Add `config/env-manifest.txt` for the remaining allowed env keys
@@ -42,7 +44,7 @@ Underlay-consuming app.
 ## 2. Cutover Checklist
 
 1. Add typed defaults in `config/default.toml` for all migrated behavior keys.
-2. Add named overlays for shared environment drift: `config/dev.toml`, `config/uat.toml`, `config/production.toml`.
+2. Add an overlay for every deployed environment, including `config/dev.toml`, `config/uat.toml`, `config/production.toml`.
 3. Leave `config/local.toml` gitignored and optional for personal non-secret patches only.
 4. Update bootstrap to read behavior from typed config first and keep env only for secrets/runtime.
 5. Declare true secrets in root `effigy.toml` under `[secrets.keys]`.
@@ -81,12 +83,12 @@ Recommended app-level file:
 
 ### B. Static env/secret authority (CI-safe, no secret values)
 
-Published bin: `underlay-env-authority`
+Install [the config package](../knowledge/contracts/023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin) to run the published `underlay-env-authority` bin in Bun.
 
 ```bash
 underlay-env-authority ../your-app
 bunx underlay-env-authority ../your-app
-bun ../underlay/ts/bin/underlay-env-authority.ts ../your-app
+bun ../underlay/ts/config/bin/underlay-env-authority.ts ../your-app
 ```
 
 This check proves the authority files exist, parse, and relate. It does not
@@ -118,16 +120,7 @@ Do not make CI require material secret values.
   run: bunx underlay-env-authority .
 ```
 
-## 6. Current Consumer Queue
+## 6. Rollout
 
-`acowtancy` is the reference proof for this posture.
-
-Replicate the same model next in:
-
-1. `underlay-reference`
-2. `contact-patch`
-3. `compli-me`
-4. `songsprout`
-
-Treat each root as the rollout boundary. Update every affected child package
-inside that workspace, not just the admin surface.
+Follow the [rollout order and live consumer roster](../knowledge/contracts/023-release-and-compatibility-rollout.md).
+Treat each root as the rollout boundary and update all affected child packages.

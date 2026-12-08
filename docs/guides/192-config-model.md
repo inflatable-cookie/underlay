@@ -80,8 +80,8 @@ environment.
 
 `ENVIRONMENT` is required. Staging is the single pre-production tier: `uat`
 resolves to Staging but still selects `uat.toml`. Use `is_deployed()` for
-Staging and Prod, and `is_production()` for Prod only. Unknown behavior names
-resolve to Prod.
+all tiers outside Local, Effigy and Test, and `is_production()` for Prod only.
+Unknown behavior names resolve to Prod.
 
 ## Config file layering
 

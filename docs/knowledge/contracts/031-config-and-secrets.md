@@ -12,11 +12,12 @@ struct and `underlay_config::ConfigLoader`, and never calls `std::env::var`.
 This contract is normative for the schema, selection, env overrides, validation
 and secrets. [Guide 192](../../guides/192-config-model.md) shows how to use it.
 Live consumers: `underlay-reference` (`apps/acme-api`) and `acowtancy`
-(`apps/farmyard`).
+(`apps/farmyard`). `compli-me` and `songsprout` are retired consumers.
 
 `ConfigLoader` and the section types ship in 0.13.0 beside the older
-`ConfigStack`, which stays as the low-level file merger. The strict rules here
-apply to `ConfigLoader` only.
+`ConfigStack`, which stays as the low-level file merger. The TypeScript package
+`@inflatable-cookie/underlay-config` uses the same stack rules in `loadConfig`.
+The Rust service validators run at Rust startup.
 
 ## Config classes
 
@@ -186,11 +187,10 @@ Rules:
 
 ## Selection
 
-- `ENVIRONMENT` is required. `ConfigLoader` refuses to start without it. It
-  picks the behaviour class and the `<name>.toml` overlay.
-- Local-dev means `local`, `effigy` and `test`. For the loader every other
-  environment is deployed, **including `dev`**. This is wider than
-  `Environment::is_deployed()`, which means Staging or Prod.
+- `ENVIRONMENT` is required by both loaders. It picks the behaviour class
+  and the `<name>.toml` overlay.
+- `Environment::is_deployed()` is true for every tier outside Local, Effigy
+  and Test, including Dev. Both loaders use this definition.
 - `default.toml` is always required. `<name>.toml` is required when deployed.
 - `local.toml` is a gitignored personal patch, read in local-dev only. Deployed
   processes ignore it with a warning in 0.13 and will reject it in 0.14.
@@ -198,11 +198,12 @@ Rules:
   checkout.
 - Operator ruling (Tom, 2026-12-08): Staging is the single pre-production
   tier; `uat` is an alias for Staging, while the raw name selects `uat.toml`.
-  Unknown behavior environments resolve to Prod. Use `is_deployed()` for
-  Staging or Prod and `is_production()` for Prod only.
+  Unknown behavior environments resolve to Prod. Use `is_production()` for
+  Prod only.
 - `ENVIRONMENT_NAME` is a deprecated fallback when `ENVIRONMENT` is unset.
-- `ConfigStack` and `Environment::resolve` keep their behaviour: the stack still
-  defaults to `dev` when unset, and `resolve` still returns Prod.
+- Rust `ConfigStack` and the deprecated TypeScript `loadConfigStack` default
+  to the `dev` overlay when unset. `Environment::resolve` defaults to Prod.
+  The root TypeScript config-stack export remains available during 0.13.
 
 ## Precedence
 
@@ -390,7 +391,23 @@ description = "Application database connection URL."
 - Required `PUBLIC_*` keys are listed in `config/env-manifest.txt` or setup
   docs.
 
-## Next Task
+### Generated public config
 
-Move consumers onto `ConfigLoader`, and bring the TypeScript loader onto the
-same fixtures and rules.
+Run `generatePublicConfig` with Bun at build time for static and SSR apps.
+It writes a TypeScript module exporting `publicApiConfig` only when the
+contents change. The module carries the raw overlay name as `environment`
+and the four public values from `app.urls`. An unset built-in value is `null`.
+
+Only named fields are projected. Declare custom fields by dotted path in
+`fields` and app-owned secret paths in `secretPaths`. Missing required
+fields fail the build. Optional fields emit `null`. Values may be scalars
+or lists of scalars. Shared and app-declared secret paths are refused,
+including when the requested path contains a secret descendant.
+`include: ["errorTracking"]` adds the adapter, browser ingest URL, connect
+origin, public auth value and release.
+
+For SSR, `resolveServerApiBaseUrl` takes the runtime environment and selects
+the explicit API URL, then the Effigy API origin when `allowProfile` is set
+in Effigy, then an HTTP URL built from the host and port, then a supplied
+development fallback. The caller decides when to supply the fallback. The
+resolver throws if the first available target is invalid or no target is set.

@@ -43,7 +43,7 @@ Primary TS support:
 - [`../../../ts/src/tools/templates/sveltekit-ssr.ts`](../../../ts/src/tools/templates/sveltekit-ssr.ts)
 - [`../../../ts/src/tools/templates/banned-apis.ts`](../../../ts/src/tools/templates/banned-apis.ts)
 - [`../../../ts/src/tools/workspace-shape.ts`](../../../ts/src/tools/workspace-shape.ts)
-- [`../../../ts/src/tools/env-authority.ts`](../../../ts/src/tools/env-authority.ts)
+- [`../../../ts/config/tools/env-authority.ts`](../../../ts/config/tools/env-authority.ts)
 - [`../../../ts/src/testing/index.ts`](../../../ts/src/testing/index.ts)
 - [`../../../ts/src/testing/http-client-mock.ts`](../../../ts/src/testing/http-client-mock.ts)
 
@@ -237,7 +237,7 @@ Rules:
 
 ### Consumer env-authority checker
 
-`ts/src/tools/env-authority.ts` owns the retained static env/secret-inventory
+`ts/config/tools/env-authority.ts` owns the retained static env/secret-inventory
 check.
 
 Core pieces:

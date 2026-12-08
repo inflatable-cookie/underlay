@@ -27,7 +27,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isCliEntrypoint } from "./cli-entrypoint.js";
+import { isCliEntrypoint } from "../../config/tools/cli-entrypoint.js";
 import { getLineNumberFromIndex, getLineStarts } from "./guardrails/line-utils.js";
 import { scanModuleScopeBrowserApis } from "./guardrails/scanner.js";
 import { isSuppressed } from "./guardrails/suppressions.js";
