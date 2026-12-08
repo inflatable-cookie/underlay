@@ -82,7 +82,12 @@ fn http_start_with_stored_credentials_preserves_the_allow_list() {
 #[cfg(feature = "danger-allow-state-serialisation")]
 #[test]
 fn http_finish_discoverable_authentication_verifies_signature_and_updates_counter() {
-    let service = service();
+    // The signed fixture originates from example.com, which is an additional origin.
+    let service = WebAuthnService::new(
+        WebAuthnConfig::new("example.com", "https://admin.example.com", "Example")
+            .with_additional_rp_origins(["https://example.com"]),
+    )
+    .unwrap();
     let fixture = fixture();
     // Reconstruct the saved challenge for which the fixture assertion was signed.
     let mut saved_state = serde_json::to_value(start_discoverable(&service)).unwrap();
