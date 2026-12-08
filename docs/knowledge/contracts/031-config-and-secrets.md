@@ -226,10 +226,14 @@ cookie_secure = true
 app_url = "https://admin.example.test"
 
 [app.auth]
-webauthn_rp_id = "admin.example.test"
+webauthn_rp_id = "example.test"
 webauthn_rp_origin = "https://admin.example.test"
+webauthn_additional_rp_origins = ["https://example.test"]
 webauthn_rp_name = "Example"
 ```
+
+The optional `webauthn_additional_rp_origins` list names explicitly allowed
+origins. Every origin must have the RP ID as its host or a parent domain.
 
 ### Bootstrap boundary rule
 

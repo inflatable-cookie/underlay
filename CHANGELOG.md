@@ -12,6 +12,12 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 - Update `serde_json` to 1.0.157, past RUSTSEC-2026-0649, RUSTSEC-2026-0650
   and RUSTSEC-2026-0659.
 
+### Added
+
+- `underlay-auth-webauthn` accepts an explicit list of additional RP origins.
+  This additive API is optional; consumers can pass their other hosts with
+  `WebAuthnConfig::with_additional_rp_origins`.
+
 ## [0.12.0] - 2026-11-29
 
 ### Changed

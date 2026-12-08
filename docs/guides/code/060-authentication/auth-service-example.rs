@@ -684,11 +684,11 @@ pub async fn create_app_state(pool: sqlx::PgPool) -> Result<Arc<AppState>, anyho
 
     // WebAuthn Service
     let webauthn_service = Arc::new(
-        WebAuthnService::new(WebAuthnConfig {
-            rp_id: auth_behavior.webauthn.rp_id.clone(),
-            rp_origin: auth_behavior.webauthn.rp_origin.clone(),
-            rp_name: auth_behavior.webauthn.rp_name.clone(),
-        })
+        WebAuthnService::new(WebAuthnConfig::new(
+            &auth_behavior.webauthn.rp_id,
+            &auth_behavior.webauthn.rp_origin,
+            &auth_behavior.webauthn.rp_name,
+        ))
         .map_err(|e| anyhow::anyhow!("WebAuthn service error: {}", e))?,
     );
 

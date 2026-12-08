@@ -480,12 +480,9 @@ pub struct WebAuthnAuthService {
 }
 
 impl WebAuthnAuthService {
-    pub fn new(rp_id: &str, rp_origin: &str, rp_name: &str, state: AuthStateStore) -> AuthResult<Self> {
-        let config = WebAuthnConfig {
-            rp_id: rp_id.to_string(),
-            rp_origin: rp_origin.to_string(),
-            rp_name: rp_name.to_string(),
-        };
+    pub fn new(rp_id: &str, rp_origin: &str, rp_name: &str, additional_origins: &[String], state: AuthStateStore) -> AuthResult<Self> {
+        let config = WebAuthnConfig::new(rp_id, rp_origin, rp_name)
+            .with_additional_rp_origins(additional_origins.iter().cloned());
         let webauthn = WebAuthnService::new(config)?;
         Ok(Self { webauthn, state })
     }

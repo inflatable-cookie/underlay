@@ -379,11 +379,8 @@ let jwt = JwtService::new(JwtConfig::from_values(
 ))?;
 
 let argon2 = Argon2Hasher::with_params(65536, 3, 4);
-let webauthn = WebAuthnService::new(WebAuthnConfig {
-    rp_id: "myapp.com".to_string(),
-    rp_origin: "https://myapp.com".to_string(),
-    rp_name: "My App".to_string(),
-})?;
+let webauthn = WebAuthnService::new(WebAuthnConfig::new("myapp.com", "https://myapp.com", "My App")
+    .with_additional_rp_origins(["https://admin.myapp.com"]))?;
 
 let oauth = GoogleOAuthService::new(GoogleOAuthConfig {
     client_id: std::env::var("AUTH_GOOGLE_CLIENT_ID")?,
