@@ -79,9 +79,12 @@ Use this precedence (lowest to highest):
 - `uat.toml`
 - `production.toml`
 
-Use `ENVIRONMENT_NAME` to select the named overlay at runtime. It defaults to
-`dev` when unset. Deployed services should set `ENVIRONMENT_NAME` to the
-matching deploy environment name, such as `uat` or `production`.
+Use `ENVIRONMENT` to select the named overlay at runtime. The config stack defaults
+to `dev` when unset. Set it to the deployed overlay name, such as `uat` or
+`production`. `ENVIRONMENT_NAME` is a deprecated fallback, to be removed in
+the next minor. `uat` maps to the Staging behavior tier while selecting
+`uat.toml`; use `is_deployed()` for Staging and Prod, or `is_production()`
+for Prod only.
 
 `local.toml` is not an environment. It is a developer-local last-mile override
 for non-secret values that should not be shared.
@@ -115,7 +118,6 @@ Apps may use `underlay-config` for file stacking:
 use underlay_config::ConfigStack;
 
 let config: AppConfig = ConfigStack::from_project_root(".")
-    .with_environment_from_env()
     .with_optional_local_overlay("local")
     .load()?;
 ```

@@ -2,7 +2,7 @@
 # Keep only true secrets and real runtime-env keys here.
 # Static authority (`underlay-env-authority`) reads this key list only.
 DATABASE_URL
-ENVIRONMENT_NAME
+ENVIRONMENT
 HOST
 PORT
 PUBLIC_HOST

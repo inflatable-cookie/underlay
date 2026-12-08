@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use serde::de::DeserializeOwned;
 use toml::Value;
@@ -20,7 +21,10 @@ impl ConfigStack {
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
         Self {
             config_dir: config_dir.into(),
-            environment: Some(DEFAULT_ENVIRONMENT.to_owned()),
+            environment: Some(environment_from_vars(
+                env::var(DEFAULT_ENV_VAR).ok(),
+                || env::var("ENVIRONMENT_NAME").ok(),
+            )),
             local_overlay: None,
             env_overrides: Vec::new(),
         }
@@ -37,29 +41,6 @@ impl ConfigStack {
         } else {
             Some(environment)
         };
-        self
-    }
-
-    /// Select the environment overlay from process env (`ENVIRONMENT_NAME`,
-    /// falling back to `dev`).
-    ///
-    /// Deprecated: name the overlay from the resolved environment instead —
-    /// `Environment::resolve_name("ENVIRONMENT", Some("<APP>_ENV"))` from
-    /// `underlay-observability`, passed to [`ConfigStack::with_environment`].
-    /// That keeps the overlay name and the behavior env on one resolution
-    /// path; this method reads a different variable (`ENVIRONMENT_NAME`)
-    /// than the fleet's behavior resolution (`ENVIRONMENT`).
-    #[deprecated(
-        note = "use Environment::resolve_name + with_environment instead (single resolution path)"
-    )]
-    pub fn with_environment_from_env(mut self) -> Self {
-        self.environment = Some(
-            env::var(DEFAULT_ENV_VAR)
-                .ok()
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| DEFAULT_ENVIRONMENT.to_owned()),
-        );
         self
     }
 
@@ -173,4 +154,46 @@ fn validate_overlay_name(name: &str) -> Result<(), ConfigError> {
     }
 
     Ok(())
+}
+
+fn environment_from_vars(
+    primary: Option<String>,
+    legacy: impl FnOnce() -> Option<String>,
+) -> String {
+    let value = primary.or_else(|| {
+        let value = legacy();
+        if value.is_some() {
+            static WARN: Once = Once::new();
+            WARN.call_once(|| {
+                tracing::warn!("ENVIRONMENT_NAME is deprecated; set ENVIRONMENT instead")
+            });
+        }
+        value
+    });
+    value
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_ENVIRONMENT.to_owned())
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::environment_from_vars;
+
+    #[test]
+    fn environment_precedence_and_defaults() {
+        assert_eq!(
+            environment_from_vars(Some(" uat ".into()), || Some("prod".into())),
+            "uat"
+        );
+        assert_eq!(
+            environment_from_vars(None, || Some("staging".into())),
+            "staging"
+        );
+        assert_eq!(environment_from_vars(None, || None), "dev");
+        assert_eq!(
+            environment_from_vars(Some(String::new()), || Some("prod".into())),
+            "dev"
+        );
+    }
 }
