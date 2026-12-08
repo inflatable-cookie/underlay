@@ -409,5 +409,5 @@ origin, public auth value and release.
 For SSR, `resolveServerApiBaseUrl` takes the runtime environment and selects
 the explicit API URL, then the Effigy API origin when `allowProfile` is set
 in Effigy, then an HTTP URL built from the host and port, then a supplied
-development fallback. It throws if the first available target is invalid
-or no target is set.
+development fallback. The caller decides when to supply the fallback. The
+resolver throws if the first available target is invalid or no target is set.

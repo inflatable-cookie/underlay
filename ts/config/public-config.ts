@@ -118,7 +118,7 @@ export interface ResolveServerApiBaseUrlOptions {
 	urlKey: string;
 	hostPortKey: string;
 	allowProfile: boolean;
-	/** Supply a fallback only for a development runtime. */
+	/** The caller decides when to supply this development fallback. */
 	devFallback?: string;
 }
 

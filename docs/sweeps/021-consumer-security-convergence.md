@@ -23,8 +23,9 @@ Status legend: **ok** = canonical, **var** = works but deviates, **gap** = actio
 unknown values → `Prod` via `underlay_observability::Environment::parse`;
 single source consumed by CORS, seeds, cookies, blob, docs gating. Staging is
 the single pre-production tier (`uat` is its alias); `is_deployed()` selects
-all tiers outside Local, Effigy and Test, while `is_production()` selects Prod only. Config stacks
-accept `ENVIRONMENT_NAME` only as a deprecated fallback until the next minor.
+all tiers outside Local, Effigy and Test, while `is_production()` selects Prod
+only. Config stacks accept `ENVIRONMENT_NAME` only as a deprecated fallback
+until the next minor.
 The table below records historical consumer evidence, not the supported contract.
 
 | App | Var(s) | Unset default | Status |

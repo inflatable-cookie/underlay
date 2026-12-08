@@ -131,12 +131,13 @@ The SSR server can resolve its private API target at startup.
 ```ts
 import { resolveServerApiBaseUrl } from "@inflatable-cookie/underlay-config";
 
+const inEffigy = process.env.ENVIRONMENT?.trim().toLowerCase() === "effigy";
 const apiTarget = resolveServerApiBaseUrl({
   env: process.env,
   urlKey: "APP_API_BASE_URL",
   hostPortKey: "APP_API_HOSTPORT",
-  allowProfile: dev,
-  devFallback: dev ? "http://127.0.0.1:41001" : undefined,
+  allowProfile: inEffigy,
+  devFallback: inEffigy ? "http://127.0.0.1:41001" : undefined,
 });
 ```
 
