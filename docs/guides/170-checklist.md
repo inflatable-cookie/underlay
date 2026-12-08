@@ -52,8 +52,7 @@ Use this checklist to verify your project is properly set up.
 
 ## Configuration
 
-- [ ] `config/env-manifest.txt` documents runtime environment keys
-- [ ] `config/required-secrets.txt` documents startup-critical secrets
+- [ ] `config/env.toml` declares runtime environment keys, secrets, consumers, and vault targets
 - [ ] No committed `.env` files are required by runtime packages
 - [ ] Environment variables and config precedence are documented
 - [ ] Configuration validation at startup

@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: acme-uat-api
+    envVars:
+      - key: ENVIRONMENT
+        value: uat
+      - key: API_SECRET
+        value: super-secret-do-not-echo
+      - key: UNDECLARED_RENDER_KEY
+        value: hello

@@ -236,12 +236,13 @@ A sibling `../underlay` checkout can use:
 run = "bun ../underlay/ts/config/bin/underlay-env-authority.ts ."
 ```
 
-The checker proves `config/env-manifest.txt` and `config/required-secrets.txt`
-exist when the workspace has a runtime env reader, that both files parse as key
-lists, and that required keys are declared in the manifest. It does not read
-`.env` files or guess which product secrets are mandatory. Live value presence
-stays with `underlay/scripts/check-env-manifest.sh` and is not a CI secret
-requirement.
+The checker validates `config/env.toml` against source reads, the Effigy
+secrets manifest (`infra/secrets.toml` or `effigy.toml`), Render blueprints,
+and `config/*.toml` overlays (including environment-neutral `default.toml`).
+It never reads `.env` files or secret values. For live process-environment
+presence checks, run `underlay-env-authority --live --consumer <name> .` (names
+only, never a CI secret requirement). Workspaces still on legacy `.txt` files
+can run `underlay-env-authority migrate .` to draft `config/env.toml`.
 
 ### Upgrading Underlay
 

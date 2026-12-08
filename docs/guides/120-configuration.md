@@ -164,7 +164,7 @@ For each consuming app:
    `config/production.toml` where shared environment behavior differs.
 6. Declare true local secrets in root `[secrets.keys]` with the right Effigy
    targets.
-7. Update docs and `config/env-manifest.txt` to remove migrated keys.
+7. Update docs and `config/env.toml` to remove migrated keys.
 8. Enforce allowlist/guardrails in CI.
 9. Remove deprecated keys after the agreed transition window.
 
@@ -172,7 +172,7 @@ For each consuming app:
 
 Applied from `underlay-reference/apps/acme-api` migration:
 
-1. Remove migrated behavior keys from `config/env-manifest.txt` as soon as typed defaults exist in `config/default.toml`.
+1. Remove migrated behavior keys from `config/env.toml` as soon as typed defaults exist in `config/default.toml`.
 2. Keep JWT key material in env, but source JWT behavior from typed config using `JwtConfig::from_values(...)`.
 3. Add startup warnings for legacy behavior env keys that are now ignored, with typed replacement field names.
 4. Keep focused bootstrap tests that assert migrated behavior env keys do not override typed config.

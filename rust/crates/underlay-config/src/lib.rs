@@ -13,6 +13,7 @@ mod bindings;
 mod constants;
 mod decode;
 mod discovery;
+mod env_authority;
 mod env_key;
 mod env_reader;
 mod error;
@@ -30,6 +31,9 @@ mod validate;
 
 pub use constants::{DEFAULT_CONFIG_DIR, DEFAULT_ENVIRONMENT, DEFAULT_ENV_VAR};
 pub use discovery::discover_config_dir;
+pub use env_authority::{
+    assert_env_keys_declared, check_env_keys_declared, EnvAuthorityParityError,
+};
 pub use env_key::{EnvKey, EnvKeyKind};
 pub use error::ConfigError;
 pub use loader::{AppSection, ConfigLoader, Context, Loaded, Service, UndeclaredEnvKey};

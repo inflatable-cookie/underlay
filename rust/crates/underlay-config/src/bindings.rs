@@ -61,6 +61,38 @@ pub(crate) const SHARED_KEYS: [&str; 45] = [
     "PUBLIC_SCHEME",
 ];
 
+/// Shared keys whose canonical env-authority class is `secret`.
+pub(crate) const SHARED_SECRET_KEYS: [&str; 13] = [
+    "DATABASE_URL",
+    "TEST_DATABASE_URL",
+    "SMTP_PASSWORD",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AUTH_JWT_PRIVATE_KEY",
+    "AUTH_JWT_PUBLIC_KEY",
+    "ENCRYPTION_KEY",
+    "AUTH_OAUTH_SECRET_KEY",
+    "AUTH_GOOGLE_CLIENT_SECRET",
+    "ERROR_TRACKING_DSN",
+    "ERROR_TRACKING_AUTH",
+];
+
+/// Canonical env-authority class (`"secret"` or `"runtime-env"`) for any
+/// shared, bridged, or bridged-alias Underlay key.
+pub(crate) fn shared_key_class(name: &str) -> Option<&'static str> {
+    if SHARED_SECRET_KEYS.contains(&name) {
+        Some("secret")
+    } else if SHARED_KEYS.contains(&name)
+        || BRIDGED_KEYS.iter().any(|(key, _)| *key == name)
+        || BRIDGED_ALIASES.iter().any(|(alias, _)| *alias == name)
+    {
+        Some("runtime-env")
+    } else {
+        None
+    }
+}
+
 /// Deprecated names whose replacement is a TOML key, not another variable.
 pub(crate) const BRIDGED_KEYS: [(&str, &str); 5] = [
     ("EMAIL_ADAPTER", "services.email.adapter"),

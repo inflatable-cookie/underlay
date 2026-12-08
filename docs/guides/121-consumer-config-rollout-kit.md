@@ -27,7 +27,7 @@ Underlay-consuming app.
 - [ ] Generate browser config during static and SSR builds using [the Bun config package](120-configuration.md#recommended-project-layout)
 - [ ] Keep only `secret` + `runtime-env` in env bootstrap
 - [ ] Declare true secrets under root `[secrets.keys]` with Effigy targets
-- [ ] Add `config/env-manifest.txt` for the remaining allowed env keys
+- [ ] Add `config/env.toml` for the remaining allowed env keys
 
 ### Compatibility Window
 - [ ] Legacy keys are ignored for behavior selection
@@ -36,7 +36,7 @@ Underlay-consuming app.
 
 ### Cleanup
 - [ ] Remove `.env`, `.env.local`, and `.env.example` from the repo if they still exist
-- [ ] Remove migrated keys from `config/env-manifest.txt`
+- [ ] Remove migrated keys from `config/env.toml`
 - [ ] Add/refresh focused bootstrap precedence tests
 - [ ] Update migration report and roadmap checklist
 ```
@@ -48,10 +48,10 @@ Underlay-consuming app.
 3. Leave `config/local.toml` gitignored and optional for personal non-secret patches only.
 4. Update bootstrap to read behavior from typed config first and keep env only for secrets/runtime.
 5. Declare true secrets in root `effigy.toml` under `[secrets.keys]`.
-6. Add `config/env-manifest.txt` for the remaining runtime and secret env surface.
+6. Add `config/env.toml` for the remaining runtime and secret env surface.
 7. Keep explicit legacy-key warnings during transition (no behavior fallback).
 8. Remove `.env`, `.env.local`, and `.env.example` from the repo.
-9. Remove migrated behavior keys from `config/env-manifest.txt`.
+9. Remove migrated behavior keys from `config/env.toml`.
 10. Run targeted checks:
    - `cargo test -p <infra-crate> --all-features`
    - `cargo check -p <api-crate> --all-features`
@@ -64,7 +64,7 @@ Use concrete dates.
 
 1. Day 0: typed config + warning layer ships.
 2. Day 14: deployments stop setting deprecated behavior keys.
-3. Day 28: remove deprecated keys from all setup docs, vault docs, and `config/env-manifest.txt`.
+3. Day 28: remove deprecated keys from all setup docs, vault docs, and `config/env.toml`.
 4. Day 42: remove warning bridge if no legacy keys detected in verification sweep.
 
 ## 4. CI Guardrails
@@ -91,24 +91,24 @@ bunx underlay-env-authority ../your-app
 bun ../underlay/ts/config/bin/underlay-env-authority.ts ../your-app
 ```
 
-This check proves the authority files exist, parse, and relate. It does not
-read `.env` files and does not invent which product keys are mandatory.
+This check validates `config/env.toml` against source reads, the Effigy
+secrets manifest, Render blueprints, and `config/*.toml` overlays. It never
+reads `.env` files or secret values.
 
-Recommended app-level files:
+Recommended app-level file:
 
-- `config/env-manifest.txt` (copy from `templates/config/env-manifest.example.txt`)
-- `config/required-secrets.txt` (copy from `templates/config/required-secrets.example.txt`)
+- `config/env.toml` (copy from `templates/config/env.example.toml`, or draft
+  from legacy `.txt` files with `underlay-env-authority migrate .`)
 
-### C. Live env manifest values (local/runtime only)
-
-Script: `scripts/check-env-manifest.sh`
+### C. Live process env presence (local/runtime only)
 
 ```bash
-./scripts/check-env-manifest.sh ../your-app ../your-app/config/env-manifest.txt ../your-app/config/required-secrets.txt
+underlay-env-authority --live --consumer api ../your-app
 ```
 
-Use this when the process environment or a local `.env` is already populated.
-Do not make CI require material secret values.
+Use this when the process environment is already populated. It prints missing
+key names only and never echoes values. Do not make CI require material secret
+values.
 
 ## 5. Example CI Job Snippet
 
