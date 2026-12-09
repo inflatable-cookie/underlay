@@ -32,8 +32,9 @@ standalone config package.
 
 Update the contract declarations and run
 `effigy check:contracts -- --write-lock` when changing versioned artifacts. The
-gate compares against the PR base in CI and the local merge base with
-`origin/main` or the current remote maintenance branch. Use
+gate compares against the PR base in CI, or the previous tip on pushes to
+`main` and maintenance branches. Locally it uses the merge base with
+`origin/main` or the remote maintenance branch. Use
 `effigy check:contracts -- --base <commit>` when validating against a different
 release baseline. Keep the version change and lock update together. Raising the
 Rust wire revision keeps current TS clients compatible. Raise TS's `requires`

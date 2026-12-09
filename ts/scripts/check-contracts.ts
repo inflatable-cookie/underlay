@@ -218,17 +218,22 @@ function comparisonBase(explicit?: string): string {
 		return git("rev-parse", "--verify", "--end-of-options", `${explicit}^{commit}`);
 
 	const eventName = process.env.GITHUB_EVENT_NAME;
-	if (eventName === "pull_request" || eventName === "pull_request_target" || eventName === "push") {
+	// A feature branch can revise a contract change before it reaches the PR base.
+	const releaseBranchPush =
+		eventName === "push" &&
+		/^refs\/heads\/(?:main|(?:rust|ts)\/\d+\.\d+)$/.test(process.env.GITHUB_REF ?? "");
+	if (eventName === "pull_request" || eventName === "pull_request_target" || releaseBranchPush) {
 		const eventPath = process.env.GITHUB_EVENT_PATH;
 		if (!eventPath)
 			throw new Error("GITHUB_EVENT_PATH is required to find the contracts comparison base.");
 		const event: unknown = JSON.parse(read(eventPath));
-		const base =
-			eventName === "push" ? field(event, "before") : field(event, "pull_request", "base", "sha");
+		const base = releaseBranchPush
+			? field(event, "before")
+			: field(event, "pull_request", "base", "sha");
 		if (typeof base !== "string" || !/^[a-f0-9]{40}$/.test(base)) {
 			throw new Error("GitHub event does not provide a valid contracts comparison SHA.");
 		}
-		// New branches and tags have no prior tip. Existing PRs and branches
+		// A new release branch has no previous tip. Existing PRs and release branches
 		// must compare against the event base even on a shallow checkout.
 		if (!/^0+$/.test(base)) {
 			if (!gitSucceeds("cat-file", "-e", `${base}^{commit}`))
