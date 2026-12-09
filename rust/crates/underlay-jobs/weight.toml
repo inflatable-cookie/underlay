@@ -2,3 +2,16 @@
 [features]
 no-default-features = ["async-trait", "chrono", "serde", "serde_json", "tokio", "tracing"]
 default = ["async-trait", "chrono", "serde", "serde_json", "tokio", "tracing"]
+events = ["async-trait", "chrono", "serde", "serde_json", "tokio", "tracing"]
+postgres = [
+  "async-trait",
+  "chrono",
+  "cron",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "uuid",
+]

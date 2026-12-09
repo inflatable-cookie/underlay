@@ -1,0 +1,97 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = []
+blob = ["async-trait", "chrono", "hex", "serde", "sha2", "thiserror", "url"]
+config = [
+  "async-trait",
+  "aws-sdk-s3",
+  "aws-smithy-runtime-api",
+  "chrono",
+  "hex",
+  "serde",
+  "sha2",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+]
+default = []
+full = [
+  "async-trait",
+  "chrono",
+  "hex",
+  "image",
+  "nightfire",
+  "serde",
+  "serde_json",
+  "sha2",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]
+local = [
+  "async-trait",
+  "chrono",
+  "hex",
+  "libc",
+  "rand",
+  "serde",
+  "sha2",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+]
+media = ["async-trait", "chrono", "hex", "serde", "serde_json", "sha2", "thiserror", "url", "uuid"]
+nightfire = [
+  "async-trait",
+  "chrono",
+  "hex",
+  "nightfire",
+  "serde",
+  "serde_json",
+  "sha2",
+  "thiserror",
+  "url",
+  "uuid",
+]
+object-keys = [
+  "async-trait",
+  "chrono",
+  "hex",
+  "serde",
+  "serde_json",
+  "sha2",
+  "thiserror",
+  "url",
+  "uuid",
+]
+renditions = [
+  "async-trait",
+  "chrono",
+  "hex",
+  "image",
+  "serde",
+  "serde_json",
+  "sha2",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]
+s3 = [
+  "async-trait",
+  "aws-sdk-s3",
+  "aws-smithy-runtime-api",
+  "chrono",
+  "hex",
+  "serde",
+  "sha2",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+]

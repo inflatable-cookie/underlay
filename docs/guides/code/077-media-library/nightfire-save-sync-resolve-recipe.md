@@ -27,11 +27,14 @@ To:
 ## Save-time recipe
 
 ```rust
-use underlay_media::{
-    MediaId, MediaLocatorKind, MediaUsageProvenanceKind, MediaUsageRole,
-    NightfireBlockMediaHandler, NightfireBlockMediaHandlerMap,
-    NightfireBlockMediaReference, NightfireBlockMediaUsageExtractor,
-    NightfireMediaVisitContext, resolve_nightfire_media_usage,
+use underlay_storage::media::{MediaId, MediaLocatorKind, MediaUsageProvenanceKind, MediaUsageRole};
+use underlay_storage::media::nightfire::{
+    NightfireBlockMediaHandler,
+    NightfireBlockMediaHandlerMap,
+    NightfireBlockMediaReference,
+    NightfireBlockMediaUsageExtractor,
+    NightfireMediaVisitContext,
+    resolve_nightfire_media_usage,
 };
 use underlay_nightfire::{ensure_block_ids, NightfireValue};
 use uuid::Uuid;
@@ -42,7 +45,7 @@ impl NightfireBlockMediaHandler for HeroBlockHandler {
     fn extract_media_references(
         &self,
         context: &NightfireMediaVisitContext<'_>,
-    ) -> underlay_media::MediaResult<Vec<NightfireBlockMediaReference>> {
+    ) -> underlay_storage::media::MediaResult<Vec<NightfireBlockMediaReference>> {
         let Some(media_id) = context
             .resolve_relative_pointer("/image_id")
             .and_then(|value| value.as_str())
@@ -66,7 +69,7 @@ async fn save_body_blocks<R>(
     mut body_blocks: NightfireValue,
 ) -> anyhow::Result<()>
 where
-    R: underlay_media::MediaUsageSyncRepository,
+    R: underlay_storage::media::sync::MediaUsageSyncRepository,
 {
     // 1. Make block ids stable before persistence or extraction.
     ensure_block_ids(&mut body_blocks);

@@ -2,8 +2,9 @@ use axum::extract::State;
 use serde_json::Value;
 use underlay_core::SingleResponse;
 use underlay_http::{ok, ApiError, ApiResult};
-use underlay_media::{
-    MediaUsageProvenanceKind, MediaUsageRole, NightfireFieldNameMatcher,
+use underlay_storage::media::{MediaUsageProvenanceKind, MediaUsageRole};
+use underlay_storage::media::nightfire::{
+    NightfireFieldNameMatcher,
     NightfireMediaUsageExtractor,
 };
 use underlay_nightfire::{ensure_block_ids, NightfireValue};

@@ -111,7 +111,7 @@ its own container. Either path needs a Docker runtime.
 - Run every ignored Docker/Postgres test across the DB crates:
   - `effigy rust:test:db`
 - Narrow to packages, or filter test names, the way `rust:test` does:
-  - `effigy rust:test:db -- -p underlay-db -p underlay-jobs-postgres`
+  - `effigy rust:test:db -- -p underlay-db -p underlay-jobs`
   - `effigy rust:test:db -- -p underlay-db -- some_test`
 - Point the shared `TestDb` harness at a disposable database:
   - `UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres effigy rust:test:db`

@@ -31,3 +31,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `underlay-auth` modules. Existing Axum extractor imports require the `axum`
   feature. Replace the old dependencies and imports using the
   [Rust migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth).
+- **Breaking:** `underlay-jobs-postgres` and `underlay-events` move to
+  `underlay_jobs::postgres` and `underlay_jobs::events`. Enable the corresponding
+  features and retain existing SQL migration versions and checksums. See the
+  [jobs migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-jobs).
+- **Breaking:** `underlay-blob` and `underlay-media` move to
+  `underlay_storage::blob` and `underlay_storage::media`. Enable the features
+  for the adapters and media capabilities you use. See the
+  [storage migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage).

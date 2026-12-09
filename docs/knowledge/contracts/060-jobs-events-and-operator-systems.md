@@ -34,12 +34,12 @@ Primary:
 - [`rust/crates/underlay-jobs/src/registry.rs`](../../../rust/crates/underlay-jobs/src/registry.rs)
 - [`rust/crates/underlay-jobs/src/scheduler.rs`](../../../rust/crates/underlay-jobs/src/scheduler.rs)
 - [`rust/crates/underlay-jobs/src/dead_letters.rs`](../../../rust/crates/underlay-jobs/src/dead_letters.rs)
-- [`rust/crates/underlay-jobs/src/events.rs`](../../../rust/crates/underlay-jobs/src/events.rs)
-- [`rust/crates/underlay-jobs-postgres/src/lib.rs`](../../../rust/crates/underlay-jobs-postgres/src/lib.rs)
-- [`rust/crates/underlay-jobs-postgres/src/postgres.rs`](../../../rust/crates/underlay-jobs-postgres/src/postgres.rs)
-- [`rust/crates/underlay-jobs-postgres/src/postgres_scheduled.rs`](../../../rust/crates/underlay-jobs-postgres/src/postgres_scheduled.rs)
-- [`rust/crates/underlay-jobs-postgres/src/outbox.rs`](../../../rust/crates/underlay-jobs-postgres/src/outbox.rs)
-- [`rust/crates/underlay-events/src/lib.rs`](../../../rust/crates/underlay-events/src/lib.rs)
+- [`rust/crates/underlay-jobs/src/job_events.rs`](../../../rust/crates/underlay-jobs/src/job_events.rs)
+- [`rust/crates/underlay-jobs/src/postgres/mod.rs`](../../../rust/crates/underlay-jobs/src/postgres/mod.rs)
+- [`rust/crates/underlay-jobs/src/postgres/repository.rs`](../../../rust/crates/underlay-jobs/src/postgres/repository.rs)
+- [`rust/crates/underlay-jobs/src/postgres/postgres_scheduled.rs`](../../../rust/crates/underlay-jobs/src/postgres/postgres_scheduled.rs)
+- [`rust/crates/underlay-jobs/src/postgres/outbox.rs`](../../../rust/crates/underlay-jobs/src/postgres/outbox.rs)
+- [`rust/crates/underlay-jobs/src/events/mod.rs`](../../../rust/crates/underlay-jobs/src/events/mod.rs)
 - [`rust/crates/underlay-db/src/audit/mod.rs`](../../../rust/crates/underlay-db/src/audit/mod.rs)
 - [`rust/crates/underlay-db/src/audit/entry.rs`](../../../rust/crates/underlay-db/src/audit/entry.rs)
 - [`rust/crates/underlay-db/src/audit/writer.rs`](../../../rust/crates/underlay-db/src/audit/writer.rs)
@@ -110,9 +110,8 @@ Rules:
 
 ### Job persistence and Postgres implementation
 
-Underlay owns a production-oriented Postgres implementation, not just traits.
-The stable job contract lives in `underlay-jobs`; concrete Postgres runtime code
-lives in `underlay-jobs-postgres`.
+The job contract lives at the `underlay-jobs` root. Enable `postgres` for
+`underlay_jobs::postgres`, the concrete Postgres runtime.
 
 Core pieces:
 
@@ -122,7 +121,7 @@ Core pieces:
 - `mark_running()`
 - `mark_succeeded()`
 - `mark_failed()`
-- job SQL migration artifacts exposed from the crate
+- job migration SQL exposed from the module
 
 Rules:
 
@@ -138,7 +137,7 @@ Rules:
 
 Recurring work is a first-class extension of the shared job system.
 Pure scheduler configuration remains part of the job contract. The
-Postgres-bound scheduler runtime lives in `underlay-jobs-postgres`.
+Postgres-bound scheduler runtime lives in `underlay_jobs::postgres`.
 
 Core pieces:
 
@@ -221,9 +220,10 @@ Core pieces:
 
 Rules:
 
-- `underlay-events` is the append/schema seam, not the full processing stack
+- `underlay_jobs::events` owns domain event types, the writer trait and schema.
+  The `events` feature exposes them independently of the Postgres runtime.
 - apps own their `DomainEventWriter` implementations. For the recommended
-  `platform.domain_events` schema, `underlay_jobs_postgres::outbox::append_event_in_tx`
+  `platform.domain_events` schema, `underlay_jobs::postgres::outbox::append_event_in_tx`
   is the reference writer for app transactions
 - reliable asynchronous processing uses the outbox pattern, not in-request
   best-effort dispatch
@@ -381,13 +381,13 @@ Not allowed:
 
 Current drift worth assessing later:
 
-- `underlay-events` and `underlay-jobs-postgres::outbox` both define parts of
+- `underlay_jobs::events` and `underlay_jobs::postgres::outbox` both define parts of
   the domain event/outbox story, so the ownership line between the pure event
   contract and the processor/runtime path should be checked
 - audit and security-alert raw-string table wrappers were removed after the
   six-consumer typed-table rollout
 - `SchedulerConfig` is exported from `underlay-jobs` while the actual scheduler
-  runtime lives in `underlay-jobs-postgres`, which keeps dependencies clean but
+  runtime lives in `underlay_jobs::postgres`, which keeps dependencies clean but
   still deserves future config-vs-runtime assessment
 - email templating is optional and shared, but later assessment should confirm
   whether it still earns retained Underlay ownership versus app-local message
@@ -406,7 +406,7 @@ Use this contract to judge later implementation work:
 - do audit, dead-letter, and security-alert seams preserve operator evidence
   well enough to support system pages
 - are email and rate-limit backends still truly pluggable
-- does the event/outbox story remain coherent across `underlay-events` and
+- does the event/outbox story remain coherent across `underlay_jobs::events` and
   `underlay-jobs`
 
 ## Next Task

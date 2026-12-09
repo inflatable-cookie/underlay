@@ -34,23 +34,22 @@ Primary:
 - [`rust/crates/underlay-db/src/migrations.rs`](../../../rust/crates/underlay-db/src/migrations.rs)
 - [`rust/crates/underlay-db/src/schemas.rs`](../../../rust/crates/underlay-db/src/schemas.rs)
 - [`rust/crates/underlay-db/src/existence.rs`](../../../rust/crates/underlay-db/src/existence.rs)
-- [`rust/crates/underlay-media/src/types.rs`](../../../rust/crates/underlay-media/src/types.rs)
+- [`rust/crates/underlay-storage/src/media/types.rs`](../../../rust/crates/underlay-storage/src/media/types.rs)
 - [`rust/crates/underlay-db/src/db_errors.rs`](../../../rust/crates/underlay-db/src/db_errors.rs)
 - [`rust/crates/underlay-db/src/soft_delete/mod.rs`](../../../rust/crates/underlay-db/src/soft_delete/mod.rs)
-- [`rust/crates/underlay-blob/src/lib.rs`](../../../rust/crates/underlay-blob/src/lib.rs)
-- [`rust/crates/underlay-blob/src/adapter.rs`](../../../rust/crates/underlay-blob/src/adapter.rs)
-- [`rust/crates/underlay-blob/src/types.rs`](../../../rust/crates/underlay-blob/src/types.rs)
-- [`rust/crates/underlay-blob/src/config.rs`](../../../rust/crates/underlay-blob/src/config.rs)
-- [`rust/crates/underlay-blob/src/adapters/s3.rs`](../../../rust/crates/underlay-blob/src/adapters/s3.rs)
-- [`rust/crates/underlay-blob/src/adapters/local.rs`](../../../rust/crates/underlay-blob/src/adapters/local.rs)
+- [`rust/crates/underlay-storage/src/blob/mod.rs`](../../../rust/crates/underlay-storage/src/blob/mod.rs)
+- [`rust/crates/underlay-storage/src/blob/adapter.rs`](../../../rust/crates/underlay-storage/src/blob/adapter.rs)
+- [`rust/crates/underlay-storage/src/blob/types.rs`](../../../rust/crates/underlay-storage/src/blob/types.rs)
+- [`rust/crates/underlay-storage/src/blob/config.rs`](../../../rust/crates/underlay-storage/src/blob/config.rs)
+- [`rust/crates/underlay-storage/src/blob/adapters/s3.rs`](../../../rust/crates/underlay-storage/src/blob/adapters/s3.rs)
+- [`rust/crates/underlay-storage/src/blob/adapters/local.rs`](../../../rust/crates/underlay-storage/src/blob/adapters/local.rs)
 - [`rust/crates/underlay-core/src/aws/mod.rs`](../../../rust/crates/underlay-core/src/aws/mod.rs)
-- [`rust/crates/underlay-media/src/lib.rs`](../../../rust/crates/underlay-media/src/lib.rs)
-- [`rust/crates/underlay-media/src/domain.rs`](../../../rust/crates/underlay-media/src/domain.rs)
-- [`rust/crates/underlay-media/src/repository.rs`](../../../rust/crates/underlay-media/src/repository.rs)
-- [`rust/crates/underlay-media/src/storage/mod.rs`](../../../rust/crates/underlay-media/src/storage/mod.rs)
-- [`rust/crates/underlay-media/src/sync.rs`](../../../rust/crates/underlay-media/src/sync.rs)
-- [`rust/crates/underlay-media-postgres/src/lib.rs`](../../../rust/crates/underlay-media-postgres/src/lib.rs)
-- [`rust/crates/underlay-media/src/error.rs`](../../../rust/crates/underlay-media/src/error.rs)
+- [`rust/crates/underlay-storage/src/media/mod.rs`](../../../rust/crates/underlay-storage/src/media/mod.rs)
+- [`rust/crates/underlay-storage/src/media/domain.rs`](../../../rust/crates/underlay-storage/src/media/domain.rs)
+- [`rust/crates/underlay-storage/src/media/repository.rs`](../../../rust/crates/underlay-storage/src/media/repository.rs)
+- [`rust/crates/underlay-storage/src/media/storage/mod.rs`](../../../rust/crates/underlay-storage/src/media/storage/mod.rs)
+- [`rust/crates/underlay-storage/src/media/sync.rs`](../../../rust/crates/underlay-storage/src/media/sync.rs)
+- [`rust/crates/underlay-storage/src/media/error.rs`](../../../rust/crates/underlay-storage/src/media/error.rs)
 
 Supporting:
 
@@ -140,10 +139,8 @@ consciously extending the contract”.
 
 The media domain enums (`MediaKind`, `MediaVisibility`, `MediaVersionState`,
 `MediaTypeParseError`, `detect_media_kind_from_mime_type`) live in
-`underlay-media`, not `underlay-db`, so consumers wanting media types are not
-forced to depend on `sqlx`. `underlay-media` no longer depends on
-`underlay-db` for them; Postgres binding is handled by the
-`underlay-media-postgres` adapter through the enums' string representations.
+`underlay_storage::media`, which is available without SQLx. Apps using
+Postgres bind these enums through their string representations.
 `MediaKind` is `#[non_exhaustive]` so adding a media kind (video/audio) for a
 future consumer is not a breaking change; external `match` sites carry a
 wildcard arm.
@@ -155,7 +152,7 @@ Rules:
 - callers must construct typed schema/table/column identifiers before shared
   helper SQL construction
 - media kind/visibility/version-state enums are shared media vocabulary owned
-  by `underlay-media`; import them from there, not from `underlay-db`
+  by `underlay_storage::media`; import them from there, not from `underlay-db`
 
 ### Soft-delete contract
 
@@ -188,13 +185,12 @@ Rules:
 
 Current boundary note:
 
-- the shipped `underlay-media` repository currently only guarantees
-  `deleted_at`-based trash semantics and does not yet participate in the full
-  retained `delete_batch_id` restore/purge model
+- the media repository contract uses `deleted_at`-based trash semantics.
+  Apps define any batch restore or purge beyond that contract.
 
 ### Blob storage adapter contract
 
-`underlay-blob` owns the generic blob-storage boundary.
+`underlay_storage::blob` owns the generic blob-storage boundary.
 
 Core pieces:
 
@@ -227,7 +223,7 @@ Rules:
   origin, never inline same-origin
 - blob upload policy is limited to transport/storage concerns such as file-size
   limits; rendition generation policy belongs in
-  `underlay_media::renditions::RenditionConfig`
+  `underlay_storage::media::renditions::RenditionConfig`
 - `BlobObjectKey` is the shared validated key type; upload/download request
   constructors accept it, while core adapter methods still accept raw `&str`
   for compatibility with database-loaded keys and app-local generated keys
@@ -407,8 +403,8 @@ Rules:
 
 ### Media repository and lifecycle boundary
 
-`underlay-media` owns the lower-level media repository and storage lifecycle
-surface. `underlay-media-postgres` owns the concrete PostgreSQL adapter.
+`underlay_storage::media` owns the lower-level media repository and storage lifecycle
+surface. Apps implement the repository traits for their database.
 
 Core pieces:
 
@@ -419,8 +415,6 @@ Core pieces:
 - `MediaRepository`
 - `MediaRepositoryExt`
 - `MediaUsageRepository`
-- `PostgresMediaRepository` in `underlay-media-postgres`
-- `PostgresMediaConfig` in `underlay-media-postgres`
 
 Rules:
 
@@ -435,15 +429,8 @@ Rules:
   repository seam
 - `MediaUsageRepository` is the retained older simple usage repository seam
   for `MediaUsage`, `track_usage`, `sync_usages`, and usage-count operations
-- Postgres operation modules are adapter internals and must stay private in
-  `underlay-media-postgres`
-- `PostgresMediaConfig` is an adapter surface that stores typed schema/table
-  identifiers internally; external config should use `try_with_schema` and
-  `try_with_tables`, while `with_schema` is only for known-good literals
-- storage-key helpers are stable shared helpers; string helpers remain
-  available, and the `object-keys` feature adds additive `BlobObjectKey`
-  generation for callers that want typed construction before crossing back into
-  raw adapter/database seams
+- storage-key helpers generate validated `BlobObjectKey` values. Prefix
+  helpers return strings for prefix-based list and delete operations.
 - generated object keys and database-loaded object keys are different
   construction states; callers should parse database-loaded strings before
   using typed convenience methods
@@ -458,16 +445,13 @@ migration bindings, and media graph semantics is defined in `050`.
 
 Current boundary note:
 
-- the shipped `underlay-media-postgres` `PostgresMediaRepository` implements
-  the older simple usage model through `MediaUsageRepository`
-- the generalized usage-edge sync model remains a separate
-  `underlay_media::sync::MediaUsageSyncRepository` seam; default backend
-  support is still partial and should be assessed against `050` before apps
-  assume full usage-graph persistence
+- `MediaUsageRepository` covers the older simple usage model
+- `underlay_storage::media::sync::MediaUsageSyncRepository` covers generalized
+  usage-edge sync. Apps implement persistence against [Contract 050](050-media-library-and-usage.md).
 
 ### Storage key contract
 
-`underlay-media::storage` owns the shared object-key-generation seam.
+`underlay_storage::media::storage` owns the shared object-key-generation seam.
 
 Core pieces:
 
@@ -475,8 +459,7 @@ Core pieces:
 - `StorageKeyGenerator`
 - `version_key*()`
 - `rendition_key*()`
-- `version_object_key*()` behind `object-keys`
-- `rendition_object_key*()` behind `object-keys`
+- `version_object_key*()` and `rendition_object_key*()` with `media` or `object-keys`
 - prefix helpers
 
 Rules:
@@ -493,7 +476,7 @@ Rules:
 
 ### Usage-sync and migration-binding seams
 
-`underlay-media::sync` owns the lower-level sync interfaces that support the
+`underlay_storage::media::sync` owns the lower-level sync interfaces that support the
 higher-level `050` media contract.
 
 Core pieces:
@@ -572,8 +555,8 @@ Resolved assessment:
   must opt into `deleted_at IS NULL` filtering with `.active_only()` when the
   table uses Underlay's soft-delete convention.
 - `g06.186` split the former blob-owned `MediaConfig` into
-  `underlay_blob::BlobUploadConfig` for upload-size policy and
-  `underlay_media::renditions::RenditionConfig` for thumbnail/rendition policy.
+  `underlay_storage::blob::BlobUploadConfig` for upload-size policy and
+  `underlay_storage::media::renditions::RenditionConfig` for thumbnail/rendition policy.
 - `g06.183` confirmed
   [050-media-library-and-usage.md](050-media-library-and-usage.md)
   is now an active contract. The lower/higher media authority stack is explicit
@@ -583,7 +566,7 @@ Resolved assessment:
 - `g06.185` split the older simple `MediaUsage` repository methods from
   `MediaRepository` into `MediaUsageRepository`. `MediaRepository` now owns
   media lifecycle operations, `MediaUsageRepository` owns retained simple
-  usage tracking, and `underlay_media::sync::MediaUsageSyncRepository` remains
+  usage tracking, and `underlay_storage::media::sync::MediaUsageSyncRepository` remains
   the generalized usage-edge sync seam.
 
 These are assessment hooks, not reasons to widen the contract.

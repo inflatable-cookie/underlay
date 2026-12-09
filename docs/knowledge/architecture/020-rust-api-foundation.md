@@ -26,6 +26,5 @@ Underlay’s Rust layer is intended to support a modular API codebase (multiple 
 - `underlay-http` provides Axum response helpers (envelopes, `error_response`, and CORS).
 - `underlay-auth` provides an auth boundary and an Axum extractor that calls an app-supplied provider.
 - `underlay-db` provides SQLx pool + migrator helpers and opt-in `audit`, `soft_delete`, and `security_alerts` modules.
-- `underlay-events`, `underlay-jobs`,
-  `underlay-jobs-postgres`, and `underlay-metrics` provide common semantics
-  for shared infrastructure.
+- `underlay-jobs` provides job contracts with opt-in domain events and
+  PostgreSQL runtime. `underlay-metrics` provides shared metrics helpers.

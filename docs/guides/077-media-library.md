@@ -59,7 +59,7 @@ Underlay provides shared types and components to reduce boilerplate. For new imp
 
 | Layer | Package | Exports |
 |-------|---------|---------|
-| Rust types | `underlay-media` | `MediaKind`, `MediaVisibility`, `MediaVersionState` |
+| Rust types | `underlay_storage::media` | `MediaKind`, `MediaVisibility`, `MediaVersionState` |
 | TypeScript types | `@inflatable-cookie/underlay/runtime/media/types` | Types, enums, labels, and media utility functions |
 | App-local media actions | local app UI | Compose `Menu`, `AlertDialog`, clipboard helpers, and media commands |
 | Media workflow UI/helpers | `@inflatable-cookie/poodle-svelte` | `MediaPicker`, `MediaBrowsePanel`, `MediaUploadStatusPanel`, `loadMediaBrowsePage`, `mergeMediaBrowseItems`, `createResetMediaBrowseState`, `runMediaUploadWorkflow`, `uploadMediaWithKnownHash` |
@@ -266,8 +266,8 @@ Examples:
 Media enums are provided by `underlay-db` and should be re-exported by consuming apps:
 
 ```rust
-// Re-export from underlay-media in your domain layer
-pub use underlay_media::{MediaKind, MediaVisibility, MediaVersionState};
+// Re-export from underlay_storage::media in your domain layer
+pub use underlay_storage::media::{MediaKind, MediaVisibility, MediaVersionState};
 ```
 
 The enums serialize to lowercase strings (`"image"`, `"pdf"`, `"public"`, `"restricted"`, etc.) matching the TypeScript definitions.
@@ -283,7 +283,7 @@ The enums serialize to lowercase strings (`"image"`, `"pdf"`, `"public"`, `"rest
 **Utility methods on each enum:**
 
 ```rust
-use underlay_media::{MediaKind, MediaVisibility, MediaVersionState};
+use underlay_storage::media::{MediaKind, MediaVisibility, MediaVersionState};
 
 // String conversion
 let kind = MediaKind::Image;
@@ -322,7 +322,7 @@ Recommended shared surfaces:
 - `MediaUsageRepository`
 - `MigrationAttachmentBindingRepository`
 - `StructuredContentMediaExtractor`
-- `NightfireBlockMediaUsageExtractor` with the `underlay-media` `nightfire`
+- `NightfireBlockMediaUsageExtractor` with the `underlay-storage` `nightfire`
   feature
 - `NightfireBlockMediaHandler`
 - `NightfireBlockMediaRegistration`
@@ -338,11 +338,14 @@ Recommended shared surfaces:
 Suggested Nightfire starting point:
 
 ```rust
-use underlay_media::{
-    MediaId, MediaUsageProvenanceKind, MediaUsageRole,
-    NightfireBlockMediaHandler, NightfireBlockMediaHandlerMap,
-    NightfireBlockMediaReference, NightfireBlockMediaUsageExtractor,
-    NightfireBlockMediaRegistration, NightfireMediaVisitContext,
+use underlay_storage::media::{MediaId, MediaUsageProvenanceKind, MediaUsageRole};
+use underlay_storage::media::nightfire::{
+    NightfireBlockMediaHandler,
+    NightfireBlockMediaHandlerMap,
+    NightfireBlockMediaReference,
+    NightfireBlockMediaUsageExtractor,
+    NightfireBlockMediaRegistration,
+    NightfireMediaVisitContext,
 };
 use underlay_nightfire::{BlockDescriptor, BlockRegistration};
 
@@ -352,7 +355,7 @@ impl NightfireBlockMediaHandler for HeroBlockHandler {
     fn extract_media_references(
         &self,
         context: &NightfireMediaVisitContext<'_>,
-    ) -> underlay_media::MediaResult<Vec<NightfireBlockMediaReference>> {
+    ) -> underlay_storage::media::MediaResult<Vec<NightfireBlockMediaReference>> {
         let Some(media_id) = context
             .resolve_relative_pointer("/image_id")
             .and_then(|value| value.as_str())
@@ -418,7 +421,8 @@ the structured content, use the shared resolver instead of reimplementing the
 lookup:
 
 ```rust
-use underlay_media::{resolve_nightfire_media_usage, MediaLocatorKind};
+use underlay_storage::media::MediaLocatorKind;
+use underlay_storage::media::nightfire::resolve_nightfire_media_usage;
 
 let current_value = resolve_nightfire_media_usage(
     &nightfire_value,

@@ -69,7 +69,7 @@ Model upload as a pipeline, not a single API call:
 - [ ] persist a fresh opaque high-entropy ownership token (at least 32
       bytes, one per publication) and immutable destination authority
       before create, then promote with
-      `underlay_blob::BlobAdapterPromotionExt::promote_verified_owned`
+      `underlay_storage::blob::BlobAdapterPromotionExt::promote_verified_owned`
       (available from the `v0.9.7` tag after Card 003). Persist the
       returned destination key and server-derived SHA-256/size/MIME, not the
       staging key or any client-supplied digest. On process loss after

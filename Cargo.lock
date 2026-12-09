@@ -5558,32 +5558,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "underlay-blob"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "aws-credential-types",
- "aws-sdk-s3",
- "aws-smithy-runtime",
- "aws-smithy-runtime-api",
- "aws-smithy-types",
- "aws-types",
- "chrono",
- "hex",
- "http 1.5.0",
- "libc",
- "rand 0.10.4",
- "serde",
- "sha2 0.11.2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-config",
- "underlay-core",
- "url",
-]
-
-[[package]]
 name = "underlay-config"
 version = "0.13.1"
 dependencies = [
@@ -5659,8 +5633,8 @@ dependencies = [
  "tokio",
  "underlay-core",
  "underlay-db",
- "underlay-media",
  "underlay-migration-core",
+ "underlay-storage",
  "uuid",
 ]
 
@@ -5680,17 +5654,6 @@ dependencies = [
  "underlay-config",
  "underlay-core",
  "uuid",
-]
-
-[[package]]
-name = "underlay-events"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "chrono",
- "serde",
- "serde_json",
- "underlay-core",
 ]
 
 [[package]]
@@ -5726,46 +5689,15 @@ version = "0.13.1"
 dependencies = [
  "async-trait",
  "chrono",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "underlay-core",
-]
-
-[[package]]
-name = "underlay-jobs-postgres"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "chrono",
  "cron",
+ "serde",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "underlay-core",
- "underlay-events",
- "underlay-jobs",
  "underlay-testing",
- "uuid",
-]
-
-[[package]]
-name = "underlay-media"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "chrono",
- "image",
- "nightfire",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-blob",
  "uuid",
 ]
 
@@ -5807,6 +5739,36 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "underlay-core",
+]
+
+[[package]]
+name = "underlay-storage"
+version = "0.13.1"
+dependencies = [
+ "async-trait",
+ "aws-credential-types",
+ "aws-sdk-s3",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-types",
+ "aws-types",
+ "chrono",
+ "hex",
+ "http 1.5.0",
+ "image",
+ "libc",
+ "nightfire",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sha2 0.11.2",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "underlay-config",
+ "underlay-core",
+ "url",
+ "uuid",
 ]
 
 [[package]]

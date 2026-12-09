@@ -1,7 +1,7 @@
 # 055 - Background Jobs
 
-> **Underlay Crates**: `underlay-jobs` provides the job contract and runner.
-> `underlay-jobs-postgres` provides PostgreSQL persistence, LISTEN/NOTIFY,
+> `underlay-jobs` provides the job contract and runner.
+> Its `postgres` feature provides PostgreSQL persistence, LISTEN/NOTIFY,
 > outbox processing, scheduled task runtime, and maintenance tasks.
 
 This guide covers setting up background job processing, including job handlers, scheduling, and database-backed job queues.
@@ -13,7 +13,7 @@ The `underlay-jobs` crate provides:
 - **Core job types** (always available): `Job`, `JobHandler`, `JobRegistry`, `JobRunner`
 - **Store contracts**: `JobStore`, dead-letter contracts, event hooks, and scheduler config
 
-The `underlay-jobs-postgres` crate provides:
+The `underlay_jobs::postgres` module provides:
 
 - **PostgreSQL persistence**: Database-backed job repository with `FOR UPDATE SKIP LOCKED` claiming
 - **Cron scheduling runtime**: Recurring task execution via cron expressions
@@ -22,17 +22,15 @@ The `underlay-jobs-postgres` crate provides:
 
 ## Dependencies
 
-Use the core crate for contracts and the adapter crate when the app needs
-PostgreSQL-backed storage/runtime:
+Enable `postgres` for PostgreSQL-backed storage and runtime:
 
 ```toml
 [dependencies]
-underlay-jobs = { path = "../underlay/rust/crates/underlay-jobs" }
-underlay-jobs-postgres = { path = "../underlay/rust/crates/underlay-jobs-postgres" }
+underlay-jobs = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["postgres"] }
 ```
 
-`underlay-jobs` no longer exposes `postgres`, `scheduler`, `outbox`, or `full`
-feature flags.
+Use the default build for the job contract and runner. Enable `events` for
+domain-event records, schema and the writer trait. `postgres` includes `events`.
 
 ## Database Setup
 
@@ -41,15 +39,11 @@ feature flags.
 The crate includes SQL schemas. Copy them to your migrations folder:
 
 ```bash
-# Using underlay-devtools (recommended)
-cd your-api && underlay-devtools sync-migrations
-
-# Or manually
-cp underlay/rust/crates/underlay-jobs-postgres/migrations/0001_create_job_tables.sql \
+cp underlay/rust/crates/underlay-jobs/migrations/0001_create_job_tables.sql \
    your-api/migrations/XXXXXX_create_job_tables.sql
-cp underlay/rust/crates/underlay-jobs-postgres/migrations/0002_add_job_notify.sql \
+cp underlay/rust/crates/underlay-jobs/migrations/0002_add_job_notify.sql \
    your-api/migrations/XXXXXX_add_job_notify.sql
-cp underlay/rust/crates/underlay-jobs-postgres/migrations/0004_add_job_dead_letters.sql \
+cp underlay/rust/crates/underlay-jobs/migrations/0004_add_job_dead_letters.sql \
    your-api/migrations/XXXXXX_add_job_dead_letters.sql
 ```
 
@@ -175,7 +169,7 @@ their previous timing; use `with_retries_and_jitter()` or
 
 ```rust
 use underlay_jobs::{JobRegistry, JobRunner};
-use underlay_jobs_postgres::JobRepository;
+use underlay_jobs::postgres::JobRepository;
 
 // Create registry and register handlers
 let mut registry = JobRegistry::new();
@@ -227,7 +221,7 @@ By default, a job worker must poll the database periodically to check for new jo
 ```rust
 use std::time::Duration;
 use underlay_jobs::{JobRunner, JobRunnerConfig};
-use underlay_jobs_postgres::{JobRepository, PgJobNotifier, PostgresJobRunnerExt};
+use underlay_jobs::postgres::{JobRepository, PgJobNotifier, PostgresJobRunnerExt};
 
 // Create the runner
 let job_repo = JobRepository::new(pool.clone());
@@ -307,7 +301,7 @@ The fallback poll handles all edge cases - you get instant response in the commo
 ```rust
 use serde_json::json;
 use underlay_jobs::JobConfig;
-use underlay_jobs_postgres::JobRepository;
+use underlay_jobs::postgres::JobRepository;
 
 let job_repo = JobRepository::new(pool);
 
@@ -340,7 +334,7 @@ the hot queue path.
 ```rust
 use chrono::{Duration as ChronoDuration, Utc};
 use underlay_jobs::DeadLetterFilters;
-use underlay_jobs_postgres::PgDeadLetterRepository;
+use underlay_jobs::postgres::PgDeadLetterRepository;
 
 let dead_letters = PgDeadLetterRepository::new(pool.clone())
     .list(DeadLetterFilters::new().with_job_type("send_email"))
@@ -369,7 +363,7 @@ the platform dead letter. Use its ID to attach app-owned metadata in the same
 transaction.
 
 ```rust
-use underlay_jobs_postgres::JobRepository;
+use underlay_jobs::postgres::JobRepository;
 
 let mut tx = pool.begin().await?;
 let outcome = JobRepository::mark_failed_in_tx(
@@ -403,7 +397,7 @@ structured logs, tracing, or dashboards without framework lock-in.
 ```rust
 use std::sync::Arc;
 use underlay_jobs::{JobEvent, JobEventSink, JobRunner};
-use underlay_jobs_postgres::JobRepository;
+use underlay_jobs::postgres::JobRepository;
 
 #[derive(Debug)]
 struct MetricsSink;
@@ -439,13 +433,13 @@ Event coverage in this batch:
 ## Scheduled Tasks (Cron)
 
 For recurring tasks, use the PostgreSQL scheduler runtime from
-`underlay-jobs-postgres`:
+`underlay_jobs::postgres`:
 
 ### Defining Scheduled Tasks
 
 ```rust
 use underlay_jobs::ScheduledTaskDefinition;
-use underlay_jobs_postgres::{JobRepository, ScheduledTaskRepository, Scheduler};
+use underlay_jobs::postgres::{JobRepository, ScheduledTaskRepository, Scheduler};
 
 let job_repo = JobRepository::new(pool.clone());
 let task_repo = ScheduledTaskRepository::new(pool.clone());
@@ -644,7 +638,7 @@ If migrating from a custom job system:
 
 ## Standard Maintenance Tasks
 
-The `underlay-jobs-postgres` crate includes pre-built maintenance tasks for
+The `underlay_jobs::postgres::tasks` module includes maintenance tasks for
 common platform cleanup operations.
 
 ### Available Tasks
@@ -652,7 +646,7 @@ common platform cleanup operations.
 Import and register the tasks you need:
 
 ```rust
-use underlay_jobs_postgres::tasks::{
+use underlay_jobs::postgres::tasks::{
     // Auth cleanup
     PurgeExpiredSessionsJob,     // Remove expired sessions
     PurgeAuthStatesJob,          // Remove expired auth states
@@ -748,7 +742,7 @@ These tasks use standard Underlay table names (`auth.sessions`, `platform.job`, 
 
 ## Outbox Pattern for Domain Events
 
-The `underlay-jobs-postgres` outbox module provides reliable domain event
+The `underlay_jobs::postgres::outbox` module provides reliable domain event
 processing using the outbox pattern. This ensures events are delivered even if
 downstream systems are temporarily unavailable.
 
@@ -759,30 +753,23 @@ downstream systems are temporarily unavailable.
 3. **Mark**: Successfully processed events are marked with `processed_at` timestamp
 4. **Retry**: Failed events remain unprocessed for automatic retry
 
-### Add The Adapter
-
-```toml
-[dependencies]
-underlay-jobs-postgres = { path = "../underlay/rust/crates/underlay-jobs-postgres" }
-```
+The outbox uses the `postgres` feature shown in [Dependencies](#dependencies).
 
 ### Database Setup
 
-Run the domain events migration from `underlay-events`:
+Apply `underlay_jobs::events::DOMAIN_EVENTS_SQL` before
+`underlay_jobs::postgres::DOMAIN_EVENT_NOTIFY_SQL`. The first creates
+`platform.domain_events` and the second adds the notification trigger.
 
-```bash
-# Using underlay-devtools
-underlay-devtools sync-migrations
-
-# The migration creates platform.domain_events table
-# and the notify trigger for efficient wake-up
-```
+The corresponding migration files are
+`rust/crates/underlay-jobs/sql/001-domain-events.sql` and
+`rust/crates/underlay-jobs/migrations/0003_add_domain_event_notify.sql`.
 
 ### Running the Outbox Processor
 
 ```rust
 use std::time::Duration;
-use underlay_jobs_postgres::outbox::{OutboxConfig, OutboxNotifier, OutboxProcessor};
+use underlay_jobs::postgres::outbox::{OutboxConfig, OutboxNotifier, OutboxProcessor};
 
 // Configure the processor
 let config = OutboxConfig::default()
@@ -819,8 +806,8 @@ processor.run_with_notifier(&pool, &mut notifier, |event| async move {
 Events are typically published by your domain layer within a transaction:
 
 ```rust
-use underlay_events::NewDomainEvent;
-use underlay_jobs_postgres::outbox::append_event_in_tx;
+use underlay_jobs::events::NewDomainEvent;
+use underlay_jobs::postgres::outbox::append_event_in_tx;
 use serde_json::json;
 
 // Within a transaction that also saves business data

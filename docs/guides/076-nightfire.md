@@ -7,7 +7,7 @@ blocks, registries, validation, and package documentation.
 
 Underlay owns integration around that package:
 
-- Rust media traversal in `underlay-media`
+- Rust media traversal in `underlay_storage::media::nightfire`
 - Nightfire validation-to-HTTP adaptation in `underlay_core::validation`
 - the Svelte media-picker context (`@inflatable-cookie/underlay/nightfire/media`)
   and historical `media` block editor (`@inflatable-cookie/underlay/nightfire/editor`)
@@ -90,12 +90,12 @@ surface. Import it directly from `@inflatable-cookie/nightfire/media-source`.
 
 ## Rust Media Traversal
 
-Enable `underlay-media`'s `nightfire` feature when an app needs media-reference
+Enable `underlay-storage`'s `nightfire` feature when an app needs media-reference
 extraction from `NightfireValue`:
 
 ```toml
 [dependencies]
-underlay-media = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z", features = ["nightfire"] }
+underlay-storage = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["nightfire"] }
 nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.0" }
 ```
 

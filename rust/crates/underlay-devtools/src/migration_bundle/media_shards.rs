@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use underlay_media::{storage::version_object_key, BlobObjectKey};
+use underlay_storage::media::{storage::version_object_key, BlobObjectKey};
 
 use super::{sha256_digest, MigrationBundleError};
 

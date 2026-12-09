@@ -1,7 +1,7 @@
 /**
  * Blob storage types for direct-to-S3 uploads.
  *
- * These types mirror the Rust types in underlay-blob and provide
+ * These types mirror the Rust types in underlay_storage::blob and provide
  * client-side utilities for uploading files directly to blob storage.
  */
 
