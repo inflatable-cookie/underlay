@@ -6,9 +6,10 @@ Depends on: `022-testing-posture-and-shared-harnesses.md`, `120-tooling-testing-
 
 ## Purpose
 
-Durable rules for two local-host facts about this checkout:
+Durable rules for local-host facts about this checkout:
 
 - which command runs Rust for ordinary local work
+- how to compare clean-build times on the shared Oxide pool
 - where agent and proof scratch lives
 
 Operator ruling: Tom, 2026-10-25, relayed by Oxide Supervisor. It supersedes the
@@ -92,6 +93,63 @@ Escape posture:
 - Running Cargo by hand outside Effigy is the manual escape.
 - No custom escape wrapper, no silent fallback, no automatic retry on Cargo. A
   missing or refusing Oxide fails the run loudly.
+
+## Comparing clean-build times
+
+A wall-clock clean build is only a number when both sides see the same host
+load. Sequential cache-disabled pairs of the same change swung from +75.1 s to
+−67.1 s while compiling identical third-party units; one unchanged
+`aws-lc-sys` build script alone went 47.8 s → 106.3 s. Starting both fresh
+builds together at four Cargo jobs each moved the same comparison to +5.9 s
+(170.9 s before, 176.8 s after).
+
+Run the pair as one matched event, one fresh checkout per side:
+
+```bash
+export OXIDE_COMPILER_CACHE=off
+export CARGO_INCREMENTAL=0
+
+oxide clean                      # each side: private target and slot affinity
+
+( cd "$before" && oxide build -j 4 --locked --all-features --timings ) &
+( cd "$after"  && oxide build -j 4 --locked --all-features --timings ) &
+wait
+```
+
+- `oxide clean`, not `cargo clean`, and the same `-j` on both sides. An
+  unmatched job count is a load difference, not a code difference. Four jobs
+  each is the recorded figure on this host; keep whatever you pick identical.
+- Start both before either finishes. Concurrency is what matches load; it also
+  keeps each side from picking up the other's warm slot.
+- `oxide clean` does not delete shared slots, so a run can still land warm.
+  Read the summary line: `oxide: quick · slot N cold · …`. A `warm` slot reused
+  another checkout's artifacts and the pair is not a clean-build comparison.
+  Re-run it.
+
+Record per build:
+
+- wall clock, from Cargo's `Finished … in N s` line, plus the Oxide summary
+  elapsed time (it includes admission and slot wait, so it is not the compile)
+- the `target/cargo-timings/cargo-timing-<stamp>-<hash>.html` path Cargo prints
+  for each side, kept as evidence with the result
+- unit count and enabled features; run the same `--all-features` and the same
+  `rustc` on both sides and state the toolchain
+- host load at start from `oxide status`: slots, waiting commands and the
+  active-build limit
+
+Read it as a comparison, not a before/after:
+
+- Compare first-party unit times from the two `--timings` reports. Both reports
+  list every unit, so compare the units the change touches and the first-party
+  total, and leave per-unit noise elsewhere out of the result.
+- A swing in an unchanged third-party build script, or in an unchanged
+  dependency's own compile, is host noise. Re-run the concurrent pair instead
+  of reporting it as a regression.
+- A sequential pair is evidence of load sensitivity, not a result. Do not quote
+  one alongside a matched-load number.
+
+Briefs that set a wall-clock threshold set it against the matched-load result
+for that pair, not against a single sequential run from another host state.
 
 ## Remaining Cargo words by class
 
