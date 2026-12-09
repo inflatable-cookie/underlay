@@ -101,7 +101,7 @@ jobs:
         run: |
           cargo test --locked --lib \
             -p underlay-auth --features underlay-auth/state-postgres \
-            -p underlay-jobs-postgres \
+            -p underlay-jobs --features underlay-jobs/postgres \
             -- --ignored
           cargo test --locked --lib \
             -p underlay-db --features audit,soft-delete,security-alerts \
