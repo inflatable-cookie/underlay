@@ -1,9 +1,12 @@
 //! HTTP configs from `[server]`, `[app.urls]` and `[web]` (feature `config`).
 
 use underlay_config::{
-    AppUrlsSection, CookiesSection, CorsSection, SameSitePolicy, ServerSection, TrustedProxyMode,
+    AppUrlsSection, AuthSection, CookiesSection, CorsSection, SameSitePolicy, ServerSection,
+    TrustedProxyMode,
 };
+use underlay_observability::Environment;
 
+use crate::cors::try_admin_cors_config;
 use crate::{
     AuthCookieConfig, AuthCookieError, CorsConfig, CorsConfigError, HttpServerConfig,
     HttpServerConfigError, SameSite, TrustedProxyConfig,
@@ -53,20 +56,49 @@ impl CorsConfig {
             .try_with_origins(&cors.allowed_origins)?
             .with_credentials(true))
     }
+
+    /// Canonical admin CORS config from `[web.cors]`.
+    ///
+    /// Includes the standard admin preflight headers (`x-api-version`,
+    /// `x-csrf-token`, `x-auth-token-mode`, `if-match`, `if-none-match`) and
+    /// credentials. In local dev, an empty origin list (or `*`) mirrors the
+    /// requesting origin.
+    pub fn admin_from_section(
+        environment: Environment,
+        cors: &CorsSection,
+    ) -> Result<Self, CorsConfigError> {
+        let origins: &[String] =
+            if environment.is_local_dev() && cors.allowed_origins.iter().any(|o| o == "*") {
+                &[]
+            } else {
+                &cors.allowed_origins
+            };
+        try_admin_cors_config(environment, origins)
+    }
 }
 
+const SECS_PER_DAY: u64 = 24 * 60 * 60;
+
 impl AuthCookieConfig {
-    /// `[web.cookies]`. The refresh-token lifetime keeps its default; set it
-    /// with `with_refresh_token_max_age`. `csrf_protection` is the app's to
-    /// wire up.
-    pub fn from_section(cookies: &CookiesSection) -> Result<Self, AuthCookieError> {
-        let mut config =
-            Self::new()
-                .with_secure(cookies.secure)
-                .with_same_site(match cookies.same_site {
-                    SameSitePolicy::Lax => SameSite::Lax,
-                    SameSitePolicy::Strict => SameSite::Strict,
-                });
+    /// `[web.cookies]` and `[auth]`. Derives the refresh-cookie max age from
+    /// `auth.jwt_refresh_token_lifetime_days`. `csrf_protection` is the app's
+    /// to wire up.
+    pub fn from_section(
+        cookies: &CookiesSection,
+        auth: &AuthSection,
+    ) -> Result<Self, AuthCookieError> {
+        let refresh_max_age = u64::try_from(auth.jwt_refresh_token_lifetime_days)
+            .ok()
+            .filter(|days| *days > 0)
+            .and_then(|days| days.checked_mul(SECS_PER_DAY))
+            .ok_or(AuthCookieError::InvalidValue)?;
+        let mut config = Self::new()
+            .with_secure(cookies.secure)
+            .with_same_site(match cookies.same_site {
+                SameSitePolicy::Lax => SameSite::Lax,
+                SameSitePolicy::Strict => SameSite::Strict,
+            })
+            .with_refresh_token_max_age(refresh_max_age);
         if let Some(domain) = &cookies.domain {
             config = config.try_with_domain(domain)?;
         }
@@ -136,20 +168,52 @@ mod tests {
     }
 
     #[test]
-    fn cookies_map_domain_flags_and_prefix() {
+    fn admin_cors_sets_headers_and_handles_local_dev_mirror() {
+        let mut cors = CorsSection::default();
+        let local = CorsConfig::admin_from_section(Environment::Local, &cors).expect("local");
+        assert!(local.allow_credentials());
+        assert!(local.mirror_origin());
+        assert!(local
+            .allowed_headers()
+            .iter()
+            .any(|h| h.as_str() == "x-csrf-token"));
+
+        cors.allowed_origins = vec!["*".to_owned()];
+        let local_wildcard =
+            CorsConfig::admin_from_section(Environment::Local, &cors).expect("local wildcard");
+        assert!(local_wildcard.allow_credentials());
+        assert!(local_wildcard.mirror_origin());
+
+        cors.allowed_origins = vec!["https://admin.acme.example".to_owned()];
+        let prod = CorsConfig::admin_from_section(Environment::Prod, &cors).expect("prod");
+        assert!(prod.allow_credentials());
+        assert!(!prod.mirror_origin());
+        assert_eq!(prod.allowed_origins(), ["https://admin.acme.example"]);
+    }
+
+    #[test]
+    fn cookies_map_domain_flags_prefix_and_refresh_max_age() {
         let mut cookies = CookiesSection::default();
         cookies.domain = Some(".acme.example".to_owned());
         cookies.secure = false;
         cookies.same_site = SameSitePolicy::Strict;
         cookies.prefix = Some("acme_".to_owned());
 
-        let config = AuthCookieConfig::from_section(&cookies).expect("config");
+        let mut auth = AuthSection::default();
+        auth.jwt_refresh_token_lifetime_days = 14;
+
+        let config = AuthCookieConfig::from_section(&cookies, &auth).expect("config");
         assert_eq!(config.domain.as_deref(), Some(".acme.example"));
         assert!(!config.secure);
         assert_eq!(config.same_site, SameSite::Strict);
         assert_eq!(config.refresh_token_name(), "acme_refresh_token");
+        assert_eq!(config.refresh_token_max_age(), 14 * 24 * 60 * 60);
 
+        auth.jwt_refresh_token_lifetime_days = 0;
+        assert!(AuthCookieConfig::from_section(&cookies, &auth).is_err());
+
+        auth.jwt_refresh_token_lifetime_days = 30;
         cookies.domain = Some("bad domain".to_owned());
-        assert!(AuthCookieConfig::from_section(&cookies).is_err());
+        assert!(AuthCookieConfig::from_section(&cookies, &auth).is_err());
     }
 }

@@ -97,6 +97,10 @@ export const STANDARD_ENV_KEYS: ReadonlyMap<string, "secret" | "runtime-env"> = 
 	Object.entries(standardKeysFixture.keys),
 );
 
+export const BRIDGED_ENV_ALIASES: ReadonlyMap<string, string> = new Map(
+	Object.entries(standardKeysFixture.bridgedAliases),
+);
+
 export function pushViolation(
 	violations: EnvAuthorityViolation[],
 	ruleId: EnvAuthorityRuleId,

@@ -12,6 +12,10 @@
 		"underlay-env-authority": "./ts/config/bin/underlay-env-authority.ts"
 	},
 	"exports": {
+		"./config": {
+			"types": "./ts/config/index.ts",
+			"default": "./ts/config/index.ts"
+		},
 		"./patterns": {
 			"svelte": "./ts/src/patterns/index.ts",
 			"types": "./ts/src/patterns/index.ts",

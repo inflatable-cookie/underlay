@@ -46,6 +46,7 @@ export function applyEnvBindings(
 	deployed: boolean,
 	error: AddIssue,
 	warn: (message: string) => void,
+	skipPublicUrlParts = false,
 ): void {
 	const set = (path: string, value: ConfigValue) => setDottedValue(config, path, value);
 	for (const [key, path] of Object.entries(textBindings)) {
@@ -138,7 +139,9 @@ export function applyEnvBindings(
 		}
 	}
 
-	applyPublicUrlParts(config, env, error, warn);
+	if (!skipPublicUrlParts) {
+		applyPublicUrlParts(config, env, error, warn);
+	}
 }
 
 function applyPublicUrlParts(

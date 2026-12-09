@@ -18,6 +18,8 @@ export interface LoadConfigOptions {
 	projectRoot?: string;
 	configDir?: string;
 	env?: NodeJS.ProcessEnv;
+	/** Override individual environment variables on top of `env` (or `process.env`). */
+	envVarOverrides?: Readonly<Record<string, string | undefined>>;
 	/** Parsed environment bindings for paths under app-owned namespaces. */
 	envOverrides?: Readonly<Record<string, ConfigValue | undefined>>;
 	/** App-owned secret paths, which cannot be set in deployed TOML files. */
@@ -106,7 +108,9 @@ function readConfigFile(path: string, required: boolean, error: AddIssue): Confi
 
 /** Load the canonical TOML stack and apply environment and Effigy overrides. */
 export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
-	const env = options.env ?? process.env;
+	const env: NodeJS.ProcessEnv = options.envVarOverrides
+		? { ...(options.env ?? process.env), ...options.envVarOverrides }
+		: (options.env ?? process.env);
 	const warnings: string[] = [];
 	const issues: ConfigIssue[] = [];
 	const warn = (message: string) => {
@@ -141,7 +145,9 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 		{ name: "default.toml", required: true },
 		{ name: `${envName}.toml`, required: deployed },
 	];
-	if (!deployed && envName !== "local") files.push({ name: "local.toml", required: false });
+	if (!deployed && tier !== "test" && envName !== "local") {
+		files.push({ name: "local.toml", required: false });
+	}
 
 	const merged: ConfigTable = {};
 	for (const { name, required } of files) {
@@ -157,7 +163,9 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 	}
 	const config = decodeConfig(merged, error);
 
-	applyEnvBindings(config, env, deployed, error, warn);
+	const skipPublicUrlParts =
+		tier === "effigy" && Boolean(env.EFFIGY_PROFILE_API_PUBLIC_URL?.trim());
+	applyEnvBindings(config, env, deployed, error, warn, skipPublicUrlParts);
 	const namespaces = readDottedValue(config, "app.namespaces");
 	for (const [path, value] of Object.entries(options.envOverrides ?? {})) {
 		if (value === undefined) continue;
@@ -217,6 +225,15 @@ function deriveDefaults(config: ConfigTable): void {
 }
 
 function validateUrls(config: ConfigTable, error: AddIssue): void {
+	const apiVersion = readDottedValue(config, "app.urls.api_version");
+	const supportedVersions = readDottedValue(config, "app.urls.supported_versions");
+	if (
+		typeof apiVersion === "string" &&
+		Array.isArray(supportedVersions) &&
+		!supportedVersions.includes(apiVersion)
+	) {
+		error("app.urls.api_version", "must be listed in app.urls.supported_versions");
+	}
 	const apiPath = "app.urls.api_base_url";
 	const baseUrl = readDottedValue(config, apiPath);
 	if (

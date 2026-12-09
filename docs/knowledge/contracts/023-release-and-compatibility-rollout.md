@@ -301,8 +301,14 @@ can fetch `nightfire` without SSH deploy keys.
 Consumers with a local package also named `nightfire` use an explicit key such
 as `nightfire-core` plus `package = "nightfire"`.
 
-Workspaces that need the Bun config tools without the UI package pin the
-split tag at the workspace root:
+Two install routes exist for the TypeScript config loader (`loadConfig`,
+`generatePublicConfig`, `resolveServerApiBaseUrl`):
+
+- UI workspaces that already depend on `@inflatable-cookie/underlay` import
+  directly from the root `./config` export (`@inflatable-cookie/underlay/config`)
+  without a second install.
+- UI-free workspaces that need the Bun config tools without the UI package pin
+  the split tag at the workspace root:
 
 ```json
 "@inflatable-cookie/underlay-config": "git+ssh://git@github.com/inflatable-cookie/underlay.git#config-vX.Y.Z"

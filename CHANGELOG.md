@@ -13,16 +13,27 @@ While Underlay is `0.x`, breaking changes raise the minor version.
   `underlay-config` gains typed shared sections, `ConfigLoader`, `AppSection`,
   one env override table, fail-closed validators and a redacting `Secret`.
 - `config` features on `underlay-db`, `-email`, `-blob`, `-aws`, `-http` and
-  `-auth-webauthn` add `from_section` constructors.
+  `-auth-webauthn` add `from_section` constructors, including
+  `CorsConfig::admin_from_section`, `AuthCookieConfig::from_section` (deriving
+  refresh-cookie max age from `auth.jwt_refresh_token_lifetime_days`), and
+  `EmailManager::from_config`.
+- `OAuthTokenCipher::from_key_string` is public so `AUTH_OAUTH_SECRET_KEY` from
+  `Loaded` can be wired without env constructors.
+- `ConfigLoader::env_override` (Rust) and `loadConfig({ envVarOverrides })`
+  (TypeScript) overlay single environment variables on top of the process
+  environment in tests.
 - `Environment` and `LogFormat` are defined in `underlay-core`;
   `underlay-observability` re-exports them, so existing paths still compile.
 - Shared loader fixtures in `ts/config/fixtures/`.
 - `uat` is an alias for the Staging behavior tier. `Environment::is_deployed()`
   covers all tiers outside Local, Effigy and Test, including Dev.
   `is_production()` identifies Prod alone.
-- The Bun-only `@inflatable-cookie/underlay-config` package gets its own
-  `config-vX.Y.Z` tag. It provides `loadConfig`, a public config generator,
-  an SSR API URL resolver, and the env-authority bin without UI dependencies.
+- The root `@inflatable-cookie/underlay` package exports `./config`
+  (`ts/config/index.ts`) for UI apps, and the Bun-only
+  `@inflatable-cookie/underlay-config` package gets its own `config-vX.Y.Z` tag
+  for UI-free consumers. Both provide `loadConfig`, `generatePublicConfig`, and
+  `resolveServerApiBaseUrl`; the split package also ships the env-authority bin
+  without UI dependencies.
 - Declarative `config/env.toml` env authority (`underlay-env-authority`):
   cross-checks schema and standard Underlay key classes (shared via
   `ts/config/standard-env-keys.json`), Rust/TS/SvelteKit source reads,

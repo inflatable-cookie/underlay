@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -328,5 +328,146 @@ describe("tools/env-authority (config/env.toml rules)", () => {
 		expect(readFileSync(envTomlPath, "utf8")).toContain(
 			"Drafted by `underlay-env-authority migrate`",
 		);
+	});
+
+	it("scans SvelteKit $app/env/private and $app/env/public imports", async () => {
+		const dir = await mkdtemp(path.join(tmpdir(), "underlay-app-env-"));
+		tempDirs.push(dir);
+		await mkdir(path.join(dir, "config"), { recursive: true });
+		await writeFile(
+			path.join(dir, "config/env.toml"),
+			[
+				"version = 1",
+				"",
+				"[keys.CSP_REPORT_ONLY]",
+				'class = "runtime-env"',
+				'consumers = ["front"]',
+				"",
+				"[keys.PUBLIC_FEATURE_FLAG]",
+				'class = "runtime-env"',
+				'consumers = ["front"]',
+				"",
+			].join("\n"),
+			"utf8",
+		);
+		const frontDir = path.join(dir, "front/src");
+		await mkdir(frontDir, { recursive: true });
+		await writeFile(
+			path.join(frontDir, "hooks.server.ts"),
+			[
+				'import { CSP_REPORT_ONLY } from "$app/env/private";',
+				'import * as pubEnv from "$app/env/public";',
+				"export const reportOnly = CSP_REPORT_ONLY === 'true';",
+				"export const flag = pubEnv.PUBLIC_FEATURE_FLAG;",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const clean = await checkEnvAuthority(dir);
+		expect(clean).toEqual([]);
+
+		// An undeclared $app/env/private or $app/env/public import must fail.
+		await writeFile(
+			path.join(frontDir, "undeclared.ts"),
+			[
+				'import { UNDECLARED_PRIVATE } from "$app/env/private";',
+				'import { UNDECLARED_PUBLIC } from "$app/env/public";',
+				"export const both = [UNDECLARED_PRIVATE, UNDECLARED_PUBLIC];",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+
+		const violations = await checkEnvAuthority(dir);
+		const undeclared = violations.filter(
+			(v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.UNDECLARED_SOURCE_READ,
+		);
+		expect(undeclared.map((v) => v.detail)).toEqual(
+			expect.arrayContaining([
+				expect.stringContaining("UNDECLARED_PRIVATE"),
+				expect.stringContaining("UNDECLARED_PUBLIC"),
+			]),
+		);
+	});
+
+	it("migrate infers conditional shared keys, folds bridged aliases, and drafts consumers", async () => {
+		const dir = await mkdtemp(path.join(tmpdir(), "underlay-migrate-smart-"));
+		tempDirs.push(dir);
+
+		await mkdir(path.join(dir, "config"), { recursive: true });
+		await mkdir(path.join(dir, "infra/render"), { recursive: true });
+		await mkdir(path.join(dir, "api/src"), { recursive: true });
+		await mkdir(path.join(dir, "front/src"), { recursive: true });
+
+		await writeFile(
+			path.join(dir, "config/env-manifest.txt"),
+			[
+				"ENVIRONMENT",
+				"ENVIRONMENT_NAME",
+				"ACME_ENV",
+				"DATABASE_URL",
+				"ACME_DATABASE_URL",
+				"ENCRYPTION_KEY",
+				"CSP_REPORT_ONLY",
+				"ORPHAN_KEY",
+				"",
+			].join("\n"),
+			"utf8",
+		);
+		await writeFile(
+			path.join(dir, "config/required-secrets.txt"),
+			["DATABASE_URL", "ENCRYPTION_KEY", ""].join("\n"),
+			"utf8",
+		);
+		await writeFile(
+			path.join(dir, "infra/render/prod.render.yaml"),
+			[
+				"services:",
+				"  - name: acme-api",
+				"    envVars:",
+				"      - key: DATABASE_URL",
+				"        fromDatabase:",
+				"          name: acme-db",
+				"      - key: ENCRYPTION_KEY",
+				"        sync: false",
+				"  - name: acme-front",
+				"    envVars:",
+				"      - key: CSP_REPORT_ONLY",
+				'        value: "false"',
+				"",
+			].join("\n"),
+			"utf8",
+		);
+		await writeFile(
+			path.join(dir, "front/src/hooks.server.ts"),
+			'import { CSP_REPORT_ONLY } from "$app/env/private";\nexport const x = CSP_REPORT_ONLY;\n',
+			"utf8",
+		);
+
+		const drafted = await migrateEnvAuthority(dir);
+
+		// Bridged aliases are folded onto canonical keys, not emitted as separate tables.
+		expect(drafted).not.toContain("[keys.ACME_ENV]");
+		expect(drafted).not.toContain("[keys.ENVIRONMENT_NAME]");
+		expect(drafted).not.toContain("[keys.ACME_DATABASE_URL]");
+		expect(drafted).toContain('aliases = ["ACME_ENV", "ENVIRONMENT_NAME"]');
+		expect(drafted).toContain('aliases = ["ACME_DATABASE_URL"]');
+
+		// Shared conditional keys get required = "conditional" with a when placeholder.
+		expect(drafted).toMatch(
+			/\[keys\.DATABASE_URL\][\s\S]*?required = "conditional"\nwhen = "TODO:[^"]+"/,
+		);
+		expect(drafted).toMatch(
+			/\[keys\.ENCRYPTION_KEY\][\s\S]*?required = "conditional"\nwhen = "TODO:[^"]+"/,
+		);
+
+		// Consumers are drafted from blueprints and source locations, with TODO when unknown.
+		expect(drafted).toContain("[blueprint_services]");
+		expect(drafted).toMatch(/\[keys\.DATABASE_URL\][\s\S]*?consumers = \["acme-api"\]/);
+		expect(drafted).toMatch(
+			/\[keys\.CSP_REPORT_ONLY\][\s\S]*?consumers = \["acme-front", "front"\]/,
+		);
+		expect(drafted).toMatch(/\[keys\.ORPHAN_KEY\][\s\S]*?# TODO: set consumers/);
 	});
 });

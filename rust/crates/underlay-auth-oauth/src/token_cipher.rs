@@ -28,8 +28,19 @@ impl OAuthTokenCipher {
         SecretCipher::from_env_var_optional(key).map(|opt| opt.map(|inner| Self { inner }))
     }
 
-    #[cfg(test)]
-    fn from_key_string(key_name: &str, key_b64: &str) -> AuthResult<Self> {
+    /// Build a cipher from a base64-encoded 32-byte key already loaded by the caller
+    /// (for example from `Loaded::shared.auth.oauth_secret_key`).
+    ///
+    /// ```
+    /// use underlay_auth_oauth::{OAuthTokenCipher, AUTH_OAUTH_SECRET_KEY_ENV};
+    ///
+    /// let key_b64 = "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=";
+    /// let cipher = OAuthTokenCipher::from_key_string(AUTH_OAUTH_SECRET_KEY_ENV, key_b64)?;
+    /// let encrypted = cipher.encrypt_refresh_token("token")?;
+    /// assert_eq!(cipher.decrypt_refresh_token(&encrypted)?, "token");
+    /// # Ok::<(), underlay_auth::AuthError>(())
+    /// ```
+    pub fn from_key_string(key_name: &str, key_b64: &str) -> AuthResult<Self> {
         SecretCipher::from_key_string(key_name, key_b64).map(|inner| Self { inner })
     }
 

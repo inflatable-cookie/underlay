@@ -81,9 +81,9 @@ Use this precedence (lowest to highest):
 - `production.toml`
 
 Set `ENVIRONMENT` to the overlay name before running the Rust or Bun
-loader. `uat` selects `uat.toml` and uses Staging behavior. Only Local,
-Effigy and Test read `local.toml`. See the
-[selection rules](../knowledge/contracts/031-config-and-secrets.md#selection)
+loader. `uat` selects `uat.toml` and uses Staging behavior. Only `local` and
+`effigy` read `local.toml`; `test` ignores `local.toml` so tests stay hermetic.
+See the [selection rules](../knowledge/contracts/031-config-and-secrets.md#selection)
 for deployment behavior and the legacy fallback.
 
 Recommended behavior:
@@ -110,9 +110,18 @@ apps/api/
 `app-config` should expose typed sections such as `ServerConfig`, `AuthConfig`, `EmailConfig`, and app-domain sections for behavior toggles/limits.
 
 Use [`ConfigLoader`](192-config-model.md) for Rust bootstrap. For Bun build
-and QA scripts, install [the standalone config package](../knowledge/contracts/023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin).
-Use its `loadConfig` for scripts that need the merged TOML stack. For a static
-or SSR browser build, import the generated module from client code.
+and QA scripts, there are two install routes (see
+[Contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin)):
+
+- UI workspaces that already depend on `@inflatable-cookie/underlay` import from
+  the root `./config` export (`@inflatable-cookie/underlay/config`).
+- UI-free workspaces install the standalone `@inflatable-cookie/underlay-config`
+  package via the `config-vX.Y.Z` split tag.
+
+Both routes export `loadConfig`, `generatePublicConfig`, and
+`resolveServerApiBaseUrl`. Use `loadConfig` for scripts that need the merged
+TOML stack. For a static or SSR browser build, import the generated module from
+client code.
 
 ```ts
 import { generatePublicConfig } from "@inflatable-cookie/underlay-config";

@@ -19,7 +19,7 @@ pub(crate) fn read_files(
 ) -> Option<Vec<(String, Value)>> {
     let mut wanted = vec![("default.toml".to_owned(), true)];
     wanted.push((format!("{env_name}.toml"), env.is_deployed()));
-    if env_name != "local" {
+    if env_name != "local" && env != Environment::Test {
         if env.is_deployed() {
             if dir.join("local.toml").exists() {
                 report.warn("local.toml is ignored when deployed");

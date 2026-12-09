@@ -44,3 +44,40 @@ fn test_config_defaults() {
     let ses = SesConfig::default();
     assert_eq!(ses.region(), "us-east-1");
 }
+
+#[tokio::test]
+async fn test_email_manager_from_config_noop() {
+    let from = EmailAddress::new("noreply@example.com").unwrap();
+    let config = EmailManagerConfig::noop(from.clone());
+    let manager = EmailManager::from_config(&config).await.unwrap();
+    assert_eq!(manager.adapter_name(), "noop");
+    assert_eq!(manager.default_from().email, from.email);
+}
+
+#[cfg(feature = "smtp")]
+#[tokio::test]
+async fn test_email_manager_from_config_smtp() {
+    let from = EmailAddress::new("noreply@example.com").unwrap();
+    let config = EmailManagerConfig::new(
+        from,
+        AdapterType::Smtp(
+            SmtpConfig::new("mail.internal")
+                .with_port(1025)
+                .with_tls_mode(TlsMode::None),
+        ),
+    );
+    let manager = EmailManager::from_config(&config).await.unwrap();
+    assert_eq!(manager.adapter_name(), "smtp");
+}
+
+#[cfg(feature = "config")]
+#[tokio::test]
+async fn test_email_manager_from_section_into_from_config() {
+    let mut section = underlay_config::EmailSection::default();
+    section.adapter = underlay_config::EmailAdapterKind::Noop;
+    section.default_from = Some("noreply@acme.example".to_owned());
+    let config = EmailManagerConfig::from_section(&section).unwrap();
+    let manager = EmailManager::from_config(&config).await.unwrap();
+    assert_eq!(manager.adapter_name(), "noop");
+    assert_eq!(manager.default_from().email, "noreply@acme.example");
+}
