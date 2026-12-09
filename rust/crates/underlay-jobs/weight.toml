@@ -1,0 +1,4 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = ["async-trait", "chrono", "serde", "serde_json", "tokio", "tracing"]
+default = ["async-trait", "chrono", "serde", "serde_json", "tokio", "tracing"]

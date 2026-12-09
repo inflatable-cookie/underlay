@@ -335,19 +335,21 @@ deployed overlays.
 
 ## Service configs
 
-Enable a crate's `config` feature to build its config from a section.
+Enable the feature shown to build a service config from a section.
 
-| Crate | Conversions |
+| Crate and feature | Conversions |
 | --- | --- |
-| `underlay-db` | `DbConfig` |
-| `underlay-email` | `EmailManagerConfig`, plus `EmailManager::from_config` |
-| `underlay-blob` (turns on `s3`) | `S3Config` |
-| `underlay-aws` | `AwsConfig`, including static credentials |
-| `underlay-http` | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig` (`from_section` and `admin_from_section`), `AuthCookieConfig` (from `[web.cookies]` and `[auth]`) |
-| `underlay-auth-webauthn` | `WebAuthnConfig` from `[auth]` and `[app.urls]` |
+| `underlay-db` (`config`) | `DbConfig` |
+| `underlay-email` (`config`) | `EmailManagerConfig`, plus `EmailManager::from_config` |
+| `underlay-blob` (`config` enables `s3`) | `S3Config` |
+| `underlay-core` (`aws`) | `AwsConfig`, including static credentials |
+| `underlay-http` (`config`) | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig` (`from_section` and `admin_from_section`), `AuthCookieConfig` (from `[web.cookies]` and `[auth]`) |
+| `underlay-auth-webauthn` (`config`) | `WebAuthnConfig` from `[auth]` and `[app.urls]` |
 
 - `underlay-config` depends on `underlay-core`, serde and TOML (plus
-  `thiserror` and `tracing`): no SQLx, Tokio or AWS.
+  `thiserror` and `tracing`). Core is used with default features disabled.
+  The [config weight budget](../../../rust/crates/underlay-config/weight.toml)
+  excludes SQLx, Tokio and AWS from the normal dependency tree.
 - To honour file or env S3 credentials, load `AwsConfig::from_section` and pass
   the SDK config to `S3Adapter::from_aws_config`.
 - `server.host` defaults to loopback in every environment. A container sets

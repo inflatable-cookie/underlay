@@ -44,9 +44,9 @@ pub(crate) fn impl_validate(input: &DeriveInput) -> SynResult<TokenStream> {
         .collect::<SynResult<Vec<_>>>()?;
 
     let expanded = quote! {
-        impl #impl_generics ::underlay_validation::Validate for #name #ty_generics #where_clause {
-            fn validate(&self) -> ::underlay_validation::ValidationResult<()> {
-                let mut errors = ::underlay_validation::ValidationError::new();
+        impl #impl_generics ::underlay_core::validation::Validate for #name #ty_generics #where_clause {
+            fn validate(&self) -> ::underlay_core::validation::ValidationResult<()> {
+                let mut errors = ::underlay_core::validation::ValidationError::new();
 
                 #(#field_validations)*
 

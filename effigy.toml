@@ -17,6 +17,8 @@ clippy = "effigy rust:clippy"
 fmt-rust = "effigy fmt:rust:check"
 rust = "effigy rust:check"
 rust-test = "effigy rust:test"
+rust-each-feature = "effigy rust:each-feature"
+rust-weight = "effigy rust:weight"
 docs = "effigy qa:docs"
 
 [task_defaults]
@@ -57,6 +59,8 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "rust:build" = { visibility = "public", group = "rust", description = "Build the Rust workspace", run = "cd {repo} && oxide build --workspace" }
 "rust:check" = { visibility = "public", group = "rust", description = "Check the Rust workspace with all features", platform = "any", run = "cd {repo} && oxide check --workspace --all-features" }
 "rust:clippy" = { visibility = "public", group = "rust", description = "Lint all Rust targets and features", platform = "any", run = "cd {repo} && oxide clippy --workspace --all-targets --all-features -- -D warnings" }
+"rust:each-feature" = { visibility = "public", group = "rust", description = "Check each Rust library with no defaults and one feature at a time", platform = "any", run = "cd {repo} && if [ \"${GITHUB_ACTIONS:-}:${RUNNER_ENVIRONMENT:-}\" = true:github-hosted ]; then bun rust/scripts/check-feature-matrix.mjs check {args}; else oxide exec -- bun rust/scripts/check-feature-matrix.mjs check {args}; fi" }
+"rust:weight" = { visibility = "public", group = "rust", description = "Enforce Rust dependency budgets for every crate and feature", platform = "any", run = "cd {repo} && bun rust/scripts/check-feature-matrix.mjs weight {args}" }
 # Package filters select packages directly; keep workspace selection for other Cargo arguments.
 "rust:test" = { visibility = "public", group = "rust", description = "Test the Rust workspace or selected packages with all features", platform = "any", run = "cd {repo} && set -- {args} && if [ \"$#\" -eq 0 ]; then oxide test --workspace --all-features; else package_filter=0; for arg in \"$@\"; do case \"$arg\" in --) break ;; -p|-p?*|--package|--package=*) package_filter=1 ;; esac; done; if [ \"$package_filter\" -eq 1 ]; then oxide test --all-features \"$@\"; else oxide test --workspace --all-features \"$@\"; fi; fi" }
 # The ignored Postgres tests read UNDERLAY_TEST_DATABASE_URL, or start their own
@@ -79,6 +83,6 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 
 health = { visibility = "public", group = "validation", description = "Run the quick workspace checks", run = [{ task = "check:exports" }, { task = "check:component-test-hygiene" }, { task = "check:poodle-prop-names" }, { task = "check:release-version-sync" }, { task = "check:guardrails" },] }
 
-validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check:contracts" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" },] }
+validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check:contracts" }, { task = "rust:weight" }, { task = "rust:each-feature" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" },] }
 
 qa = { visibility = "public", group = "validation", description = "Run validation and documentation checks", run = [{ task = "validate" }, { task = "qa:docs" },] }

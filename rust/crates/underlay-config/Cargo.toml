@@ -11,7 +11,7 @@ serde = { workspace = true, features = ["derive"] }
 toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-underlay-core = { path = "../underlay-core" }
+underlay-core = { workspace = true, default-features = false }
 
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }

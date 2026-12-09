@@ -1793,9 +1793,9 @@ async fn test_validation_error_response() {
 
 ---
 
-## Underlay Validation (`underlay-validation`)
+## Underlay Validation (`underlay_core::validation`)
 
-Underlay provides its own validation crate with a derive macro, built-in validators, and Axum integration. This is the recommended approach for new Underlay projects.
+Core provides a validation module with a derive macro, built-in validators, and Axum integration. This is the recommended approach for new Underlay projects.
 
 ### Installation
 
@@ -1803,20 +1803,20 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-underlay-validation = { path = "../underlay/rust/crates/underlay-validation", features = ["derive", "axum"] }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive", "validation-axum"] }
 ```
 
 #### Features
 
 | Feature | Description |
 |---------|-------------|
-| `derive` | Enables `#[derive(Validate)]` macro (default) |
-| `axum` | Enables `ValidatedJson` extractor for Axum |
+| `derive` | Enables `#[derive(Validate)]` |
+| `validation-axum` | Enables the `ValidatedJson` extractor for Axum |
 
 ### Basic Usage with Derive Macro
 
 ```rust
-use underlay_validation::Validate;
+use underlay_core::validation::Validate;
 
 #[derive(Validate)]
 struct CreateUserRequest {
@@ -1866,7 +1866,7 @@ struct CreateUserRequest {
 ### Complete Example
 
 ```rust
-use underlay_validation::Validate;
+use underlay_core::validation::Validate;
 
 #[derive(Validate)]
 struct CreateArticleRequest {
@@ -1907,10 +1907,10 @@ struct AuthorInfo {
 // Custom validator function
 fn validate_publish_date(
     date: &Option<chrono::DateTime<chrono::Utc>>
-) -> Result<(), underlay_validation::FieldError> {
+) -> Result<(), underlay_core::validation::FieldError> {
     if let Some(d) = date {
         if *d < chrono::Utc::now() {
-            return Err(underlay_validation::FieldError::with_code(
+            return Err(underlay_core::validation::FieldError::with_code(
                 "Publish date must be in the future",
                 "publish_date.past"
             ));
@@ -1926,7 +1926,7 @@ The `ValidatedJson` extractor automatically validates request bodies and returns
 
 ```rust
 use axum::{Json, extract::State};
-use underlay_validation::{Validate, ValidatedJson};
+use underlay_core::validation::{Validate, ValidatedJson};
 
 // Handler using ValidatedJson - validation is automatic!
 pub async fn create_article(
@@ -1962,7 +1962,7 @@ When validation fails, `ValidatedJson` returns a `422 Unprocessable Entity` resp
 You can also validate manually using the `Validate` trait:
 
 ```rust
-use underlay_validation::{Validate, ValidationError, validators};
+use underlay_core::validation::{Validate, ValidationError, validators};
 
 // Using derive macro
 let req = CreateUserRequest { /* ... */ };
@@ -1975,7 +1975,7 @@ if let Err(errors) = req.validate() {
 
 // Or implement manually for complex logic
 impl Validate for CustomRequest {
-    fn validate(&self) -> underlay_validation::ValidationResult<()> {
+    fn validate(&self) -> underlay_core::validation::ValidationResult<()> {
         let mut errors = ValidationError::new();
 
         if let Err(e) = validators::email(&self.email) {
@@ -1989,7 +1989,7 @@ impl Validate for CustomRequest {
         // Cross-field validation
         if self.password == self.email {
             errors.add_field("password", 
-                underlay_validation::FieldError::new("Password cannot be the same as email"));
+                underlay_core::validation::FieldError::new("Password cannot be the same as email"));
         }
 
         errors.into_result()
@@ -2002,7 +2002,7 @@ impl Validate for CustomRequest {
 All validators are available as standalone functions:
 
 ```rust
-use underlay_validation::validators;
+use underlay_core::validation::validators;
 
 // Email validation
 assert!(validators::email("user@example.com").is_ok());
@@ -2025,7 +2025,7 @@ assert!(validators::one_of("active", &["active", "inactive"]).is_ok());
 
 ### Comparing with `validator` Crate
 
-| Feature | `underlay-validation` | `validator` crate |
+| Feature | `underlay_core::validation` | `validator` crate |
 |---------|----------------------|-------------------|
 | **Derive macro** | ✅ `#[derive(Validate)]` | ✅ `#[derive(Validate)]` |
 | **Axum integration** | ✅ `ValidatedJson` built-in | ❌ Manual implementation |
@@ -2035,14 +2035,14 @@ assert!(validators::one_of("active", &["active", "inactive"]).is_ok());
 | **Nested validation** | ✅ `#[validate(nested)]` | ✅ `#[validate]` on nested |
 | **HTTP response** | ✅ Auto 422 with field errors | ❌ Manual response |
 
-**When to use `underlay-validation`:**
+**When to use `underlay_core::validation`:**
 - New Underlay projects
 - Want automatic Axum integration
 - Want error format matching Underlay error envelope
 
 **When to use `validator` crate:**
 - Existing projects already using it
-- Need validators not in underlay-validation
+- Need validators outside `underlay_core::validation`
 - Non-Axum projects
 
 ### Migrating from `validator` Crate
@@ -2065,8 +2065,8 @@ struct Request {
     profile: Profile,
 }
 
-// After (underlay-validation)
-use underlay_validation::Validate;
+// After (Underlay validation)
+use underlay_core::validation::Validate;
 
 #[derive(Validate)]
 struct Request {
@@ -2091,7 +2091,7 @@ Key differences:
 ## Best Practices Summary
 
 1. **Always validate on the backend** - Never trust client input
-2. **Use type-safe validation** - `underlay-validation` or `validator` crate with derive macros
+2. **Use type-safe validation** - `underlay_core::validation` or `validator` crate with derive macros
 3. **Return structured errors** - Field-level errors with user-friendly messages
 4. **Validate early** - At the request boundary (extractors)
 5. **Test validation** - Unit test all validation rules
@@ -2130,6 +2130,6 @@ See your project for complete examples:
 - Error handling: API error responses throughout the codebase
 
 See Underlay source for implementation details:
-- Validation crate: `underlay/rust/crates/underlay-validation/src/`
+- Validation module: `underlay/rust/crates/underlay-core/src/validation/`
 - Derive macro: `underlay/rust/crates/underlay-validation-derive/src/`
-- Validators: `underlay/rust/crates/underlay-validation/src/validators.rs`
+- Validators: `underlay/rust/crates/underlay-core/src/validation/validators.rs`

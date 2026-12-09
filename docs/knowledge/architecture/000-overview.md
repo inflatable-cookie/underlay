@@ -29,8 +29,8 @@ Underlay is a reusable foundation for building full-stack apps with a consistent
 
 ## Rust Crates
 
-Underlay currently provides 35 Rust crates organised into five domains: Core,
-Auth, Data & Storage, Infrastructure, and Developer Tools. The auth system
+Underlay organises its Rust crates into Core, Auth, Data & Storage,
+Infrastructure, and Developer Tools. The auth system
 uses an umbrella + provider pattern (`underlay-auth` defines traits;
 `underlay-auth-jwt`, `underlay-auth-password`, etc. implement them).
 

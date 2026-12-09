@@ -41,7 +41,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("email") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::email(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::email(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -50,7 +50,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("url") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::url(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::url(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -59,7 +59,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("uuid") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::uuid(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::uuid(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -72,7 +72,7 @@ pub(crate) fn parse_validate_attr(
             // The blank-string check only applies to string payloads.
             if !is_option || option_payload_is_string {
                 validations.push(quote! {
-                    if let Err(e) = ::underlay_validation::validators::required(#ref_expr) {
+                    if let Err(e) = ::underlay_core::validation::validators::required(#ref_expr) {
                         errors.add_field(#field_name_str, e);
                     }
                 });
@@ -82,7 +82,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("alphanumeric") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::alphanumeric(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::alphanumeric(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -91,7 +91,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("username") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::username(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::username(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -100,7 +100,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("slug") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::slug(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::slug(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -109,7 +109,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("positive") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::positive(#val_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::positive(#val_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -118,7 +118,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("non_negative") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::non_negative(#val_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::non_negative(#val_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -127,7 +127,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("not_empty") {
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::not_empty(#ref_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::not_empty(#ref_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -136,7 +136,7 @@ pub(crate) fn parse_validate_attr(
 
         if path.is_ident("nested") {
             validations.push(quote! {
-                if let Err(nested_errors) = ::underlay_validation::Validate::validate(#ref_expr) {
+                if let Err(nested_errors) = ::underlay_core::validation::Validate::validate(#ref_expr) {
                     errors.merge_nested(#field_name_str, nested_errors);
                 }
             });
@@ -165,7 +165,7 @@ pub(crate) fn parse_validate_attr(
             let max_expr = max_val.unwrap_or_else(|| quote! { None });
 
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::length(#ref_expr, #min_expr, #max_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::length(#ref_expr, #min_expr, #max_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -193,7 +193,7 @@ pub(crate) fn parse_validate_attr(
             let max_expr = max_val.unwrap_or_else(|| quote! { None });
 
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::range(#val_expr, #min_expr, #max_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::range(#val_expr, #min_expr, #max_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -221,7 +221,7 @@ pub(crate) fn parse_validate_attr(
             let max_expr = max_val.unwrap_or_else(|| quote! { None });
 
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::collection_length(#ref_expr, #min_expr, #max_expr) {
+                if let Err(e) = ::underlay_core::validation::validators::collection_length(#ref_expr, #min_expr, #max_expr) {
                     errors.add_field(#field_name_str, e);
                 }
             });
@@ -235,7 +235,7 @@ pub(crate) fn parse_validate_attr(
             let message = format!("Invalid format for {}", field_name_str);
 
             validations.push(quote! {
-                if let Err(e) = ::underlay_validation::validators::pattern(#ref_expr, #pattern_str, #message) {
+                if let Err(e) = ::underlay_core::validation::validators::pattern(#ref_expr, #pattern_str, #message) {
                     errors.add_field(#field_name_str, e);
                 }
             });

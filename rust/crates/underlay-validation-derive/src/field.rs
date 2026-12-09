@@ -53,7 +53,7 @@ pub(crate) fn generate_field_validation(field: &Field) -> SynResult<Option<Token
                 } else {
                     errors.add_field(
                         #field_name_str,
-                        ::underlay_validation::FieldError::with_code(
+                        ::underlay_core::validation::FieldError::with_code(
                             "This field is required",
                             "required",
                         ),

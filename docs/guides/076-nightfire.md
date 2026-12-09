@@ -8,7 +8,7 @@ blocks, registries, validation, and package documentation.
 Underlay owns integration around that package:
 
 - Rust media traversal in `underlay-media`
-- Nightfire validation-to-HTTP adaptation in `underlay-validation`
+- Nightfire validation-to-HTTP adaptation in `underlay_core::validation`
 - the Svelte media-picker context (`@inflatable-cookie/underlay/nightfire/media`)
   and historical `media` block editor (`@inflatable-cookie/underlay/nightfire/editor`)
   used by Underlay-based apps
@@ -112,13 +112,13 @@ registered handlers over field-name matching.
 
 ## Validation-To-HTTP Adaptation
 
-Enable `underlay-validation`'s `nightfire` feature when an HTTP API needs to
+Enable `underlay-core`'s `validation-nightfire` feature when an HTTP API needs to
 map `nightfire::NightfireValidationError` into Underlay field-validation
 responses:
 
 ```toml
 [dependencies]
-underlay-validation = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z", features = ["nightfire"] }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["validation-nightfire"] }
 nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.0" }
 ```
 

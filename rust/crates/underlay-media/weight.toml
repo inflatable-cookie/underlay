@@ -1,0 +1,30 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = ["async-trait", "chrono", "serde", "serde_json", "thiserror", "uuid"]
+default = ["async-trait", "chrono", "serde", "serde_json", "thiserror", "uuid"]
+full = [
+  "async-trait",
+  "chrono",
+  "image",
+  "nightfire",
+  "serde",
+  "serde_json",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "uuid",
+]
+nightfire = ["async-trait", "chrono", "nightfire", "serde", "serde_json", "thiserror", "uuid"]
+object-keys = ["async-trait", "chrono", "serde", "serde_json", "thiserror", "uuid"]
+renditions = [
+  "async-trait",
+  "chrono",
+  "image",
+  "serde",
+  "serde_json",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "uuid",
+]
+tracing = ["async-trait", "chrono", "serde", "serde_json", "thiserror", "tracing", "uuid"]

@@ -19,6 +19,38 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrade Note for Underlay Core Consolidation
+
+### Impact Class
+
+`breaking` on the first Rust train release containing the consolidation.
+The wire and config contracts remain at epoch 1, revision 0.
+
+### Who Needs to Act
+
+Rust consumers importing the moved APIs. Prove the upgrade in
+`underlay-reference` first, then in the affected `acowtancy` packages.
+
+### Required App Actions
+
+1. Update the Underlay Rust dependencies to the same released `rust-v` tag.
+2. Use the [Rust migration table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
+   to replace the absorbed dependencies and imports. Enable `derive`
+   explicitly for request structs that derive `Validate`. Keep
+   `underlay-observability` where the app uses its HTTP middleware.
+3. Regenerate the Cargo lockfile from the consuming workspace root.
+
+### Cutover and Rollback
+
+The old crate paths are retired with that Rust release. To roll back, restore
+the previous Rust tags, imports and lockfile together.
+
+### Validation Commands
+
+Run the consuming workspace's Effigy Rust check and test selectors. In a
+mixed workspace, run `bun run underlay-workspace-shape --check-contracts`
+from the consumer root.
+
 ## Version Expectations
 
 | Area | Current expectation | Notes |

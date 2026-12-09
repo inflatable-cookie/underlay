@@ -1,0 +1,5 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = ["axum", "prometheus", "tracing"]
+default = ["axum", "prometheus", "tracing"]
+process = ["axum", "prometheus", "tracing"]

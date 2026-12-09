@@ -1,0 +1,52 @@
+# Apply full-crate moves to all paths unless items limits the move to named
+# root exports. A macro listed under macros moves to the destination root.
+# feature is the minimum feature, and default_features replaces old defaults.
+[[moves]]
+from_crate = "underlay-query"
+to_crate = "underlay-core"
+module = "query"
+macros = ["field_mapping"]
+
+[[moves]]
+from_crate = "underlay-suggestions"
+to_crate = "underlay-core"
+module = "query::suggestions"
+feature = "suggestions"
+
+[[moves]]
+from_crate = "underlay-validation"
+to_crate = "underlay-core"
+module = "validation"
+feature = "validation"
+default_features = ["derive"]
+
+[moves.features]
+derive = "derive"
+underlay-validation-derive = "derive"
+axum = "validation-axum"
+field-validation = "validation-uuid"
+slugify = "validation-slug"
+validator-compat = "validation-validator"
+nightfire = "validation-nightfire"
+
+[[moves]]
+from_crate = "underlay-aws"
+to_crate = "underlay-core"
+module = "aws"
+feature = "aws"
+
+[moves.features]
+config = "aws"
+
+[[moves]]
+from_crate = "underlay-http-client"
+to_crate = "underlay-core"
+module = "client"
+feature = "client"
+
+[[moves]]
+from_crate = "underlay-observability"
+to_crate = "underlay-core"
+module = "telemetry"
+feature = "telemetry"
+items = ["init_tracing", "init_tracing_for_env", "ObservabilityConfig"]

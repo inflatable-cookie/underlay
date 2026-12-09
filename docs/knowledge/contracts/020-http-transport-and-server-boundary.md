@@ -35,7 +35,7 @@ Primary:
 - [`rust/crates/underlay-http/src/cors.rs`](../../../rust/crates/underlay-http/src/cors.rs)
 - [`rust/crates/underlay-http/src/caching.rs`](../../../rust/crates/underlay-http/src/caching.rs)
 - [`rust/crates/underlay-http/src/http_config.rs`](../../../rust/crates/underlay-http/src/http_config.rs)
-- [`rust/crates/underlay-http-client/src/lib.rs`](../../../rust/crates/underlay-http-client/src/lib.rs)
+- [`rust/crates/underlay-core/src/client/mod.rs`](../../../rust/crates/underlay-core/src/client/mod.rs)
 - [`ts/src/client/http.ts`](../../../ts/src/client/http.ts)
 - [`ts/src/client/errors.ts`](../../../ts/src/client/errors.ts)
 - [`ts/src/client/query.ts`](../../../ts/src/client/query.ts)
@@ -98,10 +98,10 @@ Rules:
   `sort=`/`filter[...]` into the shared query model
 - the shared query model and SQL generation - `FilterField`, `FilterOperator`,
   `SortField`, `SortDirection`, `WhereBuilder`, `FieldMapping`, `SqlValue` -
-  live in the `underlay-query` crate (not `underlay-http`), so database-layer
+  live in `underlay_core::query`, so database-layer
   code builds SQL without depending on the HTTP crate. `underlay-http`
   re-exports these at `underlay_http::query::*` for compatibility; new
-  db-layer callers should import from `underlay-query`
+  db-layer callers should import from `underlay_core::query`
 - Rust page/limit parsing is `underlay_http::PagePaginationParams` (offset);
   cursor/keyset pagination is `underlay_db::pagination::CursorPaginationParams`
   (the two were disambiguated in g08.017)
@@ -222,7 +222,7 @@ Rules:
   parsed body only
 - `204` and `304` may return `null` bodies
 
-The Rust `underlay-http-client` contract is narrower:
+The Rust `underlay_core::client` contract is narrower:
 
 - shared `reqwest::Client` setup
 - Underlay user-agent default

@@ -9,6 +9,10 @@ const repoRoot = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "../
 const yamlPath = path.join(repoRoot, "contracts/openapi/underlay.openapi.yaml");
 const tsPath = path.join(repoRoot, "ts/src/client/envelopes.ts");
 const dtoPath = path.join(repoRoot, "rust/crates/underlay-core/src/dto.rs");
+const validatedJsonPath = path.join(
+	repoRoot,
+	"rust/crates/underlay-core/src/validation/axum_integration.rs",
+);
 const openapiRustPath = path.join(repoRoot, "rust/crates/underlay-http/src/openapi.rs");
 const pageListRustPath = path.join(repoRoot, "rust/crates/underlay-http/src/page_list.rs");
 const authErrorsRustPath = path.join(repoRoot, "rust/crates/underlay-auth/src/errors.rs");
@@ -213,6 +217,12 @@ describe("envelope contract drift", () => {
 		expect(apiErrorBody).toContain('#[serde(rename = "fieldErrors")]');
 		expect(apiErrorBody).toContain('#[serde(skip_serializing_if = "Option::is_none")]');
 		expect(apiErrorBody).toContain("pub field_errors: Option<HashMap<String, String>>");
+	});
+
+	it("uses the core envelope for JSON extraction failures", () => {
+		const validatedJsonSource = readFileSync(validatedJsonPath, "utf8");
+		expect(validatedJsonSource).toContain("use crate::{ErrorBody, ErrorEnvelope};");
+		expect(validatedJsonSource).toMatch(/let envelope = ErrorEnvelope \{\s*error: ErrorBody \{/);
 	});
 
 	it("keeps SingleResponse and ListResponse aligned across TS, OpenAPI YAML, underlay-core, and underlay-http", () => {

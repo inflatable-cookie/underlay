@@ -166,3 +166,21 @@ impl Default for S3Section {
         }
     }
 }
+
+impl underlay_core::AwsConfigSource for S3Section {
+    fn aws_region(&self) -> &str {
+        &self.region
+    }
+
+    fn aws_endpoint_url(&self) -> Option<&str> {
+        self.endpoint_url.as_deref()
+    }
+
+    fn aws_static_credentials(&self) -> Option<(&str, &str, Option<&str>)> {
+        Some((
+            self.access_key_id.as_ref()?.expose(),
+            self.secret_access_key.as_ref()?.expose(),
+            self.session_token.as_ref().map(Secret::expose),
+        ))
+    }
+}

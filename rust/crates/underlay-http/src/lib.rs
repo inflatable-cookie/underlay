@@ -76,12 +76,10 @@ pub use crate::query::{
     parse_sort_string, FieldMapping, FilterField, FilterOperator, ListQueryParams, QueryParams,
     SortDirection, SortField, WhereBuilder,
 };
-// Preserve `underlay_http::field_mapping!` after the model moved to
-// underlay-query.
 pub use crate::responses::{created, list_ok, no_content, ok};
+pub use underlay_core::field_mapping;
 #[cfg(feature = "opentelemetry")]
 pub use underlay_observability::{TraceContext, TRACEPARENT_HEADER, TRACESTATE_HEADER};
-pub use underlay_query::field_mapping;
 
 #[cfg(feature = "error-logging")]
 pub use crate::error_logging::{

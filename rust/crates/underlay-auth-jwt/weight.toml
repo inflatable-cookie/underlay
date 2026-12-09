@@ -1,0 +1,15 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = [
+  "async-trait",
+  "base64",
+  "chrono",
+  "ed25519-dalek",
+  "jsonwebtoken",
+  "rand",
+  "serde",
+  "serde_json",
+  "sha2",
+  "thiserror",
+  "uuid",
+]

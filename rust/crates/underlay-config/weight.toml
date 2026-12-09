@@ -1,0 +1,6 @@
+# Allowed direct third-party normal dependencies.
+# Contract 031 also excludes these families through workspace dependencies.
+forbidden_prefixes = ["aws-", "sqlx", "tokio"]
+
+[features]
+no-default-features = ["serde", "thiserror", "toml", "tracing"]

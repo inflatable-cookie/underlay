@@ -5618,7 +5618,6 @@ dependencies = [
  "tokio",
  "underlay-auth",
  "underlay-core",
- "underlay-http-client",
  "underlay-ratelimit",
  "uuid",
  "zxcvbn",
@@ -5691,16 +5690,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "underlay-aws"
-version = "0.13.1"
-dependencies = [
- "aws-config",
- "aws-credential-types",
- "aws-types",
- "underlay-config",
-]
-
-[[package]]
 name = "underlay-blob"
 version = "0.13.1"
 dependencies = [
@@ -5721,8 +5710,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "underlay-aws",
  "underlay-config",
+ "underlay-core",
  "url",
 ]
 
@@ -5742,9 +5731,26 @@ dependencies = [
 name = "underlay-core"
 version = "0.13.1"
 dependencies = [
+ "aws-config",
+ "aws-credential-types",
+ "aws-types",
+ "axum",
+ "deunicode",
+ "http 1.5.0",
+ "nightfire",
+ "regex",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "serde_urlencoded",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "underlay-validation-derive",
+ "url",
  "uuid",
+ "validator",
 ]
 
 [[package]]
@@ -5800,8 +5806,8 @@ dependencies = [
  "tera",
  "thiserror 2.0.21",
  "tokio",
- "underlay-aws",
  "underlay-config",
+ "underlay-core",
  "uuid",
 ]
 
@@ -5838,21 +5844,9 @@ dependencies = [
  "underlay-core",
  "underlay-db",
  "underlay-observability",
- "underlay-query",
  "underlay-testing",
  "utoipa",
  "uuid",
-]
-
-[[package]]
-name = "underlay-http-client"
-version = "0.13.1"
-dependencies = [
- "reqwest 0.13.5",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "url",
 ]
 
 [[package]]
@@ -5945,14 +5939,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "underlay-query"
-version = "0.13.1"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "underlay-ratelimit"
 version = "0.13.1"
 dependencies = [
@@ -5995,14 +5981,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "underlay-suggestions"
-version = "0.13.1"
-dependencies = [
- "serde",
- "serde_urlencoded",
-]
-
-[[package]]
 name = "underlay-testing"
 version = "0.13.1"
 dependencies = [
@@ -6019,26 +5997,6 @@ dependencies = [
  "tower",
  "underlay-db",
  "uuid",
-]
-
-[[package]]
-name = "underlay-validation"
-version = "0.13.1"
-dependencies = [
- "axum",
- "deunicode",
- "http 1.5.0",
- "nightfire",
- "regex",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "underlay-core",
- "underlay-validation-derive",
- "url",
- "uuid",
- "validator",
 ]
 
 [[package]]

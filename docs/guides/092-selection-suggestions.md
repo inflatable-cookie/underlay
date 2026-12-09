@@ -49,8 +49,8 @@ When users work with relation selectors (e.g., selecting a Level for a Module), 
 | Client Storage | `createSelectionHistory()` | `@inflatable-cookie/underlay/runtime/data` | Track selections in localStorage |
 | UI Integration | `selectionHistory` prop | App-local selector shell | Auto-track and provide hints |
 | Request Building | `appendSuggestionParams()` | `@inflatable-cookie/underlay/client/suggestions` | Build API URLs with hints |
-| Server Parsing | `SuggestionParams` | `underlay-suggestions` (Rust) | Parse query parameters |
-| Query Building | `SuggestionQuery` | `underlay-suggestions` (Rust) | Build prioritized SQL |
+| Server Parsing | `SuggestionParams` | `underlay_core::query::suggestions` (Rust) | Parse query parameters |
+| Query Building | `SuggestionQuery` | `underlay_core::query::suggestions` (Rust) | Build prioritized SQL |
 
 ## Client-Side: Selection History
 
@@ -259,19 +259,19 @@ export async function load({ url }) {
 
 ## Server-Side: Rust Implementation
 
-### The underlay-suggestions Crate
+### The Core Suggestions Module
 
 Add to your Cargo.toml:
 
 ```toml
 [dependencies]
-underlay-suggestions = { path = "../underlay/rust/crates/underlay-suggestions" }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["suggestions"] }
 ```
 
 ### Parsing Query Parameters
 
 ```rust
-use underlay_suggestions::SuggestionParams;
+use underlay_core::query::suggestions::SuggestionParams;
 
 // In an Axum handler
 pub async fn list_levels(
@@ -300,7 +300,7 @@ pub struct LevelListQuery {
 Use `SuggestionQuery` to build SQL that prioritizes hint IDs:
 
 ```rust
-use underlay_suggestions::{SuggestionQuery, SuggestionOrder};
+use underlay_core::query::suggestions::{SuggestionQuery, SuggestionOrder};
 
 pub async fn list_levels_with_suggestions(
     pool: &DbPool,
@@ -478,7 +478,7 @@ export async function getLevelsForPathway(
 ```rust
 // farmyard/crates/api/src/routes/admin/learning.rs
 use axum::{extract::{Path, Query}, Json};
-use underlay_suggestions::SuggestionParams;
+use underlay_core::query::suggestions::SuggestionParams;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]

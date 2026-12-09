@@ -26,9 +26,9 @@ Primary:
 - [`rust/crates/underlay-ai-runtime/src/chain.rs`](../../../rust/crates/underlay-ai-runtime/src/chain.rs)
 - [`rust/crates/underlay-ai-runtime/src/retry.rs`](../../../rust/crates/underlay-ai-runtime/src/retry.rs)
 - [`rust/crates/underlay-ai-runtime/src/circuit_breaker.rs`](../../../rust/crates/underlay-ai-runtime/src/circuit_breaker.rs)
-- [`rust/crates/underlay-suggestions/src/lib.rs`](../../../rust/crates/underlay-suggestions/src/lib.rs)
-- [`rust/crates/underlay-suggestions/src/params.rs`](../../../rust/crates/underlay-suggestions/src/params.rs)
-- [`rust/crates/underlay-suggestions/src/query.rs`](../../../rust/crates/underlay-suggestions/src/query.rs)
+- [`rust/crates/underlay-core/src/query/suggestions/mod.rs`](../../../rust/crates/underlay-core/src/query/suggestions/mod.rs)
+- [`rust/crates/underlay-core/src/query/suggestions/params.rs`](../../../rust/crates/underlay-core/src/query/suggestions/params.rs)
+- [`rust/crates/underlay-core/src/query/suggestions/query.rs`](../../../rust/crates/underlay-core/src/query/suggestions/query.rs)
 - [`ts/src/client/suggestions.ts`](../../../ts/src/client/suggestions.ts)
 - [`ts/src/patterns/selection-history.ts`](../../../ts/src/patterns/selection-history.ts)
 - [`ts/src/runtime/ai.ts`](../../../ts/src/runtime/ai.ts)
@@ -152,7 +152,7 @@ Rules:
 
 ### Suggestion request contract
 
-`underlay-suggestions` owns the server-side suggestion-query vocabulary.
+`underlay_core::query::suggestions` owns the server-side suggestion-query vocabulary.
 
 Core pieces:
 
@@ -225,7 +225,7 @@ Apps own:
 
 - `ts/src/runtime/ai.ts` exists now, but only as a thin compatibility barrel
   over the AI routing ops controller rather than as a broader TS AI runtime
-- `underlay-suggestions` is tightly shaped around relation-selector style
+- `underlay_core::query::suggestions` is tightly shaped around relation-selector style
   callers and may be too query-fragment oriented to count as a broader generic
   suggestion contract
 - `underlay-ai-runtime` is intentionally narrow and does not yet cover spend
@@ -237,7 +237,7 @@ Apps own:
 
 ## Assessment Questions
 
-- is `underlay-suggestions` the right shared abstraction level, or is it too
+- is `underlay_core::query::suggestions` the right shared abstraction level, or is it too
   tied to one relation-selector usage pattern
 - does `underlay-ai-runtime` still fulfil the intended “shared lower runtime”
   goal, or is it too narrow to justify a distinct retained system family

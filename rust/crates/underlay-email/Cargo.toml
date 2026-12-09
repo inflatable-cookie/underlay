@@ -8,7 +8,7 @@ license.workspace = true
 [features]
 default = []
 smtp = ["lettre"]
-ses = ["aws-sdk-sesv2", "underlay-aws"]
+ses = ["aws-sdk-sesv2", "dep:underlay-core", "underlay-core/aws"]
 templates = ["tera"]
 config = ["dep:underlay-config"]
 
@@ -26,7 +26,7 @@ lettre = { version = "0.11", features = ["tokio1-native-tls", "builder"], option
 
 # AWS SES adapter (optional)
 aws-sdk-sesv2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "sigv4a"], optional = true }
-underlay-aws = { workspace = true, optional = true }
+underlay-core = { workspace = true, optional = true }
 
 # Email templates (optional)
 tera = { version = "2", features = ["glob_fs"], optional = true }

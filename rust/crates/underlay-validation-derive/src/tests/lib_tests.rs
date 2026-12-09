@@ -43,7 +43,7 @@ fn derive_generates_email_and_length_validations() {
     let tokens = impl_validate(&input).expect("derive generation should succeed");
     let rendered = normalize(tokens);
 
-    assert!(rendered.contains("impl::underlay_validation::validateforcreateuser"));
+    assert!(rendered.contains("impl::underlay_core::validation::validateforcreateuser"));
     assert!(rendered.contains("validators::email(&self.email)"));
     assert!(rendered.contains("validators::length(&self.email,some(3),some(200))"));
 }

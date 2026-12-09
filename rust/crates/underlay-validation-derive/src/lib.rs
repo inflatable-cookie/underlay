@@ -6,7 +6,7 @@
 //! # Example
 //!
 //! ```rust,ignore
-//! use underlay_validation::Validate;
+//! use underlay_core::validation::Validate;
 //!
 //! #[derive(Validate)]
 //! struct CreateUserRequest {
