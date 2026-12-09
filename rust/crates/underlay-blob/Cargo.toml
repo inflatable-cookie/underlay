@@ -9,7 +9,7 @@ description = "Blob storage adapter for Underlay applications"
 [features]
 default = []
 s3 = ["aws-sdk-s3", "aws-smithy-runtime-api", "dep:underlay-core", "underlay-core/aws"]
-local = ["tokio/fs", "tokio/io-util"]
+local = ["tokio/fs", "tokio/io-util", "tokio/rt"]
 config = ["s3", "dep:underlay-config"]
 
 [dependencies]
