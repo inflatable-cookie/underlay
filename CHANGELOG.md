@@ -7,6 +7,8 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-09
+
 ### Added
 
 - Additive Postgres transaction APIs let consumers compose job and dead-letter
