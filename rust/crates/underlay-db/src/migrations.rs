@@ -6,6 +6,7 @@ use crate::DbPool;
 
 /// For transaction-pooled applications, pass a session pool from
 /// [`crate::create_migration_pool`] for migrations or session-dependent SQL.
+/// SQLx migrations use session-level advisory locks, which require session affinity.
 pub async fn run_migrations(
     pool: &DbPool,
     migrator: &Migrator,

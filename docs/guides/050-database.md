@@ -1082,7 +1082,8 @@ configurations require the migration URL; locally it falls back to
 `DATABASE_URL`. Create a separate session pool with
 `underlay_db::create_migration_pool(&config)` and pass it to `run_migrations`,
 `run_sql_dir`, or other DDL and migration entry points. Existing helpers that
-accept a pool do not choose a URL themselves.
+accept a pool do not choose a URL themselves. SQLx migrations use session-level
+advisory locks, so their lock and unlock must reach the same backend.
 
 Session state, session-level `SET`, session advisory locks and `LISTEN` cannot
 be relied on through transaction pooling. `NOTIFY` and transaction-scoped

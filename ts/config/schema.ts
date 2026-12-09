@@ -40,7 +40,6 @@ const defaults: ConfigTable = {
 			url: "",
 			test_url: "",
 			pooling: "session",
-			statement_cache_capacity: 0,
 			max_connections: 10,
 			min_connections: 1,
 			acquire_timeout_secs: 30,
@@ -162,6 +161,17 @@ function decodeShared(
 	parent = "",
 ): ConfigTable {
 	const result: ConfigTable = {};
+	if (parent === "services.postgres.") {
+		// Unset preserves SQLx's default; only an explicit integer sets the capacity.
+		const capacity = config.statement_cache_capacity;
+		if (capacity !== undefined && !(typeof capacity === "string" && capacity.trim() === "")) {
+			if (typeof capacity === "number" && Number.isSafeInteger(capacity) && capacity >= 0) {
+				result.statement_cache_capacity = capacity;
+			} else {
+				error(parent + "statement_cache_capacity", "expected a non-negative integer");
+			}
+		}
+	}
 	for (const [key, fallback] of Object.entries(shape)) {
 		const path = parent + key;
 		let value = Object.hasOwn(config, key) ? config[key] : undefined;
@@ -172,13 +182,6 @@ function decodeShared(
 		}
 
 		if (typeof value === "string") value = value.trim() || undefined;
-		if (path === "services.postgres.statement_cache_capacity") {
-			if (value === undefined) continue;
-			if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-				error(path, "expected a non-negative integer");
-				continue;
-			}
-		}
 		if (
 			path === "services.postgres.pooling" &&
 			value !== undefined &&
@@ -205,7 +208,12 @@ function decodeShared(
 	}
 	if (parent) {
 		for (const key of Object.keys(config)) {
-			if (!Object.hasOwn(shape, key)) error(parent + key, "unknown config key");
+			if (
+				!Object.hasOwn(shape, key) &&
+				!(parent === "services.postgres." && key === "statement_cache_capacity")
+			) {
+				error(parent + key, "unknown config key");
+			}
 		}
 	}
 	return result;

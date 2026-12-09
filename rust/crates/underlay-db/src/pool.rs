@@ -120,7 +120,7 @@ impl DbConfig {
         self.pooling
     }
 
-    /// Effective SQLx statement cache capacity, or the SQLx default.
+    /// Configured cache capacity, or `None` for SQLx's default (100).
     pub fn statement_cache_capacity(&self) -> Option<usize> {
         self.statement_cache_capacity
     }
