@@ -1,0 +1,11 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = ["async-trait", "chrono", "serde", "thiserror", "tokio", "uuid"]
+aws-sdk-sesv2 = ["async-trait", "aws-sdk-sesv2", "chrono", "serde", "thiserror", "tokio", "uuid"]
+config = ["async-trait", "chrono", "serde", "thiserror", "tokio", "uuid"]
+default = ["async-trait", "chrono", "serde", "thiserror", "tokio", "uuid"]
+lettre = ["async-trait", "chrono", "lettre", "serde", "thiserror", "tokio", "uuid"]
+ses = ["async-trait", "aws-sdk-sesv2", "chrono", "serde", "thiserror", "tokio", "uuid"]
+smtp = ["async-trait", "chrono", "lettre", "serde", "thiserror", "tokio", "uuid"]
+templates = ["async-trait", "chrono", "serde", "tera", "thiserror", "tokio", "uuid"]
+tera = ["async-trait", "chrono", "serde", "tera", "thiserror", "tokio", "uuid"]

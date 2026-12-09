@@ -43,7 +43,7 @@ Primary:
 - [`rust/crates/underlay-blob/src/config.rs`](../../../rust/crates/underlay-blob/src/config.rs)
 - [`rust/crates/underlay-blob/src/adapters/s3.rs`](../../../rust/crates/underlay-blob/src/adapters/s3.rs)
 - [`rust/crates/underlay-blob/src/adapters/local.rs`](../../../rust/crates/underlay-blob/src/adapters/local.rs)
-- [`rust/crates/underlay-aws/src/lib.rs`](../../../rust/crates/underlay-aws/src/lib.rs)
+- [`rust/crates/underlay-core/src/aws/mod.rs`](../../../rust/crates/underlay-core/src/aws/mod.rs)
 - [`rust/crates/underlay-media/src/lib.rs`](../../../rust/crates/underlay-media/src/lib.rs)
 - [`rust/crates/underlay-media/src/domain.rs`](../../../rust/crates/underlay-media/src/domain.rs)
 - [`rust/crates/underlay-media/src/repository.rs`](../../../rust/crates/underlay-media/src/repository.rs)

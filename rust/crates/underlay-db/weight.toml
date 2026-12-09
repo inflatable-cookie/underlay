@@ -1,0 +1,38 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = [
+  "base64",
+  "chrono",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]
+config = [
+  "base64",
+  "chrono",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]
+default = [
+  "base64",
+  "chrono",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]

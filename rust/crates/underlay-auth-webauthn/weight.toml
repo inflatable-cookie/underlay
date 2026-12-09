@@ -1,0 +1,30 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = [
+  "base64urlsafedata",
+  "serde",
+  "serde_json",
+  "thiserror",
+  "tracing",
+  "url",
+  "webauthn-rs",
+]
+attestation = [
+  "base64urlsafedata",
+  "serde",
+  "serde_json",
+  "thiserror",
+  "tracing",
+  "url",
+  "webauthn-rs",
+]
+config = ["base64urlsafedata", "serde", "serde_json", "thiserror", "tracing", "url", "webauthn-rs"]
+danger-allow-state-serialisation = [
+  "base64urlsafedata",
+  "serde",
+  "serde_json",
+  "thiserror",
+  "tracing",
+  "url",
+  "webauthn-rs",
+]

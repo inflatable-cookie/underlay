@@ -1,0 +1,14 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = [
+  "base64",
+  "chrono",
+  "hex",
+  "reqwest",
+  "serde",
+  "serde_json",
+  "sha2",
+  "sqlx",
+  "tokio",
+  "uuid",
+]

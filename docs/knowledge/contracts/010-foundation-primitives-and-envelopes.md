@@ -32,8 +32,8 @@ Primary:
 Supporting:
 
 - [`docs/knowledge/architecture/015-error-and-envelopes.md`](../architecture/015-error-and-envelopes.md)
-- [`rust/crates/underlay-validation/src/error.rs`](../../../rust/crates/underlay-validation/src/error.rs)
-- [`rust/crates/underlay-validation/src/axum_integration.rs`](../../../rust/crates/underlay-validation/src/axum_integration.rs)
+- [`rust/crates/underlay-core/src/validation/error.rs`](../../../rust/crates/underlay-core/src/validation/error.rs)
+- [`rust/crates/underlay-core/src/validation/axum_integration.rs`](../../../rust/crates/underlay-core/src/validation/axum_integration.rs)
 
 If these diverge, `underlay-core` plus the transport helpers and OpenAPI shape
 win. Architecture docs and helper integrations must be repaired to match.
@@ -139,7 +139,7 @@ Rules:
 
 ### Validation boundary
 
-`underlay-validation` owns richer internal validation structures such as:
+`underlay_core::validation` owns richer internal validation structures such as:
 
 - `ValidationError`
 - `FieldError`

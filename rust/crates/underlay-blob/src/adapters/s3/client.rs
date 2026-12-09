@@ -86,7 +86,7 @@ impl S3Adapter {
     }
 
     fn build_client(
-        aws_config: &underlay_aws::SdkConfig,
+        aws_config: &underlay_core::aws::SdkConfig,
         config: &S3Config,
         endpoint: Option<&str>,
     ) -> Client {
@@ -108,7 +108,7 @@ impl S3Adapter {
     /// This uses the default AWS credential chain (environment variables,
     /// IAM role, shared credentials file, etc.).
     pub async fn new(config: S3Config) -> BlobResult<Self> {
-        let mut aws = underlay_aws::AwsConfig::new(config.region());
+        let mut aws = underlay_core::aws::AwsConfig::new(config.region());
 
         if let Some(endpoint) = config.endpoint_url_ref() {
             aws = aws.with_endpoint(endpoint);
@@ -132,7 +132,7 @@ impl S3Adapter {
     }
 
     /// Create a new S3 adapter from an existing AWS SDK config.
-    pub fn from_aws_config(aws_config: &underlay_aws::SdkConfig, config: S3Config) -> Self {
+    pub fn from_aws_config(aws_config: &underlay_core::aws::SdkConfig, config: S3Config) -> Self {
         let client = Self::build_client(aws_config, &config, config.endpoint_url_ref());
         let presign_client = Self::build_client(
             aws_config,

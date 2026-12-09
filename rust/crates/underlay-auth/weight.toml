@@ -1,0 +1,28 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = [
+  "aes-gcm",
+  "async-trait",
+  "axum",
+  "base64",
+  "chrono",
+  "http",
+  "rand",
+  "serde",
+  "serde_json",
+  "uuid",
+]
+hashing = [
+  "aes-gcm",
+  "argon2",
+  "async-trait",
+  "axum",
+  "base64",
+  "chrono",
+  "getrandom",
+  "http",
+  "rand",
+  "serde",
+  "serde_json",
+  "uuid",
+]

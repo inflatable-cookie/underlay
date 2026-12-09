@@ -25,6 +25,10 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres",
 thiserror = "2"
 tokio = "1"
 toml = "1.2"
+deunicode = "1.6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde_urlencoded = "0.7"
+validator = "0.21"
 nightfire = { git = "https://github.com/inflatable-cookie/nightfire.git", tag = "v0.7.0" }
 
 # Image processing
@@ -37,9 +41,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 tower = "0.5"
 tower-http = { version = "0.7", features = ["trace", "cors", "request-id", "propagate-header"] }
 http = "1"
-underlay-aws = { path = "rust/crates/underlay-aws" }
+underlay-core = { path = "rust/crates/underlay-core", default-features = false }
 underlay-config = { path = "rust/crates/underlay-config" }
-underlay-http-client = { path = "rust/crates/underlay-http-client" }
 uuid = { version = "1", features = ["serde", "v7"] }
 utoipa = "6.0.0"
 
@@ -55,6 +58,7 @@ libc = "0.2"
 
 # AWS SDK test-fixture surface (g11.001): request/response replay for
 # conditional-write and bounded-read proof without live storage.
+aws-config = "1"
 aws-types = "1"
 aws-credential-types = "1"
 aws-smithy-runtime = "1"

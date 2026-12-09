@@ -10,7 +10,7 @@ impl S3Config {
     ///
     /// Credentials are not part of [`S3Config`]. To honour the section's static
     /// credentials, load an SDK config with `AwsConfig::from_section`
-    /// (`underlay-aws`, feature `config`) and pass it to
+    /// (`underlay-core`, feature `aws`) and pass it to
     /// `S3Adapter::from_aws_config`; `S3Adapter::new` uses the ambient chain.
     pub fn from_section(section: &S3Section) -> Result<Self, SectionError> {
         let bucket = section
@@ -36,6 +36,7 @@ impl S3Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use underlay_core::aws::AwsConfig;
 
     #[test]
     fn maps_every_field() {
@@ -65,5 +66,33 @@ mod tests {
     fn a_missing_bucket_is_an_error() {
         let error = S3Config::from_section(&S3Section::default()).expect_err("no bucket");
         assert_eq!(error.key(), "services.s3.bucket");
+    }
+
+    #[test]
+    fn maps_region_endpoint_and_credentials() {
+        let mut section = S3Section::default();
+        section.region = "eu-west-2".to_owned();
+        section.endpoint_url = Some("http://silo:9000".to_owned());
+        section.access_key_id = Some("id".into());
+        section.secret_access_key = Some("key".into());
+        section.session_token = Some("token".into());
+
+        let config = AwsConfig::from_section(&section);
+        assert_eq!(config.region(), "eu-west-2");
+        assert_eq!(config.endpoint_url(), Some("http://silo:9000"));
+        let credentials = config.static_credentials().expect("credentials");
+        assert_eq!(credentials.access_key_id, "id");
+        assert_eq!(credentials.secret_access_key, "key");
+        assert_eq!(credentials.session_token.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn no_credentials_leaves_the_ambient_chain() {
+        let mut section = S3Section::default();
+        section.session_token = Some("token".into());
+
+        let config = AwsConfig::from_section(&section);
+        assert!(config.static_credentials().is_none());
+        assert!(config.endpoint_url().is_none());
     }
 }

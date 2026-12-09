@@ -1,0 +1,3 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = ["proc-macro2", "quote", "syn"]

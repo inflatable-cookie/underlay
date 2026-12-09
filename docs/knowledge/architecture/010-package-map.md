@@ -2,27 +2,23 @@
 
 Underlay is split by layer, mirroring how consuming apps are structured.
 
-## Rust Crates (35)
+## Rust Crates
 
 The current crate map is the live implementation shape. The target
 reference-grade reset is documented in
 [020-reference-grade-underlay-architecture.md](020-reference-grade-underlay-architecture.md).
 Crate roots and adapter/tooling boundaries change only in controlled breaking
-batches, proven against the four-consumer fleet: `underlay-reference`,
-`compli-me`, `acowtancy`, and `songsprout`.
+batches, proven against the live consumer fleet, `underlay-reference` and `acowtancy`.
 
 ### Core
 
 | Crate | Purpose |
 |-------|---------|
-| `underlay-core` | Cross-cutting primitives: `Uuid` (v7), `AppError`, DTO envelopes (`ListResponse`, `SingleResponse`, `ErrorEnvelope`), slug validation |
+| `underlay-core` | Cross-cutting primitives: `Uuid` (v7), `AppError`, DTO envelopes (`ListResponse`, `SingleResponse`, `ErrorEnvelope`), query types and builders. Opt-in validation, suggestions, AWS config, HTTP client and tracing setup. |
 | `underlay-config` | Layered TOML configuration helpers (file stacking; apps own typed config) |
 | `underlay-http` | Axum HTTP utilities: response helpers, CORS, cookies, pagination, error logging |
-| `underlay-http-client` | Shared outbound `reqwest::Client` with SSRF guards and timeout defaults |
-| `underlay-query` | Shared query model + SQL `WHERE`/`ORDER` building: filter/sort vocabulary, `WhereBuilder`, `FieldMapping` |
-| `underlay-observability` | Tracing bootstrap, `request_id_layer()`, `trace_layer()` |
+| `underlay-observability` | Request IDs, request tracing and trace context |
 | `underlay-metrics` | Prometheus registry wrapper + Axum `/metrics` handler |
-| `underlay-validation` | Declarative `Validate` trait + built-in validators (email, URL, length, range) |
 | `underlay-validation-derive` | `#[derive(Validate)]` proc macro for automatic validation codegen |
 
 ### Authentication
@@ -60,9 +56,7 @@ batches, proven against the four-consumer fleet: `underlay-reference`,
 | `underlay-audit` | Audit logging for admin actions and security-relevant events, with typed table config over app-owned tables |
 | `underlay-auth-state-postgres` | PostgreSQL auth-state adapter (`AuthStateStore`) for `underlay-auth` workflow state; configurable table |
 | `underlay-security-alerts` | Shared failed-login/lockout security alert thresholds, typed table config, dedupe checks, and event persistence helpers |
-| `underlay-suggestions` | Server-side suggestion query building for `RelationSelector` components |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |
-| `underlay-aws` | Shared AWS SDK configuration for Underlay crates (consistent region/credential setup) |
 
 ### Developer Tools
 
@@ -77,6 +71,7 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 
 | Crate | Flags | Notes |
 |-------|-------|-------|
+| `underlay-core` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core) | Empty defaults. Enable features for the capabilities the app imports. |
 | `underlay-blob` | `s3`, `local` | Backend selection |
 | `underlay-email` | `smtp`, `ses`, `templates` | Backend + template engine |
 | `underlay-http` | `tracing`, `error-logging`, `openapi`, `opentelemetry` | Modular HTTP features |
@@ -86,7 +81,6 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 | `underlay-observability` | `opentelemetry` | OpenTelemetry integration gate; adds no dependencies |
 | `underlay-ratelimit` | `postgres` | Postgres-backed rate-limit backend (`sqlx`, `underlay-db`) |
 | `underlay-testing` | `db`, `server`, `full` | Test infrastructure scope |
-| `underlay-validation` | `derive`, `axum`, `validator-compat`, `nightfire`, `field-validation`, `slugify` | `derive` (default) re-exports `#[derive(Validate)]`; `axum` adds the `ValidatedJson` extractor; `validator-compat` maps `validator` errors to `AppError`; `nightfire` maps Nightfire validation results to `AppError`; `field-validation` adds UUID parse helpers; `slugify` adds the `slugify` function |
 | `underlay-auth-password` | `hibp` | Have I Been Pwned breach check |
 | `underlay-auth` | `hashing` | Optional password hashing support |
 | `underlay-auth-webauthn` | `attestation` | Attested passkey verification |

@@ -13,7 +13,6 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
-underlay-query = { path = "../underlay-query" }
 tower-http = { workspace = true, features = ["cors"] }
 underlay-config = { workspace = true, optional = true }
 underlay-core = { path = "../underlay-core" }

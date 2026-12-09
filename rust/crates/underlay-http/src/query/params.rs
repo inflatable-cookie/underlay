@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
-use underlay_query::{parse_sort_string, FilterField, FilterOperator, SortField};
+use underlay_core::query::{parse_sort_string, FilterField, FilterOperator, SortField};
 
 use crate::pagination::PagePaginationParams;
 

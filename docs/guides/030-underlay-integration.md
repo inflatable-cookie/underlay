@@ -8,12 +8,12 @@ Underlay is a reusable foundation that provides:
 
 | Crate | Purpose |
 |-------|---------|
-| `underlay-core` | IDs, error types, response envelopes |
+| `underlay-core` | IDs, error types, response envelopes, shared query types and opt-in tracing setup |
 | `underlay-http` | Axum helpers, CORS, standard error responses |
 | `underlay-auth` | Auth boundary, provider abstraction, Axum extractors |
 | `underlay-auth-jwt` | JWT issuance/verification (Ed25519 / EdDSA via `jsonwebtoken`) |
 | `underlay-db` | SQLx helpers (optional) |
-| `underlay-observability` | Tracing bootstrap, request ID |
+| `underlay-observability` | Request tracing and request IDs |
 | `underlay-metrics` | Prometheus registry helpers (optional) |
 | `underlay-events` | Outbox/event patterns (optional) |
 
@@ -50,12 +50,12 @@ members = [
 ]
 
 [workspace.dependencies]
-underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "v0.10.5" }
-underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "v0.10.5", features = ["openapi"] }
-underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "v0.10.5" }
-underlay-auth-jwt = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "v0.10.5" }
-underlay-observability = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "v0.10.5" }
-underlay-metrics = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "v0.10.5" }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["telemetry"] }
+underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["openapi"] }
+underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
+underlay-auth-jwt = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
+underlay-observability = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
+underlay-metrics = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 ```
 
 The tag makes the workspace build without a sibling checkout. Keep the Cargo

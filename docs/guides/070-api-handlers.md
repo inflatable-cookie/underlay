@@ -427,15 +427,16 @@ See [rust/crates/underlay-http/ERROR_LOGGING.md](../../rust/crates/underlay-http
 
 ### Request Tracing
 
-Use Underlay's observability layer for structured logging:
+Enable `telemetry` on `underlay-core` to initialize structured logging. Add
+the request tracing layer from `underlay-observability`.
 
 ```rust
-use underlay_observability::init_tracing;
+use underlay_core::{telemetry::init_tracing_for_env, Environment};
 
 #[tokio::main]
 async fn main() {
     // Initialize tracing (pretty for dev, JSON for prod)
-    init_tracing();
+    init_tracing_for_env(Environment::resolve("ENVIRONMENT", None), "info");
 
     // Handlers automatically get tracing context
     let app = Router::new()
@@ -1153,7 +1154,7 @@ fn create_router() -> Router {
 }
 ```
 
-## Request Validation (`underlay-validation`)
+## Request Validation (`underlay_core::validation`)
 
 Declarative validation with built-in validators and derive macro.
 
@@ -1161,10 +1162,9 @@ Declarative validation with built-in validators and derive macro.
 
 ```toml
 [dependencies]
-underlay-validation = { path = "../underlay/rust/crates/underlay-validation" }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive"] }
 
-# With Axum integration
-underlay-validation = { path = "...", features = ["axum"] }
+# Add "validation-axum" to features for the ValidatedJson extractor.
 ```
 
 ### Derive Macro (Recommended)
@@ -1172,7 +1172,7 @@ underlay-validation = { path = "...", features = ["axum"] }
 The easiest way to add validation is using the `#[derive(Validate)]` macro:
 
 ```rust
-use underlay_validation::Validate;
+use underlay_core::validation::Validate;
 
 #[derive(Validate, Deserialize)]
 struct CreateUserRequest {
@@ -1215,7 +1215,7 @@ struct CreateUserRequest {
 #### Custom Validators with Derive
 
 ```rust
-use underlay_validation::{Validate, FieldError};
+use underlay_core::validation::{Validate, FieldError};
 
 fn validate_starts_with_a(value: &str) -> Result<(), FieldError> {
     if value.starts_with('a') || value.starts_with('A') {
@@ -1261,7 +1261,7 @@ This produces field names like `shipping_address.city` in error responses.
 For complex validation logic, implement the `Validate` trait directly:
 
 ```rust
-use underlay_validation::{Validate, ValidationError, validators};
+use underlay_core::validation::{Validate, ValidationError, validators};
 
 #[derive(Deserialize)]
 struct CreateUserRequest {
@@ -1298,10 +1298,10 @@ impl Validate for CreateUserRequest {
 
 ### ValidatedJson Extractor
 
-With the `axum` feature, use `ValidatedJson` instead of `Json`:
+With `validation-axum`, use `ValidatedJson` to validate a decoded request:
 
 ```rust
-use underlay_validation::ValidatedJson;
+use underlay_core::validation::ValidatedJson;
 
 async fn create_user(
     ValidatedJson(payload): ValidatedJson<CreateUserRequest>,
@@ -1468,7 +1468,7 @@ async fn create_user(
 
 1. **Add the dependency:**
    ```toml
-   underlay-validation = { path = "...", features = ["axum"] }
+   underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive", "validation-axum"] }
    ```
 
 2. **Add `#[derive(Validate)]` to request structs:**

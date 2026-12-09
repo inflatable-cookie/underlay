@@ -11,4 +11,4 @@ compli-me,api/crates/db/src/compli.rs,sort_key_dual_read,2026-03-31,platform,rem
 underlay,ts/src/runtime/index.ts,renamed_export_alias,2027-01-31,platform,active,"appendPaginationParams / PaginatedResponse are renamed aliases (of appendCursorPaginationParams / CursorPaginatedResponse) exported via ./runtime; canonical names live in patterns/pagination-types."
 underlay,rust/crates/underlay-http/src/pagination.rs,renamed_type_alias,2027-01-31,platform,removed,"Removed deprecated PaginationParams alias of PagePaginationParams in 0.11.0."
 underlay,rust/crates/underlay-db/src/pagination/params.rs,renamed_type_alias,2027-01-31,platform,removed,"Removed deprecated PaginationParams alias of CursorPaginationParams in 0.11.0."
-underlay,rust/crates/underlay-query/src/where_builder.rs,deprecated_fn,2027-01-31,platform,active,"Deprecated WhereBuilder::add_raw ({} substitution) superseded by add_raw_indexed."
+underlay,rust/crates/underlay-core/src/query/where_builder.rs,deprecated_fn,2027-01-31,platform,active,"Deprecated WhereBuilder::add_raw ({} substitution) superseded by add_raw_indexed."

@@ -46,7 +46,7 @@ the host with a local container runtime.
   `fmt:rust:check` spell Oxide directly.
 - A tool that runs Cargo itself, or needs its own target directory or
   `CARGO_TARGET_DIR`, runs `oxide exec -- <tool> …`. The inner `cargo` word
-  belongs to that tool. Tarpaulin is the current case.
+  belongs to that tool, including Tarpaulin and the feature matrix checker.
 - `oxide exec` replaces a `CARGO_TARGET_DIR` inherited by its own invocation
   with `<workspace>/target`. A tool-specific target directory survives only
   when the tool sets it for its Cargo child, through that child's environment
@@ -56,6 +56,23 @@ the host with a local container runtime.
 - Oxide owns build storage, so it refuses `--target-dir` and the build-dir
   config keys.
 - The `oxide init` block in `AGENTS.md` is managed; do not restate it.
+
+### Feature and dependency gates
+
+`effigy rust:each-feature` checks each workspace library with defaults
+disabled, then enables each Cargo feature individually. It uses
+`oxide exec` and library builds so peer package features and dev targets
+cannot mask an incomplete feature declaration.
+
+`effigy rust:weight` reads each crate's `weight.toml`. Under `[features]`,
+`no-default-features` covers the base build and each Cargo feature has its
+own list of allowed direct third-party normal dependencies. The gate uses
+`oxide tree` across all targets. An optional `forbidden_prefixes` list
+excludes matching packages anywhere in the normal dependency tree.
+
+Both gates run in `validate` and the release gates. Pass crate names after
+`--` to run a focused check. On GitHub-hosted runners the gates use the
+runner's Cargo toolchain, as the Rust workflow does.
 
 No selector keeps a plain-Cargo `:cargo` sibling. Their removal is the point:
 they read as supported local routes and quietly wrote build output into the

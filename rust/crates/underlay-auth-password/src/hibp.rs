@@ -3,7 +3,7 @@
 use crate::errors::{PasswordAuthError, PasswordAuthResult};
 use async_trait::async_trait;
 use sha1::{Digest, Sha1};
-use underlay_http_client::{reqwest::Url, HttpClient};
+use underlay_core::client::{reqwest::Url, HttpClient};
 
 fn http_host_is_local(url: &Url) -> bool {
     url.scheme() == "http"
@@ -56,7 +56,7 @@ impl HttpHibpRangeClient {
 #[async_trait]
 impl HibpRangeClient for HttpHibpRangeClient {
     async fn fetch_range(&self, prefix: &str) -> PasswordAuthResult<String> {
-        use underlay_http_client::reqwest::header::HeaderValue;
+        use underlay_core::client::reqwest::header::HeaderValue;
 
         let mut url = self.api_base_url.clone();
         url.path_segments_mut()
