@@ -12,9 +12,10 @@ Underlay is a reusable foundation that provides:
 | `underlay-http` | Axum helpers, CORS, standard error responses |
 | `underlay-auth` | Auth boundary and opt-in modules, including Axum extractors and Ed25519 JWT issuance and verification |
 | `underlay-db` | SQLx helpers (optional) |
+| `underlay-jobs` | Background jobs with opt-in domain events and PostgreSQL outbox processing |
+| `underlay-storage` | Opt-in blob adapters, media types and media processing |
 | `underlay-observability` | Request tracing and request IDs |
 | `underlay-metrics` | Prometheus registry helpers (optional) |
-| `underlay-events` | Outbox/event patterns (optional) |
 
 ## How Underlay Enters the Workspace
 

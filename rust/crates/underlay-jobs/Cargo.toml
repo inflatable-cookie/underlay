@@ -8,17 +8,35 @@ license.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
+cron = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sqlx = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "time"] }
 tracing = { workspace = true }
-underlay-core = { path = "../underlay-core" }
+underlay-core = { workspace = true }
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "test-util"] }
+underlay-testing = { path = "../underlay-testing" }
 
 [features]
 default = []
+events = []
+postgres = [
+  "events",
+  "dep:cron",
+  "dep:sqlx",
+  "dep:thiserror",
+  "dep:uuid",
+  "underlay-testing/db",
+]
+
+[[test]]
+name = "transactions"
+required-features = ["postgres"]
 
 [lints]
 workspace = true

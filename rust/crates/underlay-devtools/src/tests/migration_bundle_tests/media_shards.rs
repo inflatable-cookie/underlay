@@ -17,9 +17,10 @@ fn pulled_media_shard_output_names_are_sanitized() {
     let version_id = uuid::Uuid::parse_str("018f0000-0000-7000-8000-000000000002").unwrap();
     let payload_bytes = b"abc".to_vec();
     let payload_sha = sha256_digest(&payload_bytes);
-    let object_key = underlay_media::storage::version_object_key(media_id, version_id, "a.bin")
-        .expect("object key should be valid")
-        .into_string();
+    let object_key =
+        underlay_storage::media::storage::version_object_key(media_id, version_id, "a.bin")
+            .expect("object key should be valid")
+            .into_string();
     let shard_payload = serde_json::to_vec(&serde_json::json!({
         "schema_version": "1",
         "shard_id": "../../escape",

@@ -8,9 +8,8 @@ specific to `rust/`.
 One Cargo workspace, with `underlay-*` crates under `rust/crates/`, all published
 together on the `rust-v` train at a single `[workspace.package]` version. Crates are layered: a small
 foundation (`underlay-core`, `underlay-config`), then
-capability crates (`underlay-http`, `underlay-auth`, `underlay-media`,
-`underlay-jobs`, `underlay-blob`), then Postgres adapters (`*-postgres`) and
-tooling (`underlay-devtools`, `underlay-testing`).
+capability crates (`underlay-http`, `underlay-auth`, `underlay-db`,
+`underlay-jobs`, `underlay-storage`, `underlay-email`), then tooling (`underlay-devtools`, `underlay-testing`).
 
 ## Hard Rules
 

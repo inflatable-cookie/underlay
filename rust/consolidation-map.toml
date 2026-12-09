@@ -136,3 +136,41 @@ feature = "ratelimit"
 
 [moves.features]
 postgres = "ratelimit-postgres"
+
+[[moves]]
+from_crate = "underlay-jobs-postgres"
+to_crate = "underlay-jobs"
+module = "postgres"
+feature = "postgres"
+
+[[moves]]
+from_crate = "underlay-events"
+to_crate = "underlay-jobs"
+module = "events"
+feature = "events"
+
+[[moves]]
+from_crate = "underlay-blob"
+to_crate = "underlay-storage"
+module = "blob"
+feature = "blob"
+
+[moves.features]
+local = "local"
+s3 = "s3"
+config = "config"
+aws-sdk-s3 = "s3"
+aws-smithy-runtime-api = "s3"
+
+[[moves]]
+from_crate = "underlay-media"
+to_crate = "underlay-storage"
+module = "media"
+feature = "media"
+
+[moves.features]
+object-keys = "object-keys"
+renditions = "renditions"
+nightfire = "nightfire"
+full = "full"
+tracing = "media"

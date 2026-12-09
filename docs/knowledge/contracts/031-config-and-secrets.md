@@ -343,7 +343,7 @@ Enable the feature shown to build a service config from a section.
 | --- | --- |
 | `underlay-db` (`config`) | `DbConfig` |
 | `underlay-email` (`config`) | `EmailManagerConfig`, plus `EmailManager::from_config` |
-| `underlay-blob` (`config` enables `s3`) | `S3Config` |
+| `underlay-storage` (`config` enables `s3`) | `S3Config` |
 | `underlay-core` (`aws`) | `AwsConfig`, including static credentials |
 | `underlay-http` (`config`) | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig` (`from_section` and `admin_from_section`), `AuthCookieConfig` (from `[web.cookies]` and `[auth]`) |
 | `underlay_auth::webauthn` (`webauthn` and `config`) | `WebAuthnConfig` from `[auth]` and `[app.urls]` |

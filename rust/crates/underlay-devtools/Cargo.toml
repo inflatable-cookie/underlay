@@ -13,7 +13,7 @@ serde = { workspace = true }
 sha2 = { workspace = true }
 underlay-db = { path = "../underlay-db" }
 underlay-core = { path = "../underlay-core" }
-underlay-media = { path = "../underlay-media" }
+underlay-storage = { path = "../underlay-storage", features = ["object-keys"] }
 underlay-migration-core = { path = "../underlay-migration-core" }
 uuid = { workspace = true }
 serde_json = { workspace = true }

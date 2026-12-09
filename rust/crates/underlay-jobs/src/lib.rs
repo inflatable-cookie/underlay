@@ -6,8 +6,10 @@
 //!
 //! - Job types, handler trait, store trait, registry, runner, scheduler config,
 //!   dead-letter contracts, and job event hooks.
-//! - PostgreSQL repositories, outbox processing, scheduled task runtime, and
-//!   maintenance task helpers live in `underlay-jobs-postgres`.
+//! - The `events` feature provides the domain event types, writer trait, and
+//!   schema.
+//! - The `postgres` feature adds PostgreSQL repositories, outbox processing,
+//!   scheduled task runtime, and maintenance task helpers.
 //!
 //! # Quick Start
 //!
@@ -37,10 +39,10 @@
 //!
 //! # PostgreSQL Adapter
 //!
-//! Use `underlay-jobs-postgres` for the concrete PostgreSQL-backed implementation:
+//! Enable `postgres` for the concrete PostgreSQL-backed implementation:
 //!
 //! ```ignore
-//! use underlay_jobs_postgres::{JobRepository, ScheduledTaskRepository};
+//! use underlay_jobs::postgres::{JobRepository, ScheduledTaskRepository};
 //!
 //! let job_repo = JobRepository::new(pool.clone());
 //! let task_repo = ScheduledTaskRepository::new(pool);
@@ -51,11 +53,15 @@
 //!
 //! # Database Schema
 //!
-//! The PostgreSQL adapter crate provides migration SQL constants. Sync them to
-//! your application's migrations folder using `underlay-devtools`.
+//! The `postgres` module exposes SQL migration constants. Copy the SQL into
+//! the application's migrations or include it directly.
 
 mod dead_letters;
-mod events;
+#[cfg(feature = "events")]
+pub mod events;
+mod job_events;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 mod registry;
 mod runner;
 mod scheduler;
@@ -66,7 +72,7 @@ pub use crate::scheduler::{SchedulerConfig, DEFAULT_SCHEDULER_TICK_INTERVAL_SECS
 
 // Re-exports from types
 pub use crate::dead_letters::DeadLetterStore;
-pub use crate::events::{JobEvent, JobEventHub, JobEventSink};
+pub use crate::job_events::{JobEvent, JobEventHub, JobEventSink};
 pub use crate::types::{
     BackoffJitter, BackoffStrategy, DeadLetter, DeadLetterFilters, DeadLetterId, Job, JobConfig,
     JobErrorRecord, JobFailureOutcome, JobFilters, JobHandler, JobHandlerError, JobId, JobProgress,

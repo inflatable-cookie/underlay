@@ -38,7 +38,7 @@ Ordinary Rust work runs through Oxide.
 
 The workspace check, Clippy and ordinary test selectors allow Oxide to choose a
 local or remote runner. When changing the Darwin extended-attribute code in
-the `underlay-blob` local adapter, run the relevant checks on macOS with
+the `underlay_storage::blob` local adapter, run the relevant checks on macOS with
 `effigy --platform local <selector>`. Run the ignored Docker/Postgres tests on
 the host with a local container runtime; `rust:test:db` pins the host runner
 for that reason.

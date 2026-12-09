@@ -37,13 +37,16 @@ Rust consumers importing the moved APIs. Prove the upgrade in
 2. Use the [Rust migration table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
    and the consolidation tables for
    [Underlay DB](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-db)
-   and [Underlay Auth](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth)
+   [Underlay Auth](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth),
+   [Underlay Jobs](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-jobs),
+   and [Underlay Storage](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage)
    to replace the absorbed dependencies and imports. Enable `derive`
    explicitly for request structs that derive `Validate`, and enable
    `audit`, `soft-delete`, or `security-alerts` on `underlay-db` as needed.
    Keep `underlay-observability` where the app uses its HTTP middleware.
    Combine the auth features in the consuming workspace's manifests and
    enable `axum` in packages using auth extractors.
+   Keep existing jobs and domain-event migration versions and checksums.
 3. Regenerate the Cargo lockfile from the consuming workspace root.
 
 ### Cutover and Rollback
@@ -56,7 +59,9 @@ the previous Rust tags, imports and lockfile together.
 Run the consuming workspace's Effigy Rust check and test selectors. In a
 mixed workspace, run `bun run underlay-workspace-shape --check-contracts`
 from the consumer root. Exercise login and refresh, any enabled second factors,
-and Postgres-backed auth state or rate limits if used.
+and Postgres-backed auth state or rate limits if used. Run an enqueue and
+outbox smoke test and exercise upload, download and rendition generation
+where the app uses those capabilities.
 
 ## Version Expectations
 
@@ -405,6 +410,9 @@ assuming the cache was the cause.
 
 ### Rust Adapter Crate Extraction (`2026-06-05`)
 
+For current job paths and features, use the
+[Underlay Jobs migration table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-jobs).
+
 - Impact class: `breaking`
 - Affected consumers:
   - apps importing concrete Postgres job symbols from `underlay_jobs`
@@ -747,7 +755,7 @@ assuming the cache was the cause.
 - Affected consumers: apps using `underlay-jobs-postgres` with PostgreSQL
   persistence
 - Required actions:
-  - copy and run `rust/crates/underlay-jobs-postgres/migrations/0004_add_job_dead_letters.sql` in the consuming app before deploying dead-letter inspection or retry flows
+  - copy and run [the dead-letter migration](../../rust/crates/underlay-jobs/migrations/0004_add_job_dead_letters.sql) in the consuming app before deploying dead-letter inspection or retry flows
   - keep existing retry configs if you want unchanged timing, or opt into spread with `with_retries_and_jitter()` / `with_jittered_exponential_backoff()`
   - optionally attach a shared `JobEventSink` to both `JobRepository` and `JobRunner`
 - Validation:

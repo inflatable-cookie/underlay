@@ -12,7 +12,7 @@ Use `underlay_db::security_alerts` (feature `security-alerts` on `underlay-db`) 
 - dedupe alerts with cooldown windows,
 - persist alert events for auditability.
 
-Use `underlay-jobs-postgres` auth maintenance to:
+Use `underlay_jobs::postgres` auth maintenance to:
 
 - suspend long-inactive accounts on a scheduled policy window,
 - revoke active sessions when accounts are auto-suspended.
@@ -86,8 +86,8 @@ let security_alert_tables = SecurityAlertTables::new(
 
 ## Inactive Account Maintenance (3-year example)
 
-`underlay-jobs-postgres` exposes `SuspendInactiveAccountsJob` in
-`underlay_jobs_postgres::tasks`.
+`underlay_jobs::postgres` exposes `SuspendInactiveAccountsJob` in
+`underlay_jobs::postgres::tasks`.
 
 Example:
 

@@ -28,10 +28,9 @@ by the shipped default backend today.
 Current state:
 
 - the richer usage-edge vocabulary, sync traits, and migration-binding types
-  exist in `underlay-media`
-- the shipped `underlay-media-postgres` `PostgresMediaRepository` still
-  primarily implements the older simple usage model through
-  `MediaUsageRepository` (`MediaUsage`, `track_usage`, `sync_usages`)
+  live in `underlay_storage::media`
+- `MediaUsageRepository` covers the older simple usage model
+  (`MediaUsage`, `track_usage`, `sync_usages`)
 - consumers should treat the generalized usage-edge and migration-binding model
   as the governing direction, but not assume every default repository/backend
   path already implements the full richer surface
@@ -268,7 +267,7 @@ Integration rule for shared-walker work:
 
 Current shared Nightfire base:
 
-- `underlay-media` now ships a `nightfire` feature with:
+- `underlay-storage` enables Nightfire helpers with its `nightfire` feature:
   - `NightfireBlockMediaUsageExtractor`
   - `NightfireBlockMediaHandler`
   - `NightfireBlockMediaRegistration`

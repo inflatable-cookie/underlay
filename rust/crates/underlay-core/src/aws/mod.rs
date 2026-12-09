@@ -1,7 +1,7 @@
 //! Shared AWS SDK configuration for Underlay crates.
 //!
 //! Provides a unified way to build AWS SDK configurations with consistent
-//! credential chain, region, and endpoint handling. Used by `underlay-blob`
+//! credential chain, region, and endpoint handling. Used by `underlay-storage`
 //! (S3) and `underlay-email` (SES) to share AWS setup.
 //!
 //! # Example

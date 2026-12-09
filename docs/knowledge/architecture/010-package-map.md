@@ -32,17 +32,14 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 | Crate | Purpose |
 |-------|---------|
 | `underlay-db` | SQLx pool setup, migration runner, dev reset helpers, pagination, and opt-in `audit`, `soft_delete`, and `security_alerts` modules |
-| `underlay-blob` | Blob storage with pluggable backends (S3, local filesystem) |
-| `underlay-media` | Media library: file management, storage orchestration, usage tracking |
+| `underlay-storage` | Blob storage with pluggable backends and media library contracts, object keys, renditions and usage tracking |
 | `underlay-migration-core` | Deterministic migration contracts: pipeline stages, plugin traits, run-store and decision journal types |
 
 ### Infrastructure
 
 | Crate | Purpose |
 |-------|---------|
-| `underlay-events` | Outbox/event record types + writer boundary |
-| `underlay-jobs` | Background job contracts, runner, registry, dead-letter contracts, event hooks, and scheduler config |
-| `underlay-jobs-postgres` | PostgreSQL job adapter: repositories, LISTEN/NOTIFY, scheduler runtime, outbox processor, maintenance tasks, and SQL constants |
+| `underlay-jobs` | Job contracts, runner, registry, dead letters, and opt-in domain events and PostgreSQL persistence, scheduling and outbox |
 | `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES) and templates |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |
 
@@ -61,12 +58,10 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 |-------|-------|-------|
 | `underlay-core` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core) | Empty defaults. Enable features for the capabilities the app imports. |
 | `underlay-db` | `config`, `audit`, `soft-delete`, `security-alerts` | Empty defaults. Enable features for config section decoding, audit logging, soft delete, or security alerts. |
-| `underlay-blob` | `s3`, `local` | Backend selection |
+| `underlay-storage` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage) | Empty defaults. Enable blob, media, or the capabilities the app uses. |
 | `underlay-email` | `smtp`, `ses`, `templates` | Backend + template engine |
 | `underlay-http` | `tracing`, `error-logging`, `openapi`, `opentelemetry` | Modular HTTP features |
-| `underlay-jobs` | none | Core job contracts |
-| `underlay-jobs-postgres` | none | PostgreSQL job adapter |
-| `underlay-media` | `renditions`, `nightfire`, `object-keys`, `full` | Storage + processing; `object-keys` adds no dependencies |
+| `underlay-jobs` | `events`, `postgres` | Job contracts are always available. `postgres` adds SQLx and cron and enables `events`. |
 | `underlay-observability` | `opentelemetry` | OpenTelemetry integration gate; adds no dependencies |
 | `underlay-testing` | `db`, `server`, `full` | Test infrastructure scope |
 | `underlay-auth` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth) | Empty defaults. Enable features for the auth and rate-limit paths the app imports. |

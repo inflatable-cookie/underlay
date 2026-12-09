@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use tracing::{debug, error, info, warn};
 
-use crate::events::{JobEvent, JobEventHub, JobEventSink};
+use crate::job_events::{JobEvent, JobEventHub, JobEventSink};
 use crate::registry::JobRegistry;
 use crate::store::{JobCompletionOutcome, JobFailureRecordOutcome, JobStore};
 use crate::types::{Job, JobConfig, JobHandlerError};

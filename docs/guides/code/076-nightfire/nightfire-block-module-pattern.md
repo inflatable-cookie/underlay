@@ -73,9 +73,11 @@ impl Block for HeroBlock {
 ```rust
 // api/src/nightfire/blocks/hero_media.rs
 
-use underlay_media::{
-    MediaId, MediaUsageRole, NightfireBlockMediaHandler,
-    NightfireBlockMediaReference, NightfireBlockMediaRegistration,
+use underlay_storage::media::{MediaId, MediaUsageRole};
+use underlay_storage::media::nightfire::{
+    NightfireBlockMediaHandler,
+    NightfireBlockMediaReference,
+    NightfireBlockMediaRegistration,
     NightfireMediaVisitContext,
 };
 use uuid::Uuid;
@@ -86,7 +88,7 @@ impl NightfireBlockMediaHandler for HeroBlockMediaHandler {
     fn extract_media_references(
         &self,
         context: &NightfireMediaVisitContext<'_>,
-    ) -> underlay_media::MediaResult<Vec<NightfireBlockMediaReference>> {
+    ) -> underlay_storage::media::MediaResult<Vec<NightfireBlockMediaReference>> {
         let Some(media_id) = context
             .resolve_relative_pointer("/image_id")
             .and_then(|value| value.as_str())
@@ -128,7 +130,7 @@ pub fn hero_block_registration() -> underlay_nightfire::BlockRegistration<
 ```rust
 // api/src/nightfire/media_registry.rs
 
-use underlay_media::NightfireBlockMediaHandlerMap;
+use underlay_storage::media::nightfire::NightfireBlockMediaHandlerMap;
 
 use crate::nightfire::blocks::gallery::gallery_block_registration;
 use crate::nightfire::blocks::hero::hero_block_registration;

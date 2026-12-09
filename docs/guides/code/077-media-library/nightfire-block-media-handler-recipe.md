@@ -28,9 +28,11 @@ Split responsibilities cleanly:
 ## Leaf block example
 
 ```rust
-use underlay_media::{
-    MediaId, MediaUsageRole, NightfireBlockMediaHandler,
-    NightfireBlockMediaReference, NightfireMediaVisitContext,
+use underlay_storage::media::{MediaId, MediaUsageRole};
+use underlay_storage::media::nightfire::{
+    NightfireBlockMediaHandler,
+    NightfireBlockMediaReference,
+    NightfireMediaVisitContext,
 };
 use uuid::Uuid;
 
@@ -40,7 +42,7 @@ impl NightfireBlockMediaHandler for HeroBlockHandler {
     fn extract_media_references(
         &self,
         context: &NightfireMediaVisitContext<'_>,
-    ) -> underlay_media::MediaResult<Vec<NightfireBlockMediaReference>> {
+    ) -> underlay_storage::media::MediaResult<Vec<NightfireBlockMediaReference>> {
         let Some(media_id) = context
             .resolve_relative_pointer("/image_id")
             .and_then(|value| value.as_str())
@@ -58,17 +60,19 @@ impl NightfireBlockMediaHandler for HeroBlockHandler {
     }
 }
 
-pub fn hero_media_registration() -> underlay_media::NightfireBlockMediaRegistration {
-    underlay_media::NightfireBlockMediaRegistration::new("hero", HeroBlockHandler)
+pub fn hero_media_registration() -> underlay_storage::media::nightfire::NightfireBlockMediaRegistration {
+    underlay_storage::media::nightfire::NightfireBlockMediaRegistration::new("hero", HeroBlockHandler)
 }
 ```
 
 ## Block with nested Nightfire child value
 
 ```rust
-use underlay_media::{
-    NightfireBlockMediaHandler, NightfireBlockMediaReference,
-    NightfireMediaVisitContext, NightfireNestedValuePointer,
+use underlay_storage::media::nightfire::{
+    NightfireBlockMediaHandler,
+    NightfireBlockMediaReference,
+    NightfireMediaVisitContext,
+    NightfireNestedValuePointer,
 };
 
 struct PopupBlockHandler;
@@ -77,14 +81,14 @@ impl NightfireBlockMediaHandler for PopupBlockHandler {
     fn extract_media_references(
         &self,
         _context: &NightfireMediaVisitContext<'_>,
-    ) -> underlay_media::MediaResult<Vec<NightfireBlockMediaReference>> {
+    ) -> underlay_storage::media::MediaResult<Vec<NightfireBlockMediaReference>> {
         Ok(Vec::new())
     }
 
     fn nested_nightfire_values(
         &self,
         _context: &NightfireMediaVisitContext<'_>,
-    ) -> underlay_media::MediaResult<Vec<NightfireNestedValuePointer>> {
+    ) -> underlay_storage::media::MediaResult<Vec<NightfireNestedValuePointer>> {
         Ok(vec![NightfireNestedValuePointer::new("/content")])
     }
 }
@@ -96,8 +100,9 @@ Use that when one block embeds an inner `{ schema, block }` or
 ## Registry example
 
 ```rust
-use underlay_media::{
-    MediaUsageProvenanceKind, NightfireBlockMediaHandlerMap,
+use underlay_storage::media::MediaUsageProvenanceKind;
+use underlay_storage::media::nightfire::{
+    NightfireBlockMediaHandlerMap,
     NightfireBlockMediaUsageExtractor,
 };
 
