@@ -58,6 +58,10 @@ pub use underlay_core::Uuid;
 #[doc(hidden)]
 pub use async_trait as __async_trait;
 
+/// Re-exported so the macros can construct their transaction function names.
+#[doc(hidden)]
+pub use pastey::paste as __paste;
+
 /// Re-exported so the macros can name `sqlx` without the consumer depending on
 /// it directly.
 #[doc(hidden)]
@@ -248,6 +252,8 @@ pub async fn batch_soft_delete_with_batch_id<T: SoftDeletable>(
 /// need a `$crate::`-reachable path for their shared logic.
 #[doc(hidden)]
 pub mod __private {
+    use sqlx::{PgConnection, PgPool};
+
     use super::{SoftDeleteResult, Uuid};
 
     /// Classify the outcome of a soft-delete `UPDATE`.
@@ -268,6 +274,29 @@ pub mod __private {
         } else {
             SoftDeleteResult::NotFound
         }
+    }
+
+    pub async fn change_single(
+        pool: &PgPool,
+        id: Uuid,
+        query: &'static str,
+    ) -> Result<u64, sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        let rows = change_single_in_tx(&mut tx, id, query).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    pub async fn change_single_in_tx(
+        conn: &mut PgConnection,
+        id: Uuid,
+        query: &'static str,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(query)
+            .bind(id.into_inner())
+            .execute(conn)
+            .await?;
+        Ok(result.rows_affected())
     }
 }
 
@@ -345,7 +374,36 @@ macro_rules! impl_soft_deletable {
 // Legacy Macros for single-table operations
 // ============================================================================
 
-/// Generates a function to restore a single soft-deleted row by ID.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __impl_single_transition {
+    ($fn_name:ident, $query:expr, $summary:literal) => {
+        $crate::__paste! {
+            pub async fn $fn_name(
+                pool: &$crate::__sqlx::PgPool,
+                id: $crate::Uuid,
+            ) -> ::core::result::Result<u64, $crate::__sqlx::Error> {
+                $crate::__private::change_single(pool, id, $query).await
+            }
+
+            #[doc = $summary]
+            ///
+            /// Row locks last until the caller's transaction ends.
+            ///
+            /// # Errors
+            ///
+            /// Returns a database error if the statement fails.
+            pub async fn [<$fn_name _in_tx>](
+                conn: &mut $crate::__sqlx::PgConnection,
+                id: $crate::Uuid,
+            ) -> ::core::result::Result<u64, $crate::__sqlx::Error> {
+                $crate::__private::change_single_in_tx(conn, id, $query).await
+            }
+        }
+    };
+}
+
+/// Generates pool and transaction functions to restore a single soft-deleted row by ID.
 ///
 /// The generated function clears `deleted_at` and `delete_batch_id` for the row
 /// where `id` matches and `deleted_at IS NOT NULL`. Crate paths are hygienic.
@@ -357,29 +415,24 @@ macro_rules! impl_soft_deletable {
 ///
 /// // Generates:
 /// // pub async fn restore_summary(pool: &sqlx::PgPool, id: Uuid) -> Result<u64, sqlx::Error>
+/// // pub async fn restore_summary_in_tx(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<u64, sqlx::Error>
 /// ```
 #[macro_export]
 macro_rules! impl_restore_single {
     ($fn_name:ident, $table:literal) => {
-        pub async fn $fn_name(
-            pool: &$crate::__sqlx::PgPool,
-            id: $crate::Uuid,
-        ) -> ::core::result::Result<u64, $crate::__sqlx::Error> {
-            let result = $crate::__sqlx::query(::core::concat!(
+        $crate::__impl_single_transition!(
+            $fn_name,
+            ::core::concat!(
                 "UPDATE ",
                 $table,
                 " SET deleted_at = NULL, delete_batch_id = NULL WHERE id = $1 AND deleted_at IS NOT NULL"
-            ))
-            .bind(id.into_inner())
-            .execute(pool)
-            .await?;
-
-            ::core::result::Result::Ok(result.rows_affected())
-        }
+            ),
+            "Restore a soft-deleted row within an existing transaction."
+        );
     };
 }
 
-/// Generates a function to permanently delete a single soft-deleted row by ID.
+/// Generates pool and transaction functions to permanently delete a soft-deleted row by ID.
 ///
 /// The generated function deletes the row where `id` matches and `deleted_at IS NOT NULL`.
 /// This ensures only already-soft-deleted rows can be purged. Crate paths are hygienic.
@@ -391,25 +444,20 @@ macro_rules! impl_restore_single {
 ///
 /// // Generates:
 /// // pub async fn purge_summary(pool: &sqlx::PgPool, id: Uuid) -> Result<u64, sqlx::Error>
+/// // pub async fn purge_summary_in_tx(conn: &mut sqlx::PgConnection, id: Uuid) -> Result<u64, sqlx::Error>
 /// ```
 #[macro_export]
 macro_rules! impl_purge_single {
     ($fn_name:ident, $table:literal) => {
-        pub async fn $fn_name(
-            pool: &$crate::__sqlx::PgPool,
-            id: $crate::Uuid,
-        ) -> ::core::result::Result<u64, $crate::__sqlx::Error> {
-            let result = $crate::__sqlx::query(::core::concat!(
+        $crate::__impl_single_transition!(
+            $fn_name,
+            ::core::concat!(
                 "DELETE FROM ",
                 $table,
                 " WHERE id = $1 AND deleted_at IS NOT NULL"
-            ))
-            .bind(id.into_inner())
-            .execute(pool)
-            .await?;
-
-            ::core::result::Result::Ok(result.rows_affected())
-        }
+            ),
+            "Purge a soft-deleted row within an existing transaction."
+        );
     };
 }
 

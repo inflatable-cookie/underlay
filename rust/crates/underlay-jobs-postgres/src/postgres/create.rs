@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use sqlx::PgExecutor;
+use sqlx::PgConnection;
 use tracing::{debug, instrument};
 
 use crate::postgres_rows::JobRow;
@@ -25,13 +25,24 @@ impl JobRepository {
         config: &JobConfig,
         scheduled_for: Option<DateTime<Utc>>,
     ) -> Result<Uuid> {
-        let id = Self::insert_job(&self.pool, job_type, &payload, config, scheduled_for).await?;
+        let mut tx = self.pool.begin().await?;
+        let id = Self::enqueue_in_tx(&mut tx, job_type, &payload, config, scheduled_for).await?;
+        tx.commit().await?;
         self.emit_enqueued(id, job_type, scheduled_for);
         Ok(id)
     }
 
-    pub(crate) async fn insert_job(
-        executor: impl PgExecutor<'_>,
+    /// Enqueue a job within an existing transaction.
+    ///
+    /// Pass a connection from the caller's transaction. Row locks last until it ends.
+    /// Call [`Self::emit_enqueued`] after committing to notify the in-process event sink.
+    /// Postgres delivers the database trigger's notification on commit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the insert fails.
+    pub async fn enqueue_in_tx(
+        conn: &mut PgConnection,
         job_type: &str,
         payload: &Value,
         config: &JobConfig,
@@ -51,18 +62,17 @@ impl JobRepository {
         .bind(config.max_attempts() as i32)
         .bind(scheduled_for)
         .bind(config.priority())
-        .execute(executor)
+        .execute(conn)
         .await?;
 
         Ok(id)
     }
 
-    pub(crate) fn emit_enqueued(
-        &self,
-        id: Uuid,
-        job_type: &str,
-        scheduled_for: Option<DateTime<Utc>>,
-    ) {
+    /// Notify the repository's event sink after committing a job enqueue.
+    ///
+    /// Use the job ID, type, and schedule passed to or returned by
+    /// [`Self::enqueue_in_tx`]. Pool-based creation emits this event automatically.
+    pub fn emit_enqueued(&self, id: Uuid, job_type: &str, scheduled_for: Option<DateTime<Utc>>) {
         self.events.emit(JobEvent::Enqueued {
             job_id: id,
             job_type: job_type.to_string(),

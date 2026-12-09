@@ -40,9 +40,11 @@ use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::Value;
 use sqlx::postgres::PgListener;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
+use underlay_core::Uuid;
+use underlay_events::NewDomainEvent;
 
 /// The PostgreSQL NOTIFY channel for domain event notifications.
 pub const DOMAIN_EVENT_NOTIFY_CHANNEL: &str = "underlay_domain_event_notify";
@@ -53,6 +55,33 @@ pub const DOMAIN_EVENT_NOTIFY_CHANNEL: &str = "underlay_domain_event_notify";
 /// to their migrations folder, or include it directly.
 pub const DOMAIN_EVENT_NOTIFY_SQL: &str =
     include_str!("../migrations/0003_add_domain_event_notify.sql");
+
+/// Append an event to `platform.domain_events` within an existing transaction.
+///
+/// Apply [`underlay_events::DOMAIN_EVENTS_SQL`] to create the table. Row locks
+/// last until the caller's transaction ends. With [`DOMAIN_EVENT_NOTIFY_SQL`]
+/// installed, Postgres delivers the wake-up notification on commit.
+///
+/// # Errors
+///
+/// Returns a database error if the event cannot be inserted.
+pub async fn append_event_in_tx(
+    conn: &mut PgConnection,
+    event: &NewDomainEvent,
+) -> Result<Uuid, sqlx::Error> {
+    let id = Uuid::new_v7();
+    sqlx::query(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id.into_inner())
+    .bind(&event.event_type)
+    .bind(&event.payload)
+    .bind(event.occurred_at)
+    .execute(conn)
+    .await?;
+    Ok(id)
+}
 
 /// Maximum number of failing event IDs tracked in memory for poison-pill backoff.
 const MAX_TRACKED_FAILURES: usize = 1024;

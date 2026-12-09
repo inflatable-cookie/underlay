@@ -1,5 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::error::SecurityAlertResult;
@@ -187,6 +187,25 @@ pub async fn insert_scoped_alert_event_into_table(
     alert_events_table: &SecurityAlertEventsTable,
     input: &ScopedSecurityAlertEventInput,
 ) -> SecurityAlertResult<Uuid> {
+    let mut tx = pool.begin().await?;
+    let id = insert_scoped_alert_event_into_table_in_tx(&mut tx, alert_events_table, input).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Insert an account or global alert event within an existing transaction.
+///
+/// Requires the `0002__security_alert_scopes` migration.
+/// Row locks last until the caller's transaction ends.
+///
+/// # Errors
+///
+/// Returns a database error if the write fails.
+pub async fn insert_scoped_alert_event_into_table_in_tx(
+    conn: &mut PgConnection,
+    alert_events_table: &SecurityAlertEventsTable,
+    input: &ScopedSecurityAlertEventInput,
+) -> SecurityAlertResult<Uuid> {
     let alert_events_table = alert_events_table.quoted();
 
     let query = format!(
@@ -214,7 +233,7 @@ pub async fn insert_scoped_alert_event_into_table(
         .bind(input.window_ended_at)
         .bind(input.failed_attempts)
         .bind(&input.details)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
 
     Ok(row.try_get("id")?)
@@ -222,6 +241,24 @@ pub async fn insert_scoped_alert_event_into_table(
 
 pub async fn insert_alert_event_into_table(
     pool: &PgPool,
+    alert_events_table: &SecurityAlertEventsTable,
+    input: &SecurityAlertEventInput,
+) -> SecurityAlertResult<Uuid> {
+    let mut tx = pool.begin().await?;
+    let id = insert_alert_event_into_table_in_tx(&mut tx, alert_events_table, input).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Insert an IP-scoped alert event within an existing transaction.
+///
+/// Row locks last until the caller's transaction ends.
+///
+/// # Errors
+///
+/// Returns a database error if the write fails.
+pub async fn insert_alert_event_into_table_in_tx(
+    conn: &mut PgConnection,
     alert_events_table: &SecurityAlertEventsTable,
     input: &SecurityAlertEventInput,
 ) -> SecurityAlertResult<Uuid> {
@@ -254,7 +291,7 @@ pub async fn insert_alert_event_into_table(
         .bind(input.counts.distinct_users)
         .bind(input.counts.lockouts)
         .bind(&input.details)
-        .fetch_one(pool)
+        .fetch_one(conn)
         .await?;
 
     Ok(row.try_get("id")?)
@@ -276,16 +313,43 @@ pub async fn insert_alert_event_if_not_in_cooldown(
     cooldown: Duration,
     now: DateTime<Utc>,
 ) -> SecurityAlertResult<Option<Uuid>> {
+    let mut tx = pool.begin().await?;
+    let id = insert_alert_event_if_not_in_cooldown_in_tx(
+        &mut tx,
+        alert_events_table,
+        input,
+        cooldown,
+        now,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Check the cooldown and insert an IP-scoped alert within an existing transaction.
+///
+/// Row locks and the advisory transaction lock last until the caller's
+/// transaction ends. Use Read Committed isolation so the cooldown check sees
+/// writes committed by a previous holder of the advisory lock.
+///
+/// # Errors
+///
+/// Returns a database error if the write fails.
+pub async fn insert_alert_event_if_not_in_cooldown_in_tx(
+    conn: &mut PgConnection,
+    alert_events_table: &SecurityAlertEventsTable,
+    input: &SecurityAlertEventInput,
+    cooldown: Duration,
+    now: DateTime<Utc>,
+) -> SecurityAlertResult<Option<Uuid>> {
     let table_quoted = alert_events_table.quoted();
     let lock_prefix = format!("{table_quoted}:ip:{}", input.alert_type.as_str());
     let since = now - cooldown;
 
-    let mut tx = pool.begin().await?;
-
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || host($2::inet), 0))")
         .bind(&lock_prefix)
         .bind(input.ip_address.as_str())
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
 
     let query = format!(
@@ -322,7 +386,7 @@ pub async fn insert_alert_event_if_not_in_cooldown(
         .bind(input.counts.lockouts)
         .bind(&input.details)
         .bind(since)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(conn)
         .await?;
 
     let id = match row {
@@ -330,7 +394,6 @@ pub async fn insert_alert_event_if_not_in_cooldown(
         None => None,
     };
 
-    tx.commit().await?;
     Ok(id)
 }
 
@@ -351,6 +414,36 @@ pub async fn insert_scoped_alert_event_if_not_in_cooldown(
     cooldown: Duration,
     now: DateTime<Utc>,
 ) -> SecurityAlertResult<Option<Uuid>> {
+    let mut tx = pool.begin().await?;
+    let id = insert_scoped_alert_event_if_not_in_cooldown_in_tx(
+        &mut tx,
+        alert_events_table,
+        input,
+        cooldown,
+        now,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// Check the cooldown and insert an account or global alert within an existing transaction.
+///
+/// Requires the `0002__security_alert_scopes` migration.
+/// Row locks and the advisory transaction lock last until the caller's
+/// transaction ends. Use Read Committed isolation so the cooldown check sees
+/// writes committed by a previous holder of the advisory lock.
+///
+/// # Errors
+///
+/// Returns a database error if the write fails.
+pub async fn insert_scoped_alert_event_if_not_in_cooldown_in_tx(
+    conn: &mut PgConnection,
+    alert_events_table: &SecurityAlertEventsTable,
+    input: &ScopedSecurityAlertEventInput,
+    cooldown: Duration,
+    now: DateTime<Utc>,
+) -> SecurityAlertResult<Option<Uuid>> {
     let table_quoted = alert_events_table.quoted();
     let lock_key = format!(
         "{table_quoted}:scope:{}:{}",
@@ -359,11 +452,9 @@ pub async fn insert_scoped_alert_event_if_not_in_cooldown(
     );
     let since = now - cooldown;
 
-    let mut tx = pool.begin().await?;
-
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(&lock_key)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
 
     let query = format!(
@@ -398,7 +489,7 @@ pub async fn insert_scoped_alert_event_if_not_in_cooldown(
         .bind(input.failed_attempts)
         .bind(&input.details)
         .bind(since)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(conn)
         .await?;
 
     let id = match row {
@@ -406,6 +497,5 @@ pub async fn insert_scoped_alert_event_if_not_in_cooldown(
         None => None,
     };
 
-    tx.commit().await?;
     Ok(id)
 }

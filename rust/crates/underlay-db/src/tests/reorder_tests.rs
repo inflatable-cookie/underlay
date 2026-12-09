@@ -169,3 +169,22 @@ fn scope_sql_qualifies_columns_to_avoid_unnest_alias_collision() {
         "\"public\".\"items\".\"id\" = $1 AND \"public\".\"items\".\"ord\" IS NULL"
     );
 }
+
+#[tokio::test]
+async fn pool_reorder_rejects_duplicate_ids_before_acquiring_a_connection() {
+    let pool = PgPool::connect_lazy("postgres://localhost/unused").unwrap();
+    pool.close().await;
+    let table = QualifiedTableName::parse("public.items").unwrap();
+    let a = Uuid::now_v7();
+    let error = reorder_scoped(
+        &pool,
+        &table,
+        &col("id"),
+        &col("weight"),
+        ReorderScope::none(),
+        &[a, a],
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, ReorderError::DuplicateIds));
+}

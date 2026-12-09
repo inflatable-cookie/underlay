@@ -361,6 +361,40 @@ Operational expectations:
 - retrying a dead letter creates a fresh `platform.job` row and records the new job id on the dead-letter entry
 - archive or purge old dead letters on a retention schedule that matches your incident/debugging needs
 
+## Composing Underlay writes in your transaction
+
+Use `JobRepository::mark_failed_in_tx` when the job transition and an app
+write must commit together. On terminal failure the transition already writes
+the platform dead letter. Use its ID to attach app-owned metadata in the same
+transaction.
+
+```rust
+use underlay_jobs_postgres::JobRepository;
+
+let mut tx = pool.begin().await?;
+let outcome = JobRepository::mark_failed_in_tx(
+    &mut *tx, &job, error_message, &config, is_permanent,
+).await?;
+
+if let Some(dead_letter_id) = outcome.dead_letter_id {
+    sqlx::query(
+        "INSERT INTO app.dead_letter_context (dead_letter_id, incident_id) VALUES ($1, $2)",
+    )
+    .bind(dead_letter_id.into_inner())
+    .bind(incident_id)
+    .execute(&mut *tx)
+    .await?;
+}
+
+tx.commit().await?;
+```
+
+Use the same connection for each app write, or build a repository that borrows
+it for the duration of the transaction. After committing an `enqueue_in_tx`
+call, use `job_repo.emit_enqueued(id, job_type, scheduled_for)` to notify the
+in-process sink. See the [transaction contract](../knowledge/contracts/021-database-migration-and-schema-workflow.md)
+for lock and transaction ownership.
+
 ## Lifecycle Events
 
 `underlay-jobs` now exposes lightweight synchronous event hooks so apps can attach metrics,
@@ -786,6 +820,7 @@ Events are typically published by your domain layer within a transaction:
 
 ```rust
 use underlay_events::NewDomainEvent;
+use underlay_jobs_postgres::outbox::append_event_in_tx;
 use serde_json::json;
 
 // Within a transaction that also saves business data
@@ -798,18 +833,7 @@ let event = NewDomainEvent::now(
     }),
 );
 
-sqlx::query(
-    r#"
-    INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
-    VALUES ($1, $2, $3, $4)
-    "#,
-)
-.bind(uuid::Uuid::now_v7())
-.bind(&event.event_type)
-.bind(&event.payload)
-.bind(event.occurred_at)
-.execute(&mut *tx)
-.await?;
+let event_id = append_event_in_tx(&mut *tx, &event).await?;
 
 // Both user creation and event are committed together
 tx.commit().await?;

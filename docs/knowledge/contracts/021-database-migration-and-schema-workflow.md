@@ -84,6 +84,24 @@ Out of scope:
 
 ## Shared Boundary
 
+### Transaction composition
+
+Underlay's composable Postgres transitions accept a `&mut sqlx::PgConnection`.
+Begin the transaction at the call site and pass `&mut *tx` to Underlay and to
+the app's own writes. The caller commits or rolls back the whole unit of work.
+Row locks and advisory transaction locks held by a transition last until the
+transaction ends. Pool wrappers begin a transaction, delegate to the same
+transition, and commit.
+
+Single-statement APIs such as audit append that already accept a `PgExecutor`
+use that executor for composition. See [Contract 122](122-rust-public-api-inventory.md)
+for the consumer-implemented soft-delete trait.
+
+For app-owned repositories, construct a transaction-scoped repository that
+borrows the caller's `&mut PgConnection`. Its methods reborrow the same
+connection for each statement. Release the repository's borrow before the
+caller finishes the transaction.
+
 ### Structural migration rule
 
 Durable schema changes belong in the API package `migrations/` directory.
