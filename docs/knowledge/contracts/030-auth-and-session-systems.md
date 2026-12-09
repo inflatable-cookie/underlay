@@ -32,19 +32,19 @@ Primary:
 - [`rust/crates/underlay-auth/src/types.rs`](../../../rust/crates/underlay-auth/src/types.rs)
 - [`rust/crates/underlay-auth/src/errors.rs`](../../../rust/crates/underlay-auth/src/errors.rs)
 - [`rust/crates/underlay-auth/src/repository.rs`](../../../rust/crates/underlay-auth/src/repository.rs)
-- [`rust/crates/underlay-auth-state-postgres/src/lib.rs`](../../../rust/crates/underlay-auth-state-postgres/src/lib.rs)
-- [`rust/crates/underlay-auth-jwt/src/lib.rs`](../../../rust/crates/underlay-auth-jwt/src/lib.rs)
-- [`rust/crates/underlay-auth-jwt/src/service.rs`](../../../rust/crates/underlay-auth-jwt/src/service.rs)
-- [`rust/crates/underlay-auth-jwt/src/claims.rs`](../../../rust/crates/underlay-auth-jwt/src/claims.rs)
-- [`rust/crates/underlay-auth-session/src/lib.rs`](../../../rust/crates/underlay-auth-session/src/lib.rs)
-- [`rust/crates/underlay-auth-session/src/service.rs`](../../../rust/crates/underlay-auth-session/src/service.rs)
-- [`rust/crates/underlay-auth-session/src/repository.rs`](../../../rust/crates/underlay-auth-session/src/repository.rs)
-- [`rust/crates/underlay-auth-session/src/types.rs`](../../../rust/crates/underlay-auth-session/src/types.rs)
-- [`rust/crates/underlay-auth-password/src/service.rs`](../../../rust/crates/underlay-auth-password/src/service.rs)
-- [`rust/crates/underlay-auth-totp/src/lib.rs`](../../../rust/crates/underlay-auth-totp/src/lib.rs)
-- [`rust/crates/underlay-auth-email-totp/src/lib.rs`](../../../rust/crates/underlay-auth-email-totp/src/lib.rs)
-- [`rust/crates/underlay-auth-webauthn/src/lib.rs`](../../../rust/crates/underlay-auth-webauthn/src/lib.rs)
-- [`rust/crates/underlay-auth-oauth/src/lib.rs`](../../../rust/crates/underlay-auth-oauth/src/lib.rs)
+- [`rust/crates/underlay-auth/src/state_postgres/mod.rs`](../../../rust/crates/underlay-auth/src/state_postgres/mod.rs)
+- [`rust/crates/underlay-auth/src/jwt/mod.rs`](../../../rust/crates/underlay-auth/src/jwt/mod.rs)
+- [`rust/crates/underlay-auth/src/jwt/service.rs`](../../../rust/crates/underlay-auth/src/jwt/service.rs)
+- [`rust/crates/underlay-auth/src/jwt/claims.rs`](../../../rust/crates/underlay-auth/src/jwt/claims.rs)
+- [`rust/crates/underlay-auth/src/session/mod.rs`](../../../rust/crates/underlay-auth/src/session/mod.rs)
+- [`rust/crates/underlay-auth/src/session/service.rs`](../../../rust/crates/underlay-auth/src/session/service.rs)
+- [`rust/crates/underlay-auth/src/session/repository.rs`](../../../rust/crates/underlay-auth/src/session/repository.rs)
+- [`rust/crates/underlay-auth/src/session/types.rs`](../../../rust/crates/underlay-auth/src/session/types.rs)
+- [`rust/crates/underlay-auth/src/password/service.rs`](../../../rust/crates/underlay-auth/src/password/service.rs)
+- [`rust/crates/underlay-auth/src/totp/mod.rs`](../../../rust/crates/underlay-auth/src/totp/mod.rs)
+- [`rust/crates/underlay-auth/src/email_totp/mod.rs`](../../../rust/crates/underlay-auth/src/email_totp/mod.rs)
+- [`rust/crates/underlay-auth/src/webauthn/mod.rs`](../../../rust/crates/underlay-auth/src/webauthn/mod.rs)
+- [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
 - [`ts/src/client/useAuth.ts`](../../../ts/src/client/useAuth.ts)
 - [`ts/src/runtime/auth.ts`](../../../ts/src/runtime/auth.ts)
@@ -140,7 +140,7 @@ Rules:
 
 ### Repository and state seams
 
-Underlay owns repository interfaces. `underlay-auth-state-postgres` owns the
+Underlay owns repository interfaces. `underlay_auth::state_postgres` owns the
 concrete short-lived auth-state storage adapter - and only that.
 
 Core repository interfaces:
@@ -153,8 +153,7 @@ Core repository interfaces:
 
 Shared Postgres state storage:
 
-- `AuthStateStore` in `underlay-auth-state-postgres`
-- `AuthStateRow` in `underlay-auth-state-postgres`
+- `AuthStateStore` in `underlay_auth::state_postgres`
 
 Rules:
 
@@ -166,12 +165,10 @@ Rules:
   tables, a separate `totp_credential` table), and four of the six consumers
   surveyed then did not implement these traits at all. A single centralized
   adapter would fit none of them
-- the only shipped Postgres adapter is `AuthStateStore` (renamed from the
-  misleading `underlay-auth-postgres` to `underlay-auth-state-postgres`), and
-  its table is configurable via `AuthStateStore::with_table` for consumers
+- set the workflow state table with `AuthStateStore::with_table` for consumers
   whose auth-state table is not in the `auth` schema (default
   `auth.auth_state`)
-- shared auth crates depend on repository behavior, not on direct SQL shape
+- shared auth workflows depend on repository behavior
 - short-lived auth state exists for cross-request flows such as OAuth and
   WebAuthn start/finish handoff
 - `AuthStateStore` is for expiring auth workflow state, not for durable account
@@ -179,19 +176,19 @@ Rules:
 
 ### JWT and session contract
 
-Underlay owns both the JWT token primitives (`underlay-auth-jwt`) and the
-canonical session lifecycle state machine (`underlay-auth-session`).
+Underlay owns both the JWT token primitives (`underlay_auth::jwt`) and the
+canonical session lifecycle state machine (`underlay_auth::session`).
 
 Core components:
 
-- `underlay-auth-jwt`:
+- `underlay_auth::jwt`:
   - `JwtConfig`
   - `JwtService`
   - `KeyPair`
   - `AccessTokenClaims`
   - `RefreshTokenClaims`
   - `token_fingerprint()`
-- `underlay-auth-session`:
+- `underlay_auth::session`:
   - `SessionService`
   - `SessionServiceConfig`
   - `SessionRepository`
@@ -234,7 +231,7 @@ Refresh rotation is a compare-and-swap operation:
   revoke - the loser retries with the freshly issued token
 
 The legacy `SessionStore` and `SessionManager` types in `underlay-auth-jwt`
-were retired in `0.11.0`; `underlay-auth-session` owns the canonical session
+were retired in `0.11.0`; `underlay_auth::session` owns the canonical session
 service and repository boundary.
 
 The session system is shared. The app’s session endpoints and cookie strategy
@@ -242,7 +239,7 @@ build on it but are not defined here.
 
 ### Password auth
 
-`underlay-auth-password` owns reusable password-auth mechanics.
+`underlay_auth::password` owns reusable password-auth mechanics.
 
 Core contract:
 
@@ -264,7 +261,7 @@ Rules:
 
 ### TOTP and recovery codes
 
-`underlay-auth-totp` owns reusable second-factor primitives.
+`underlay_auth::totp` owns reusable second-factor primitives.
 
 Core contract:
 
@@ -288,7 +285,7 @@ Rules:
 
 ### Email OTP
 
-`underlay-auth-email-totp` owns reusable email verification flows for
+`underlay_auth::email_totp` owns reusable email verification flows for
 auth-adjacent actions.
 
 Core contract:
@@ -308,7 +305,7 @@ Rules:
 
 ### WebAuthn and passkeys
 
-`underlay-auth-webauthn`, `ts/src/utils/webauthn.ts`, and
+`underlay_auth::webauthn`, `ts/src/utils/webauthn.ts`, and
 `ts/src/patterns/passkey.svelte.ts` together define the shared passkey system.
 
 Rust side owns:
@@ -336,7 +333,7 @@ Rules:
 
 ### OAuth
 
-`underlay-auth-oauth` owns reusable federated-login primitives.
+`underlay_auth::oauth` owns reusable federated-login primitives.
 
 Core contract:
 

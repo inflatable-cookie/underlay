@@ -17,17 +17,17 @@ use underlay_auth::{
     AuthError, AuthProvider, AuthResult, Credential, CredentialMetadata, CredentialRepository,
     HasAuthProvider, Principal, RoleSet, User, UserRepository, UserStatus,
 };
-use underlay_auth_jwt::{JwtBehaviorDefaults, JwtConfig, JwtService};
-use underlay_auth_oauth::{
+use underlay_auth::jwt::{JwtBehaviorDefaults, JwtConfig, JwtService};
+use underlay_auth::oauth::{
     GoogleOAuthAppService, GoogleOAuthConfig, GoogleOAuthService, OAuthCallbackRequest,
     OAuthLoginResult, OAuthLoginState,
 };
-use underlay_auth_password::{
+use underlay_auth::password::{
     Argon2Hasher, FailedLoginAttempt, PasswordAuthError, PasswordAuthRepository,
     PasswordAuthResult, PasswordAuthService, PasswordConfig,
 };
-use underlay_auth_totp::{TotpConfig, TotpService, TwoFactorCode, TwoFactorVerified};
-use underlay_auth_webauthn::{
+use underlay_auth::totp::{TotpConfig, TotpService, TwoFactorCode, TwoFactorVerified};
+use underlay_auth::webauthn::{
     StartPasskeyRegistrationRequest, StoredPasskey, WebAuthnConfig, WebAuthnService,
 };
 use underlay_core::Uuid;
@@ -457,7 +457,7 @@ impl AppState {
     pub async fn totp_generate_setup(
         &self,
         user: &User,
-    ) -> AuthResult<underlay_auth_totp::TotpSetup> {
+    ) -> AuthResult<underlay_auth::totp::TotpSetup> {
         let setup = self.totp_service.setup(&user.email, 8)?; // 8 backup codes
 
         // Store encrypted secret and backup code hashes
@@ -506,7 +506,7 @@ impl AppState {
         user_id: Uuid,
         user_name: &str,
         display_name: &str,
-    ) -> AuthResult<underlay_auth_webauthn::StartPasskeyRegistrationResponse> {
+    ) -> AuthResult<underlay_auth::webauthn::StartPasskeyRegistrationResponse> {
         self.webauthn_service
             .start_passkey_registration_http(
                 StartPasskeyRegistrationRequest {
@@ -535,7 +535,7 @@ impl AppState {
 
         self.webauthn_service
             .finish_passkey_registration_http(
-                underlay_auth_webauthn::FinishPasskeyRegistrationRequest {
+                underlay_auth::webauthn::FinishPasskeyRegistrationRequest {
                     state_id: state_id.to_string(),
                     credential,
                 },
@@ -552,10 +552,10 @@ impl AppState {
     pub async fn webauthn_start_authentication(
         &self,
         allowed_credential_ids: &[String],
-    ) -> AuthResult<underlay_auth_webauthn::StartPasskeyAuthenticationResponse> {
+    ) -> AuthResult<underlay_auth::webauthn::StartPasskeyAuthenticationResponse> {
         self.webauthn_service
             .start_passkey_authentication_http(
-                underlay_auth_webauthn::StartPasskeyAuthenticationRequest {
+                underlay_auth::webauthn::StartPasskeyAuthenticationRequest {
                     allowed_credentials: allowed_credential_ids.to_vec(),
                 },
                 |state| {
@@ -571,13 +571,13 @@ impl AppState {
         &self,
         state_id: &str,
         credential_json: &str,
-    ) -> AuthResult<underlay_auth_webauthn::AuthenticationResult> {
+    ) -> AuthResult<underlay_auth::webauthn::AuthenticationResult> {
         let credential: serde_json::Value = serde_json::from_str(credential_json)
             .map_err(|_| AuthError::BadRequest("invalid credential format".into()))?;
 
         self.webauthn_service
             .finish_passkey_authentication_http(
-                underlay_auth_webauthn::FinishPasskeyAuthenticationRequest {
+                underlay_auth::webauthn::FinishPasskeyAuthenticationRequest {
                     state_id: state_id.to_string(),
                     credential,
                 },
@@ -597,7 +597,7 @@ impl AppState {
 
 impl AppState {
     /// Start Google OAuth login
-    pub fn oauth_start_login(&self) -> AuthResult<underlay_auth_oauth::OAuthStart> {
+    pub fn oauth_start_login(&self) -> AuthResult<underlay_auth::oauth::OAuthStart> {
         self.oauth_service.initiate_google_login()
     }
 
@@ -636,7 +636,7 @@ impl AppState {
     pub async fn oauth_refresh_token(
         &self,
         refresh_token: &str,
-    ) -> AuthResult<underlay_auth_oauth::TokenSet> {
+    ) -> AuthResult<underlay_auth::oauth::TokenSet> {
         self.oauth_service.refresh_google_token(refresh_token).await
     }
 
@@ -983,4 +983,4 @@ pub async fn request_password_reset(
 // 12. Password Auth Error Type (re-export)
 // ============================================================================
 
-pub use underlay_auth_password::errors::PasswordAuthError;
+pub use underlay_auth::password::PasswordAuthError;

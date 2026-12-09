@@ -100,7 +100,7 @@ jobs:
       - name: Test (Postgres adapters)
         run: |
           cargo test --locked --lib \
-            -p underlay-auth-state-postgres \
+            -p underlay-auth --features underlay-auth/state-postgres \
             -p underlay-jobs-postgres \
             -- --ignored
           cargo test --locked --lib \
@@ -114,7 +114,7 @@ jobs:
       - name: Test (Postgres rate-limit backend)
         run: >-
           cargo test --locked --lib
-          -p underlay-ratelimit --features postgres
+          -p underlay-auth --features ratelimit-postgres
           -- --ignored
 
   # Minimum supported Rust version: the workspace declares rust-version 1.97.1

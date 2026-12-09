@@ -30,9 +30,8 @@ Underlay is a reusable foundation for building full-stack apps with a consistent
 ## Rust Crates
 
 Underlay organises its Rust crates into Core, Auth, Data & Storage,
-Infrastructure, and Developer Tools. The auth system
-uses an umbrella + provider pattern (`underlay-auth` defines traits;
-`underlay-auth-jwt`, `underlay-auth-password`, etc. implement them).
+Infrastructure, and Developer Tools. `underlay-auth` defines shared auth traits
+and provides opt-in modules for credential flows, session rotation and rate limiting.
 
 See [010-package-map.md](010-package-map.md) for the full crate inventory, descriptions, and feature flags.
 

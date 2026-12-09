@@ -111,7 +111,7 @@ Update your auth provider to include roles in the JWT claims.
 In `apps/api/crates/auth/src/jwt.rs`:
 
 ```rust
-use underlay_auth_jwt::JwtService;
+use underlay_auth::jwt::JwtService;
 
 impl SessionManager {
     pub fn issue_session(

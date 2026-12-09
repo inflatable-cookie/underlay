@@ -1,4 +1,7 @@
+//! Shared auth contracts and opt-in authentication workflows and rate limiting.
+
 mod errors;
+#[cfg(feature = "axum")]
 mod extractors;
 mod principal;
 mod provider;
@@ -10,11 +13,31 @@ mod types;
 #[cfg(feature = "hashing")]
 pub mod hashing;
 
-#[cfg(test)]
+#[cfg(feature = "email-totp")]
+pub mod email_totp;
+#[cfg(feature = "jwt")]
+pub mod jwt;
+#[cfg(feature = "oauth")]
+pub mod oauth;
+#[cfg(feature = "password")]
+pub mod password;
+#[cfg(feature = "ratelimit")]
+pub mod ratelimit;
+#[cfg(feature = "session")]
+pub mod session;
+#[cfg(feature = "state-postgres")]
+pub mod state_postgres;
+#[cfg(feature = "totp")]
+pub mod totp;
+#[cfg(feature = "webauthn")]
+pub mod webauthn;
+
+#[cfg(all(test, feature = "axum"))]
 #[path = "tests/extractors_tests.rs"]
 mod extractors_tests;
 
 pub use crate::errors::{AuthError, AuthResult};
+#[cfg(feature = "axum")]
 pub use crate::extractors::{Authenticated, HasAuthProvider, OptionalAuthenticated};
 pub use crate::principal::{Principal, RoleSet};
 pub use crate::provider::AuthProvider;

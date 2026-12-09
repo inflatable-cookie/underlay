@@ -172,7 +172,7 @@ fn url_shapes(config: &SharedConfig, report: &mut Report) {
     }
 }
 
-/// Mirrors what `underlay-auth-webauthn` will accept.
+/// Mirrors the validation in `underlay_auth::webauthn`.
 fn passkeys(config: &SharedConfig, report: &mut Report) {
     let auth = &config.auth;
     let Some(rp_id) = &auth.webauthn_rp_id else {

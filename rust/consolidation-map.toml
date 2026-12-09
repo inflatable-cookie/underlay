@@ -71,3 +71,68 @@ from_crate = "underlay-security-alerts"
 to_crate = "underlay-db"
 module = "security_alerts"
 feature = "security-alerts"
+
+[[moves]]
+from_crate = "underlay-auth-jwt"
+to_crate = "underlay-auth"
+module = "jwt"
+feature = "jwt"
+
+[[moves]]
+from_crate = "underlay-auth-session"
+to_crate = "underlay-auth"
+module = "session"
+feature = "session"
+
+[[moves]]
+from_crate = "underlay-auth-password"
+to_crate = "underlay-auth"
+module = "password"
+feature = "password"
+
+[moves.features]
+hibp = "password-hibp"
+
+[[moves]]
+from_crate = "underlay-auth-totp"
+to_crate = "underlay-auth"
+module = "totp"
+feature = "totp"
+
+[[moves]]
+from_crate = "underlay-auth-email-totp"
+to_crate = "underlay-auth"
+module = "email_totp"
+feature = "email-totp"
+
+[[moves]]
+from_crate = "underlay-auth-oauth"
+to_crate = "underlay-auth"
+module = "oauth"
+feature = "oauth"
+
+[[moves]]
+from_crate = "underlay-auth-webauthn"
+to_crate = "underlay-auth"
+module = "webauthn"
+feature = "webauthn"
+
+[moves.features]
+config = "config"
+attestation = "webauthn-attestation"
+danger-allow-state-serialisation = "webauthn-danger-state"
+
+[[moves]]
+from_crate = "underlay-auth-state-postgres"
+to_crate = "underlay-auth"
+module = "state_postgres"
+feature = "state-postgres"
+
+[[moves]]
+from_crate = "underlay-ratelimit"
+to_crate = "underlay-auth"
+module = "ratelimit"
+feature = "ratelimit"
+
+[moves.features]
+postgres = "ratelimit-postgres"

@@ -1,4 +1,4 @@
-// Generates Ed25519 / EdDSA JWT env vars compatible with `underlay-auth-jwt`.
+// Generates Ed25519 / EdDSA JWT env vars compatible with `underlay_auth::jwt`.
 //
 // This is meant to be copied into your app repo as a small binary, e.g.:
 // `apps/api/src/bin/generate-jwt-env.rs` (or any crate bin target).
@@ -10,7 +10,7 @@
 
 fn main() {
     let (config, _keypair) =
-        underlay_auth_jwt::JwtConfig::generate().expect("failed to generate jwt config");
+        underlay_auth::jwt::JwtConfig::generate().expect("failed to generate jwt config");
 
     println!("# Paste these into apps/api/.env\n");
 

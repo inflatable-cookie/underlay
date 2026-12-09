@@ -1,4 +1,0 @@
-# Allowed direct third-party normal dependencies.
-[features]
-no-default-features = ["async-trait", "base64", "rand", "serde", "tokio", "uuid", "zxcvbn"]
-hibp = ["async-trait", "base64", "rand", "serde", "sha1", "tokio", "uuid", "zxcvbn"]

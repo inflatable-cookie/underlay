@@ -19,7 +19,7 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
-## Upgrade Note for Underlay Core Consolidation
+## Upgrade Note for Rust Crate Consolidation
 
 ### Impact Class
 
@@ -35,11 +35,15 @@ Rust consumers importing the moved APIs. Prove the upgrade in
 
 1. Update the Underlay Rust dependencies to the same released `rust-v` tag.
 2. Use the [Rust migration table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
-   and [Underlay DB consolidation table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-db)
+   and the consolidation tables for
+   [Underlay DB](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-db)
+   and [Underlay Auth](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth)
    to replace the absorbed dependencies and imports. Enable `derive`
    explicitly for request structs that derive `Validate`, and enable
    `audit`, `soft-delete`, or `security-alerts` on `underlay-db` as needed.
    Keep `underlay-observability` where the app uses its HTTP middleware.
+   Combine the auth features in the consuming workspace's manifests and
+   enable `axum` in packages using auth extractors.
 3. Regenerate the Cargo lockfile from the consuming workspace root.
 
 ### Cutover and Rollback
@@ -51,7 +55,8 @@ the previous Rust tags, imports and lockfile together.
 
 Run the consuming workspace's Effigy Rust check and test selectors. In a
 mixed workspace, run `bun run underlay-workspace-shape --check-contracts`
-from the consumer root.
+from the consumer root. Exercise login and refresh, any enabled second factors,
+and Postgres-backed auth state or rate limits if used.
 
 ## Version Expectations
 

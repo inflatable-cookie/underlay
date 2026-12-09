@@ -279,7 +279,7 @@ Example: `postgres://user:pass@localhost:5432/myapp`
 
 ## Authentication
 
-### JWT (underlay-auth-jwt)
+### JWT (`underlay-auth` feature `jwt`)
 
 Ed25519 keys for signing JWTs. Generate using the script in `docs/guides/code/060-authentication/generate-jwt-env.rs`.
 
@@ -296,7 +296,7 @@ Ed25519 keys for signing JWTs. Generate using the script in `docs/guides/code/06
 Preferred migration pattern: keep JWT key material in env, and move behavior defaults (`issuer`, lifetimes, audience, leeway) to typed config.
 
 ```rust
-use underlay_auth_jwt::{JwtBehaviorDefaults, JwtConfig, JwtService};
+use underlay_auth::jwt::{JwtBehaviorDefaults, JwtConfig, JwtService};
 
 let jwt_defaults = JwtBehaviorDefaults {
     access_token_lifetime_minutes: 15,
@@ -317,7 +317,7 @@ This keeps these keys as env-only secrets:
 - `AUTH_JWT_PRIVATE_KEY`
 - `AUTH_JWT_PUBLIC_KEY`
 
-### OAuth (underlay-auth-oauth)
+### OAuth (`underlay-auth` feature `oauth`)
 
 For storing encrypted OAuth refresh tokens:
 
@@ -372,9 +372,9 @@ Recommended bootstrap shape:
 
 ```rust
 use underlay_auth::hashing::Argon2Hasher;
-use underlay_auth_jwt::{JwtBehaviorDefaults, JwtConfig, JwtService};
-use underlay_auth_oauth::{GoogleOAuthConfig, GoogleOAuthService};
-use underlay_auth_webauthn::{WebAuthnConfig, WebAuthnService};
+use underlay_auth::jwt::{JwtBehaviorDefaults, JwtConfig, JwtService};
+use underlay_auth::oauth::{GoogleOAuthConfig, GoogleOAuthService};
+use underlay_auth::webauthn::{WebAuthnConfig, WebAuthnService};
 
 let jwt_defaults = JwtBehaviorDefaults {
     access_token_lifetime_minutes: 15,

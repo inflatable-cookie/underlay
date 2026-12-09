@@ -19,7 +19,7 @@ Database migration for account lockout tracking:
 
 ### `auth_service.rs`
 Rust auth service demonstrating:
-- Rate limiting with `underlay-ratelimit`
+- Rate limiting with `underlay_auth::ratelimit`
 - Account lockout implementation
 - Password strength validation
 - Complete login flow with security checks

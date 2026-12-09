@@ -1,7 +1,7 @@
 #[cfg(test)]
 mod tests {
     use axum::extract::FromRequestParts;
-    use axum::http::{header, Request, StatusCode};
+    use axum::http::{header, HeaderValue, Request, StatusCode};
     use axum::response::IntoResponse;
 
     use crate::extractors::extract_bearer;
@@ -12,13 +12,13 @@ mod tests {
 
     #[test]
     fn bearer_extraction_requires_bearer_prefix() {
-        let value = http::HeaderValue::from_static("Token abc");
+        let value = HeaderValue::from_static("Token abc");
         assert!(extract_bearer(Some(&value)).unwrap().is_none());
     }
 
     #[test]
     fn bearer_extraction_trims_token() {
-        let value = http::HeaderValue::from_static("Bearer   abc123  ");
+        let value = HeaderValue::from_static("Bearer   abc123  ");
         assert_eq!(
             extract_bearer(Some(&value)).unwrap().as_deref(),
             Some("abc123")
@@ -27,7 +27,7 @@ mod tests {
 
     #[test]
     fn bearer_extraction_fails_on_empty_token() {
-        let value = http::HeaderValue::from_static("Bearer   ");
+        let value = HeaderValue::from_static("Bearer   ");
         assert!(matches!(
             extract_bearer(Some(&value)),
             Err(AuthError::BadRequest(_))
