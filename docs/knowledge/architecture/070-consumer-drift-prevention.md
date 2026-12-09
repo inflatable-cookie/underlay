@@ -100,7 +100,8 @@ env vars or writes its own host check again. Also kill the per-app
 `underlay_env()` CORS mapper: `cors_layer_from_env(config)`.~~ — **done
 (2026-08-03, env/CORS half).** `Environment::resolve` (fail closed,
 `ENVIRONMENT` primary, legacy var deprecated fallback) and
-`admin_cors_layer` are the single owners; per-app `underlay_env()` /
+`admin_cors_layer` (or `CorsConfig::admin_from_section` with the 0.13
+config loader) are the single owners; per-app `underlay_env()` /
 `build_cors_layer` clones are deleted in all six consumers and blocked by
 the `cors-canonical` conformance check. The shared
 `admin_cors_layer_with_headers` constructor appends app-specific request
