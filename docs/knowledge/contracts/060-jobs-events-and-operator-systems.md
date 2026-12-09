@@ -197,6 +197,13 @@ Rules:
 - event payloads reflect lifecycle transitions like enqueue, claim, start,
   fail, complete, and dead-lettering
 
+The concrete Postgres adapter exposes transaction-scoped transitions using
+[Contract 021](021-database-migration-and-schema-workflow.md).
+`JobRepository::enqueue_in_tx` and `PgDeadLetterRepository::retry_in_tx` leave
+in-process notifications to the caller. Call `JobRepository::emit_enqueued`
+after a successful commit. The pool entry points emit automatically.
+Postgres delivers trigger-based LISTEN/NOTIFY wake-ups on commit.
+
 ### Domain events and outbox
 
 Underlay owns a shared event-append and reliable outbox-processing seam.
@@ -215,7 +222,9 @@ Core pieces:
 Rules:
 
 - `underlay-events` is the append/schema seam, not the full processing stack
-- apps append domain events through the shared writer boundary
+- apps own their `DomainEventWriter` implementations. For the recommended
+  `platform.domain_events` schema, `underlay_jobs_postgres::outbox::append_event_in_tx`
+  is the reference writer for app transactions
 - reliable asynchronous processing uses the outbox pattern, not in-request
   best-effort dispatch
 - the Postgres jobs adapter owns the durable claim/process/mark-processed model

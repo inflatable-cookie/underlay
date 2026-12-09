@@ -33,10 +33,12 @@ pub use crate::detector::{evaluate_account_alerts, evaluate_alerts, evaluate_glo
 pub use crate::error::{SecurityAlertError, SecurityAlertResult};
 pub use crate::store::{
     has_recent_alert_in_table, has_recent_scoped_alert_in_table,
-    insert_alert_event_if_not_in_cooldown, insert_alert_event_into_table,
-    insert_scoped_alert_event_if_not_in_cooldown, insert_scoped_alert_event_into_table,
-    load_account_signal_counts_from_table, load_global_signal_counts_from_table,
-    load_ip_signal_counts_from_table,
+    insert_alert_event_if_not_in_cooldown, insert_alert_event_if_not_in_cooldown_in_tx,
+    insert_alert_event_into_table, insert_alert_event_into_table_in_tx,
+    insert_scoped_alert_event_if_not_in_cooldown,
+    insert_scoped_alert_event_if_not_in_cooldown_in_tx, insert_scoped_alert_event_into_table,
+    insert_scoped_alert_event_into_table_in_tx, load_account_signal_counts_from_table,
+    load_global_signal_counts_from_table, load_ip_signal_counts_from_table,
 };
 pub use crate::tables::{LoginAttemptsTable, SecurityAlertEventsTable, SecurityAlertTables};
 pub use crate::types::{

@@ -1,7 +1,8 @@
 use underlay_core::Uuid;
 use underlay_db::{
-    create_pool, drop_schemas, run_sql_dir_with_options, validate_schema_name, DbConfig,
-    DestructiveGuard, SqlDirOptions,
+    create_pool, drop_schemas, reorder_scoped_in_tx, run_sql_dir_with_options,
+    validate_schema_name, DbConfig, DestructiveGuard, QualifiedTableName, ReorderScope,
+    SqlDirOptions, SqlIdentifier,
 };
 
 // These tests require a Docker-compatible runtime.
@@ -76,6 +77,72 @@ async fn create_pool_connects() {
         .await
         .expect("SELECT 1");
     assert_eq!(one, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Docker and PostgreSQL"]
+async fn scoped_reorder_in_tx_shares_commit_and_rollback_with_new_item() {
+    let (_node, database_url) = postgres_fixture().await;
+    let pool = create_pool(&DbConfig::new(database_url)).await.unwrap();
+    sqlx::query("CREATE TABLE public.items (id uuid PRIMARY KEY, parent_id uuid NOT NULL, weight int NOT NULL)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let table = QualifiedTableName::parse("public.items").unwrap();
+    let id_column = SqlIdentifier::parse("id").unwrap();
+    let weight_column = SqlIdentifier::parse("weight").unwrap();
+    let parent_column = SqlIdentifier::parse("parent_id").unwrap();
+    let parent = uuid::Uuid::now_v7();
+    let existing = uuid::Uuid::now_v7();
+    let inserted = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO public.items VALUES ($1, $2, 1)")
+        .bind(existing)
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for commit in [false, true] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO public.items VALUES ($1, $2, 90)")
+            .bind(inserted)
+            .bind(parent)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let rows = reorder_scoped_in_tx(
+            &mut tx,
+            &table,
+            &id_column,
+            &weight_column,
+            ReorderScope::parent(&parent_column, parent),
+            &[inserted, existing],
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rows, 2,
+            "the reorder must see the caller's uncommitted item"
+        );
+
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        let weights: Vec<(uuid::Uuid, i32)> =
+            sqlx::query_as("SELECT id, weight FROM public.items ORDER BY weight")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let expected = if commit {
+            vec![(inserted, 1), (existing, 2)]
+        } else {
+            vec![(existing, 1)]
+        };
+        assert_eq!(weights, expected);
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,16 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ## [Unreleased]
 
+### Added
+
+- Additive Postgres transaction APIs let consumers compose job and dead-letter
+  transitions, outbox appends, auth-state writes, security-alert inserts,
+  reordering, and generated restore and purge operations with app-owned writes.
+  Replace inline Underlay SQL with the matching `_in_tx` call on `&mut *tx`.
+  For transactional enqueue, call `emit_enqueued` after commit to notify
+  in-process sinks. Run your app's Postgres commit and rollback tests when
+  adopting these APIs. See [Composing Underlay writes](docs/guides/055-background-jobs.md#composing-underlay-writes-in-your-transaction).
+
 ## [0.13.0] - 2026-12-09
 
 ### Added

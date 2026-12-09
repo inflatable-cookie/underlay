@@ -25,6 +25,10 @@ use crate::types::{
     LoginAttemptSignalCounts, ScopedSecurityAlertEventInput, SecurityAlertEventInput,
     SecurityAlertType,
 };
+use crate::{
+    insert_alert_event_if_not_in_cooldown_in_tx, insert_alert_event_into_table_in_tx,
+    insert_scoped_alert_event_if_not_in_cooldown_in_tx, insert_scoped_alert_event_into_table_in_tx,
+};
 
 struct Fixture {
     db: TestDb,
@@ -270,6 +274,126 @@ async fn scoped_alert_insert_and_cooldown() {
     )
     .await
     .expect("scoped cooldown"));
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn alert_inserts_in_tx_share_commit_and_rollback_with_notifications() {
+    let fx = setup().await;
+    let pool = fx.db.pool();
+    let table = &fx.alert_events;
+    let table_sql = table.quoted();
+    fx.db
+        .load_fixture(&format!(
+            "CREATE TABLE pending_notifications (alert_id uuid PRIMARY KEY REFERENCES {table_sql}(id))"
+        ))
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    let cooldown = Duration::minutes(30);
+    let ip_input = SecurityAlertEventInput {
+        alert_type: SecurityAlertType::LoginFailuresFromIp,
+        ip_address: "203.0.113.55".into(),
+        window_started_at: now - Duration::minutes(5),
+        window_ended_at: now,
+        counts: LoginAttemptSignalCounts {
+            failed_attempts: 10,
+            distinct_users: 2,
+            lockouts: 0,
+        },
+        details: json!({"source": "test"}),
+    };
+    let scoped_input = ScopedSecurityAlertEventInput {
+        alert_type: SecurityAlertType::LoginFailuresForAccount,
+        scope_key: "account:cooldown".into(),
+        ip_address: None,
+        window_started_at: ip_input.window_started_at,
+        window_ended_at: now,
+        failed_attempts: 12,
+        details: json!({"source": "test"}),
+    };
+
+    for commit in [false, true] {
+        let mut tx = pool.begin().await.unwrap();
+        let ip_locked =
+            insert_alert_event_if_not_in_cooldown_in_tx(&mut tx, table, &ip_input, cooldown, now)
+                .await
+                .unwrap()
+                .expect("first IP alert is eligible");
+        let scoped_locked = insert_scoped_alert_event_if_not_in_cooldown_in_tx(
+            &mut tx,
+            table,
+            &scoped_input,
+            cooldown,
+            now,
+        )
+        .await
+        .unwrap()
+        .expect("first scoped alert is eligible");
+        assert_eq!(
+            insert_alert_event_if_not_in_cooldown_in_tx(&mut tx, table, &ip_input, cooldown, now)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            insert_scoped_alert_event_if_not_in_cooldown_in_tx(
+                &mut tx,
+                table,
+                &scoped_input,
+                cooldown,
+                now
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        let locks: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted"
+        ).fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(
+            locks, 2,
+            "both cooldown locks must stay held after the calls"
+        );
+
+        let ip = insert_alert_event_into_table_in_tx(&mut tx, table, &ip_input)
+            .await
+            .unwrap();
+        let scoped = insert_scoped_alert_event_into_table_in_tx(&mut tx, table, &scoped_input)
+            .await
+            .unwrap();
+        let ids = [ip_locked, scoped_locked, ip, scoped];
+        sqlx::query("INSERT INTO pending_notifications SELECT unnest($1::uuid[])")
+            .bind(ids)
+            .execute(&mut *tx)
+            .await
+            .expect("caller can link notifications to every uncommitted alert");
+
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        let stored: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT count(*) FROM {table_sql} WHERE id = ANY($1)"
+        )))
+        .bind(ids)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let notifications: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pending_notifications WHERE alert_id = ANY($1)",
+        )
+        .bind(ids)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let expected = if commit { 4 } else { 0 };
+        assert_eq!(stored, expected);
+        assert_eq!(notifications, expected);
+    }
+    fx.db.cleanup().await.unwrap();
 }
 
 #[tokio::test]

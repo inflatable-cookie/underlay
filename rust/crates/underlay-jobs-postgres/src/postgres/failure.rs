@@ -1,5 +1,6 @@
 use chrono::Utc;
 use serde_json::Value;
+use sqlx::PgConnection;
 use tracing::{debug, instrument};
 
 use crate::postgres_dead_letters::PgDeadLetterRepository;
@@ -22,9 +23,29 @@ impl JobRepository {
         config: &JobConfig,
         is_permanent: bool,
     ) -> Result<JobFailureOutcome> {
-        let job_id = job.id;
         let mut tx = self.pool.begin().await?;
+        let outcome = Self::mark_failed_in_tx(&mut tx, job, error, config, is_permanent).await?;
+        tx.commit().await?;
+        Ok(outcome)
+    }
 
+    /// Fail the running attempt within an existing transaction.
+    ///
+    /// Schedules a retry or writes the platform dead letter in the same transaction.
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RepoError::NotFound`] for a missing job, [`RepoError::Conflict`]
+    /// for a stale attempt, or a database or serialization error.
+    pub async fn mark_failed_in_tx(
+        conn: &mut PgConnection,
+        job: &Job,
+        error: &str,
+        config: &JobConfig,
+        is_permanent: bool,
+    ) -> Result<JobFailureOutcome> {
+        let job_id = job.id;
         let row: Option<(i32, i32, Value, bool)> = sqlx::query_as(
             r#"
             SELECT attempts, max_attempts, error_history, status = 'running'
@@ -34,7 +55,7 @@ impl JobRepository {
             "#,
         )
         .bind(to_raw(job_id))
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?;
 
         let Some((attempts, max_attempts, mut error_history, is_running)) = row else {
@@ -84,11 +105,10 @@ impl JobRepository {
             .bind(error)
             .bind(&error_history)
             .bind(retry_at)
-            .execute(&mut *tx)
+            .execute(conn)
             .await?;
 
-            tx.commit().await?;
-            debug!(job_id = %job_id, retry_at = %retry_at, "Job scheduled for retry");
+            debug!(job_id = %job_id, retry_at = %retry_at, "Staged job retry");
             Ok(JobFailureOutcome {
                 will_retry: true,
                 retry_delay: Some(delay),
@@ -96,7 +116,7 @@ impl JobRepository {
             })
         } else {
             let dead_letter_id =
-                PgDeadLetterRepository::insert_dead_letter(&mut tx, job, error, &error_history)
+                PgDeadLetterRepository::insert_dead_letter_in_tx(conn, job, error, &error_history)
                     .await?;
 
             sqlx::query(
@@ -113,11 +133,10 @@ impl JobRepository {
             .bind(now)
             .bind(error)
             .bind(&error_history)
-            .execute(&mut *tx)
+            .execute(conn)
             .await?;
 
-            tx.commit().await?;
-            debug!(job_id = %job_id, "Job permanently failed");
+            debug!(job_id = %job_id, "Staged permanent job failure");
             Ok(JobFailureOutcome {
                 will_retry: false,
                 retry_delay: None,

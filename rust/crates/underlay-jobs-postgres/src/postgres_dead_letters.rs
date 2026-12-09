@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sqlx::QueryBuilder;
+use sqlx::{PgConnection, QueryBuilder};
 use tracing::{debug, instrument};
 
 use crate::postgres::{RepoError, Result};
@@ -97,7 +97,33 @@ impl PgDeadLetterRepository {
     #[instrument(skip(self))]
     pub async fn retry(&self, dead_letter_id: DeadLetterId) -> Result<JobId> {
         let mut tx = self.pool.begin().await?;
+        let (new_job_id, job_type) = Self::retry_in_tx(&mut tx, dead_letter_id).await?;
+        tx.commit().await?;
 
+        self.events.emit(JobEvent::Enqueued {
+            job_id: new_job_id,
+            job_type,
+            scheduled_for: None,
+        });
+        debug!(%dead_letter_id, %new_job_id, "Retried dead letter as new job");
+        Ok(new_job_id)
+    }
+
+    /// Retry a dead letter within an existing transaction.
+    ///
+    /// Returns the new job ID and job type. Row locks last until the caller's
+    /// transaction ends. To notify an in-process event sink, call
+    /// [`crate::JobRepository::emit_enqueued`] with these values after committing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RepoError::NotFound`] for a missing dead letter,
+    /// [`RepoError::Conflict`] for an archived or previously retried dead letter,
+    /// or a database error if the transition fails.
+    pub async fn retry_in_tx(
+        conn: &mut PgConnection,
+        dead_letter_id: DeadLetterId,
+    ) -> Result<(JobId, String)> {
         let row = sqlx::query_as::<_, DeadLetterRow>(
             r#"
             SELECT *
@@ -107,7 +133,7 @@ impl PgDeadLetterRepository {
             "#,
         )
         .bind(to_raw(dead_letter_id))
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await?
         .ok_or(RepoError::NotFound(dead_letter_id))?;
 
@@ -136,7 +162,7 @@ impl PgDeadLetterRepository {
         .bind(&row.payload)
         .bind(row.max_attempts)
         .bind(row.priority)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
 
         let retried_at = Utc::now();
@@ -151,23 +177,10 @@ impl PgDeadLetterRepository {
         .bind(to_raw(dead_letter_id))
         .bind(retried_at)
         .bind(to_raw(new_job_id))
-        .execute(&mut *tx)
+        .execute(conn)
         .await?;
 
-        tx.commit().await?;
-
-        self.events.emit(JobEvent::Enqueued {
-            job_id: new_job_id,
-            job_type: row.job_type.clone(),
-            scheduled_for: None,
-        });
-
-        debug!(
-            dead_letter_id = %dead_letter_id,
-            new_job_id = %new_job_id,
-            "Retried dead letter as new job"
-        );
-        Ok(new_job_id)
+        Ok((new_job_id, row.job_type))
     }
 
     #[instrument(skip(self))]
@@ -187,8 +200,17 @@ impl PgDeadLetterRepository {
         Ok(result.rows_affected())
     }
 
-    pub(crate) async fn insert_dead_letter(
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    /// Record a dead letter for a job within an existing transaction.
+    ///
+    /// This records the failure details. Use [`crate::JobRepository::mark_failed_in_tx`]
+    /// to transition a running job and write its dead letter together. Row locks
+    /// last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the insert fails.
+    pub async fn insert_dead_letter_in_tx(
+        conn: &mut PgConnection,
         job: &Job,
         error: &str,
         error_history: &serde_json::Value,
@@ -221,7 +243,7 @@ impl PgDeadLetterRepository {
         .bind(error)
         .bind(error_history)
         .bind(Utc::now())
-        .execute(&mut **tx)
+        .execute(conn)
         .await?;
 
         Ok(dead_letter_id)

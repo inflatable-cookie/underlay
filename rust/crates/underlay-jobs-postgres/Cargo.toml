@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "time"] }
 tracing = { workspace = true }
 underlay-core = { path = "../underlay-core" }
+underlay-events = { path = "../underlay-events" }
 underlay-jobs = { path = "../underlay-jobs" }
 uuid = { workspace = true }
 

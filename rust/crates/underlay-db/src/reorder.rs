@@ -13,7 +13,9 @@
 //! Replaces per-row UPDATE loops, which are non-transactional and corrupt
 //! weights on partial failure.
 
-use sqlx::PgPool;
+use std::collections::HashSet;
+
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::identifiers::{QualifiedTableName, SqlIdentifier};
@@ -112,12 +114,68 @@ pub async fn reorder_scoped(
     scope: ReorderScope<'_>,
     ordered_ids: &[Uuid],
 ) -> Result<u64, ReorderError> {
-    // Reject duplicates before touching the database.
-    let mut seen = std::collections::HashSet::with_capacity(ordered_ids.len());
-    if ordered_ids.iter().any(|id| !seen.insert(*id)) {
+    let submitted = unique_ids(ordered_ids)?;
+    let mut tx = pool.begin().await?;
+    let rows = reorder_validated_in_tx(
+        &mut tx,
+        table,
+        id_column,
+        weight_column,
+        scope,
+        ordered_ids,
+        submitted,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// Reorder the weight column of a table within the caller's transaction.
+///
+/// The current set is locked even when the submission conflicts. Row locks last
+/// until the caller's transaction ends.
+///
+/// # Errors
+///
+/// Returns the same errors as [`reorder_scoped`].
+pub async fn reorder_scoped_in_tx(
+    conn: &mut PgConnection,
+    table: &QualifiedTableName,
+    id_column: &SqlIdentifier,
+    weight_column: &SqlIdentifier,
+    scope: ReorderScope<'_>,
+    ordered_ids: &[Uuid],
+) -> Result<u64, ReorderError> {
+    let submitted = unique_ids(ordered_ids)?;
+    reorder_validated_in_tx(
+        conn,
+        table,
+        id_column,
+        weight_column,
+        scope,
+        ordered_ids,
+        submitted,
+    )
+    .await
+}
+
+fn unique_ids(ordered_ids: &[Uuid]) -> Result<HashSet<Uuid>, ReorderError> {
+    let mut submitted = HashSet::with_capacity(ordered_ids.len());
+    if ordered_ids.iter().any(|id| !submitted.insert(*id)) {
         return Err(ReorderError::DuplicateIds);
     }
+    Ok(submitted)
+}
 
+async fn reorder_validated_in_tx(
+    conn: &mut PgConnection,
+    table: &QualifiedTableName,
+    id_column: &SqlIdentifier,
+    weight_column: &SqlIdentifier,
+    scope: ReorderScope<'_>,
+    ordered_ids: &[Uuid],
+    submitted: HashSet<Uuid>,
+) -> Result<u64, ReorderError> {
     let table_q = table.quoted();
     let id_q = id_column.quoted();
     let weight_q = weight_column.quoted();
@@ -134,8 +192,6 @@ pub async fn reorder_scoped(
         format!("AND {scope_sql}")
     };
 
-    let mut tx = pool.begin().await?;
-
     // Lock the current set so concurrent writers serialize on the diff.
     let select_sql = format!(
         "SELECT {id_q} FROM {table_q} {where_sql} ORDER BY {weight_q} ASC, {id_q} ASC FOR UPDATE"
@@ -143,16 +199,15 @@ pub async fn reorder_scoped(
     let current: Vec<Uuid> = if let Some((_, parent_value)) = scope.parent_column {
         sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql))
             .bind(parent_value)
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *conn)
             .await?
     } else {
         sqlx::query_scalar(sqlx::AssertSqlSafe(select_sql))
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *conn)
             .await?
     };
 
-    let submitted: std::collections::HashSet<Uuid> = ordered_ids.iter().copied().collect();
-    let persisted: std::collections::HashSet<Uuid> = current.iter().copied().collect();
+    let persisted: HashSet<Uuid> = current.into_iter().collect();
 
     if submitted != persisted {
         let mut added_ids: Vec<Uuid> = submitted.difference(&persisted).copied().collect();
@@ -177,7 +232,7 @@ pub async fn reorder_scoped(
             )))
             .bind(parent_value)
             .bind(ordered_ids)
-            .execute(&mut *tx)
+            .execute(conn)
             .await?
         } else {
             // Unscoped: $1 = ordered ids.
@@ -187,13 +242,12 @@ pub async fn reorder_scoped(
                  WHERE {table_q}.{id_q} = u.id {and_scope_sql}"
             )))
             .bind(ordered_ids)
-            .execute(&mut *tx)
+            .execute(conn)
             .await?
         };
         result.rows_affected()
     };
 
-    tx.commit().await?;
     Ok(rows)
 }
 

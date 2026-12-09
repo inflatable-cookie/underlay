@@ -238,3 +238,149 @@ async fn delete_removes_the_row() {
     store.delete(id).await.expect("delete");
     assert_eq!(store.load_public(id, "token").await.expect("load"), None);
 }
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn auth_state_in_tx_shares_commit_and_rollback_with_caller_writes() {
+    let db = TestDb::new().await;
+    let table = setup_table(&db).await;
+    let store = store(&db, &table);
+    let user = Uuid::new_v7();
+    let ttl = Duration::minutes(5);
+    let original = json!({"step": 1});
+    let updated = json!({"step": 2});
+
+    for commit in [false, true] {
+        let general = store
+            .create(Some(user), "general", original.clone(), ttl)
+            .await
+            .unwrap();
+        let public = store.create_public("public", &original, ttl).await.unwrap();
+        let user_state = store
+            .create_user(user, "user", &original, ttl)
+            .await
+            .unwrap();
+        let to_update = store.create_public("update", &original, ttl).await.unwrap();
+        let to_delete = store.create_public("delete", &original, ttl).await.unwrap();
+        let companion = store
+            .create_public("companion", &original, ttl)
+            .await
+            .unwrap();
+
+        let mut tx = db.pool().begin().await.unwrap();
+        // The consumed rows must see the caller's uncommitted writes.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET state = $1 WHERE id = ANY($2)"
+        )))
+        .bind(&updated)
+        .bind([general, public, user_state, companion].map(Uuid::into_inner))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+        let new_general = store
+            .create_in_tx(&mut tx, Some(user), "general", updated.clone(), ttl)
+            .await
+            .unwrap();
+        let new_public = store
+            .create_public_in_tx(&mut tx, "public", &updated, ttl)
+            .await
+            .unwrap();
+        let new_user = store
+            .create_user_in_tx(&mut tx, user, "user", &updated, ttl)
+            .await
+            .unwrap();
+        assert_eq!(new_general.into_inner().get_version_num(), 4);
+        assert_eq!(new_public.into_inner().get_version_num(), 4);
+        assert_eq!(new_user.into_inner().get_version_num(), 4);
+
+        assert_eq!(
+            store
+                .consume_in_tx(&mut tx, general, Some(user), "general")
+                .await
+                .unwrap(),
+            Some(updated.clone())
+        );
+        assert_eq!(
+            store
+                .consume_public_in_tx(&mut tx, public, "public")
+                .await
+                .unwrap(),
+            Some(updated.clone())
+        );
+        assert_eq!(
+            store
+                .consume_user_in_tx(&mut tx, user_state, user, "user")
+                .await
+                .unwrap(),
+            Some(updated.clone())
+        );
+        store
+            .update_public_in_tx(&mut tx, to_update, "update", updated.clone())
+            .await
+            .unwrap();
+        store.delete_in_tx(&mut tx, to_delete).await.unwrap();
+        assert_eq!(
+            store.load_public(companion, "companion").await.unwrap(),
+            Some(original.clone())
+        );
+
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+
+        let created = commit.then_some(updated.clone());
+        assert_eq!(
+            store
+                .load(new_general, Some(user), "general")
+                .await
+                .unwrap(),
+            created
+        );
+        assert_eq!(
+            store.load_public(new_public, "public").await.unwrap(),
+            created
+        );
+        assert_eq!(
+            store.load_user(new_user, user, "user").await.unwrap(),
+            created
+        );
+
+        let retained = (!commit).then_some(original.clone());
+        assert_eq!(
+            store.load(general, Some(user), "general").await.unwrap(),
+            retained
+        );
+        assert_eq!(store.load_public(public, "public").await.unwrap(), retained);
+        assert_eq!(
+            store.load_user(user_state, user, "user").await.unwrap(),
+            retained
+        );
+        assert_eq!(
+            store.load_public(to_delete, "delete").await.unwrap(),
+            retained
+        );
+
+        let expected = if commit { &updated } else { &original };
+        assert_eq!(
+            store
+                .load_public(to_update, "update")
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(expected)
+        );
+        assert_eq!(
+            store
+                .load_public(companion, "companion")
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(expected)
+        );
+    }
+
+    db.cleanup().await.unwrap();
+}

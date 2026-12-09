@@ -72,6 +72,20 @@ These crates remain part of the Rust surface, but they are not the first
 | `underlay-query` | `FilterField`, `FilterOperator`, `ParseFilterOperatorError`, `SortField`, `SortDirection`, `ParseSortDirectionError`, `parse_sort_string`, `WhereBuilder`, `FieldMapping`, `field_mapping!` | stable | Shared filter/sort vocabulary and SQL `WHERE`/field-mapping builders, split out of `underlay-http` so db-layer SQL construction no longer depends on the HTTP crate. `underlay_http::query::*` and the crate-root `underlay_http::field_mapping!` re-export it. Preserve operator and sort wire semantics and the `field_mapping!` syntax. |
 | `underlay-aws`, `underlay-http-client`, `underlay-soft-delete` | stable + adapter | Small focused helper crates. Review if typed safety gates touch storage or HTTP boundaries. `AwsConfig` fields are private as of `g06.209`; consumers must use constructors, builders, and accessors. |
 
+## Transaction-scoped Postgres APIs
+
+The `_in_tx` entry points on `JobRepository`, `PgDeadLetterRepository` and
+`AuthStateStore`, plus outbox append, security alert inserts, scoped reordering,
+and the restore/purge macro siblings follow
+[Contract 021](021-database-migration-and-schema-workflow.md). These APIs live
+on concrete adapters or as functions. `JobStore`, `DeadLetterStore`,
+`DomainEventWriter` and the auth repository traits retain their existing shapes.
+
+`SoftDeletable::soft_delete_in_tx` retains `&mut Transaction<'_, Postgres>`
+because consumers implement that trait. `impl_restore_single!` and
+`impl_purge_single!` generate `<name>_in_tx` siblings accepting
+`&mut PgConnection` alongside their pool functions.
+
 ## First Migration Gates
 
 ### Gate 1: Typed Safety Primitives

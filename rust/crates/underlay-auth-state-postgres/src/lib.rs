@@ -1,6 +1,6 @@
 use chrono::{Duration, Utc};
 use serde::{de::DeserializeOwned, Serialize};
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 
 use underlay_core::{RawUuid, Uuid};
 use underlay_db::QualifiedTableName;
@@ -51,6 +51,29 @@ impl AuthStateStore {
         state: serde_json::Value,
         ttl: Duration,
     ) -> Result<Uuid, AuthStateError> {
+        let mut tx = self.pool.begin().await.map_err(AuthStateError::Db)?;
+        let result = self
+            .create_in_tx(&mut tx, user_id, state_type, state, ttl)
+            .await?;
+        tx.commit().await.map_err(AuthStateError::Db)?;
+        Ok(result)
+    }
+
+    /// Create a short-lived auth state row within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the row cannot be created.
+    pub async fn create_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        user_id: Option<Uuid>,
+        state_type: &str,
+        state: serde_json::Value,
+        ttl: Duration,
+    ) -> Result<Uuid, AuthStateError> {
         let now = Utc::now();
         let expires_at = now + ttl;
 
@@ -67,7 +90,7 @@ impl AuthStateStore {
         .bind(state)
         .bind(now)
         .bind(expires_at)
-        .fetch_one(&self.pool)
+        .fetch_one(conn)
         .await
         .map_err(AuthStateError::Db)?;
 
@@ -89,6 +112,26 @@ impl AuthStateStore {
         self.create(Some(user_id), state_type, state, ttl).await
     }
 
+    /// Create user-bound auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if encoding or inserting the state fails.
+    pub async fn create_user_in_tx<T: Serialize>(
+        &self,
+        conn: &mut PgConnection,
+        user_id: Uuid,
+        state_type: &str,
+        state: T,
+        ttl: Duration,
+    ) -> Result<Uuid, AuthStateError> {
+        let state = serde_json::to_value(state).map_err(AuthStateError::Encode)?;
+        self.create_in_tx(conn, Some(user_id), state_type, state, ttl)
+            .await
+    }
+
     pub async fn create_public<T: Serialize>(
         &self,
         state_type: &str,
@@ -97,6 +140,24 @@ impl AuthStateStore {
     ) -> Result<Uuid, AuthStateError> {
         let state = serde_json::to_value(state).map_err(AuthStateError::Encode)?;
         self.create(None, state_type, state, ttl).await
+    }
+
+    /// Create public auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if encoding or inserting the state fails.
+    pub async fn create_public_in_tx<T: Serialize>(
+        &self,
+        conn: &mut PgConnection,
+        state_type: &str,
+        state: T,
+        ttl: Duration,
+    ) -> Result<Uuid, AuthStateError> {
+        let state = serde_json::to_value(state).map_err(AuthStateError::Encode)?;
+        self.create_in_tx(conn, None, state_type, state, ttl).await
     }
 
     pub async fn load(
@@ -153,6 +214,27 @@ impl AuthStateStore {
         state_type: &str,
         state: serde_json::Value,
     ) -> Result<(), AuthStateError> {
+        let mut tx = self.pool.begin().await.map_err(AuthStateError::Db)?;
+        self.update_public_in_tx(&mut tx, state_id, state_type, state)
+            .await?;
+        tx.commit().await.map_err(AuthStateError::Db)?;
+        Ok(())
+    }
+
+    /// Update unexpired public auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the state is invalid, expired, or the update fails.
+    pub async fn update_public_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        state_id: Uuid,
+        state_type: &str,
+        state: serde_json::Value,
+    ) -> Result<(), AuthStateError> {
         let now = Utc::now();
 
         let result = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -167,7 +249,7 @@ impl AuthStateStore {
         .bind(state_type)
         .bind(state)
         .bind(now)
-        .execute(&self.pool)
+        .execute(conn)
         .await
         .map_err(AuthStateError::Db)?;
 
@@ -179,6 +261,24 @@ impl AuthStateStore {
     }
 
     pub async fn delete(&self, state_id: Uuid) -> Result<(), AuthStateError> {
+        let mut tx = self.pool.begin().await.map_err(AuthStateError::Db)?;
+        self.delete_in_tx(&mut tx, state_id).await?;
+        tx.commit().await.map_err(AuthStateError::Db)?;
+        Ok(())
+    }
+
+    /// Delete auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the deletion fails.
+    pub async fn delete_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        state_id: Uuid,
+    ) -> Result<(), AuthStateError> {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"
             DELETE FROM {}
@@ -187,7 +287,7 @@ impl AuthStateStore {
             self.table.quoted()
         )))
         .bind(state_id.into_inner())
-        .execute(&self.pool)
+        .execute(conn)
         .await
         .map_err(AuthStateError::Db)?;
 
@@ -218,6 +318,28 @@ impl AuthStateStore {
         user_id: Option<Uuid>,
         state_type: &str,
     ) -> Result<Option<serde_json::Value>, AuthStateError> {
+        let mut tx = self.pool.begin().await.map_err(AuthStateError::Db)?;
+        let result = self
+            .consume_in_tx(&mut tx, state_id, user_id, state_type)
+            .await?;
+        tx.commit().await.map_err(AuthStateError::Db)?;
+        Ok(result)
+    }
+
+    /// Consume unexpired matching auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the state cannot be read or deleted.
+    pub async fn consume_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        state_id: Uuid,
+        user_id: Option<Uuid>,
+        state_type: &str,
+    ) -> Result<Option<serde_json::Value>, AuthStateError> {
         let now = Utc::now();
 
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -232,7 +354,7 @@ impl AuthStateStore {
         .bind(user_id.map(|u| u.into_inner()))
         .bind(state_type)
         .bind(now)
-        .fetch_optional(&self.pool)
+        .fetch_optional(conn)
         .await
         .map_err(AuthStateError::Db)?;
 
@@ -251,6 +373,22 @@ impl AuthStateStore {
         self.consume(state_id, None, state_type).await
     }
 
+    /// Consume public auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the state cannot be read or deleted.
+    pub async fn consume_public_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        state_id: Uuid,
+        state_type: &str,
+    ) -> Result<Option<serde_json::Value>, AuthStateError> {
+        self.consume_in_tx(conn, state_id, None, state_type).await
+    }
+
     pub async fn consume_user(
         &self,
         state_id: Uuid,
@@ -258,6 +396,24 @@ impl AuthStateStore {
         state_type: &str,
     ) -> Result<Option<serde_json::Value>, AuthStateError> {
         self.consume(state_id, Some(user_id), state_type).await
+    }
+
+    /// Consume user-bound auth state within an existing transaction.
+    ///
+    /// Row locks last until the caller's transaction ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the state cannot be read or deleted.
+    pub async fn consume_user_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        state_id: Uuid,
+        user_id: Uuid,
+        state_type: &str,
+    ) -> Result<Option<serde_json::Value>, AuthStateError> {
+        self.consume_in_tx(conn, state_id, Some(user_id), state_type)
+            .await
     }
 
     pub async fn consume_public_typed<T: DeserializeOwned>(

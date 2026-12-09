@@ -134,7 +134,7 @@ impl Scheduler {
             .with_priority(task.priority);
 
         let job_id =
-            JobRepository::insert_job(&mut *tx, &task.job_type, &task.payload, &config, None)
+            JobRepository::enqueue_in_tx(&mut tx, &task.job_type, &task.payload, &config, None)
                 .await?;
 
         ScheduledTaskRepository::mark_scheduled_on(&mut *tx, task.id).await?;
