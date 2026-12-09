@@ -25,7 +25,7 @@ Underlay owns:
 
 - shared migration layout policy
 - shared vocabulary for schema, seeds, legacy imports, captures, and reports
-- reusable `underlay-migration-core` pipeline discipline
+- reusable `underlay_devtools::migration` pipeline discipline
 - migration bundle manifest expectations
 - evidence, decision-memory, and replayability guidance
 

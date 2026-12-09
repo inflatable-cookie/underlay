@@ -1,7 +1,7 @@
 //! Declarative validation for Underlay.
 //!
 //! This module provides a `Validate` trait and common validators for request validation.
-//! With `validation-axum`, it integrates with Axum to return proper HTTP error responses with field-level errors.
+//! Enable `underlay-http`'s `validation` feature to validate Axum request bodies.
 //!
 //! # Example (Manual Implementation)
 //!
@@ -105,12 +105,6 @@ impl<T: Validate> ValidateOption<T> for Option<T> {
         }
     }
 }
-
-#[cfg(feature = "validation-axum")]
-mod axum_integration;
-
-#[cfg(feature = "validation-axum")]
-pub use axum_integration::ValidatedJson;
 
 #[cfg(feature = "validation-validator")]
 mod validator_compat;

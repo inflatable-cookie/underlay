@@ -7,7 +7,7 @@
 //!
 //! ```rust
 //! use underlay_http::HttpServerConfig;
-//! use underlay_observability::Environment;
+//! use underlay_core::Environment;
 //!
 //! // Load from environment with defaults
 //! let config = HttpServerConfig::from_env(Environment::Local);
@@ -22,7 +22,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use thiserror::Error;
 
-use underlay_observability::Environment;
+use underlay_core::Environment;
 
 #[derive(Debug, Error)]
 pub enum HttpServerConfigError {

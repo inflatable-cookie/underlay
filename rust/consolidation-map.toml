@@ -1,6 +1,7 @@
 # Apply full-crate moves to all paths unless items limits the move to named
 # root exports. A macro listed under macros moves to the destination root.
-# feature is the minimum feature, and default_features replaces old defaults.
+# Item-specific moves take precedence over full-crate moves. feature is the
+# minimum feature, and default_features replaces old defaults.
 [[moves]]
 from_crate = "underlay-query"
 to_crate = "underlay-core"
@@ -25,11 +26,20 @@ default_features = ["derive"]
 [moves.features]
 derive = "derive"
 underlay-validation-derive = "derive"
-axum = "validation-axum"
 field-validation = "validation-uuid"
 slugify = "validation-slug"
 validator-compat = "validation-validator"
 nightfire = "validation-nightfire"
+
+[[moves]]
+from_crate = "underlay-validation"
+to_crate = "underlay-http"
+module = "validation"
+feature = "validation"
+items = ["ValidatedJson"]
+
+[moves.features]
+axum = "validation"
 
 [[moves]]
 from_crate = "underlay-aws"
@@ -52,6 +62,39 @@ to_crate = "underlay-core"
 module = "telemetry"
 feature = "telemetry"
 items = ["init_tracing", "init_tracing_for_env", "ObservabilityConfig"]
+
+[[moves]]
+from_crate = "underlay-observability"
+to_crate = "underlay-http"
+module = "observability"
+items = ["Environment", "LogFormat", "RequestId", "RequestIdLayer", "REQUEST_ID_HEADER", "request_id_layer"]
+
+[[moves]]
+from_crate = "underlay-observability"
+to_crate = "underlay-http"
+module = "observability"
+feature = "tracing"
+items = ["trace_layer"]
+
+[[moves]]
+from_crate = "underlay-observability"
+to_crate = "underlay-http"
+module = "observability"
+feature = "opentelemetry"
+items = ["TraceContext", "TRACEPARENT_HEADER", "TRACESTATE_HEADER"]
+
+[moves.features]
+opentelemetry = "opentelemetry"
+
+[[moves]]
+from_crate = "underlay-metrics"
+to_crate = "underlay-http"
+module = "metrics"
+feature = "metrics"
+default_features = ["metrics-process"]
+
+[moves.features]
+process = "metrics-process"
 
 [[moves]]
 from_crate = "underlay-audit"
@@ -174,3 +217,9 @@ renditions = "renditions"
 nightfire = "nightfire"
 full = "full"
 tracing = "media"
+
+[[moves]]
+from_crate = "underlay-migration-core"
+to_crate = "underlay-devtools"
+module = "migration"
+feature = "migration"

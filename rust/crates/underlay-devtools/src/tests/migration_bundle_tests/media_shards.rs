@@ -5,7 +5,7 @@ use super::super::{
     migration_bundle_build, sha256_digest, write_pulled_outputs, BundleBuildOptions, BundlePackage,
 };
 use super::support::temp_dir;
-use underlay_migration_core::{OciBundleConfig, OciBundleLayout, OciLayerDescriptor, OciLayerKind};
+use crate::migration::{OciBundleConfig, OciBundleLayout, OciLayerDescriptor, OciLayerKind};
 
 #[test]
 fn pulled_media_shard_output_names_are_sanitized() {

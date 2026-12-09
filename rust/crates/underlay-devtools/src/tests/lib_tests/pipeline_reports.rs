@@ -1,4 +1,4 @@
-use underlay_migration_core::{evaluate_integrity_gate, IntegrityEvidence, IntegrityPolicy};
+use crate::migration::{evaluate_integrity_gate, IntegrityEvidence, IntegrityPolicy};
 
 use super::support::temp_dir;
 use super::*;

@@ -33,7 +33,7 @@ Supporting:
 
 - [`docs/knowledge/architecture/015-error-and-envelopes.md`](../architecture/015-error-and-envelopes.md)
 - [`rust/crates/underlay-core/src/validation/error.rs`](../../../rust/crates/underlay-core/src/validation/error.rs)
-- [`rust/crates/underlay-core/src/validation/axum_integration.rs`](../../../rust/crates/underlay-core/src/validation/axum_integration.rs)
+- [`rust/crates/underlay-http/src/validation/axum_integration.rs`](../../../rust/crates/underlay-http/src/validation/axum_integration.rs)
 
 If these diverge, `underlay-core` plus the transport helpers and OpenAPI shape
 win. Architecture docs and helper integrations must be repaired to match.

@@ -5,6 +5,7 @@ pub mod cookies;
 mod cors;
 mod errors;
 mod http_config;
+pub mod observability;
 mod page_list;
 pub mod pagination;
 mod path;
@@ -24,6 +25,12 @@ pub use crate::db_errors::internal_db_error;
 
 #[cfg(feature = "openapi")]
 pub mod openapi;
+
+#[cfg(feature = "metrics")]
+pub mod metrics;
+
+#[cfg(feature = "validation")]
+pub mod validation;
 
 #[cfg(test)]
 #[path = "tests/cors_tests.rs"]
@@ -69,6 +76,8 @@ pub use crate::errors::{
     error_response, ApiError, ApiResult, ErrorDetail, ErrorLogContext, ErrorLogSink,
 };
 pub use crate::http_config::{HttpServerConfig, HttpServerConfigError};
+#[cfg(feature = "opentelemetry")]
+pub use crate::observability::{TraceContext, TRACEPARENT_HEADER, TRACESTATE_HEADER};
 pub use crate::page_list::PageList;
 pub use crate::pagination::{PagePaginationParams, Paginated, PaginationMeta};
 pub use crate::path::{parse_uuid_path, parse_uuid_path_raw};
@@ -78,8 +87,6 @@ pub use crate::query::{
 };
 pub use crate::responses::{created, list_ok, no_content, ok};
 pub use underlay_core::field_mapping;
-#[cfg(feature = "opentelemetry")]
-pub use underlay_observability::{TraceContext, TRACEPARENT_HEADER, TRACESTATE_HEADER};
 
 #[cfg(feature = "error-logging")]
 pub use crate::error_logging::{

@@ -2,7 +2,7 @@
 mod tests {
     use http::header::HeaderName;
 
-    use underlay_observability::Environment;
+    use underlay_core::Environment;
 
     use crate::cors::{try_cors_layer_for_env, CorsConfig, DEFAULT_CORS_MAX_AGE_SECS};
 

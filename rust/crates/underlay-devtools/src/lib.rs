@@ -1,14 +1,21 @@
+#[cfg(feature = "migration")]
+pub mod migration;
+#[cfg(feature = "migration")]
 pub(crate) mod migration_bundle;
+#[cfg(feature = "migration")]
 mod migration_report;
+#[cfg(feature = "migration")]
 mod seed_bundle;
 mod sync_migrations;
 
+#[cfg(feature = "migration")]
 pub use migration_bundle::{
     migration_bundle_build, migration_bundle_publish, migration_bundle_pull, migration_run,
     BundleBuildOptions, BundleBuildReport, BundlePublishOptions, BundlePublishReport,
     BundlePullOptions, BundlePullReport, BundleRunOptions, BundleRunReport, MigrationBundleError,
     MigrationBundleRef,
 };
+#[cfg(feature = "migration")]
 pub use migration_report::{
     build_audit_report, build_drift_report, build_drift_report_with_lineage,
     build_integrity_report, build_policy_report, build_recovery_advisories,
@@ -20,6 +27,7 @@ pub use migration_report::{
     load_pipeline_run_report_from_path, top_governance_issues, write_audit_artifact,
     write_verification_artifact, MigrationReportError,
 };
+#[cfg(feature = "migration")]
 pub use seed_bundle::{
     seed_bundle_build, seed_bundle_publish, seed_bundle_pull, SeedBundleBuildOptions,
     SeedBundleBuildReport, SeedBundlePullOptions, SeedBundlePullReport,
@@ -153,6 +161,10 @@ where
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "migration"))]
 #[path = "tests/lib_tests/mod.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/env_tests.rs"]
+mod env_tests;

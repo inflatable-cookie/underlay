@@ -5401,7 +5401,6 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -5576,9 +5575,7 @@ dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-types",
- "axum",
  "deunicode",
- "http 1.5.0",
  "nightfire",
  "regex",
  "reqwest 0.13.5",
@@ -5622,6 +5619,7 @@ dependencies = [
 name = "underlay-devtools"
 version = "0.13.1"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "chrono",
  "hex",
@@ -5630,10 +5628,10 @@ dependencies = [
  "serde_json",
  "sha2 0.11.2",
  "sqlx",
+ "thiserror 2.0.21",
  "tokio",
  "underlay-core",
  "underlay-db",
- "underlay-migration-core",
  "underlay-storage",
  "uuid",
 ]
@@ -5664,6 +5662,8 @@ dependencies = [
  "chrono",
  "hex",
  "http 1.5.0",
+ "pin-project-lite",
+ "prometheus",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -5674,10 +5674,10 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
+ "tracing-subscriber",
  "underlay-config",
  "underlay-core",
  "underlay-db",
- "underlay-observability",
  "underlay-testing",
  "utoipa",
  "uuid",
@@ -5699,46 +5699,6 @@ dependencies = [
  "underlay-core",
  "underlay-testing",
  "uuid",
-]
-
-[[package]]
-name = "underlay-metrics"
-version = "0.13.1"
-dependencies = [
- "axum",
- "prometheus",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "underlay-migration-core"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "chrono",
- "hex",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "thiserror 2.0.21",
- "tokio",
- "underlay-core",
-]
-
-[[package]]
-name = "underlay-observability"
-version = "0.13.1"
-dependencies = [
- "http 1.5.0",
- "pin-project-lite",
- "serde_json",
- "tokio",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
- "underlay-core",
 ]
 
 [[package]]

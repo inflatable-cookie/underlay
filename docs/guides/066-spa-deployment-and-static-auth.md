@@ -266,7 +266,7 @@ Auth endpoints require `credentials: include` to send/receive cookies. With cred
 
 ```rust
 use underlay_http::{cors_layer_for_env, CorsConfig};
-use underlay_observability::Environment;
+use underlay_core::Environment;
 
 // Explicit origins from typed config; mirror mode only when none are set
 let cors = if config.cors.allowed_origins.is_empty() {

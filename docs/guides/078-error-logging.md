@@ -78,26 +78,24 @@ let app = Router::new()
 
 ### Middleware Placement
 
-The error logging middleware should be placed after the request ID and tracing layers but before CORS:
+Add the request ID layer outside tracing and error logging. Axum runs the
+layers in reverse order of the calls below, so both read the same request
+extension. The request ID layer writes that ID to the response header as it
+returns to the client.
 
 ```rust
 let app = routes::build_router()
     .with_state(state)
-    .layer(underlay_observability::trace_layer())      // First: tracing
-    .layer(underlay_observability::request_id_layer()) // Second: request ID
-    .layer(middleware::from_fn_with_state(             // Third: error logging
+    .layer(middleware::from_fn_with_state(
         error_logging_config,
         error_logging_middleware,
     ))
-    .layer(underlay_http::cors_layer(cors));           // Last: CORS
+    .layer(underlay_http::observability::trace_layer())
+    .layer(underlay_http::observability::request_id_layer())
+    .layer(underlay_http::cors_layer(cors));
 ```
 
-This ensures:
-1. Request IDs are available for correlation
-2. Tracing spans are established
-3. Errors are captured before CORS headers are added
-
-If you also enable `opentelemetry` on `underlay-http` and `underlay-observability`, the same tracing layer records incoming `traceparent` / `tracestate` values onto the request span. That keeps database-backed error logs, request IDs, and distributed trace IDs aligned without adding extra app-local middleware.
+If you also enable `opentelemetry` on `underlay-http`, the same tracing layer records incoming `traceparent` / `tracestate` values onto the request span. That keeps database-backed error logs, request IDs, and distributed trace IDs aligned without adding extra app-local middleware.
 
 ## Canonical Handler Path
 

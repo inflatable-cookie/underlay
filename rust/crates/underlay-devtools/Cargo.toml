@@ -5,21 +5,38 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+migration = [
+  "dep:async-trait",
+  "dep:base64",
+  "dep:chrono",
+  "dep:hex",
+  "dep:reqwest",
+  "dep:serde",
+  "dep:serde_json",
+  "dep:sha2",
+  "dep:thiserror",
+  "dep:underlay-core",
+  "dep:underlay-storage",
+  "dep:uuid",
+]
+
 [dependencies]
-base64 = { workspace = true }
-chrono = { workspace = true }
-hex = { workspace = true }
-serde = { workspace = true }
-sha2 = { workspace = true }
-underlay-db = { path = "../underlay-db" }
-underlay-core = { path = "../underlay-core" }
-underlay-storage = { path = "../underlay-storage", features = ["object-keys"] }
-underlay-migration-core = { path = "../underlay-migration-core" }
-uuid = { workspace = true }
-serde_json = { workspace = true }
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "blocking"] }
+async-trait = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["blocking"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 sqlx = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+thiserror = { workspace = true, optional = true }
+underlay-core = { workspace = true, optional = true }
+underlay-db = { path = "../underlay-db" }
+underlay-storage = { path = "../underlay-storage", features = ["object-keys"], optional = true }
+uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }

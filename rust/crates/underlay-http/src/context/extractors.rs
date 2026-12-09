@@ -7,7 +7,7 @@ use super::error::ContextError;
 use super::model::{AuthenticatedContext, AuthenticatedUser, RequestContext};
 use super::parse::{extract_request_id, resolve_ip_address, TrustedProxyConfig};
 #[cfg(feature = "opentelemetry")]
-use underlay_observability::TraceContext;
+use crate::observability::TraceContext;
 
 impl<S> FromRequestParts<S> for AuthenticatedContext
 where

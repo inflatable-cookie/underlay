@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use underlay_migration_core::{build_audit_artifact, AuditArtifact, PipelineRunReport};
+use crate::migration::{build_audit_artifact, AuditArtifact, PipelineRunReport};
 
 use super::MigrationReportError;
 

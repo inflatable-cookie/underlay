@@ -1,6 +1,9 @@
 # Allowed direct third-party normal dependencies.
 [features]
-no-default-features = [
+no-default-features = ["sqlx"]
+default = ["sqlx"]
+migration = [
+  "async-trait",
   "base64",
   "chrono",
   "hex",
@@ -9,6 +12,6 @@ no-default-features = [
   "serde_json",
   "sha2",
   "sqlx",
-  "tokio",
+  "thiserror",
   "uuid",
 ]

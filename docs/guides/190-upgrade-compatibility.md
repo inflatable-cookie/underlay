@@ -34,18 +34,11 @@ Rust consumers importing the moved APIs. Prove the upgrade in
 ### Required App Actions
 
 1. Update the Underlay Rust dependencies to the same released `rust-v` tag.
-2. Use the [Rust migration table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
-   and the consolidation tables for
-   [Underlay DB](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-db)
-   [Underlay Auth](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth),
-   [Underlay Jobs](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-jobs),
-   and [Underlay Storage](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage)
-   to replace the absorbed dependencies and imports. Enable `derive`
-   explicitly for request structs that derive `Validate`, and enable
-   `audit`, `soft-delete`, or `security-alerts` on `underlay-db` as needed.
-   Keep `underlay-observability` where the app uses its HTTP middleware.
-   Combine the auth features in the consuming workspace's manifests and
-   enable `axum` in packages using auth extractors.
+2. Use the [Rust migration tables](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
+   to update dependencies, imports, and features. Enable `derive` on core for
+   request structs that derive `Validate`, and HTTP's `validation` feature for
+   `ValidatedJson`. Use HTTP's `observability` module for request IDs and
+   tracing. Enable `migration` on devtools for the pipeline and bundle tooling.
    Keep existing jobs and domain-event migration versions and checksums.
 3. Regenerate the Cargo lockfile from the consuming workspace root.
 
@@ -418,7 +411,7 @@ For current job paths and features, use the
   - apps importing concrete Postgres job symbols from `underlay_jobs`
   - apps using `underlay-jobs` feature flags `postgres`, `scheduler`,
     `outbox`, or `full`
-  - apps importing concrete media Postgres symbols from `underlay_media`
+  - apps importing concrete media Postgres symbols from the former media crate
   - apps importing auth-state Postgres symbols from `underlay_auth`
 - What changed:
   - `underlay-jobs` is now the core job contract crate
@@ -431,15 +424,10 @@ For current job paths and features, use the
   1. keep contract crates such as `underlay-jobs`, `underlay-media`, and
      `underlay-auth` for shared traits and domain types
   2. add adapter crates where concrete storage is required
-  3. replace `underlay_jobs::JobRepository` with
-     `underlay_jobs_postgres::JobRepository`
-  4. replace `underlay_jobs::tasks::*` with
-     `underlay_jobs_postgres::tasks::*`
-  5. replace `underlay_jobs::outbox::*` with
-     `underlay_jobs_postgres::outbox::*`
-  6. import `underlay_jobs_postgres::PostgresJobRunnerExt` anywhere
+  3. move `JobRepository`, `tasks`, and `outbox` imports to the Postgres adapter
+  4. import the adapter's `PostgresJobRunnerExt` wherever
      `JobRunner::run_with_notifier` is called
-  7. remove old `underlay-jobs` adapter feature flags
+  5. remove the old adapter feature flags
 - Cutover:
   - canonical contract date: `2026-06-05`
   - no compatibility window remains for the named six-consumer family; all six
@@ -466,7 +454,7 @@ For current job paths and features, use the
   otherwise additive/internal for the named consumer family
 - Affected consumers:
   - apps or external crates implementing
-    `underlay_auth_jwt::SessionStore` directly
+    `SessionStore` from the former JWT crate directly
   - apps adopting the new typed safety helpers in `underlay-db`,
     `underlay-blob`, `underlay-http`, `underlay-media`, or
     `underlay-devtools`
@@ -488,9 +476,8 @@ For current job paths and features, use the
      against the expected fingerprint/id/version before writing the rotated
      state.
   3. Keep using existing public root exports such as
-     `underlay_auth_webauthn::WebAuthnService`,
-     `underlay_blob::S3Adapter`, and `underlay_blob::S3Config`; do not import
-     from new private internal module paths.
+     `WebAuthnService`, `S3Adapter`, and `S3Config` through their documented
+     module entry points.
   4. Prefer the new typed helpers for new code instead of constructing raw SQL
      identifiers, blob keys, cookies, or migration bundle refs by string.
 - Cutover:
@@ -770,14 +757,13 @@ For current job paths and features, use the
 ### Declarative Migration Verification Rules (`2026-03-11`)
 
 - Impact class: `additive`
-- Affected consumers: apps using `underlay-migration-core` and the legacy migration framework
+- Affected consumers: apps using the legacy migration framework, now at `underlay_devtools::migration`
 - Required actions:
   - optionally add `PipelinePolicy.verification_rules` entries for common checks
   - keep existing `MigrationPlugin::verify_semantics()` implementations; this batch does not remove or replace them
   - update migration examples or config docs if your app exposes verification policy as app-owned configuration
 - Validation:
-  - `cargo check -p underlay-migration-core --all-features`
-  - `cargo test -p underlay-migration-core --all-features`
+  - `effigy rust:test -- -p underlay-devtools`
   - migration smoke runs that exercise both declarative and custom verification paths
 - Caveat:
   - built-in declarative rules in this batch cover row-count, not-null, uniqueness, and referential-integrity checks only
@@ -803,16 +789,14 @@ For current job paths and features, use the
 ### OpenTelemetry Span Integration (`2026-03-11`)
 
 - Impact class: `additive`
-- Affected consumers: apps using `underlay-http::RequestContext` and `underlay-observability::trace_layer()` in Axum services
+- Affected consumers: apps using `RequestContext` and `underlay_http::observability::trace_layer()` in Axum services
 - Required actions:
-  - enable the `opentelemetry` feature on `underlay-http` if handlers or middleware need trace-context accessors or propagation helpers
-  - enable the `opentelemetry` feature on `underlay-observability` if request spans should record incoming `traceparent` / `tracestate` fields
+  - enable `opentelemetry` on `underlay-http` for trace-context accessors,
+    propagation helpers, and incoming `traceparent` and `tracestate` span fields
   - keep OTLP exporter setup, sampler policy, and backend credentials in the consuming app
 - Validation:
   - `cargo check -p underlay-http --all-features`
   - `cargo test -p underlay-http --all-features`
-  - `cargo check -p underlay-observability --all-features`
-  - `cargo test -p underlay-observability --all-features`
   - app smoke tests that confirm incoming trace headers are preserved on downstream calls
 - Caveat:
   - this batch adds trace-context parsing and span-field correlation, not a shared exporter bootstrap

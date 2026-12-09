@@ -27,11 +27,11 @@ Primary:
   package `@inflatable-cookie/nightfire`, and Rust crate `nightfire`
 - [`ts/src/nightfire/`](../../../ts/src/nightfire/) for historical TypeScript
   subpath facades and the Underlay-owned media-picker context/editor adapter
-- [`rust/crates/underlay-migration-core/src/lib.rs`](../../../rust/crates/underlay-migration-core/src/lib.rs)
-- [`rust/crates/underlay-migration-core/src/pipeline.rs`](../../../rust/crates/underlay-migration-core/src/pipeline.rs)
-- [`rust/crates/underlay-migration-core/src/plugin.rs`](../../../rust/crates/underlay-migration-core/src/plugin.rs)
-- [`rust/crates/underlay-migration-core/src/context.rs`](../../../rust/crates/underlay-migration-core/src/context.rs)
-- [`rust/crates/underlay-migration-core/src/manifest.rs`](../../../rust/crates/underlay-migration-core/src/manifest.rs)
+- [`rust/crates/underlay-devtools/src/migration/mod.rs`](../../../rust/crates/underlay-devtools/src/migration/mod.rs)
+- [`rust/crates/underlay-devtools/src/migration/pipeline.rs`](../../../rust/crates/underlay-devtools/src/migration/pipeline.rs)
+- [`rust/crates/underlay-devtools/src/migration/plugin.rs`](../../../rust/crates/underlay-devtools/src/migration/plugin.rs)
+- [`rust/crates/underlay-devtools/src/migration/context.rs`](../../../rust/crates/underlay-devtools/src/migration/context.rs)
+- [`rust/crates/underlay-devtools/src/migration/manifest.rs`](../../../rust/crates/underlay-devtools/src/migration/manifest.rs)
 
 Supporting:
 
@@ -255,7 +255,7 @@ Apps own:
 
 ### Pipeline model
 
-`underlay-migration-core` owns the shared deterministic migration discipline.
+`underlay_devtools::migration` owns the shared deterministic migration discipline.
 
 Core pieces:
 

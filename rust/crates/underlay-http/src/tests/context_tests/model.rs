@@ -31,15 +31,15 @@ fn test_request_context_unauthenticated() {
 fn test_extract_trace_context_from_headers() {
     let mut headers = HeaderMap::new();
     headers.insert(
-        underlay_observability::TRACEPARENT_HEADER,
+        crate::observability::TRACEPARENT_HEADER,
         HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
     );
     headers.insert(
-        underlay_observability::TRACESTATE_HEADER,
+        crate::observability::TRACESTATE_HEADER,
         HeaderValue::from_static("vendor=value"),
     );
 
-    let trace_context = underlay_observability::TraceContext::from_headers(&headers)
+    let trace_context = crate::observability::TraceContext::from_headers(&headers)
         .expect("trace context should be present");
     let ctx = RequestContext::new("req-otel".to_string(), None, None, None)
         .with_trace_context(trace_context.clone());
@@ -52,7 +52,7 @@ fn test_extract_trace_context_from_headers() {
 #[cfg(feature = "opentelemetry")]
 #[test]
 fn test_inject_trace_context_round_trips_headers() {
-    let trace_context = underlay_observability::TraceContext::parse(
+    let trace_context = crate::observability::TraceContext::parse(
         "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         Some("vendor=value"),
     )
@@ -65,13 +65,13 @@ fn test_inject_trace_context_round_trips_headers() {
 
     assert_eq!(
         headers
-            .get(underlay_observability::TRACEPARENT_HEADER)
+            .get(crate::observability::TRACEPARENT_HEADER)
             .and_then(|value| value.to_str().ok()),
         Some("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
     );
     assert_eq!(
         headers
-            .get(underlay_observability::TRACESTATE_HEADER)
+            .get(crate::observability::TRACESTATE_HEADER)
             .and_then(|value| value.to_str().ok()),
         Some("vendor=value")
     );

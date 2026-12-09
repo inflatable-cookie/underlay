@@ -36,11 +36,12 @@ nightfire = { git = "https://github.com/inflatable-cookie/nightfire.git", tag = 
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
 # Metrics
+pin-project-lite = "0.2"
 prometheus = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["trace", "cors", "request-id", "propagate-header"] }
+tower-http = "0.7"
 http = "1"
 underlay-core = { path = "rust/crates/underlay-core", default-features = false }
 underlay-config = { path = "rust/crates/underlay-config" }

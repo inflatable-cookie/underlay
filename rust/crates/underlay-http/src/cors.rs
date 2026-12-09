@@ -4,7 +4,8 @@ use std::time::Duration;
 use thiserror::Error;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer, ExposeHeaders};
 
-use underlay_observability::{Environment, REQUEST_ID_HEADER};
+use crate::observability::REQUEST_ID_HEADER;
+use underlay_core::Environment;
 
 /// Default max age for CORS preflight caching (1 hour).
 pub const DEFAULT_CORS_MAX_AGE_SECS: u64 = 3600;

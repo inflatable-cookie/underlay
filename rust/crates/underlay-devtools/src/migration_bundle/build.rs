@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::migration::{OciBundleConfig, OciBundleLayout, OciLayerKind, OciSidecarDescriptor};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use underlay_migration_core::{
-    OciBundleConfig, OciBundleLayout, OciLayerKind, OciSidecarDescriptor,
-};
 
 use super::package::{layer_descriptor, layer_descriptor_with_annotations};
 use super::{

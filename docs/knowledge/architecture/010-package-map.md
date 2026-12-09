@@ -16,9 +16,7 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 |-------|---------|
 | `underlay-core` | Cross-cutting primitives: `Uuid` (v7), `AppError`, DTO envelopes (`ListResponse`, `SingleResponse`, `ErrorEnvelope`), query types and builders. Opt-in validation, suggestions, AWS config, HTTP client and tracing setup. |
 | `underlay-config` | Layered TOML configuration helpers (file stacking; apps own typed config) |
-| `underlay-http` | Axum HTTP utilities: response helpers, CORS, cookies, pagination, error logging |
-| `underlay-observability` | Request IDs, request tracing and trace context |
-| `underlay-metrics` | Prometheus registry wrapper + Axum `/metrics` handler |
+| `underlay-http` | Axum response helpers, CORS, cookies, pagination, request IDs, and opt-in tracing, metrics, validation and error logging |
 | `underlay-validation-derive` | `#[derive(Validate)]` proc macro for automatic validation codegen |
 
 ### Authentication
@@ -33,7 +31,6 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 |-------|---------|
 | `underlay-db` | SQLx pool setup, migration runner, dev reset helpers, pagination, and opt-in `audit`, `soft_delete`, and `security_alerts` modules |
 | `underlay-storage` | Blob storage with pluggable backends and media library contracts, object keys, renditions and usage tracking |
-| `underlay-migration-core` | Deterministic migration contracts: pipeline stages, plugin traits, run-store and decision journal types |
 
 ### Infrastructure
 
@@ -48,7 +45,7 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 | Crate | Purpose |
 |-------|---------|
 | `underlay-testing` | `TestDb`, `TestServer`, common fixtures for integration testing |
-| `underlay-devtools` | Database migration synchronisation and developer utilities |
+| `underlay-devtools` | Database migration sync and reset, with an opt-in deterministic migration pipeline and bundle tooling |
 
 ### Feature Flags
 
@@ -60,9 +57,9 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 | `underlay-db` | `config`, `audit`, `soft-delete`, `security-alerts` | Empty defaults. Enable features for config section decoding, audit logging, soft delete, or security alerts. |
 | `underlay-storage` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage) | Empty defaults. Enable blob, media, or the capabilities the app uses. |
 | `underlay-email` | `smtp`, `ses`, `templates` | Backend + template engine |
-| `underlay-http` | `tracing`, `error-logging`, `openapi`, `opentelemetry` | Modular HTTP features |
+| `underlay-http` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-http) | Empty defaults. Enable features for the HTTP integrations the app uses. |
 | `underlay-jobs` | `events`, `postgres` | Job contracts are always available. `postgres` adds SQLx and cron and enables `events`. |
-| `underlay-observability` | `opentelemetry` | OpenTelemetry integration gate; adds no dependencies |
+| `underlay-devtools` | `migration` | Deterministic pipeline, reports and bundle tooling |
 | `underlay-testing` | `db`, `server`, `full` | Test infrastructure scope |
 | `underlay-auth` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth) | Empty defaults. Enable features for the auth and rate-limit paths the app imports. |
 

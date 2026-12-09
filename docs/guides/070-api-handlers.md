@@ -427,8 +427,8 @@ See [rust/crates/underlay-http/ERROR_LOGGING.md](../../rust/crates/underlay-http
 
 ### Request Tracing
 
-Enable `telemetry` on `underlay-core` to initialize structured logging. Add
-the request tracing layer from `underlay-observability`.
+Enable `telemetry` on `underlay-core` to initialize structured logging and
+`tracing` on `underlay-http` to add request spans.
 
 ```rust
 use underlay_core::{telemetry::init_tracing_for_env, Environment};
@@ -441,7 +441,8 @@ async fn main() {
     // Handlers automatically get tracing context
     let app = Router::new()
         .route("/v1/users", get(list_users))
-        .layer(underlay_observability::trace_layer());
+        .layer(underlay_http::observability::trace_layer())
+        .layer(underlay_http::observability::request_id_layer());
 
     // ...
 }
@@ -523,12 +524,10 @@ The `underlay-http` crate provides HTTP utilities for building Axum-based APIs.
 ```toml
 [dependencies]
 underlay-http = { path = "../underlay/rust/crates/underlay-http" }
-
-# Optional features
-underlay-http = { path = "...", features = ["tracing"] }
-underlay-http = { path = "...", features = ["tracing", "opentelemetry"] }
-underlay-observability = { path = "...", features = ["opentelemetry"] }
 ```
+
+Add `tracing` for request spans, `opentelemetry` for W3C trace context,
+`metrics` for Prometheus, or `validation` for `ValidatedJson`.
 
 ### Request Context
 
@@ -643,14 +642,13 @@ async fn my_handler(ctx: RequestContext) -> Json<String> {
 Enable the `opentelemetry` feature when you want `RequestContext` and Underlay's request spans to understand incoming W3C trace headers without forcing exporter setup into the shared crate:
 
 ```toml
-underlay-http = { path = "...", features = ["tracing", "opentelemetry"] }
-underlay-observability = { path = "...", features = ["opentelemetry"] }
+underlay-http = { path = "...", features = ["opentelemetry"] }
 ```
 
 With that feature enabled:
 
 - `RequestContext` parses inbound `traceparent` and `tracestate` headers.
-- `underlay_observability::trace_layer()` records `trace_id`, `parent_span_id`, `trace_flags`, and `tracestate` on the request span when the headers are present.
+- `underlay_http::observability::trace_layer()` records `trace_id`, `parent_span_id`, `trace_flags`, and `tracestate` on the request span when the headers are present.
 - `make_request_span()` and `record_to_span()` include the same correlation fields for handler-owned spans.
 
 ```rust
@@ -916,7 +914,7 @@ async fn validate_slug(payload: Json<ValidatePayload>) -> impl IntoResponse {
 #### UUID Parsing for Validation
 
 ```rust
-use underlay_http::{parse_uuid_for_validation, parse_optional_uuid_for_validation};
+use underlay_core::validation::{parse_optional_uuid_for_validation, parse_uuid_for_validation};
 
 // Required UUID - returns Err(ValidationResult) on invalid
 let id = parse_uuid_for_validation(&value, "moduleId")?;
@@ -930,10 +928,10 @@ let exclude_id = parse_optional_uuid_for_validation(value.as_deref(), "excludeId
 When using the `validator` crate, convert validation errors to `AppError` with field errors:
 
 ```rust
-use underlay_http::{ApiError, ApiResult, validation_to_app_error, ValidateExt};
+use underlay_core::validation::validation_to_app_error;
+use underlay_http::{ApiError, ApiResult};
 use validator::Validate;
 
-// Option 1: Manual conversion
 async fn create_user(Json(payload): Json<CreateUserPayload>) -> ApiResult<SingleResponse<UserDto>> {
     if let Err(validation_err) = payload.validate() {
         let err = validation_to_app_error(
@@ -945,18 +943,12 @@ async fn create_user(Json(payload): Json<CreateUserPayload>) -> ApiResult<Single
     }
     // ...
 }
-
-// Option 2: Trait extension (more concise)
-async fn create_user(Json(payload): Json<CreateUserPayload>) -> ApiResult<SingleResponse<UserDto>> {
-    payload.validate_or_error("user.invalid")?;
-    // ...
-}
 ```
 
-Enable with the `validation` feature:
+Enable `validation-validator` on `underlay-core`.
 
 ```toml
-underlay-http = { path = "...", features = ["validation"] }
+underlay-core = { path = "...", features = ["validation-validator"] }
 ```
 
 ### Nightfire Content Validation
@@ -964,7 +956,8 @@ underlay-http = { path = "...", features = ["validation"] }
 Convert Nightfire validation errors to HTTP error responses:
 
 ```rust
-use underlay_http::{ApiError, ApiResult, nightfire_validation_to_app_error};
+use underlay_core::validation::nightfire_validation_to_app_error;
+use underlay_http::{ApiError, ApiResult};
 use nightfire::{validate_nightfire_value_by_schema, NightfireValue};
 use axum::http::StatusCode;
 
@@ -982,10 +975,10 @@ async fn create_content(body: NightfireValue) -> ApiResult<SingleResponse<Conten
 }
 ```
 
-Enable with the `nightfire` feature:
+Enable `validation-nightfire` on `underlay-core`.
 
 ```toml
-underlay-http = { path = "...", features = ["nightfire"] }
+underlay-core = { path = "...", features = ["validation-nightfire"] }
 ```
 
 ### Query Field Mapping
@@ -1164,7 +1157,7 @@ Declarative validation with built-in validators and derive macro.
 [dependencies]
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive"] }
 
-# Add "validation-axum" to features for the ValidatedJson extractor.
+# Enable "validation" on underlay-http for the ValidatedJson extractor.
 ```
 
 ### Derive Macro (Recommended)
@@ -1298,10 +1291,10 @@ impl Validate for CreateUserRequest {
 
 ### ValidatedJson Extractor
 
-With `validation-axum`, use `ValidatedJson` to validate a decoded request:
+Enable `underlay-http`'s `validation` feature to validate decoded requests with `ValidatedJson`.
 
 ```rust
-use underlay_core::validation::ValidatedJson;
+use underlay_http::validation::ValidatedJson;
 
 async fn create_user(
     ValidatedJson(payload): ValidatedJson<CreateUserRequest>,
@@ -1318,7 +1311,7 @@ Error response format:
   "error": {
     "code": "validation.failed",
     "message": "Validation failed",
-    "field_errors": {
+    "fieldErrors": {
       "email": "Invalid email address",
       "password": "Must be at least 8 characters",
       "age": "Must be at least 18"
@@ -1468,7 +1461,8 @@ async fn create_user(
 
 1. **Add the dependency:**
    ```toml
-   underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive", "validation-axum"] }
+   underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive"] }
+   underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["validation"] }
    ```
 
 2. **Add `#[derive(Validate)]` to request structs:**

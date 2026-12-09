@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use underlay_migration_core::OciLayerKind;
+use crate::migration::OciLayerKind;
 
 use super::package::decode_payload;
 use super::{local_store, BundlePackage, MigrationBundleError};

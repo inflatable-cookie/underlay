@@ -13,7 +13,6 @@ validation-uuid = ["validation"]
 validation-slug = ["validation", "dep:deunicode"]
 validation-validator = ["validation", "dep:validator"]
 validation-nightfire = ["validation", "dep:nightfire"]
-validation-axum = ["validation", "dep:axum", "dep:http"]
 derive = ["validation", "dep:underlay-validation-derive"]
 aws = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-types"]
 client = ["dep:reqwest", "dep:thiserror", "dep:tokio", "dep:tracing", "dep:url"]
@@ -26,9 +25,7 @@ uuid = { workspace = true }
 aws-config = { workspace = true, optional = true }
 aws-credential-types = { workspace = true, optional = true }
 aws-types = { workspace = true, optional = true }
-axum = { workspace = true, optional = true }
 deunicode = { workspace = true, optional = true }
-http = { workspace = true, optional = true }
 nightfire = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }

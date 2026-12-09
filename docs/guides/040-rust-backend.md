@@ -106,8 +106,6 @@ underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", t
 underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["axum", "jwt"] }
 underlay-db = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["soft-delete"] }
-underlay-observability = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-metrics = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 ```
 
 For live Underlay co-development, use the machine-local Cargo patch flow from
@@ -525,8 +523,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-underlay-observability = { workspace = true }
-underlay-metrics = { workspace = true }
+underlay-http = { workspace = true, features = ["tracing", "metrics-process"] }
 config = "0.14"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"] }

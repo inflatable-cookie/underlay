@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::{append_error_log, ErrorLoggingConfig};
 use crate::errors::ErrorDetail;
+use crate::observability::{RequestId, REQUEST_ID_HEADER};
 use axum::{body::Body, http::Request, middleware::Next, response::Response};
 
 /// Legacy header name once used to pass error context to the logging
@@ -16,12 +17,13 @@ const ERROR_MESSAGE_HEADER: &str = "x-error-message";
 ///
 /// This middleware captures 4xx and 5xx responses and logs them to the database
 /// for later inspection. It runs the logging asynchronously to avoid blocking
-/// the response.
+/// the response. It gets the correlation ID from the request extension or the
+/// response's `x-request-id` header.
 ///
 /// # Example
 ///
 /// ```rust,ignore
-/// use underlay_http::error_logging::{error_logging_layer, ErrorLoggingConfig};
+/// use underlay_http::error_logging::{error_logging_middleware, ErrorLoggingConfig};
 ///
 /// let config = ErrorLoggingConfig::new(pool.clone())
 ///     .with_source("my-api")
@@ -39,6 +41,7 @@ pub async fn error_logging_middleware(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(redact_query);
+    let request_id = req.extensions().get::<RequestId>().copied();
     let user_agent = req
         .headers()
         .get("user-agent")
@@ -63,12 +66,13 @@ pub async fn error_logging_middleware(
 
     let status_code = status.as_u16() as i32;
 
-    let request_id = res
-        .headers()
-        .get(underlay_observability::REQUEST_ID_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
+    let request_id = request_id.map(|id| id.to_string()).unwrap_or_else(|| {
+        res.headers()
+            .get(REQUEST_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("unknown")
+            .to_string()
+    });
 
     let error_code = res
         .headers()

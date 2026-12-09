@@ -4,7 +4,7 @@ use underlay_config::{
     AppUrlsSection, AuthSection, CookiesSection, CorsSection, SameSitePolicy, ServerSection,
     TrustedProxyMode,
 };
-use underlay_observability::Environment;
+use underlay_core::Environment;
 
 use crate::cors::try_admin_cors_config;
 use crate::{

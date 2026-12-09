@@ -74,7 +74,7 @@ pre-generate those JSON files itself.
 ## 4. `run-report.json` Contract
 
 `run-report.json` should serialize the full `PipelineRunReport` shape from
-`underlay-migration-core`.
+`underlay_devtools::migration`.
 
 At minimum the framework expects:
 
@@ -118,7 +118,7 @@ If the app emits placeholder values here, refresh evidence will be misleading.
 ## 5. `decision_index.json` Contract
 
 `decision_index.json` must conform to the `DecisionIndex` contract from
-`underlay-migration-core`.
+`underlay_devtools::migration`.
 
 It should:
 

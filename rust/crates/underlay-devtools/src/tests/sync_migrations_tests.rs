@@ -60,7 +60,7 @@ fn sync_migrations_writes_then_skips_when_unchanged() {
             .and_then(|n| n.to_str())
             .expect("file name should be valid utf-8");
         assert!(
-            file_name.contains("__underlay_auth__"),
+            file_name.split("__").nth(1) == Some("underlay_auth"),
             "unexpected synced filename: {file_name}"
         );
     }

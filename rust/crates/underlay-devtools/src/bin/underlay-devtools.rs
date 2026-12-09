@@ -1,7 +1,9 @@
 #[path = "underlay-devtools/cli.rs"]
 mod cli;
+#[cfg(feature = "migration")]
 #[path = "underlay-devtools/migration.rs"]
 mod migration;
+#[cfg(feature = "migration")]
 #[path = "underlay-devtools/seed.rs"]
 mod seed;
 #[path = "underlay-devtools/sync_migrations.rs"]
@@ -22,7 +24,9 @@ fn main() {
 
     match cmd.as_str() {
         "sync-migrations" => sync_migrations::run(args),
+        #[cfg(feature = "migration")]
         "migration" => migration::run(args),
+        #[cfg(feature = "migration")]
         "seed" => seed::run(args),
         other => {
             eprintln!("unknown command: {other}");

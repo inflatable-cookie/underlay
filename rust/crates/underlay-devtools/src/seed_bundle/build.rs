@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::migration::{OciBundleConfig, OciBundleLayout, OciLayerKind};
 use chrono::Utc;
-use underlay_migration_core::{OciBundleConfig, OciBundleLayout, OciLayerKind};
 
 use super::model::{SeedBundleBuildOptions, SeedBundleBuildReport, SeedManifest};
 use super::package::{

@@ -15,8 +15,10 @@ mod tests {
     use tower::ServiceExt;
     use underlay_testing::TestDb;
 
+    use crate::observability::{request_id_layer, trace_layer, REQUEST_ID_HEADER};
     use crate::{
-        error_logging_middleware, list_error_logs, ApiError, ErrorLogFilters, ErrorLoggingConfig,
+        cors_layer, error_logging_middleware, list_error_logs, ApiError, CorsConfig,
+        ErrorLogFilters, ErrorLoggingConfig,
     };
 
     async fn failing_handler(State(_): State<()>) -> impl IntoResponse {
@@ -29,8 +31,8 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires Docker test database"]
-    async fn middleware_persists_api_error_handler_context() {
+    #[ignore = "requires a Postgres test database"]
+    async fn middleware_persists_response_request_id_and_handler_context() {
         let db = TestDb::new().await;
         db.run_migrations("./migrations")
             .await
@@ -44,7 +46,10 @@ mod tests {
             .layer(middleware::from_fn_with_state(
                 config,
                 error_logging_middleware,
-            ));
+            ))
+            .layer(trace_layer())
+            .layer(request_id_layer())
+            .layer(cors_layer(CorsConfig::default()));
 
         let response = app
             .oneshot(
@@ -59,6 +64,9 @@ mod tests {
             .expect("request should succeed");
 
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let response_id = response.headers()[REQUEST_ID_HEADER]
+            .to_str()
+            .expect("response should carry a request ID");
 
         let mut row = None;
         for _ in 0..20 {
@@ -82,6 +90,7 @@ mod tests {
         }
 
         let row = row.expect("expected middleware to persist one error log row");
+        assert_eq!(row.correlation_id, response_id);
         assert_eq!(row.status_code, 500);
         assert_eq!(row.error_code, "test.internal_failure");
         assert_eq!(row.message, "Integration test failure");

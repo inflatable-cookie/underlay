@@ -11,7 +11,7 @@ const tsPath = path.join(repoRoot, "ts/src/client/envelopes.ts");
 const dtoPath = path.join(repoRoot, "rust/crates/underlay-core/src/dto.rs");
 const validatedJsonPath = path.join(
 	repoRoot,
-	"rust/crates/underlay-core/src/validation/axum_integration.rs",
+	"rust/crates/underlay-http/src/validation/axum_integration.rs",
 );
 const openapiRustPath = path.join(repoRoot, "rust/crates/underlay-http/src/openapi.rs");
 const pageListRustPath = path.join(repoRoot, "rust/crates/underlay-http/src/page_list.rs");
@@ -221,7 +221,7 @@ describe("envelope contract drift", () => {
 
 	it("uses the core envelope for JSON extraction failures", () => {
 		const validatedJsonSource = readFileSync(validatedJsonPath, "utf8");
-		expect(validatedJsonSource).toContain("use crate::{ErrorBody, ErrorEnvelope};");
+		expect(validatedJsonSource).toContain("use underlay_core::{ErrorBody, ErrorEnvelope};");
 		expect(validatedJsonSource).toMatch(/let envelope = ErrorEnvelope \{\s*error: ErrorBody \{/);
 	});
 
