@@ -34,7 +34,9 @@ tooling (`underlay-devtools`, `underlay-testing`).
 ```bash
 effigy rust:check    # oxide check --workspace --all-features
 effigy rust:clippy   # oxide clippy --workspace --all-targets -- -D warnings
-effigy rust:test     # oxide test --workspace --all-features
+effigy rust:test     # full Rust workspace
+effigy rust:test -- -p underlay-a -p underlay-b
+effigy rust:test -- -p underlay-config -- some_test
 ```
 
 Ordinary local Rust routes go through Oxide; there is no plain-Cargo `:cargo`

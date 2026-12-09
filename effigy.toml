@@ -58,8 +58,8 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "rust:build" = { visibility = "public", group = "rust", description = "Build the Rust workspace", run = "cd {repo} && oxide build --workspace" }
 "rust:check" = { visibility = "public", group = "rust", description = "Check the Rust workspace with all features", platform = "any", run = "cd {repo} && oxide check --workspace --all-features" }
 "rust:clippy" = { visibility = "public", group = "rust", description = "Lint all Rust targets and features", platform = "any", run = "cd {repo} && oxide clippy --workspace --all-targets --all-features -- -D warnings" }
-# The virtual workspace defaults to all members. Forward -p filters to Cargo.
-"rust:test" = { visibility = "public", group = "rust", description = "Test the Rust workspace with all features", platform = "any", run = "cd {repo} && oxide test --all-features {args}" }
+# Package filters select packages directly; keep workspace selection for other Cargo arguments.
+"rust:test" = { visibility = "public", group = "rust", description = "Test the Rust workspace or selected packages with all features", platform = "any", run = "cd {repo} && set -- {args} && if [ \"$#\" -eq 0 ]; then oxide test --workspace --all-features; else package_filter=0; for arg in \"$@\"; do case \"$arg\" in --) break ;; -p|-p?*|--package|--package=*) package_filter=1 ;; esac; done; if [ \"$package_filter\" -eq 1 ]; then oxide test --all-features \"$@\"; else oxide test --workspace --all-features \"$@\"; fi; fi" }
 "fmt:rust" = { visibility = "public", group = "format", description = "Format Rust workspace sources", run = "cd {repo} && oxide fmt --all" }
 "fmt:rust:check" = { visibility = "public", group = "format", description = "Check Rust workspace formatting", run = "cd {repo} && oxide fmt --all --check" }
 "fmt:ts" = { visibility = "public", group = "format", description = "Format selected TypeScript files", run = "cd {repo} && ./node_modules/.bin/prettier --write {args}" }
