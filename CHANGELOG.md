@@ -1,11 +1,19 @@
-# Changelog
+# Underlay changelog
 
-All notable changes to Underlay are recorded here.
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-While Underlay is `0.x`, breaking changes raise the minor version.
+This log tracks shared contract changes and cross-cutting notes. See the
+individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
+[config](ts/config/CHANGELOG.md) changelogs for release notes after 0.13.x.
 
 ## [Unreleased]
+
+### Changed
+
+- **Consumer Upgrade Impact (additive).** Wire and config contracts start at
+  `1.0`. At the 0.14.0 cutover, pin Rust, TypeScript, and the standalone config
+  package where used to their respective train tags. Run
+  `underlay-workspace-shape --check-contracts` in mixed workspaces, then app
+  validation. Keep the previous compatible pins for rollback. See
+  [release and compatibility rollout](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
 
 ## [0.13.1] - 2026-12-09
 

@@ -279,6 +279,8 @@ Core families:
 
 - `openapi/underlay.openapi.yaml` (envelope schema; drift-checked against
   `ts/src/client/envelopes.ts`)
+- [`contracts.lock.json`](../../../contracts/contracts.lock.json)
+  (hashes for the wire and config compatibility boundaries)
 - `docs/knowledge/contracts/api-surface/endpoint-family-matrix.csv`
 
 Rules:
@@ -287,6 +289,14 @@ Rules:
   benefit from automation, bulk audit, or cross-repo coordination
 - the OpenAPI artifact is currently a narrow schema reference for shared
   envelope shapes, not a full API catalog
+- `effigy check:contracts` runs in `validate` and the release gate set. It hashes
+  the parsed OpenAPI schemas, Rust and TS envelope declarations, shared auth
+  error codes, auth cookie names and their default prefixes, auth cookie
+  headers, canonical admin CORS header names, config JSON fixtures and the
+  standard env key table. Each contract
+  has a separate digest so an update affects only its own version. The
+  envelope and config drift tests still check implementation parity on PRs.
+  See [release](release.md#contract-changes) for versioning.
 - the endpoint-family matrix is a durable planning and normalization artifact
   for the current app-server route-family posture; it is not a generated route
   dump and should stay human-reviewable

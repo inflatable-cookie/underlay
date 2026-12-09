@@ -8,6 +8,10 @@ rust-version = "1.97.1"
 edition = "2021"
 license = "MIT"
 
+[workspace.metadata.underlay.contracts]
+wire = { epoch = 1, revision = 0 }
+config = { epoch = 1, revision = 0 }
+
 [workspace.dependencies]
 async-trait = "0.1"
 axum = "0.8"

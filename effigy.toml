@@ -4,20 +4,14 @@ alias = "underlay"
 [package_manager]
 js = "bun"
 
-[release]
-version-file = "Cargo.toml"
-# Underlay's root manifest is a virtual workspace, so the version lives under
-# `[workspace.package]` rather than `[package]`. Effigy only auto-detects the
-# latter, hence the explicit path.
-version-path = "workspace.package.version"
-changelog = "CHANGELOG.md"
-tag-format = "v{version}"
-# 0.x: breaking changes take the minor, not the major.
-pre-1-0 = true
-sync-files = ["Cargo.lock", "package.json", "ts/config/package.json"]
+# Effigy 0.17 applies a single changelog to every semver identity. The
+# release:<train> tasks own planning. The built-in release config supplies gates.
+[release.identities.contracts]
+kind = "source"
 
 [release.gates]
 version-sync = "effigy check:release-version-sync"
+contracts = "effigy check:contracts"
 validate = "effigy validate"
 clippy = "effigy rust:clippy"
 fmt-rust = "effigy fmt:rust:check"
@@ -29,7 +23,7 @@ docs = "effigy qa:docs"
 run_in = "host"
 
 [manifest]
-minimum_effigy_version = "0.7.0"
+minimum_effigy_version = "0.17.0"
 
 [bootstrap]
 setup = ["bootstrap:deps"]
@@ -42,7 +36,12 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "check:exports" = { visibility = "public", group = "checks", description = "Check TypeScript package exports", run = "cd {repo} && bun ts/scripts/check-exports.ts" }
 "check:component-test-hygiene" = { visibility = "public", group = "checks", description = "Check component test conventions", run = "cd {repo} && bun ts/scripts/check-component-test-hygiene.ts" }
 "check:poodle-prop-names" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-poodle-prop-names.ts" }
-"check:release-version-sync" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts" }
+"check:release-version-sync" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts {args}" }
+"check:release-tag" = { visibility = "public", group = "checks", description = "Check a release tag prefix and train version", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts --tag {args}" }
+"check:contracts" = { visibility = "public", group = "checks", description = "Check contract declarations, versions and artifact digests", run = "cd {repo} && bun ts/scripts/check-contracts.ts {args}" }
+"release:rust" = { visibility = "public", group = "release", description = "Plan the Rust train from its changelog", run = "cd {repo} && bun ts/scripts/plan-release-train.ts rust {args}" }
+"release:ts" = { visibility = "public", group = "release", description = "Plan the TypeScript train from its changelog", run = "cd {repo} && bun ts/scripts/plan-release-train.ts ts {args}" }
+"release:config" = { visibility = "public", group = "release", description = "Plan the standalone config train from its changelog", run = "cd {repo} && bun ts/scripts/plan-release-train.ts config {args}" }
 "check:guardrails" = { visibility = "public", group = "checks", description = "Check workspace guardrails", run = "cd {repo} && bun ts/src/tools/guardrails.ts" }
 "check:workspace-shape" = { visibility = "internal", run = "cd {repo} && bun x vitest run ts/tests/tools/workspace-shape.test.ts ts/tests/tools/merge-pr-closeout-cleanup.test.ts" }
 "check:env-authority" = { visibility = "internal", run = "cd {repo} && bun x vitest run ts/tests/tools/env-authority.test.ts" }
@@ -68,13 +67,13 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "test:ui" = { visibility = "public", group = "tests", description = "Open the unit test UI", run = "cd {repo} && bun x vitest --ui {args}" }
 "test:components" = { visibility = "public", group = "tests", description = "Run component tests", run = "cd {repo} && bun x vitest run -c vitest.component.config.ts {args}" }
 
-"qa:docs:links" = { visibility = "internal", run = "cd {repo} && effigy docs check links README.md CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md" }
+"qa:docs:links" = { visibility = "internal", run = "cd {repo} && effigy docs check links README.md CHANGELOG.md rust/CHANGELOG.md ts/CHANGELOG.md ts/config/CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md" }
 "qa:docs:agent-defaults" = { visibility = "public", group = "documentation", description = "Check agent documentation defaults", run = "cd {repo} && effigy docs check forbidden AGENTS.md README.md package.json docs/README.md docs/guides/README.md --forbid '--repo .'" }
 "qa:docs:contracts:local-paths" = { visibility = "internal", run = "cd {repo} && effigy docs check forbidden docs/knowledge/contracts/*.md --forbid '/U''sers/' --forbid '/home/'" }
 "qa:docs" = { visibility = "public", group = "documentation", description = "Run documentation checks", run = [{ task = "qa:docs:links" }, { task = "qa:docs:agent-defaults" }, { task = "qa:docs:contracts:local-paths" },] }
 
 health = { visibility = "public", group = "validation", description = "Run the quick workspace checks", run = [{ task = "check:exports" }, { task = "check:component-test-hygiene" }, { task = "check:poodle-prop-names" }, { task = "check:release-version-sync" }, { task = "check:guardrails" },] }
 
-validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" },] }
+validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check:contracts" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" },] }
 
 qa = { visibility = "public", group = "validation", description = "Run validation and documentation checks", run = [{ task = "validate" }, { task = "qa:docs" },] }

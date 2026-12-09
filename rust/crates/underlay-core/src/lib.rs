@@ -1,3 +1,4 @@
+pub mod contracts;
 mod dto;
 mod environment;
 mod error;

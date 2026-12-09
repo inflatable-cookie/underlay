@@ -1,51 +1,86 @@
-import fs from "node:fs";
-import path from "node:path";
-import process from "node:process";
-import { fileURLToPath } from "node:url";
-import { parse, type TomlTable } from "smol-toml";
+import { readFileSync } from "node:fs";
+import { parse } from "smol-toml";
+import { field } from "../src/tools/contract-versions.js";
+import {
+	isTrain,
+	parseReleaseTag,
+	readReleaseVersion,
+	trainNames,
+	type Train,
+} from "./release-trains.js";
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(scriptDir, "..", "..");
-
-const cargo = parse(fs.readFileSync(path.join(repoRoot, "Cargo.toml"), "utf8")) as TomlTable;
-const workspace = cargo.workspace as TomlTable | undefined;
-const workspacePackage = workspace?.package as TomlTable | undefined;
-const cargoVersion = workspacePackage?.version;
-
-function manifestVersion(file: string): unknown {
-	const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, file), "utf8"));
-	return manifest?.version;
+function parseToml(file: string) {
+	return parse(readFileSync(file, "utf8"));
 }
 
-const packageVersion = manifestVersion("package.json");
-const configVersion = manifestVersion("ts/config/package.json");
+function checkRustWorkspace(version: string): void {
+	const members = field(parseToml("Cargo.toml"), "workspace", "members");
+	const locked = field(parseToml("Cargo.lock"), "package");
+	if (!Array.isArray(members) || !Array.isArray(locked)) {
+		throw new Error("Cargo workspace members or Cargo.lock packages are missing.");
+	}
 
-const openapi = Bun.YAML.parse(
-	fs.readFileSync(path.join(repoRoot, "contracts/openapi/underlay.openapi.yaml"), "utf8"),
-);
-const openapiVersion: unknown = openapi?.info?.version;
+	const localVersions = new Map<string, unknown>();
+	for (const entry of locked) {
+		const name = field(entry, "name");
+		if (typeof name === "string" && field(entry, "source") === undefined) {
+			localVersions.set(name, field(entry, "version"));
+		}
+	}
 
-if (
-	typeof cargoVersion !== "string" ||
-	typeof packageVersion !== "string" ||
-	typeof configVersion !== "string" ||
-	typeof openapiVersion !== "string"
-) {
-	console.error(
-		"Release version sync check failed: Cargo.toml, package.json, ts/config/package.json, or OpenAPI info has no string version",
+	for (const member of members) {
+		if (typeof member !== "string") throw new Error("Cargo.toml has an invalid workspace member.");
+		const manifests = new Bun.Glob(`${member}/Cargo.toml`).scanSync();
+		for (const file of manifests) {
+			const pkg = field(parseToml(file), "package");
+			const name = field(pkg, "name");
+			const inherited = field(pkg, "version", "workspace") === true;
+			if (typeof name !== "string" || (!inherited && field(pkg, "version") !== version)) {
+				throw new Error(`${file} must use the Rust workspace version ${version}.`);
+			}
+			if (localVersions.get(name) !== version) {
+				throw new Error(
+					`Cargo.lock must record ${name} at ${version}. Run oxide update --workspace --quiet.`,
+				);
+			}
+		}
+	}
+}
+
+function checkVersion(train: Train): string {
+	const version = readReleaseVersion(train);
+	if (train === "rust") checkRustWorkspace(version);
+	return version;
+}
+
+function main(): void {
+	const args = process.argv.slice(2);
+	if (args[0] === "--tag" && args.length <= 2) {
+		const tag =
+			args[1] ?? (process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined);
+		if (!tag) throw new Error("Supply a release tag after --tag, or run on a GitHub tag ref.");
+		const { train, version } = parseReleaseTag(tag);
+		const declared = checkVersion(train);
+		if (version !== declared)
+			throw new Error(`${tag} does not match the ${train} manifest version ${declared}.`);
+		console.log(`Release tag ${tag} matches the ${train} version.`);
+		return;
+	}
+
+	if (args.length > 1 || (args.length === 1 && !isTrain(args[0]))) {
+		throw new Error("Usage: effigy check:release-version-sync -- [rust|ts|config]");
+	}
+	const selected = args.filter(isTrain);
+	console.log(
+		`Underlay release versions: ${(selected.length ? selected : trainNames)
+			.map((train) => `${train} ${checkVersion(train)}`)
+			.join(", ")}.`,
 	);
-	process.exit(1);
 }
 
-if (
-	cargoVersion !== packageVersion ||
-	cargoVersion !== configVersion ||
-	cargoVersion !== openapiVersion
-) {
-	console.error(
-		`Release version sync check failed: Cargo.toml is ${cargoVersion}, package.json is ${packageVersion}, ts/config/package.json is ${configVersion}, OpenAPI is ${openapiVersion}`,
-	);
-	process.exit(1);
+try {
+	main();
+} catch (error) {
+	console.error(error instanceof Error ? error.message : String(error));
+	process.exitCode = 1;
 }
-
-console.log(`Release versions are synchronized at ${cargoVersion}.`);

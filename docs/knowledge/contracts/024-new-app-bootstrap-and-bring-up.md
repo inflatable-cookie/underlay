@@ -170,13 +170,9 @@ Underlay and Poodle are consumed as released dependencies.
 
 Rules:
 
-- depend on Underlay through a pinned release tag on both language surfaces —
-  `"@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#vX.Y.Z"`
-  for JavaScript, and `{ git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z" }`
-  for Cargo;
-- pin the standalone Bun config package at the same release version when
-  using `loadConfig`, build-time public config or the env-authority bin
-  without the UI package. See the [install forms](023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin);
+- pin Underlay per surface using the [released install forms](023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin);
+- use the standalone config package for Bun workspaces that need `loadConfig`,
+  build-time public config, or the env-authority bin without the UI package;
 - depend on Poodle through released package versions;
 - use `workspace:*` for internal JavaScript dependencies between `apps/*` and
   `packages/*`;
