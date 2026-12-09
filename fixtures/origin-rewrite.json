@@ -1,0 +1,280 @@
+{
+  "cases": [
+    {
+      "name": "front-rooted passkeys follow a worktree domain",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acowtancy\"",
+          "profile_roles = [\"api\", \"front\", \"admin\"]"
+        ],
+        "effigy.toml": [
+          "[app.urls]",
+          "api_base_url = \"https://farmyard.acowtancy.test\"",
+          "front_url = \"https://acowtancy.test\"",
+          "admin_url = \"https://dairy.acowtancy.test\"",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"https://acowtancy.test\", \"https://dairy.acowtancy.test\", \"https://other.test\"]",
+          "",
+          "[web.cookies]",
+          "domain = \".acowtancy.test\"",
+          "",
+          "[services.email]",
+          "app_url = \"https://acowtancy.test/mail\"",
+          "",
+          "[auth]",
+          "webauthn_rp_id = \"acowtancy.test\"",
+          "google_redirect_uri = \"https://farmyard.acowtancy.test/v1/auth/google/callback\"",
+          "",
+          "[observability.error_tracking]",
+          "connect_origin = \"https://errors.acowtancy.test\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_API_PUBLIC_URL": "https://farmyard.acowtancy-w1a2b.test",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acowtancy-w1a2b.test",
+        "EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "https://dairy.acowtancy-w1a2b.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.api_base_url": "https://farmyard.acowtancy-w1a2b.test",
+          "app.urls.front_url": "https://acowtancy-w1a2b.test",
+          "app.urls.admin_url": "https://dairy.acowtancy-w1a2b.test",
+          "web.cors.allowed_origins": [
+            "https://acowtancy-w1a2b.test",
+            "https://dairy.acowtancy-w1a2b.test",
+            "https://other.test"
+          ],
+          "web.cookies.domain": ".acowtancy-w1a2b.test",
+          "services.email.app_url": "https://acowtancy-w1a2b.test/mail",
+          "auth.webauthn_rp_id": "acowtancy-w1a2b.test",
+          "auth.webauthn_rp_origins": [
+            "https://acowtancy-w1a2b.test",
+            "https://dairy.acowtancy-w1a2b.test"
+          ],
+          "auth.google_redirect_uri": "https://farmyard.acowtancy-w1a2b.test/v1/auth/google/callback",
+          "observability.error_tracking.connect_origin": "https://errors.acowtancy.test"
+        }
+      }
+    },
+    {
+      "name": "without profile URLs the declared values stand",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acowtancy\"",
+          "profile_roles = [\"api\", \"front\", \"admin\"]"
+        ],
+        "effigy.toml": [
+          "[app.urls]",
+          "api_base_url = \"https://farmyard.acowtancy.test\"",
+          "front_url = \"https://acowtancy.test\"",
+          "admin_url = \"https://dairy.acowtancy.test\"",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"https://acowtancy.test\", \"https://dairy.acowtancy.test\", \"https://other.test\"]",
+          "",
+          "[web.cookies]",
+          "domain = \".acowtancy.test\"",
+          "",
+          "[services.email]",
+          "app_url = \"https://acowtancy.test/mail\"",
+          "",
+          "[auth]",
+          "webauthn_rp_id = \"acowtancy.test\"",
+          "google_redirect_uri = \"https://farmyard.acowtancy.test/v1/auth/google/callback\"",
+          "",
+          "[observability.error_tracking]",
+          "connect_origin = \"https://errors.acowtancy.test\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy"
+      },
+      "expect": {
+        "values": {
+          "app.urls.api_base_url": "https://farmyard.acowtancy.test",
+          "app.urls.front_url": "https://acowtancy.test",
+          "app.urls.admin_url": "https://dairy.acowtancy.test",
+          "web.cors.allowed_origins": [
+            "https://acowtancy.test",
+            "https://dairy.acowtancy.test",
+            "https://other.test"
+          ],
+          "web.cookies.domain": ".acowtancy.test",
+          "services.email.app_url": "https://acowtancy.test/mail",
+          "auth.webauthn_rp_id": "acowtancy.test",
+          "auth.webauthn_rp_origins": [
+            "https://acowtancy.test",
+            "https://dairy.acowtancy.test"
+          ],
+          "auth.google_redirect_uri": "https://farmyard.acowtancy.test/v1/auth/google/callback",
+          "observability.error_tracking.connect_origin": "https://errors.acowtancy.test"
+        }
+      }
+    },
+    {
+      "name": "admin-rooted passkeys follow the admin URL alone",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acme\"",
+          "profile_roles = [\"admin\"]"
+        ],
+        "effigy.toml": [
+          "[app.urls]",
+          "api_base_url = \"https://api.acme.test\"",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"https://acme.test\", \"https://admin.acme.test\"]",
+          "",
+          "[web.cookies]",
+          "domain = \".acme.test\"",
+          "",
+          "[services.email]",
+          "app_url = \"https://admin.acme.test\"",
+          "",
+          "[auth]",
+          "webauthn_rp_id = \"admin.acme.test\"",
+          "webauthn_rp_origins = [\"https://admin.acme.test\"]"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "https://admin.acme-w1234.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.api_base_url": "https://api.acme.test",
+          "app.urls.front_url": "https://acme.test",
+          "app.urls.admin_url": "https://admin.acme-w1234.test",
+          "web.cors.allowed_origins": [
+            "https://acme.test",
+            "https://admin.acme-w1234.test"
+          ],
+          "web.cookies.domain": ".acme.test",
+          "services.email.app_url": "https://admin.acme-w1234.test",
+          "auth.webauthn_rp_id": "admin.acme-w1234.test",
+          "auth.webauthn_rp_origins": [
+            "https://admin.acme-w1234.test"
+          ]
+        }
+      }
+    },
+    {
+      "name": "local ports are part of the declared origin",
+      "files": {
+        "default.toml": [
+          "[app.urls]",
+          "api_base_url = \"/api\"",
+          "front_url = \"http://localhost:5173/\"",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"http://localhost:5173\", \"http://localhost:9999\"]",
+          "",
+          "[auth]",
+          "webauthn_rp_id = \"localhost\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_API_PUBLIC_URL": "https://api.acme.test",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acme.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.api_base_url": "https://api.acme.test",
+          "app.urls.front_url": "https://acme.test",
+          "web.cors.allowed_origins": [
+            "https://acme.test",
+            "http://localhost:9999"
+          ],
+          "auth.webauthn_rp_id": "acme.test",
+          "auth.webauthn_rp_origins": [
+            "https://acme.test"
+          ]
+        }
+      }
+    },
+    {
+      "name": "listed profile roles must arrive together",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acowtancy\"",
+          "profile_roles = [\"api\", \"front\", \"admin\"]"
+        ],
+        "effigy.toml": [
+          "[app.urls]",
+          "api_base_url = \"https://farmyard.acowtancy.test\"",
+          "front_url = \"https://acowtancy.test\"",
+          "admin_url = \"https://dairy.acowtancy.test\"",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"https://acowtancy.test\", \"https://dairy.acowtancy.test\", \"https://other.test\"]",
+          "",
+          "[web.cookies]",
+          "domain = \".acowtancy.test\"",
+          "",
+          "[services.email]",
+          "app_url = \"https://acowtancy.test/mail\"",
+          "",
+          "[auth]",
+          "webauthn_rp_id = \"acowtancy.test\"",
+          "google_redirect_uri = \"https://farmyard.acowtancy.test/v1/auth/google/callback\"",
+          "",
+          "[observability.error_tracking]",
+          "connect_origin = \"https://errors.acowtancy.test\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acowtancy-w1a2b.test"
+      },
+      "expect": {
+        "errors": [
+          "EFFIGY_PROFILE_ADMIN_PUBLIC_URL",
+          "EFFIGY_PROFILE_API_PUBLIC_URL",
+          "auth.webauthn_rp_origins[1]"
+        ]
+      }
+    },
+    {
+      "name": "PUBLIC_* bridge does not defeat the API profile rewrite",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acme\"",
+          "profile_roles = [\"api\", \"front\", \"admin\"]"
+        ],
+        "effigy.toml": [
+          "[app.urls]",
+          "api_base_url = \"https://api.acme.test\"",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
+          "",
+          "[auth]",
+          "google_redirect_uri = \"https://api.acme.test/v1/auth/google/callback\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "PUBLIC_HOST": "api.acme-w1a2b.test",
+        "PUBLIC_SCHEME": "https",
+        "EFFIGY_PROFILE_API_PUBLIC_URL": "https://api.acme-w1a2b.test",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acme-w1a2b.test",
+        "EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "https://admin.acme-w1a2b.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.api_base_url": "https://api.acme-w1a2b.test",
+          "auth.google_redirect_uri": "https://api.acme-w1a2b.test/v1/auth/google/callback"
+        }
+      }
+    }
+  ]
+}
