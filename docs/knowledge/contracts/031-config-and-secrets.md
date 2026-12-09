@@ -312,7 +312,9 @@ rewrite behaviour for every loader.
   `uat.toml` or `production.toml`.
 - Allowed: brand names, sender addresses, timeouts, limits and tuning.
 
-The loader does not enforce this rule.
+The loader does not enforce this rule; `underlay-env-authority` enforces it
+statically against `config/default.toml` and also forbids secret fields in
+deployed overlays.
 
 ## Service configs
 
@@ -366,8 +368,17 @@ Enable a crate's `config` feature to build its config from a section.
   in an ignored Effigy vault, with explicit targets such as `tasks`,
   `containers`, `state`, `artifacts` and `deploy`.
 - Do not keep `.env`, `.env.local` or `.env.example` files.
-- `config/env-manifest.txt` records the allowed env surface for validation
-  tooling.
+- `config/env.toml` is the single declarative authority for allowed env keys,
+  their classes (`secret`, `runtime-env`, `tooling`), requirement levels
+  (`always`, `deployed`, `conditional`), consumers, vault targets, and aliases.
+  `underlay-env-authority` cross-checks it against source reads, the Effigy
+  secrets manifest, Render blueprints, and `config/*.toml` overlays, and
+  supports `--live --consumer <name>` for process-env presence checks.
+  `underlay_config::assert_env_keys_declared` checks Rust `AppSection::env_keys`
+  parity in unit tests. Legacy `config/env-manifest.txt` and
+  `config/required-secrets.txt` remain accepted with a deprecation warning
+  during 0.13 (use `underlay-env-authority migrate` to draft `config/env.toml`);
+  having both formats present is an error.
 
 ```toml
 [secrets]
@@ -388,7 +399,7 @@ description = "Application database connection URL."
 
 - Browser-visible runtime values use `PUBLIC_*` or generated public config.
 - Stable app behaviour is not hidden in frontend env keys.
-- Required `PUBLIC_*` keys are listed in `config/env-manifest.txt` or setup
+- Required `PUBLIC_*` keys are declared in `config/env.toml` or setup
   docs.
 
 ### Generated public config

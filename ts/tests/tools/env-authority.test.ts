@@ -8,9 +8,13 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	checkEnvAuthority,
+	checkLiveEnvAuthority,
 	ENV_AUTHORITY_RULE_IDS,
 	formatEnvAuthorityReport,
+	migrateEnvAuthority,
 } from "@inflatable-cookie/underlay/tools/env-authority";
+import { ENV_SECRET_BINDINGS } from "../../config/schema.js";
+import { STANDARD_ENV_KEYS } from "../../config/tools/env-authority/types.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const fixturesRoot = path.join(
@@ -39,15 +43,22 @@ afterEach(async () => {
 	await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-describe("tools/env-authority", () => {
-	it("accepts a declared env/secret inventory", async () => {
+describe("tools/env-authority (legacy .txt mode & general)", () => {
+	it("accepts a declared legacy .txt env/secret inventory with a deprecation warning", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("compliant"));
-		expect(violations).toEqual([]);
+		expect(violations.filter((v) => v.severity === "error")).toEqual([]);
+		expect(violations.map((v) => v.ruleId)).toEqual([
+			ENV_AUTHORITY_RULE_IDS.LEGACY_MANIFEST_DEPRECATED,
+		]);
+		expect(violations[0]?.severity).toBe("warning");
 	});
 
-	it("accepts an empty required-secrets file without inventing keys", async () => {
+	it("accepts an empty required-secrets file with a deprecation warning", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("empty-required-ok"));
-		expect(violations).toEqual([]);
+		expect(violations.filter((v) => v.severity === "error")).toEqual([]);
+		expect(violations.map((v) => v.ruleId)).toEqual([
+			ENV_AUTHORITY_RULE_IDS.LEGACY_MANIFEST_DEPRECATED,
+		]);
 	});
 
 	it("accepts a tree with no runtime env reader and no authority files", async () => {
@@ -70,7 +81,7 @@ describe("tools/env-authority", () => {
 		expect(violations).toEqual([]);
 	});
 
-	it("flags a runtime env reader with no env-manifest", async () => {
+	it("flags a runtime env reader with no env-manifest in legacy mode", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("missing-manifest"));
 		expect(violations.map((v) => v.ruleId)).toContain(ENV_AUTHORITY_RULE_IDS.ENV_MANIFEST_MISSING);
 		expect(
@@ -78,22 +89,19 @@ describe("tools/env-authority", () => {
 		).toContain("apps/api/src/main.rs");
 	});
 
-	it("flags a runtime env reader with no required-secrets file", async () => {
+	it("flags a runtime env reader with no required-secrets file in legacy mode", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("missing-required-secrets"));
 		expect(violations.map((v) => v.ruleId)).toContain(
 			ENV_AUTHORITY_RULE_IDS.REQUIRED_SECRETS_MISSING,
 		);
 	});
 
-	it("flags a TypeScript process.env reader without authority files", async () => {
+	it("flags a TypeScript process.env reader without any authority files", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("process-env-reader"));
-		expect(violations.map((v) => v.ruleId)).toEqual([
-			ENV_AUTHORITY_RULE_IDS.ENV_MANIFEST_MISSING,
-			ENV_AUTHORITY_RULE_IDS.REQUIRED_SECRETS_MISSING,
-		]);
+		expect(violations.map((v) => v.ruleId)).toEqual([ENV_AUTHORITY_RULE_IDS.ENV_AUTHORITY_MISSING]);
 	});
 
-	it("flags value assignments in both authority files without echoing secrets", async () => {
+	it("flags value assignments in both legacy authority files without echoing secrets", async () => {
 		const dir = await loadFixture("invalid-manifest");
 		const violations = await checkEnvAuthority(dir);
 		const ruleIds = violations.map((v) => v.ruleId);
@@ -108,7 +116,7 @@ describe("tools/env-authority", () => {
 		expect(report).not.toContain("super-secret-value");
 	});
 
-	it("flags required secrets that are not declared in the manifest", async () => {
+	it("flags required secrets that are not declared in the legacy manifest", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("undeclared-required-secret"));
 		expect(violations.map((v) => v.ruleId)).toContain(
 			ENV_AUTHORITY_RULE_IDS.REQUIRED_SECRET_UNDECLARED,
@@ -122,16 +130,17 @@ describe("tools/env-authority", () => {
 			"DATABASE_URL=super-secret-value\nAUTH_JWT_PRIVATE_KEY=do-not-print-me\n",
 		);
 		const violations = await checkEnvAuthority(dir);
-		expect(violations).toEqual([]);
+		expect(violations.filter((v) => v.severity === "error")).toEqual([]);
 
 		const report = formatEnvAuthorityReport(dir, violations);
 		expect(report).not.toContain("super-secret-value");
 		expect(report).not.toContain("do-not-print-me");
 	});
 
-	it("returns deterministic sorted diagnostics", async () => {
-		const violations = await checkEnvAuthority(await loadFixture("process-env-reader"));
+	it("returns deterministic sorted diagnostics (errors before warnings)", async () => {
+		const violations = await checkEnvAuthority(await loadFixture("invalid-manifest"));
 		const sorted = [...violations].sort((a, b) => {
+			if (a.severity !== b.severity) return a.severity === "error" ? -1 : 1;
 			if (a.ruleId !== b.ruleId) return a.ruleId.localeCompare(b.ruleId);
 			if (a.path !== b.path) return a.path.localeCompare(b.path);
 			return a.detail.localeCompare(b.detail);
@@ -139,12 +148,185 @@ describe("tools/env-authority", () => {
 		expect(violations).toEqual(sorted);
 	});
 
-	it("runs through the published underlay-env-authority bin entry", async () => {
+	it("runs through the published underlay-env-authority bin entry for legacy .txt with exit 0", async () => {
 		const fixtureDir = await loadFixture("compliant");
 		const { stdout } = await execFileAsync("bun", [publishedBin, fixtureDir], {
 			cwd: repoRoot,
 		});
 
+		expect(stdout).toContain("WARN  legacy-manifest-deprecated");
+		expect(stdout).toContain("All env authority checks passed with 1 warning(s).");
+	});
+});
+
+describe("tools/env-authority (config/env.toml rules)", () => {
+	it("keeps standard-env-keys.json secret classes aligned with schema.ts ENV_SECRET_BINDINGS", () => {
+		for (const key of Object.keys(ENV_SECRET_BINDINGS)) {
+			expect(STANDARD_ENV_KEYS.get(key)).toBe("secret");
+		}
+	});
+
+	it("passes a fully compliant config/env.toml workspace with zero violations", async () => {
+		const dir = await loadFixture("toml-compliant");
+		const violations = await checkEnvAuthority(dir);
+		expect(violations).toEqual([]);
+
+		const { stdout } = await execFileAsync("bun", [publishedBin, dir], { cwd: repoRoot });
 		expect(stdout).toContain("All env authority checks passed.");
+	});
+
+	it("fails when both config/env.toml and legacy .txt files exist", async () => {
+		const violations = await checkEnvAuthority(await loadFixture("toml-conflict"));
+		expect(violations.map((v) => v.ruleId)).toEqual([ENV_AUTHORITY_RULE_IDS.AUTHORITY_CONFLICT]);
+		expect(violations[0]?.severity).toBe("error");
+	});
+
+	it("Rule 1: flags schema violations and standard-key class mismatches", async () => {
+		const violations = await checkEnvAuthority(await loadFixture("rule1-bad-schema"));
+		const ruleIds = violations.map((v) => v.ruleId);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.ENV_TOML_INVALID);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.STANDARD_KEY_CLASS_MISMATCH);
+		expect(
+			violations.find((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.STANDARD_KEY_CLASS_MISMATCH)
+				?.detail,
+		).toContain("DATABASE_URL");
+	});
+
+	it("Rule 2: flags undeclared Rust, TS, SvelteKit, optional-chained, aliased, and bare-object env reads", async () => {
+		const violations = await checkEnvAuthority(await loadFixture("rule2-undeclared-read"));
+		const details = violations.map((v) => `${v.ruleId}:${v.detail}`);
+		for (const expectedKey of [
+			"UNDECLARED_RUST",
+			"UNDECLARED_TS",
+			"UNDECLARED_SVELTE",
+			"UNDECLARED_OPTCHAIN",
+			"UNDECLARED_OPTCHAIN_BRACKET",
+			"UNDECLARED_ALIAS",
+		]) {
+			expect(
+				details.some((d) => d.includes("undeclared-source-read") && d.includes(expectedKey)),
+			).toBe(true);
+		}
+		const dynamicDetails = violations
+			.filter((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.DYNAMIC_ENV_READ_UNANNOTATED)
+			.map((v) => v.detail);
+		expect(dynamicDetails.some((d) => d.includes("process.env[]"))).toBe(true);
+		expect(dynamicDetails.some((d) => d.includes("process.env object enumeration/spread"))).toBe(
+			true,
+		);
+		expect(dynamicDetails.some((d) => d.includes("Bun.env object enumeration/spread"))).toBe(true);
+	});
+
+	it("Rule 3: warns on declared app keys that are never read in scanned sources", async () => {
+		const violations = await checkEnvAuthority(await loadFixture("rule3-unused-key"));
+		expect(violations.filter((v) => v.severity === "error")).toEqual([]);
+		expect(violations).toHaveLength(1);
+		expect(violations[0]?.ruleId).toBe(ENV_AUTHORITY_RULE_IDS.DECLARED_KEY_UNUSED);
+		expect(violations[0]?.severity).toBe("warning");
+		expect(violations[0]?.detail).toContain("NEVER_READ_APP_KEY");
+	});
+
+	it("Rule 4: flags two-way drift between infra/secrets.toml and config/env.toml", async () => {
+		const violations = await checkEnvAuthority(await loadFixture("rule4-secrets-drift"));
+		const ruleIds = violations.map((v) => v.ruleId);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.SECRETS_MANIFEST_UNDECLARED);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.SECRETS_MANIFEST_TARGET_MISMATCH);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.SECRETS_MANIFEST_MISSING_KEY);
+	});
+
+	it("Rule 5: flags undeclared blueprint keys, plaintext/empty-fromGroup secrets without echoing values, and missing required service keys", async () => {
+		const dir = await loadFixture("rule5-blueprint-drift");
+		const violations = await checkEnvAuthority(dir);
+		const ruleIds = violations.map((v) => v.ruleId);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.BLUEPRINT_KEY_UNDECLARED);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.BLUEPRINT_SECRET_PLAINTEXT);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.BLUEPRINT_REQUIRED_KEY_MISSING);
+
+		const plaintextSecrets = violations
+			.filter((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.BLUEPRINT_SECRET_PLAINTEXT)
+			.map((v) => v.detail);
+		expect(plaintextSecrets.some((d) => d.includes("API_SECRET"))).toBe(true);
+		expect(plaintextSecrets.some((d) => d.includes("EMPTY_GROUP_SECRET"))).toBe(true);
+
+		const report = formatEnvAuthorityReport(dir, violations);
+		expect(report).not.toContain("super-secret-do-not-echo");
+	});
+
+	it("Rule 6: flags non-neutral default.toml entries and secret fields in deployed overlays without echoing values", async () => {
+		const dir = await loadFixture("rule6-non-neutral-default-and-overlay-secret");
+		const violations = await checkEnvAuthority(dir);
+		const ruleIds = violations.map((v) => v.ruleId);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.DEFAULT_CONFIG_NOT_NEUTRAL);
+		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.OVERLAY_SECRET_VALUE);
+
+		const report = formatEnvAuthorityReport(dir, violations);
+		expect(report).not.toContain("leaked-secret");
+	});
+
+	it("checks --live --consumer <name> presence without printing values", async () => {
+		const dir = await loadFixture("toml-compliant");
+		const missing = await checkLiveEnvAuthority(dir, {
+			consumer: "api",
+			env: { ENVIRONMENT: "production" },
+		});
+		expect(missing.map((v) => v.ruleId)).toEqual([
+			ENV_AUTHORITY_RULE_IDS.LIVE_REQUIRED_KEY_MISSING,
+			ENV_AUTHORITY_RULE_IDS.LIVE_REQUIRED_KEY_MISSING,
+		]);
+		const missingText = missing.map((v) => v.detail).join("\n");
+		expect(missingText).toContain("ACME_API_SECRET");
+		expect(missingText).toContain("DATABASE_URL");
+
+		const ok = await checkLiveEnvAuthority(dir, {
+			consumer: "api",
+			env: {
+				ENVIRONMENT: "production",
+				DATABASE_URL: "postgres://never-print-this",
+				ACME_API_SECRET: "also-never-print-this",
+			},
+		});
+		expect(ok).toEqual([]);
+	});
+
+	it("round-trips migrate: drafted config/env.toml passes the new rules with consumer warnings only", async () => {
+		const dir = await loadFixture("migrate-roundtrip");
+		const drafted = await migrateEnvAuthority(dir);
+
+		await rm(path.join(dir, "config/env-manifest.txt"));
+		await rm(path.join(dir, "config/required-secrets.txt"));
+		await writeFile(path.join(dir, "config/env.toml"), drafted, "utf8");
+
+		const violations = await checkEnvAuthority(dir);
+		expect(violations.filter((v) => v.severity === "error")).toEqual([]);
+		expect(
+			violations.every((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.REQUIRED_KEY_NO_CONSUMERS),
+		).toBe(true);
+	});
+
+	it("refuses migrate --write when config/env.toml already exists unless --force is passed", async () => {
+		const dir = await loadFixture("toml-conflict");
+		const envTomlPath = path.join(dir, "config/env.toml");
+		const original = readFileSync(envTomlPath, "utf8");
+
+		let failed = false;
+		try {
+			await execFileAsync("bun", [publishedBin, "migrate", "--write", dir], { cwd: repoRoot });
+		} catch (error) {
+			failed = true;
+			const stderr = (error as { stderr?: string }).stderr ?? "";
+			expect(stderr).toContain("already exists");
+		}
+		expect(failed).toBe(true);
+		expect(readFileSync(envTomlPath, "utf8")).toBe(original);
+
+		const { stdout } = await execFileAsync(
+			"bun",
+			[publishedBin, "migrate", "--write", "--force", dir],
+			{ cwd: repoRoot },
+		);
+		expect(stdout).toContain("Wrote config/env.toml");
+		expect(readFileSync(envTomlPath, "utf8")).toContain(
+			"Drafted by `underlay-env-authority migrate`",
+		);
 	});
 });

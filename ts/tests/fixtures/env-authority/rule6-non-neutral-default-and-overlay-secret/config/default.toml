@@ -1,0 +1,15 @@
+[app]
+environment = "production"
+
+[app.urls]
+api_base_url = "https://api.acme.test"
+
+[web.cookies]
+domain = ".acme.test"
+
+[services.email]
+adapter = "noop"
+smtp_host = "localhost"
+
+[auth]
+webauthn_rp_id = "localhost"

@@ -54,7 +54,7 @@ must already own the surfaces that the later commands invoke:
 - a root Effigy catalog (including `workspace:js:prepare`, `dev`, `health`,
   `test --plan`, `validate`, and the local state stack), plus an API-package
   catalog exposing the routed `migration:*` tasks;
-- `config/env-manifest.txt`, `config/required-secrets.txt`, and the committed
+- `config/env.toml` and the committed
   state/config files required by the local stack.
 
 Use the canonical bootstrap command against that scaffold:
@@ -77,8 +77,7 @@ test -f apps/admin/package.json
 test -f apps/front/package.json
 test -f packages/client/package.json
 test -f packages/ui/package.json
-test -f config/env-manifest.txt
-test -f config/required-secrets.txt
+test -f config/env.toml
 rg -n 'workspace:js:prepare' effigy.toml infra state
 rg -n 'migration:' apps/api/effigy.toml
 ```
@@ -176,8 +175,8 @@ non-frozen lockfile generation step; all later installs use the Effigy selector.
 
 Complete the scaffold's root config and secret manifests for the app:
 
-- `config/env-manifest.txt` for runtime environment keys
-- `config/required-secrets.txt` for startup-critical secrets
+- `config/env.toml` for runtime environment keys, startup-critical secrets,
+  consumers, and vault targets
 - committed config defaults and an ignored local override where supported
 
 Initialize local secret storage through Effigy:
@@ -261,7 +260,7 @@ notes that are specific to the workspace.
 - [ ] One root `bun.lock` exists and no child lockfiles exist.
 - [ ] Internal JavaScript dependencies use `workspace:*`.
 - [ ] Underlay and Poodle use released dependencies.
-- [ ] `config/env-manifest.txt` and `config/required-secrets.txt` exist
+- [ ] `config/env.toml` exists
       where runtime packages read environment or secret values.
 - [ ] Root state and API-package migration tasks are documented separately.
 - [ ] `effigy health`, `effigy test --plan`, and `effigy validate` pass.
@@ -281,7 +280,7 @@ under `apps/api/migrations/` and dev overlays are separate.
 
 ### Secret or JWT errors appear at startup
 
-Confirm the required keys are listed in `config/required-secrets.txt` and
+Confirm the required keys are declared in `config/env.toml` and
 that the local Effigy secret store is initialized. Keep generated values out of
 Git.
 

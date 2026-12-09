@@ -23,6 +23,15 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 - The Bun-only `@inflatable-cookie/underlay-config` package gets its own
   `config-vX.Y.Z` tag. It provides `loadConfig`, a public config generator,
   an SSR API URL resolver, and the env-authority bin without UI dependencies.
+- Declarative `config/env.toml` env authority (`underlay-env-authority`):
+  cross-checks schema and standard Underlay key classes (shared via
+  `ts/config/standard-env-keys.json`), Rust/TS/SvelteKit source reads,
+  unused declared keys, Effigy secrets manifests (`infra/secrets.toml` /
+  `effigy.toml`), Render blueprints, environment-neutral `config/default.toml`,
+  and overlay secrets. Adds `--live --consumer <name>` for names-only process
+  env checks, `migrate` to draft `config/env.toml` from legacy `.txt` files,
+  `templates/config/env.example.toml`, and Rust parity helpers
+  `underlay_config::check_env_keys_declared` / `assert_env_keys_declared`.
 
 ### Changed
 
@@ -72,6 +81,43 @@ While Underlay is `0.x`, breaking changes raise the minor version.
   pin the matching config tag and follow the [Bun build and runtime examples](docs/guides/120-configuration.md#recommended-project-layout).
   Validate each app build against its selected overlay and test the SSR API
   target. Roll back by restoring the previous Underlay pins and config.
+- Legacy `config/env-manifest.txt` and `config/required-secrets.txt` env
+  authority files remain accepted by `underlay-env-authority` with a
+  `legacy-manifest-deprecated` warning during 0.13 and will be removed in 0.14.
+  Keeping both `config/env.toml` and legacy `.txt` files is an error.
+
+#### Adopting `config/env.toml` env authority
+
+- Impact class: `deprecation` for legacy `.txt` manifests (`additive` for
+  `config/env.toml`, `--live`, `migrate`, and `assert_env_keys_declared`);
+  `scripts/check-env-manifest.sh` and the `.txt` example templates are removed.
+- Affected consumers: `underlay-reference`, `acowtancy`.
+- Required actions, when adopting:
+  - Run `underlay-env-authority migrate --write .` to draft `config/env.toml`,
+    review `consumers`, `required`, `when`, and `[blueprint_services]`, and
+    remove `config/env-manifest.txt` and `config/required-secrets.txt`.
+  - Replace any `scripts/check-env-manifest.sh` calls with
+    `underlay-env-authority --live --consumer <name> .`.
+  - Add a one-line Rust unit test calling
+    `underlay_config::assert_env_keys_declared("../../config/env.toml", App::env_keys())`.
+- Validation:
+  - `underlay-env-authority .`
+  - `effigy rust:test`
+- Deprecation/removal date: 0.14.0 removes legacy `.txt` manifest support.
+- Rollback: restore the `.txt` files and remove `config/env.toml`, or pin the
+  previous Underlay release.
+- Reference docs:
+  - `docs/knowledge/contracts/031-config-and-secrets.md`
+  - `docs/knowledge/contracts/120-tooling-testing-and-contract-artifacts.md`
+  - `docs/guides/121-consumer-config-rollout-kit.md`
+
+### Removed
+
+- Retired `scripts/check-env-manifest.sh` (replaced by
+  `underlay-env-authority --live --consumer <name>`) and replaced
+  `templates/config/env-manifest.example.txt` and
+  `templates/config/required-secrets.example.txt` with
+  `templates/config/env.example.toml`.
 
 ## [0.12.1] - 2026-12-08
 

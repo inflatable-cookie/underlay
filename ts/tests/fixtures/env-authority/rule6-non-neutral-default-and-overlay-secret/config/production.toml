@@ -1,0 +1,2 @@
+[services.postgres]
+url = "postgres://prod:leaked-secret@db.acme.com:5432/acme"

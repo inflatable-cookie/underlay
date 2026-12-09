@@ -237,34 +237,38 @@ Rules:
 
 ### Consumer env-authority checker
 
-`ts/config/tools/env-authority.ts` owns the retained static env/secret-inventory
-check.
+`ts/config/tools/env-authority.ts` owns the declarative `config/env.toml`
+env/secret-authority checker, live presence check, and migration helper.
 
 Core pieces:
 
 - `checkEnvAuthority()`
+- `checkLiveEnvAuthority()`
+- `migrateEnvAuthority()`
 - `formatEnvAuthorityReport()`
-- stable rule ids for missing authority files, invalid key-file syntax, and
-  required keys that are not declared in the env manifest
+- stable rule ids covering `config/env.toml` schema and standard-key classes,
+  undeclared/unannotated source reads, unused declared keys, two-way secrets
+  manifest agreement, Render blueprint checks, environment-neutral
+  `default.toml` and overlay secret checks, migration conflict/deprecation, and
+  `--live` presence checks
 
 Rules:
 
-- the checker validates contract `024` env/secret authority files mechanically
-  and stays separate from workspace-shape and from
-  `scripts/check-env-manifest.sh`
-- it must not read `.env` files or secret values, and it must not invent which
-  product keys are mandatory
-- consumers invoke the distributed export
-  `@inflatable-cookie/underlay/tools/env-authority` through the published
-  `underlay-env-authority` bin entry from an Effigy-owned task such as
-  `qa:env-authority`
+- the checker validates contract `024` and `031` env/secret authority
+  mechanically and stays separate from workspace-shape
+- it must not read `.env` files or secret values; `--live --consumer <name>`
+  checks process-env presence and prints missing key names only
+- consumers invoke `@inflatable-cookie/underlay-config/tools/env-authority`
+  (or the `@inflatable-cookie/underlay/tools/env-authority` re-export) through
+  the published `underlay-env-authority` bin entry from an Effigy-owned task
+  such as `qa:env-authority`
 - Underlay wires fixture self-tests through `check:env-authority` and does not
   run the consumer env check against its own foundation root
-- live value presence remains `scripts/check-env-manifest.sh` and must not
-  become a CI requirement for material secrets
-- diagnostics must identify a stable rule id, repo-relative path, and a redacted
-  reason (line number or key token, never a secret value) with deterministic
-  sort order and a non-zero exit on drift
+- live value presence (`underlay-env-authority --live`) must not become a CI
+  requirement for material secrets
+- diagnostics must identify a stable rule id, severity (`error` or `warning`),
+  repo-relative path, and a redacted reason (line number or key token, never a
+  secret value) with deterministic sort order and a non-zero exit on error drift
 
 ### Machine-readable contract artifacts
 

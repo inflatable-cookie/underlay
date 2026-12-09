@@ -1,4 +1,5 @@
 mod decoding;
+mod env_authority;
 mod fixtures;
 mod overrides;
 mod support;

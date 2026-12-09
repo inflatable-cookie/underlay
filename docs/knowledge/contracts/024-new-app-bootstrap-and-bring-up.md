@@ -308,8 +308,10 @@ Rules:
 
 A normal workspace exposes at least:
 
-- `config/env-manifest.txt` for runtime app packages that still read env
-- `config/required-secrets.txt` for startup-critical secret/runtime keys
+- `config/env.toml` declaring runtime env keys, startup-critical secrets,
+  consumers, and vault targets (legacy `config/env-manifest.txt` and
+  `config/required-secrets.txt` remain accepted with a deprecation warning
+  during migration)
 - API config layering notes where the API supports typed config files
 
 Use the [canonical loader order](031-config-and-secrets.md#precedence) for
@@ -322,10 +324,11 @@ Rules:
 - runtime packages must not depend on committed `.env` files;
 - admin/front packages document the minimum public env surface;
 - API packages document config precedence when they support layered config;
-- the static env-authority checker proves those two files exist, parse, and
-  relate; it does not read secret values or invent which keys are mandatory;
-- live value presence stays with `scripts/check-env-manifest.sh` and must not
-  become a CI requirement for material secrets.
+- the static env-authority checker validates `config/env.toml` against source
+  reads, secrets manifests, Render blueprints, and `config/*.toml` overlays; it
+  never reads `.env` files or secret values;
+- live value presence uses `underlay-env-authority --live --consumer <name>`
+  (names only) and must not become a CI requirement for material secrets.
 
 ### Bring-up rule
 
@@ -366,7 +369,7 @@ Bad outcomes:
 - a `libs/*` directory standing in for `packages/*`;
 - treating a tooling mount or read-only content input as a workspace child;
 - docs authority spread across repositories or left implied;
-- `config/env-manifest.txt` missing for runtime apps that still read env.
+- `config/env.toml` missing for runtime apps that read env.
 
 ## Questions This Contract Should Settle
 
@@ -388,8 +391,8 @@ Current closeout state:
 - all six roots conform to one Git root, `apps/*` / `packages/*`, explicit root
   workspaces, one root lock, released dependencies, root docs authority, and
   Effigy-first state/migration ownership
-- every root carries complete `config/env-manifest.txt` and
-  `config/required-secrets.txt` authority
+- every root carries complete `config/env.toml` authority (or legacy
+  `config/env-manifest.txt` + `config/required-secrets.txt` during migration)
 - workspace-shape now rejects unsupported workspace prefixes and committed
   `file:` Underlay/Poodle edges; env/secret authority is a separate static
   check

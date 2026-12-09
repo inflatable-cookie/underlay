@@ -1,0 +1,8 @@
+[app]
+name = "Acme"
+
+[services.postgres]
+max_connections = 10
+
+[auth]
+password_min_length = 12
