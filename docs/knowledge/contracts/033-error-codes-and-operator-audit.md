@@ -35,9 +35,9 @@ Supporting guidance and evidence:
 - [`docs/guides/081-auth-security-alerting.md`](../../guides/081-auth-security-alerting.md)
 - [`rust/crates/underlay-http/src/errors.rs`](../../../rust/crates/underlay-http/src/errors.rs)
 - [`rust/crates/underlay-http/src/error_logging.rs`](../../../rust/crates/underlay-http/src/error_logging.rs)
-- [`rust/crates/underlay-audit/src/entry.rs`](../../../rust/crates/underlay-audit/src/entry.rs)
+- [`rust/crates/underlay-db/src/audit/entry.rs`](../../../rust/crates/underlay-db/src/audit/entry.rs)
 - [`rust/crates/underlay-jobs/src/events.rs`](../../../rust/crates/underlay-jobs/src/events.rs)
-- [`rust/crates/underlay-security-alerts/src/lib.rs`](../../../rust/crates/underlay-security-alerts/src/lib.rs)
+- [`rust/crates/underlay-db/src/security_alerts/mod.rs`](../../../rust/crates/underlay-db/src/security_alerts/mod.rs)
 
 If these diverge, the contract plus the retained shared crate posture win.
 

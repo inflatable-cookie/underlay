@@ -1,5 +1,6 @@
 use sqlx::PgPool;
-use underlay_soft_delete::{impl_purge_single, impl_restore_single, Uuid};
+use underlay_db::soft_delete::Uuid;
+use underlay_db::{impl_purge_single, impl_restore_single};
 use underlay_testing::TestDb;
 
 struct Items;

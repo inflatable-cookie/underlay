@@ -4,7 +4,7 @@
 //!
 //! ```bash
 //! UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
-//!   effigy rust:test:db -- -p underlay-audit
+//!   effigy rust:test:db -- -p underlay-db -- audit::integration
 //! ```
 
 use serde_json::json;
@@ -12,13 +12,13 @@ use uuid::Uuid;
 
 use underlay_testing::TestDb;
 
-use crate::entry::{AuditAction, AuditEntry};
-use crate::query::{
+use super::entry::{AuditAction, AuditEntry};
+use super::query::{
     count_audit_logs_from_table, get_audit_log_by_id_from_table, list_audit_logs_from_table,
     AuditLogFilters,
 };
-use crate::tables::AuditTable;
-use crate::writer::append_audit_log_to_table;
+use super::tables::AuditTable;
+use super::writer::append_audit_log_to_table;
 
 struct Fixture {
     db: TestDb,

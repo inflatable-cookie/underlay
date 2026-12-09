@@ -1,5 +1,5 @@
 use super::{AUDIT_WRITE_SEMAPHORE, MAX_CONCURRENT_ASYNC_AUDIT_WRITES};
-use crate::{append_audit_log_to_table_async, AuditAction, AuditEntry, AuditTable};
+use crate::audit::{append_audit_log_to_table_async, AuditAction, AuditEntry, AuditTable};
 
 #[test]
 fn valid_table_names() {

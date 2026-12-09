@@ -38,8 +38,7 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 
 | Crate | Purpose |
 |-------|---------|
-| `underlay-db` | SQLx pool setup, migration runner, dev reset helpers |
-| `underlay-soft-delete` | Soft-delete column conventions, `include_deleted()` semantics |
+| `underlay-db` | SQLx pool setup, migration runner, dev reset helpers, pagination, and opt-in `audit`, `soft_delete`, and `security_alerts` modules |
 | `underlay-blob` | Blob storage with pluggable backends (S3, local filesystem) |
 | `underlay-media` | Media library: file management, storage orchestration, usage tracking |
 | `underlay-migration-core` | Deterministic migration contracts: pipeline stages, plugin traits, run-store and decision journal types |
@@ -53,9 +52,7 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 | `underlay-jobs-postgres` | PostgreSQL job adapter: repositories, LISTEN/NOTIFY, scheduler runtime, outbox processor, maintenance tasks, and SQL constants |
 | `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES) and templates |
 | `underlay-ratelimit` | Rate limiting with pluggable backends |
-| `underlay-audit` | Audit logging for admin actions and security-relevant events, with typed table config over app-owned tables |
 | `underlay-auth-state-postgres` | PostgreSQL auth-state adapter (`AuthStateStore`) for `underlay-auth` workflow state; configurable table |
-| `underlay-security-alerts` | Shared failed-login/lockout security alert thresholds, typed table config, dedupe checks, and event persistence helpers |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |
 
 ### Developer Tools
@@ -72,6 +69,7 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 | Crate | Flags | Notes |
 |-------|-------|-------|
 | `underlay-core` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core) | Empty defaults. Enable features for the capabilities the app imports. |
+| `underlay-db` | `config`, `audit`, `soft-delete`, `security-alerts` | Empty defaults. Enable features for config section decoding, audit logging, soft delete, or security alerts. |
 | `underlay-blob` | `s3`, `local` | Backend selection |
 | `underlay-email` | `smtp`, `ses`, `templates` | Backend + template engine |
 | `underlay-http` | `tracing`, `error-logging`, `openapi`, `opentelemetry` | Modular HTTP features |

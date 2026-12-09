@@ -941,7 +941,7 @@ impl PasswordStrengthAnalyzer {
 
 ### Overview
 
-Audit logging records administrative actions for security forensics, compliance, and debugging. Underlay provides the `underlay-audit` crate for structured audit trails.
+Audit logging records administrative actions for security forensics, compliance, and debugging. Underlay provides `underlay_db::audit` (enabled via the `audit` feature on `underlay-db`) for structured audit trails.
 
 ### Why Audit Logging?
 
@@ -986,7 +986,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_resource
 ### Rust Usage
 
 ```rust
-use underlay_audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
+use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
 
 let audit_table = AuditTable::parse("infra.audit_log")?;
 
@@ -1033,7 +1033,7 @@ The `AuditAction` enum provides common actions:
 For non-blocking audit logging:
 
 ```rust
-use underlay_audit::{append_audit_log_to_table_async, AuditTable};
+use underlay_db::audit::{append_audit_log_to_table_async, AuditTable};
 
 let audit_table = AuditTable::parse("infra.audit_log")?;
 
@@ -1044,7 +1044,7 @@ append_audit_log_to_table_async(pool.clone(), audit_table, audit_entry);
 ### Query Filters
 
 ```rust
-use underlay_audit::{list_audit_logs_from_table, AuditLogFilters, AuditTable};
+use underlay_db::audit::{list_audit_logs_from_table, AuditLogFilters, AuditTable};
 
 let audit_table = AuditTable::parse("infra.audit_log")?;
 

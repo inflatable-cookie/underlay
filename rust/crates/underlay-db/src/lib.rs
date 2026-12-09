@@ -1,3 +1,5 @@
+#[cfg(feature = "audit")]
+pub mod audit;
 mod db_errors;
 mod existence;
 mod identifiers;
@@ -8,6 +10,10 @@ mod reorder;
 mod schemas;
 #[cfg(feature = "config")]
 mod section;
+#[cfg(feature = "security-alerts")]
+pub mod security_alerts;
+#[cfg(feature = "soft-delete")]
+pub mod soft_delete;
 mod sql_dir;
 mod url;
 

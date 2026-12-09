@@ -50,3 +50,22 @@ to_crate = "underlay-core"
 module = "telemetry"
 feature = "telemetry"
 items = ["init_tracing", "init_tracing_for_env", "ObservabilityConfig"]
+
+[[moves]]
+from_crate = "underlay-audit"
+to_crate = "underlay-db"
+module = "audit"
+feature = "audit"
+
+[[moves]]
+from_crate = "underlay-soft-delete"
+to_crate = "underlay-db"
+module = "soft_delete"
+feature = "soft-delete"
+macros = ["impl_soft_deletable", "impl_restore_single", "impl_purge_single"]
+
+[[moves]]
+from_crate = "underlay-security-alerts"
+to_crate = "underlay-db"
+module = "security_alerts"
+feature = "security-alerts"

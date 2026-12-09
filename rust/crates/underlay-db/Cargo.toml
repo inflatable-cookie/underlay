@@ -8,10 +8,15 @@ license.workspace = true
 [features]
 default = []
 config = ["dep:underlay-config"]
+audit = ["tokio/rt", "tokio/sync"]
+soft-delete = ["dep:async-trait", "dep:pastey"]
+security-alerts = []
 
 [dependencies]
+async-trait = { workspace = true, optional = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
+pastey = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -24,10 +29,15 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 # Integration tests (run with Colima/Docker)
 testcontainers = { version = "0.27", features = ["blocking"] }
 testcontainers-modules = { version = "0.15", features = ["postgres"] }
+underlay-testing = { path = "../underlay-testing", features = ["db"] }
+
+[[test]]
+name = "soft_delete_transactions"
+required-features = ["soft-delete"]
 
 [lints]
 workspace = true

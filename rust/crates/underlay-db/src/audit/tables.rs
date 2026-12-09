@@ -1,8 +1,8 @@
 use std::str::FromStr;
 
-use underlay_db::QualifiedTableName;
+use crate::QualifiedTableName;
 
-use crate::error::{AuditError, AuditResult};
+use super::error::{AuditError, AuditResult};
 
 /// Typed audit log table location.
 ///

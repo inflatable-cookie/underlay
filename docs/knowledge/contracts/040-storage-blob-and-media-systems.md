@@ -36,7 +36,7 @@ Primary:
 - [`rust/crates/underlay-db/src/existence.rs`](../../../rust/crates/underlay-db/src/existence.rs)
 - [`rust/crates/underlay-media/src/types.rs`](../../../rust/crates/underlay-media/src/types.rs)
 - [`rust/crates/underlay-db/src/db_errors.rs`](../../../rust/crates/underlay-db/src/db_errors.rs)
-- [`rust/crates/underlay-soft-delete/src/lib.rs`](../../../rust/crates/underlay-soft-delete/src/lib.rs)
+- [`rust/crates/underlay-db/src/soft_delete/mod.rs`](../../../rust/crates/underlay-db/src/soft_delete/mod.rs)
 - [`rust/crates/underlay-blob/src/lib.rs`](../../../rust/crates/underlay-blob/src/lib.rs)
 - [`rust/crates/underlay-blob/src/adapter.rs`](../../../rust/crates/underlay-blob/src/adapter.rs)
 - [`rust/crates/underlay-blob/src/types.rs`](../../../rust/crates/underlay-blob/src/types.rs)
@@ -159,7 +159,7 @@ Rules:
 
 ### Soft-delete contract
 
-`underlay-soft-delete` owns shared soft-delete semantics.
+`underlay_db::soft_delete` (feature `soft-delete` on `underlay-db`) owns shared soft-delete semantics.
 
 Core pieces:
 

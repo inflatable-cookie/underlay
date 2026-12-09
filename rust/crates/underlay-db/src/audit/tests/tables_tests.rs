@@ -1,4 +1,4 @@
-use crate::AuditTable;
+use super::AuditTable;
 
 #[test]
 fn audit_table_accepts_valid_names() {

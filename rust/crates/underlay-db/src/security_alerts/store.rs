@@ -2,9 +2,9 @@ use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
-use crate::error::SecurityAlertResult;
-use crate::tables::{LoginAttemptsTable, SecurityAlertEventsTable};
-use crate::types::{
+use super::error::SecurityAlertResult;
+use super::tables::{LoginAttemptsTable, SecurityAlertEventsTable};
+use super::types::{
     AccountSignalCounts, GlobalSignalCounts, LoginAttemptSignalCounts,
     ScopedSecurityAlertEventInput, SecurityAlertEventInput, SecurityAlertType,
 };

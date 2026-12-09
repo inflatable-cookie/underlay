@@ -1,9 +1,9 @@
 //! Audit log writer functions.
 
-use crate::entry::{AuditEntry, AuditLogRow};
-use crate::error::AuditResult;
-use crate::tables::AuditTable;
-use crate::DbPool;
+use super::entry::{AuditEntry, AuditLogRow};
+use super::error::AuditResult;
+use super::tables::AuditTable;
+use super::DbPool;
 use tokio::sync::Semaphore;
 use tracing::{info, instrument};
 
@@ -26,7 +26,7 @@ static AUDIT_WRITE_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_AS
 /// # Example
 ///
 /// ```rust,ignore
-/// use underlay_audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
+/// use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
 ///
 /// let audit_table = AuditTable::parse("platform.audit_log")?;
 ///

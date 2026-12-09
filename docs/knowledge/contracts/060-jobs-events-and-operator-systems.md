@@ -40,10 +40,10 @@ Primary:
 - [`rust/crates/underlay-jobs-postgres/src/postgres_scheduled.rs`](../../../rust/crates/underlay-jobs-postgres/src/postgres_scheduled.rs)
 - [`rust/crates/underlay-jobs-postgres/src/outbox.rs`](../../../rust/crates/underlay-jobs-postgres/src/outbox.rs)
 - [`rust/crates/underlay-events/src/lib.rs`](../../../rust/crates/underlay-events/src/lib.rs)
-- [`rust/crates/underlay-audit/src/lib.rs`](../../../rust/crates/underlay-audit/src/lib.rs)
-- [`rust/crates/underlay-audit/src/entry.rs`](../../../rust/crates/underlay-audit/src/entry.rs)
-- [`rust/crates/underlay-audit/src/writer.rs`](../../../rust/crates/underlay-audit/src/writer.rs)
-- [`rust/crates/underlay-audit/src/query.rs`](../../../rust/crates/underlay-audit/src/query.rs)
+- [`rust/crates/underlay-db/src/audit/mod.rs`](../../../rust/crates/underlay-db/src/audit/mod.rs)
+- [`rust/crates/underlay-db/src/audit/entry.rs`](../../../rust/crates/underlay-db/src/audit/entry.rs)
+- [`rust/crates/underlay-db/src/audit/writer.rs`](../../../rust/crates/underlay-db/src/audit/writer.rs)
+- [`rust/crates/underlay-db/src/audit/query.rs`](../../../rust/crates/underlay-db/src/audit/query.rs)
 - [`rust/crates/underlay-email/src/lib.rs`](../../../rust/crates/underlay-email/src/lib.rs)
 - [`rust/crates/underlay-email/src/adapter.rs`](../../../rust/crates/underlay-email/src/adapter.rs)
 - [`rust/crates/underlay-email/src/manager.rs`](../../../rust/crates/underlay-email/src/manager.rs)
@@ -52,9 +52,9 @@ Primary:
 - [`rust/crates/underlay-ratelimit/src/lib.rs`](../../../rust/crates/underlay-ratelimit/src/lib.rs)
 - [`rust/crates/underlay-ratelimit/src/backend.rs`](../../../rust/crates/underlay-ratelimit/src/backend.rs)
 - [`rust/crates/underlay-ratelimit/src/config.rs`](../../../rust/crates/underlay-ratelimit/src/config.rs)
-- [`rust/crates/underlay-security-alerts/src/lib.rs`](../../../rust/crates/underlay-security-alerts/src/lib.rs)
-- [`rust/crates/underlay-security-alerts/src/types.rs`](../../../rust/crates/underlay-security-alerts/src/types.rs)
-- [`rust/crates/underlay-security-alerts/src/detector.rs`](../../../rust/crates/underlay-security-alerts/src/detector.rs)
+- [`rust/crates/underlay-db/src/security_alerts/mod.rs`](../../../rust/crates/underlay-db/src/security_alerts/mod.rs)
+- [`rust/crates/underlay-db/src/security_alerts/types.rs`](../../../rust/crates/underlay-db/src/security_alerts/types.rs)
+- [`rust/crates/underlay-db/src/security_alerts/detector.rs`](../../../rust/crates/underlay-db/src/security_alerts/detector.rs)
 
 Supporting:
 
@@ -234,7 +234,7 @@ Rules:
 
 ### Audit log contract
 
-`underlay-audit` owns the reusable audit-entry and query seam over app-owned
+`underlay_db::audit` (feature `audit` on `underlay-db`) owns the reusable audit-entry and query seam over app-owned
 tables.
 
 Core pieces:
@@ -321,7 +321,7 @@ Rules:
 
 ### Security alerts
 
-`underlay-security-alerts` owns a thin shared login-security signal layer.
+`underlay_db::security_alerts` (feature `security-alerts` on `underlay-db`) owns a thin shared login-security signal layer.
 
 Core pieces:
 

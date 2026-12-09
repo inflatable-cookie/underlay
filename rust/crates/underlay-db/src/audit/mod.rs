@@ -12,7 +12,7 @@
 //! # Usage
 //!
 //! ```rust,ignore
-//! use underlay_audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
+//! use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
 //!
 //! let audit_table = AuditTable::parse("platform.audit_log")?;
 //!
@@ -67,14 +67,14 @@ mod writer;
 #[path = "tests/integration.rs"]
 mod integration;
 
-pub use crate::entry::{AuditAction, AuditEntry, AuditLogRow};
-pub use crate::error::{AuditError, AuditResult};
-pub use crate::query::{
+pub use self::entry::{AuditAction, AuditEntry, AuditLogRow};
+pub use self::error::{AuditError, AuditResult};
+pub use self::query::{
     count_audit_logs_from_table, get_audit_log_by_id_from_table, list_audit_logs_from_table,
     AuditLogFilters, DEFAULT_AUDIT_LOG_LIMIT, MAX_AUDIT_LOG_LIMIT,
 };
-pub use crate::tables::AuditTable;
-pub use crate::writer::{append_audit_log_to_table, append_audit_log_to_table_async};
+pub use self::tables::AuditTable;
+pub use self::writer::{append_audit_log_to_table, append_audit_log_to_table_async};
 
 /// Convenience type alias for the database pool.
 pub type DbPool = sqlx::PgPool;
