@@ -146,6 +146,122 @@
           "server.port": 1
         }
       }
+    },
+    {
+      "name": "transaction pooling config",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\"",
+          "statement_cache_capacity = 0"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test",
+        "MIGRATION_DATABASE_URL": "postgres://direct/db"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction",
+          "services.postgres.statement_cache_capacity": 0
+        }
+      }
+    },
+    {
+      "name": "transaction pooling accepts a configured statement cache",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\"",
+          "statement_cache_capacity = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction",
+          "services.postgres.statement_cache_capacity": 3
+        }
+      }
+    },
+    {
+      "name": "transaction pooling keeps default cache unspecified",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction"
+        },
+        "unset": [
+          "services.postgres.statement_cache_capacity"
+        ]
+      }
+    },
+    {
+      "name": "deployed transaction pooling requires migration URL",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\""
+        ],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat"
+      },
+      "expect": {
+        "errors": [
+          "MIGRATION_DATABASE_URL"
+        ]
+      }
+    },
+    {
+      "name": "deployed transaction pooling accepts migration URL",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\""
+        ],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat",
+        "MIGRATION_DATABASE_URL": "postgres://direct/db"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction"
+        },
+        "unset": [
+          "services.postgres.statement_cache_capacity"
+        ]
+      }
+    },
+    {
+      "name": "statement cache capacity must be non-negative",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "statement_cache_capacity = -1"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
+          "services.postgres.statement_cache_capacity"
+        ]
+      }
     }
   ]
 }

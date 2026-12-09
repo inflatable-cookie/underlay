@@ -208,3 +208,81 @@ END $$;
 
     std::fs::remove_dir_all(&script_dir).expect("remove script fixture");
 }
+
+/// Exercise SQLx's prepare/describe/sync/bind flow through a transaction pool.
+#[tokio::test]
+#[ignore = "requires Docker and the PgBouncer image"]
+async fn pgbouncer_transaction_pool_tracks_prepared_statements() {
+    use sqlx::Row;
+    use testcontainers::{
+        core::{IntoContainerPort, WaitFor},
+        GenericImage, ImageExt,
+    };
+    use underlay_db::PoolingMode;
+
+    let suffix = Uuid::new_v7().to_string();
+    let network = format!("underlay-pgbouncer-{suffix}");
+    let postgres_name = format!("underlay-postgres-{suffix}");
+    let _postgres = Postgres::default()
+        .with_init_sql(
+            "CREATE TYPE pool_test_status AS ENUM ('ready');"
+                .as_bytes()
+                .to_vec(),
+        )
+        .with_network(&network)
+        .with_container_name(&postgres_name)
+        .start()
+        .await
+        .expect("start postgres");
+    let proxy = GenericImage::new("edoburu/pgbouncer", "v1.26.1-p0")
+        .with_exposed_port(5432.tcp())
+        .with_wait_for(WaitFor::message_on_stderr("process up"))
+        .with_network(&network)
+        .with_env_var(
+            "DATABASE_URL",
+            format!("postgres://postgres:postgres@{postgres_name}:5432/postgres"),
+        )
+        .with_env_var("POOL_MODE", "transaction")
+        .with_env_var("MAX_PREPARED_STATEMENTS", "100")
+        .with_env_var("DEFAULT_POOL_SIZE", "2")
+        .with_env_var("AUTH_TYPE", "plain")
+        .start()
+        .await
+        .expect("start pgbouncer");
+    let port = proxy.get_host_port_ipv4(5432).await.expect("mapped port");
+    let config = DbConfig::new(format!(
+        "postgres://postgres:postgres@127.0.0.1:{port}/postgres"
+    ))
+    .with_pooling(PoolingMode::Transaction)
+    .with_max_connections(12);
+    assert_eq!(config.statement_cache_capacity(), None);
+    let pool = create_pool(&config)
+        .await
+        .expect("connect through pgbouncer");
+    let mut tasks = tokio::task::JoinSet::new();
+    for worker in 0..12_i32 {
+        let pool = pool.clone();
+        tasks.spawn(async move {
+            for iteration in 0..100_i32 {
+                let expected = worker * 100 + iteration;
+                let row = sqlx::query("SELECT $1::int4 AS n, 'ready'::pool_test_status AS status")
+                    .bind(expected)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("query through pgbouncer");
+                assert_eq!(row.try_get::<i32, _>("n").expect("number"), expected);
+                assert_eq!(
+                    row.try_get_raw("status")
+                        .expect("status")
+                        .as_str()
+                        .expect("enum value"),
+                    "ready"
+                );
+            }
+        });
+    }
+    while let Some(result) = tasks.join_next().await {
+        result.expect("query task");
+    }
+    pool.close().await;
+}

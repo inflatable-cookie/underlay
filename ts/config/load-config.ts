@@ -185,6 +185,13 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 	validateProfileRoles(config, error);
 	deriveDefaults(config);
 	validateUrls(config, error);
+	if (
+		deployed &&
+		readDottedValue(config, "services.postgres.pooling") === "transaction" &&
+		!readDottedValue(config, "services.postgres.migration_url")
+	) {
+		error("MIGRATION_DATABASE_URL", "required for transaction pooling when deployed");
+	}
 	if (issues.length) throw new ConfigLoadError(issues, warnings);
 	return { env: tier, envName, config, warnings };
 }

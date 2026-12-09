@@ -9,6 +9,8 @@ While Underlay is `0.x`, breaking changes raise the minor version.
 
 ### Added
 
+- PostgreSQL transaction pooling configuration and a separate session URL for migrations.
+
 - Config framework ([Contract 031](docs/knowledge/contracts/031-config-and-secrets.md)):
   `underlay-config` gains typed shared sections, `ConfigLoader`, `AppSection`,
   one env override table, fail-closed validators and a redacting `Secret`.

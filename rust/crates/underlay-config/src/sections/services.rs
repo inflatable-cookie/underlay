@@ -22,6 +22,11 @@ pub struct PostgresSection {
     /// A file may set this only in local-dev; otherwise `DATABASE_URL`.
     pub url: Option<Secret>,
     pub test_url: Option<Secret>,
+    /// Environment only: `MIGRATION_DATABASE_URL`.
+    #[serde(skip)]
+    pub migration_url: Option<Secret>,
+    pub pooling: PostgresPooling,
+    pub statement_cache_capacity: Option<usize>,
     pub max_connections: u32,
     pub min_connections: u32,
     pub acquire_timeout_secs: u64,
@@ -33,12 +38,25 @@ impl Default for PostgresSection {
         Self {
             url: None,
             test_url: None,
+            migration_url: None,
+            pooling: PostgresPooling::Session,
+            statement_cache_capacity: None,
             max_connections: 10,
             min_connections: 1,
             acquire_timeout_secs: 30,
             idle_timeout_secs: 600,
         }
     }
+}
+
+/// PostgreSQL connection pooling mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(rename_all = "lowercase")]
+pub enum PostgresPooling {
+    #[default]
+    Session,
+    Transaction,
 }
 
 /// `[services.email]`.

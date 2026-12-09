@@ -1067,3 +1067,28 @@ query text. Runtime values must stay bound parameters.
 ## Next Steps
 
 Proceed to [060-authentication](./060-authentication.md).
+
+## PgBouncer / transaction pooling
+
+Set `services.postgres.pooling = "transaction"` for a transaction pooler and
+set `MIGRATION_DATABASE_URL` to a direct or session-pooled connection. The
+application pool keeps SQLx's default named prepared statement cache. Use
+PgBouncer 1.21 or newer with `max_prepared_statements` greater than zero so
+named statements are tracked across backend connections. Do not set the SQLx
+statement cache capacity to zero: unnamed statements can be prepared and bound
+on different backends ([PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288),
+[SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). Deployed
+configurations require the migration URL; locally it falls back to
+`DATABASE_URL`. Create a separate session pool with
+`underlay_db::create_migration_pool(&config)` and pass it to `run_migrations`,
+`run_sql_dir`, or other DDL and migration entry points. Existing helpers that
+accept a pool do not choose a URL themselves. SQLx migrations use session-level
+advisory locks, so their lock and unlock must reach the same backend.
+
+Session state, session-level `SET`, session advisory locks and `LISTEN` cannot
+be relied on through transaction pooling. `NOTIFY` and transaction-scoped
+advisory locks work within a transaction. The jobs scheduler and security-alert
+stores use transaction-scoped locks. `PgJobNotifier` and `OutboxNotifier` use
+`LISTEN`: give them a session pool, or use the outbox polling mode. The
+migration core coordinates caller-provided stages and the jobs crate supplies
+migration SQL; callers must run their DDL against the session pool.

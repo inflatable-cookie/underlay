@@ -22,6 +22,7 @@
 		"CORS_ORIGINS": "runtime-env",
 		"CSRF_PROTECTION": "runtime-env",
 		"DATABASE_URL": "secret",
+		"MIGRATION_DATABASE_URL": "secret",
 		"EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "runtime-env",
 		"EFFIGY_PROFILE_API_PUBLIC_URL": "runtime-env",
 		"EFFIGY_PROFILE_FRONT_PUBLIC_URL": "runtime-env",

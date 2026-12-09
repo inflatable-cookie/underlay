@@ -511,3 +511,17 @@ fn env_override_overlays_single_variables_without_replacing_the_source() {
     assert_eq!(masked.shared.server.port, 4100);
     assert_eq!(masked.shared.server.host, "127.0.0.1");
 }
+
+#[test]
+fn migration_url_binds_from_environment() {
+    let loaded = load_test(&[("MIGRATION_DATABASE_URL", "postgres://direct/db")]).expect("load");
+    assert_eq!(
+        expose(&loaded.shared.services.postgres.migration_url),
+        Some("postgres://direct/db")
+    );
+    assert!(
+        local("[services.postgres]\nmigration_url = \"postgres://file/db\"\n")
+            .load(&[("ENVIRONMENT", "test")])
+            .is_err()
+    );
+}

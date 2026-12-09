@@ -198,6 +198,10 @@ fn the_contract_schema_lists_the_defaults() {
             if skipped {
                 continue;
             }
+            if child_path == "services.postgres.statement_cache_capacity" {
+                assert!(documented.contains("# statement_cache_capacity = 100"));
+                continue;
+            }
             let found = child_path
                 .split('.')
                 .try_fold(&listed, |value, part| value.get(part));

@@ -39,6 +39,7 @@ const defaults: ConfigTable = {
 		postgres: {
 			url: "",
 			test_url: "",
+			pooling: "session",
 			max_connections: 10,
 			min_connections: 1,
 			acquire_timeout_secs: 30,
@@ -134,6 +135,7 @@ export const FILE_SECRET_PATHS = [
 
 export const ENV_SECRET_BINDINGS = {
 	DATABASE_URL: "services.postgres.url",
+	MIGRATION_DATABASE_URL: "services.postgres.migration_url",
 	TEST_DATABASE_URL: "services.postgres.test_url",
 	AWS_ACCESS_KEY_ID: "services.s3.access_key_id",
 	AWS_SECRET_ACCESS_KEY: "services.s3.secret_access_key",
@@ -159,6 +161,17 @@ function decodeShared(
 	parent = "",
 ): ConfigTable {
 	const result: ConfigTable = {};
+	if (parent === "services.postgres.") {
+		// Unset preserves SQLx's default; only an explicit integer sets the capacity.
+		const capacity = config.statement_cache_capacity;
+		if (capacity !== undefined && !(typeof capacity === "string" && capacity.trim() === "")) {
+			if (typeof capacity === "number" && Number.isSafeInteger(capacity) && capacity >= 0) {
+				result.statement_cache_capacity = capacity;
+			} else {
+				error(parent + "statement_cache_capacity", "expected a non-negative integer");
+			}
+		}
+	}
 	for (const [key, fallback] of Object.entries(shape)) {
 		const path = parent + key;
 		let value = Object.hasOwn(config, key) ? config[key] : undefined;
@@ -169,6 +182,15 @@ function decodeShared(
 		}
 
 		if (typeof value === "string") value = value.trim() || undefined;
+		if (
+			path === "services.postgres.pooling" &&
+			value !== undefined &&
+			value !== "session" &&
+			value !== "transaction"
+		) {
+			error(path, "expected session or transaction");
+			continue;
+		}
 		if (Array.isArray(fallback)) {
 			if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
 				result[key] = value.map((item) => item.trim()).filter(Boolean);
@@ -186,7 +208,12 @@ function decodeShared(
 	}
 	if (parent) {
 		for (const key of Object.keys(config)) {
-			if (!Object.hasOwn(shape, key)) error(parent + key, "unknown config key");
+			if (
+				!Object.hasOwn(shape, key) &&
+				!(parent === "services.postgres." && key === "statement_cache_capacity")
+			) {
+				error(parent + key, "unknown config key");
+			}
 		}
 	}
 	return result;
