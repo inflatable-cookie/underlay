@@ -71,6 +71,8 @@ impl SqlDirOptions {
 ///
 /// This is primarily intended for dev seeds. Schema migrations should normally use
 /// sqlx's migration system (`sqlx::migrate!`) so the binary can embed migrations.
+/// For transaction-pooled applications, pass a session pool from
+/// [`crate::create_migration_pool`] for migrations or session-dependent SQL.
 pub async fn run_sql_dir(pool: &DbPool, dir: impl AsRef<Path>) -> Result<(), sqlx::Error> {
     run_sql_dir_with_options(pool, dir, SqlDirOptions::default()).await
 }

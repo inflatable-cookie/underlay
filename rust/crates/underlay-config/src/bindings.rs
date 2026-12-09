@@ -15,7 +15,7 @@ pub(crate) const BRIDGED_ALIASES: [(&str, &str); 2] = [
 ];
 
 /// Names with a shared meaning. Apps cannot redeclare them.
-pub(crate) const SHARED_KEYS: [&str; 45] = [
+pub(crate) const SHARED_KEYS: [&str; 46] = [
     "ENVIRONMENT",
     "CONFIG_DIR",
     "HOST",
@@ -23,6 +23,7 @@ pub(crate) const SHARED_KEYS: [&str; 45] = [
     "SHUTDOWN_TIMEOUT_SECS",
     "TRUSTED_PROXY",
     "TRUSTED_PROXY_HOPS",
+    "MIGRATION_DATABASE_URL",
     "DATABASE_URL",
     "TEST_DATABASE_URL",
     "CORS_ORIGINS",
@@ -64,7 +65,8 @@ pub(crate) const SHARED_KEYS: [&str; 45] = [
 ];
 
 /// Shared keys whose canonical env-authority class is `secret`.
-pub(crate) const SHARED_SECRET_KEYS: [&str; 13] = [
+pub(crate) const SHARED_SECRET_KEYS: [&str; 14] = [
+    "MIGRATION_DATABASE_URL",
     "DATABASE_URL",
     "TEST_DATABASE_URL",
     "SMTP_PASSWORD",
@@ -129,7 +131,7 @@ fn port(found: &Found) -> Result<u16, &'static str> {
 }
 
 /// One variable, one field. Grouped keys are handled below.
-const TABLE: [(&str, Apply); 34] = [
+const TABLE: [(&str, Apply); 35] = [
     ("HOST", |c, v| {
         c.server.host = v.text().to_owned();
         Ok(())
@@ -143,6 +145,10 @@ const TABLE: [(&str, Apply); 34] = [
             .text()
             .parse()
             .map_err(|_| "expected a whole number of seconds")?;
+        Ok(())
+    }),
+    ("MIGRATION_DATABASE_URL", |c, v| {
+        c.services.postgres.migration_url = secret(v);
         Ok(())
     }),
     ("DATABASE_URL", |c, v| {

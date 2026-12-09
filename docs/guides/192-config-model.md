@@ -173,3 +173,8 @@ The extra header applies to this layer. The helper satisfies `cors-canonical`.
 6. Add `qa:security` using `bunx underlay-consumer-security .` when the
    pinned Underlay release exposes that bin; workspace-shape and env-authority
    checks do not provide security coverage.
+
+For transaction pooling, set `services.postgres.pooling = "transaction"` and
+provide the direct session connection as `MIGRATION_DATABASE_URL` when deployed.
+`DbConfig::from_section` carries both connection settings; use
+`underlay_db::create_migration_pool` for migrations.

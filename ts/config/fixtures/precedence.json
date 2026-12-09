@@ -146,6 +146,44 @@
           "server.port": 1
         }
       }
+    },
+    {
+      "name": "transaction pooling config",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\"",
+          "statement_cache_capacity = 0"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test",
+        "MIGRATION_DATABASE_URL": "postgres://direct/db"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction",
+          "services.postgres.statement_cache_capacity": 0
+        }
+      }
+    },
+    {
+      "name": "transaction pooling rejects a cached statement",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\"",
+          "statement_cache_capacity = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
+          "services.postgres.statement_cache_capacity"
+        ]
+      }
     }
   ]
 }

@@ -4,6 +4,8 @@ use sqlx::migrate::Migrator;
 
 use crate::DbPool;
 
+/// For transaction-pooled applications, pass a session pool from
+/// [`crate::create_migration_pool`] for migrations or session-dependent SQL.
 pub async fn run_migrations(
     pool: &DbPool,
     migrator: &Migrator,

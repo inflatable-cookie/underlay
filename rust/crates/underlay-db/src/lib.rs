@@ -20,8 +20,9 @@ pub use crate::identifiers::{
 };
 pub use crate::migrations::{load_migrator_from_dir, run_migrations};
 pub use crate::pool::{
-    create_pool, DbConfig, DbPool, DEFAULT_ACQUIRE_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS,
-    DEFAULT_MAX_CONNECTIONS, DEFAULT_MIN_CONNECTIONS,
+    create_migration_pool, create_pool, DbConfig, DbPool, PoolingMode,
+    DEFAULT_ACQUIRE_TIMEOUT_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_MIN_CONNECTIONS,
 };
 pub use crate::reorder::{reorder_scoped, ReorderConflict, ReorderError, ReorderScope};
 pub use crate::schemas::{

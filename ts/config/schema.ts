@@ -39,6 +39,8 @@ const defaults: ConfigTable = {
 		postgres: {
 			url: "",
 			test_url: "",
+			pooling: "session",
+			statement_cache_capacity: 0,
 			max_connections: 10,
 			min_connections: 1,
 			acquire_timeout_secs: 30,
@@ -134,6 +136,7 @@ export const FILE_SECRET_PATHS = [
 
 export const ENV_SECRET_BINDINGS = {
 	DATABASE_URL: "services.postgres.url",
+	MIGRATION_DATABASE_URL: "services.postgres.migration_url",
 	TEST_DATABASE_URL: "services.postgres.test_url",
 	AWS_ACCESS_KEY_ID: "services.s3.access_key_id",
 	AWS_SECRET_ACCESS_KEY: "services.s3.secret_access_key",
@@ -169,6 +172,22 @@ function decodeShared(
 		}
 
 		if (typeof value === "string") value = value.trim() || undefined;
+		if (path === "services.postgres.statement_cache_capacity") {
+			if (value === undefined) continue;
+			if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+				error(path, "expected a non-negative integer");
+				continue;
+			}
+		}
+		if (
+			path === "services.postgres.pooling" &&
+			value !== undefined &&
+			value !== "session" &&
+			value !== "transaction"
+		) {
+			error(path, "expected session or transaction");
+			continue;
+		}
 		if (Array.isArray(fallback)) {
 			if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
 				result[key] = value.map((item) => item.trim()).filter(Boolean);
@@ -194,6 +213,17 @@ function decodeShared(
 
 export function decodeConfig(config: ConfigTable, error: AddIssue): ConfigTable {
 	const result = decodeShared(config, defaults, error);
+	const postgres =
+		isTable(result.services) && isTable(result.services.postgres)
+			? result.services.postgres
+			: undefined;
+	if (
+		postgres?.pooling === "transaction" &&
+		typeof postgres.statement_cache_capacity === "number" &&
+		postgres.statement_cache_capacity !== 0
+	) {
+		error("services.postgres.statement_cache_capacity", "must be 0 with transaction pooling");
+	}
 	const app = result.app;
 	const namespaces = isTable(app) && Array.isArray(app.namespaces) ? app.namespaces : [];
 	if (namespaces.some((name) => typeof name === "string" && Object.hasOwn(defaults, name))) {

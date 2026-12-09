@@ -72,6 +72,8 @@ csrf_protection = true
 [services.postgres]
 url = ""                     # secret: files in local-dev only
 test_url = ""                # secret: files in local-dev only
+pooling = "session"          # session | transaction
+# statement_cache_capacity = 0  # optional; transaction defaults to 0
 max_connections = 10
 min_connections = 1
 acquire_timeout_secs = 30
@@ -221,6 +223,10 @@ Lowest first:
 5. env bindings, shared and app
 6. dev-profile values (`ENVIRONMENT=effigy` only)
 
+Transaction pooling requires a zero statement cache capacity. A deployed load
+using it requires `MIGRATION_DATABASE_URL` for session-bound migrations.
+Session pooling leaves the SQLx cache default unchanged unless configured.
+
 ## Env overrides
 
 An empty variable is unset. An invalid value is an error naming the key, never
@@ -231,6 +237,7 @@ the value. Booleans are `true`, `false`, `1` or `0`; lists are comma-separated.
 | `ENVIRONMENT`, `CONFIG_DIR` | selection | all |
 | `HOST`, `PORT`, `SHUTDOWN_TIMEOUT_SECS`, `TRUSTED_PROXY`, `TRUSTED_PROXY_HOPS` | `server.*` | all |
 | `DATABASE_URL` | `services.postgres.url` | all |
+| `MIGRATION_DATABASE_URL` | `services.postgres.migration_url` (secret, env only) | all |
 | `TEST_DATABASE_URL` | `services.postgres.test_url` | local-dev |
 | `CORS_ORIGINS`, `COOKIE_DOMAIN`, `COOKIE_SECURE`, `CSRF_PROTECTION` | `web.*` | all, then validated |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` | `services.email.*` | all |

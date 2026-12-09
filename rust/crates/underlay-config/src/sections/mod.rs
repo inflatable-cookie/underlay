@@ -15,7 +15,8 @@ pub use app::{AppInfoSection, AppUrlsSection};
 pub use auth::AuthSection;
 pub use server::{LoggingSection, ServerSection, TrustedProxyMode};
 pub use services::{
-    EmailAdapterKind, EmailSection, PostgresSection, S3Section, ServicesSection, SmtpTlsMode,
+    EmailAdapterKind, EmailSection, PostgresPooling, PostgresSection, S3Section, ServicesSection,
+    SmtpTlsMode,
 };
 pub use web::{
     CookiesSection, CorsSection, ErrorTrackingSection, ObservabilitySection, SameSitePolicy,

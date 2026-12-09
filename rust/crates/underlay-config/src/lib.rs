@@ -42,9 +42,9 @@ pub use secret::Secret;
 pub use section_error::SectionError;
 pub use sections::{
     AppInfoSection, AppUrlsSection, AuthSection, CookiesSection, CorsSection, EmailAdapterKind,
-    EmailSection, ErrorTrackingSection, LoggingSection, ObservabilitySection, PostgresSection,
-    S3Section, SameSitePolicy, ServerSection, ServicesSection, SharedConfig, SmtpTlsMode,
-    TrustedProxyMode, WebSection,
+    EmailSection, ErrorTrackingSection, LoggingSection, ObservabilitySection, PostgresPooling,
+    PostgresSection, S3Section, SameSitePolicy, ServerSection, ServicesSection, SharedConfig,
+    SmtpTlsMode, TrustedProxyMode, WebSection,
 };
 pub use stack::ConfigStack;
 pub use underlay_core::{Environment, LogFormat};

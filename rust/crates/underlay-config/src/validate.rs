@@ -5,7 +5,7 @@ use underlay_core::Environment;
 use crate::loader::Service;
 use crate::profile::ROLE_NAMES;
 use crate::report::Report;
-use crate::sections::{EmailAdapterKind, SharedConfig, SmtpTlsMode};
+use crate::sections::{EmailAdapterKind, PostgresPooling, SharedConfig, SmtpTlsMode};
 use crate::url_shape::{is_local_host, is_loopback_host, WebUrl};
 
 pub(crate) fn validate(
@@ -16,6 +16,14 @@ pub(crate) fn validate(
 ) {
     always(config, report);
     if env.is_deployed() {
+        if config.services.postgres.pooling == PostgresPooling::Transaction
+            && config.services.postgres.migration_url.is_none()
+        {
+            report.error(
+                "MIGRATION_DATABASE_URL",
+                "required for transaction pooling when deployed",
+            );
+        }
         for service in services {
             match service {
                 Service::Postgres => deployed_postgres(config, report),
@@ -50,6 +58,14 @@ fn always(config: &SharedConfig, report: &mut Report) {
     }
 
     let db = &config.services.postgres;
+    if db.pooling == PostgresPooling::Transaction
+        && db.statement_cache_capacity.is_some_and(|n| n != 0)
+    {
+        report.error(
+            "services.postgres.statement_cache_capacity",
+            "must be 0 with transaction pooling",
+        );
+    }
     if db.max_connections == 0 {
         report.error("services.postgres.max_connections", "must be at least 1");
     }
@@ -162,6 +178,7 @@ fn url_shapes(config: &SharedConfig, report: &mut Report) {
     for (path, value) in [
         ("services.postgres.url", &db.url),
         ("services.postgres.test_url", &db.test_url),
+        ("services.postgres.migration_url", &db.migration_url),
     ] {
         if value.as_ref().is_some_and(|url| {
             !(url.expose().starts_with("postgres://") || url.expose().starts_with("postgresql://"))

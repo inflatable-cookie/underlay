@@ -566,3 +566,36 @@ fn every_failure_is_collected_and_apps_can_only_add() {
         ]
     );
 }
+
+#[test]
+fn transaction_pooling_requires_zero_cache_and_deployed_migration_url() {
+    let config = local("[services.postgres]\npooling = \"transaction\"\n")
+        .load(&[("ENVIRONMENT", "test")])
+        .expect("local config");
+    assert_eq!(
+        config
+            .shared
+            .services
+            .postgres
+            .effective_statement_cache_capacity(),
+        Some(0)
+    );
+    assert_eq!(
+        subjects(
+            local("[services.postgres]\npooling = \"transaction\"\nstatement_cache_capacity = 2\n")
+                .load(&[("ENVIRONMENT", "test")])
+        ),
+        ["services.postgres.statement_cache_capacity"]
+    );
+    let changes = [("services.postgres.pooling", "\"transaction\"")];
+    assert_eq!(
+        subjects(deployed("uat", &changes, &[])),
+        ["MIGRATION_DATABASE_URL"]
+    );
+    deployed(
+        "uat",
+        &changes,
+        &[("MIGRATION_DATABASE_URL", "postgres://direct/db")],
+    )
+    .expect("direct migration URL");
+}

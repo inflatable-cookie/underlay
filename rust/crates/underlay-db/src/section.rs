@@ -1,8 +1,8 @@
 //! [`DbConfig`] from `[services.postgres]` (feature `config`).
 
-use underlay_config::{PostgresSection, SectionError};
+use underlay_config::{PostgresPooling, PostgresSection, SectionError};
 
-use crate::DbConfig;
+use crate::{DbConfig, PoolingMode};
 
 impl DbConfig {
     /// Fails when no database URL is configured.
@@ -11,11 +11,22 @@ impl DbConfig {
             "services.postgres.url",
             "required; set DATABASE_URL",
         ))?;
-        Ok(Self::new(url.expose())
+        let mut config = Self::new(url.expose())
+            .with_pooling(match section.pooling {
+                PostgresPooling::Session => PoolingMode::Session,
+                PostgresPooling::Transaction => PoolingMode::Transaction,
+            })
             .with_max_connections(section.max_connections)
             .with_min_connections(section.min_connections)
             .with_acquire_timeout_secs(section.acquire_timeout_secs)
-            .with_idle_timeout_secs(section.idle_timeout_secs))
+            .with_idle_timeout_secs(section.idle_timeout_secs);
+        if let Some(url) = &section.migration_url {
+            config = config.with_migration_url(url.expose());
+        }
+        if let Some(capacity) = section.statement_cache_capacity {
+            config = config.with_statement_cache_capacity(capacity);
+        }
+        Ok(config)
     }
 }
 
@@ -27,6 +38,9 @@ mod tests {
     fn maps_the_url_and_pool_bounds() {
         let mut section = PostgresSection::default();
         section.url = Some("postgres://db/acme".into());
+        section.migration_url = Some("postgres://direct/acme".into());
+        section.pooling = PostgresPooling::Transaction;
+        section.statement_cache_capacity = Some(0);
         section.max_connections = 20;
         section.min_connections = 2;
         section.acquire_timeout_secs = 5;
@@ -34,6 +48,9 @@ mod tests {
 
         let config = DbConfig::from_section(&section).expect("config");
         assert_eq!(config.database_url(), "postgres://db/acme");
+        assert_eq!(config.migration_url(), "postgres://direct/acme");
+        assert_eq!(config.pooling(), PoolingMode::Transaction);
+        assert_eq!(config.statement_cache_capacity(), Some(0));
         assert_eq!(config.max_connections(), 20);
         assert_eq!(config.min_connections(), 2);
         assert_eq!(config.acquire_timeout_secs(), 5);
