@@ -91,7 +91,7 @@ tower-http = { version = "0.6", features = ["trace", "request-id", "propagate-he
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "postgres", "uuid", "migrate", "chrono"] }
 
 # === Authentication ===
-# JWT is provided by Underlay via `underlay-auth-jwt` (Ed25519 / EdDSA).
+# JWT is provided by Underlay via `underlay_auth::jwt` (Ed25519 / EdDSA).
 
 # === Observability ===
 tracing = "0.1"
@@ -104,8 +104,7 @@ dotenvy = "0.15"
 # Pin the same released rust-v tag across every Underlay crate used by the app.
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-auth-jwt = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
+underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["axum", "jwt"] }
 underlay-db = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["soft-delete"] }
 underlay-observability = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 underlay-metrics = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
@@ -325,8 +324,7 @@ edition.workspace = true
 
 [dependencies]
 underlay-core = { workspace = true }
-underlay-auth = { workspace = true }
-underlay-auth-jwt = { workspace = true }
+underlay-auth = { workspace = true, features = ["axum", "jwt"] }
 async-trait = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
@@ -424,13 +422,13 @@ pub trait AuthProvider: Send + Sync {
 }
 ```
 
-Production JWT is implemented by Underlay’s `underlay-auth-jwt` crate.
+Production JWT is implemented by Underlay’s `underlay_auth::jwt` module.
 
 - Algorithm: **Ed25519 / EdDSA**
-- Library: `jsonwebtoken` (via `underlay-auth-jwt`)
+- Library: `jsonwebtoken` (via `underlay_auth::jwt`)
 - Key formats: `AUTH_JWT_PRIVATE_KEY` is base64 PKCS#8 DER; `AUTH_JWT_PUBLIC_KEY` is base64url/base64 raw 32-byte public key
 
-You do not need to implement a `jwt.rs` module for the quickstart. Instead, wrap `underlay_auth_jwt::JwtService` in an `underlay_auth::AuthProvider` (see `apps/api/crates/auth/src/underlay.rs` below and `docs/guides/060-authentication.md`).
+You do not need to implement a `jwt.rs` module for the quickstart. Instead, wrap `underlay_auth::jwt::JwtService` in an `underlay_auth::AuthProvider` (see `apps/api/crates/auth/src/underlay.rs` below and `docs/guides/060-authentication.md`).
 
 Create `apps/api/crates/auth/src/underlay.rs`:
 
@@ -485,17 +483,17 @@ pub fn user_principal_from_underlay(principal: Principal) -> UserPrincipal {
 
 /// Production JWT auth provider.
 ///
-/// This uses Underlay’s `underlay-auth-jwt` crate, which implements Ed25519 / EdDSA
+/// This uses Underlay’s `underlay_auth::jwt` module, which implements Ed25519 / EdDSA
 /// JWT issuance + verification using `jsonwebtoken`.
 #[derive(Clone)]
 pub struct JwtAuthProvider {
-    jwt: underlay_auth_jwt::JwtService,
+    jwt: underlay_auth::jwt::JwtService,
 }
 
 impl JwtAuthProvider {
-    pub fn from_env() -> Result<Self, underlay_auth_jwt::JwtError> {
-        let config = underlay_auth_jwt::JwtConfig::from_env()?;
-        let jwt = underlay_auth_jwt::JwtService::new(config)?;
+    pub fn from_env() -> Result<Self, underlay_auth::jwt::JwtError> {
+        let config = underlay_auth::jwt::JwtConfig::from_env()?;
+        let jwt = underlay_auth::jwt::JwtService::new(config)?;
         Ok(Self { jwt })
     }
 }

@@ -24,6 +24,15 @@ EOF
 write_safe_fixture() {
 	local root="$1"
 	write_shared_fixture_files "$root"
+	cat > "$root/src/session.rs" <<'EOF'
+use underlay_auth::{
+    AuthProvider, session::SessionService,
+};
+
+fn inspect_refresh_claims(jwt: &JwtService, token: &str) {
+    jwt.verify_refresh_token(token);
+}
+EOF
 	cat > "$root/src/common.rs" <<'EOF'
 fn configure_cors(environment: Environment, origins: Vec<String>) -> CorsLayer {
     underlay_http::admin_cors_layer_with_headers(
@@ -94,6 +103,13 @@ EOF
 write_unsafe_fixture() {
 	local root="$1"
 	write_shared_fixture_files "$root"
+	cat > "$root/src/session.rs" <<'EOF'
+use underlay_auth::jwt::JwtService;
+
+fn inspect_refresh_claims(jwt: &JwtService, token: &str) {
+    jwt.verify_refresh_token(token);
+}
+EOF
 	cat > "$root/src/common.rs" <<'EOF'
 fn configure_cors() {
     admin_cors_layer();
@@ -365,6 +381,10 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 	fi
 
 	UNSAFE_OUTPUT="$(run_both_entry_points "$UNSAFE_ROOT" 1 "$bash_path")"
+	if ! grep -Eq 'FAIL +refresh-recheck.*underlay_auth::session::SessionService' <<<"$UNSAFE_OUTPUT"; then
+		echo "JWT-only refresh handling was not reported under $bash_path" >&2
+		exit 1
+	fi
 	if ! grep -Eq 'src/routes/unsafe\.rs:.*mount must be inside a development-only gate' <<<"$UNSAFE_OUTPUT"; then
 		echo "unguarded cross-file OpenAPI mount was not reported precisely under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2

@@ -1,3 +1,0 @@
-# Allowed direct third-party normal dependencies.
-[features]
-no-default-features = ["chrono", "serde", "serde_json", "sqlx", "thiserror"]

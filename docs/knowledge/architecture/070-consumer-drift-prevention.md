@@ -77,7 +77,7 @@ the mechanism is the reference app and templates, not a new crate API.
 ### B. Underlay-owned (proposed, in priority order)
 
 **B1. Session service.** ~~The largest remaining reimplementation
-class~~ — **done.** `underlay-auth-session` owns the canonical rotation
+class~~ — **done.** `underlay_auth::session` owns the canonical rotation
 state machine (RFC 6819 reuse detection + family revocation, CAS
 rotation, absolute timeout, account status re-check, fresh roles per
 rotation, fingerprint advisory/strict). All six consumers adopted it via
@@ -125,7 +125,7 @@ consumer pinned to a release can run the same checker without a sibling
 checkout. It verifies env fail-closed behavior, DB-error hygiene, per-mount
 OpenAPI development gates, seed gates (env AND local DB host), `{@html}`
 sanitization, no SVG regex blacklists, CSP at the serving layer, no tracked
-secrets, TOTP via `SecretCipher`, sessions via `underlay-auth-session`, role
+secrets, TOTP via `SecretCipher`, sessions via `underlay_auth::session`, role
 hierarchy guards, bounded list/search reads, sequential row-enrichment loops,
 and refresh via the crate. Bounded reads and deliberate sequential loops carry
 rule-scoped, reasoned allowances; see
@@ -161,7 +161,7 @@ Underlay Reference is the bootstrap source; its bugs cloned. Rules going forward
 1. **No security decision without an owner.** If a rule lives in one
    Underlay crate or one reference-app module, there is exactly one
    place to get it wrong. Session rotation is now single-owner
-   (`underlay-auth-session`). Remaining multi-owners: admin mutations
+   (`underlay_auth::session`). Remaining multi-owners: admin mutations
    (→ B2), env parsing (→ B3).
 2. **Secure by default, insecure by explicit opt-in.** Every permissive
    path must require a named, greppable flag (`ALLOW_NOOP_BLOB`,

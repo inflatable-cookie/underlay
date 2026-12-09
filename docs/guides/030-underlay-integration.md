@@ -10,8 +10,7 @@ Underlay is a reusable foundation that provides:
 |-------|---------|
 | `underlay-core` | IDs, error types, response envelopes, shared query types and opt-in tracing setup |
 | `underlay-http` | Axum helpers, CORS, standard error responses |
-| `underlay-auth` | Auth boundary, provider abstraction, Axum extractors |
-| `underlay-auth-jwt` | JWT issuance/verification (Ed25519 / EdDSA via `jsonwebtoken`) |
+| `underlay-auth` | Auth boundary and opt-in modules, including Axum extractors and Ed25519 JWT issuance and verification |
 | `underlay-db` | SQLx helpers (optional) |
 | `underlay-observability` | Request tracing and request IDs |
 | `underlay-metrics` | Prometheus registry helpers (optional) |
@@ -52,8 +51,7 @@ members = [
 [workspace.dependencies]
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["telemetry"] }
 underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["openapi"] }
-underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-auth-jwt = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
+underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["axum", "jwt"] }
 underlay-observability = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 underlay-metrics = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 ```

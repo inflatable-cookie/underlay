@@ -35,25 +35,17 @@ The security measures in this guide follow the **defence-in-depth** principle: m
 
 ### Overview
 
-Rate limiting prevents brute-force attacks by restricting how many requests a client can make in a time window. Underlay provides the `underlay-ratelimit` crate with pluggable backends.
+Rate limiting prevents brute-force attacks by restricting how many requests a client can make in a time window. Enable `ratelimit` on `underlay-auth` to use `underlay_auth::ratelimit`.
 
 ### Rust: Rate Limiter Setup
 
 ```rust
-use underlay_ratelimit::{RateLimiter, InMemoryBackend, RateLimitConfig};
+use underlay_auth::ratelimit::{InMemoryBackend, RateLimitConfig};
 use std::sync::Arc;
 
 // Create rate limiter with in-memory backend (for single-instance deployments)
-let rate_limiter = Arc::new(RateLimiter::new(
-    InMemoryBackend::new(),
-    RateLimitConfig::default()
-));
-
-// Configure specific limits
-let login_config = RateLimitConfig {
-    max_requests: 10,
-    window_seconds: 3600, // 10 attempts per hour
-};
+let rate_limiter = Arc::new(InMemoryBackend::single_instance());
+let login_config = RateLimitConfig::per_hour(10);
 ```
 
 ### Integration with Auth Service
@@ -61,7 +53,7 @@ let login_config = RateLimitConfig {
 Wire rate limiting into your auth service:
 
 ```rust
-use underlay_ratelimit::{RateLimiter, RateLimitResult};
+use underlay_auth::ratelimit::RateLimitBackend;
 
 impl YourAuthService {
     pub async fn login_with_password_and_ip(
@@ -73,11 +65,14 @@ impl YourAuthService {
         // Rate limit by email + IP combination
         let rate_key = format!("login:{}:{}", email.to_lowercase(), client_ip);
         
-        match self.rate_limiter.check(&rate_key).await {
-            RateLimitResult::Allowed => {},
-            RateLimitResult::Limited { retry_after } => {
-                return Err(AuthError::RateLimited { retry_after });
-            }
+        let result = self.rate_limiter
+            .check_and_increment(&rate_key, &self.login_config)
+            .await
+            .map_err(|err| AuthError::Internal(err.to_string()))?;
+        if result.is_denied() {
+            return Err(AuthError::RateLimited {
+                retry_after_seconds: result.retry_after_secs(),
+            });
         }
         
         // Proceed with authentication...
@@ -327,12 +322,12 @@ pub async fn login_with_password_and_ip(
 
 ### Overview
 
-Strong password policies prevent weak credentials from being the entry point for attackers. Underlay provides `PasswordStrengthAnalyzer` in the `underlay-auth-password` crate.
+Strong password policies prevent weak credentials from being the entry point for attackers. Underlay provides `PasswordStrengthAnalyzer` in the `underlay_auth::password` module.
 
 ### Rust Implementation
 
 ```rust
-use underlay_auth_password::PasswordStrengthAnalyzer;
+use underlay_auth::password::PasswordStrengthAnalyzer;
 
 impl YourAuthService {
     /// Validate password meets security requirements.
@@ -340,7 +335,7 @@ impl YourAuthService {
         let analyzer = PasswordStrengthAnalyzer::new()
             .with_min_length(12);  // NIST recommends 8+, we use 12
         
-        match analyzer.analyze(password) {
+        match analyzer.validate(password) {
             Ok(_) => Ok(()),
             Err(e) => Err(AuthError::WeakPassword(e.to_string())),
         }
@@ -894,10 +889,10 @@ function createCspResolveOptions(
 ): ResolveOptions;
 ```
 
-### underlay-ratelimit (Rust)
+### Rate-limit backends in Rust
 
 ```rust
-use underlay_ratelimit::{RateLimitBackend, RateLimitConfig};
+use underlay_auth::ratelimit::{RateLimitBackend, RateLimitConfig};
 
 // Backends implement the RateLimitBackend trait:
 //   check / increment / reset / check_and_increment
@@ -905,13 +900,12 @@ pub trait RateLimitBackend { /* ... */ }
 
 // InMemoryBackend: single-instance / non-production only (process-local
 // counters; spread across replicas and wiped on restart).
-let dev = underlay_ratelimit::InMemoryBackend::single_instance();
+let dev = underlay_auth::ratelimit::InMemoryBackend::single_instance();
 
-// PostgresBackend (feature = "postgres"): the distributed production path.
+// PostgresBackend (underlay-auth feature "ratelimit-postgres").
 // Atomic INSERT ... ON CONFLICT counters shared across every app replica.
-// Requires the 0001__rate_limit_counters migration.
-# #[cfg(feature = "postgres")]
-let prod = underlay_ratelimit::PostgresBackend::new(pool);
+// Apply migrations/ratelimit/0001__rate_limit_counters.sql from underlay-auth.
+let prod = underlay_auth::ratelimit::PostgresBackend::new(pool);
 
 let config = RateLimitConfig::per_minute(10);
 ```
@@ -923,7 +917,7 @@ attempts across replicas and a restart clears every counter. There is no
 `RedisBackend` in-tree today - implement the trait against Redis
 (`INCR`+`EXPIRE`) if you prefer that store.
 
-### underlay-auth-password (Rust)
+### Password strength in Rust
 
 ```rust
 // Password strength
@@ -931,7 +925,7 @@ pub struct PasswordStrengthAnalyzer;
 impl PasswordStrengthAnalyzer {
     pub fn new() -> Self;
     pub fn with_min_length(self, len: usize) -> Self;
-    pub fn analyze(&self, password: &str) -> Result<PasswordStrength, PasswordError>;
+    pub fn validate(&self, password: &str) -> Result<PasswordAnalysis, String>;
 }
 ```
 

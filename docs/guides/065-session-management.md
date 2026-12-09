@@ -61,7 +61,7 @@ Create `apps/api/crates/auth/src/session.rs`:
 
 ```rust
 use underlay_auth::{AuthError, AuthResult};
-use underlay_auth_jwt::JwtService;
+use underlay_auth::jwt::JwtService;
 use underlay_core::Uuid;
 use std::sync::Arc;
 

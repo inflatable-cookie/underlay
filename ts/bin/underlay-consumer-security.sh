@@ -254,7 +254,7 @@ if ! skip "totp-cipher"; then
 fi
 
 # --------------------------------------------------------------------------
-# check-canonical-sessions: session rotation via underlay-auth-session only
+# check-canonical-sessions: session rotation via underlay_auth::session only
 # --------------------------------------------------------------------------
 if ! skip "canonical-sessions"; then
   hits=$(rg -l "fn rotate_session_if_current|\.rotate_session_if_current\(" "$ROOT" --type rust -g '!target' 2>/dev/null \
@@ -286,10 +286,12 @@ fi
 
 # --------------------------------------------------------------------------
 # check-refresh-recheck: refresh must re-check account status
-# (implied by canonical-sessions when using the crate; explicit for stragglers)
+# (implied by canonical-sessions when using the shared session service)
 # --------------------------------------------------------------------------
 if ! skip "refresh-recheck"; then
-  if rg -l "underlay_auth_session|underlay-auth-session" "$ROOT" -g 'Cargo.toml' 2>/dev/null | rg -q "."; then
+  if rg -lU 'underlay_auth\s*::\s*(\{[^;]*\b)?session\b' "$ROOT" --type rust -g '!target' 2>/dev/null \
+       | rg -qv '/underlay/' \
+    || rg -l "underlay_auth_session|underlay-auth-session" "$ROOT" -g 'Cargo.toml' 2>/dev/null | rg -q "."; then
     pass "refresh-recheck"
   else
     refresh_files=$(rg -l "verify_refresh_token" "$ROOT" --type rust -g '!target' 2>/dev/null \
@@ -297,7 +299,7 @@ if ! skip "refresh-recheck"; then
     if [[ -z "$refresh_files" ]]; then
       pass "refresh-recheck (no refresh path)"
     else
-      fail "refresh-recheck" "refresh token handling without underlay-auth-session:\n$refresh_files"
+      fail "refresh-recheck" "refresh token handling without underlay_auth::session::SessionService:\n$refresh_files"
     fi
   fi
 fi

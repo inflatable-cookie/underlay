@@ -49,9 +49,9 @@ Primary:
 - [`rust/crates/underlay-email/src/manager.rs`](../../../rust/crates/underlay-email/src/manager.rs)
 - [`rust/crates/underlay-email/src/types.rs`](../../../rust/crates/underlay-email/src/types.rs)
 - [`rust/crates/underlay-email/src/templates.rs`](../../../rust/crates/underlay-email/src/templates.rs)
-- [`rust/crates/underlay-ratelimit/src/lib.rs`](../../../rust/crates/underlay-ratelimit/src/lib.rs)
-- [`rust/crates/underlay-ratelimit/src/backend.rs`](../../../rust/crates/underlay-ratelimit/src/backend.rs)
-- [`rust/crates/underlay-ratelimit/src/config.rs`](../../../rust/crates/underlay-ratelimit/src/config.rs)
+- [`rust/crates/underlay-auth/src/ratelimit/mod.rs`](../../../rust/crates/underlay-auth/src/ratelimit/mod.rs)
+- [`rust/crates/underlay-auth/src/ratelimit/backend.rs`](../../../rust/crates/underlay-auth/src/ratelimit/backend.rs)
+- [`rust/crates/underlay-auth/src/ratelimit/config.rs`](../../../rust/crates/underlay-auth/src/ratelimit/config.rs)
 - [`rust/crates/underlay-db/src/security_alerts/mod.rs`](../../../rust/crates/underlay-db/src/security_alerts/mod.rs)
 - [`rust/crates/underlay-db/src/security_alerts/types.rs`](../../../rust/crates/underlay-db/src/security_alerts/types.rs)
 - [`rust/crates/underlay-db/src/security_alerts/detector.rs`](../../../rust/crates/underlay-db/src/security_alerts/detector.rs)
@@ -301,7 +301,7 @@ Rules:
 
 ### Rate limiting
 
-`underlay-ratelimit` owns the generic rate-limit backend contract.
+`underlay_auth::ratelimit` owns the generic rate-limit backend contract.
 
 Core pieces:
 

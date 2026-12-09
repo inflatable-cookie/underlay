@@ -5,9 +5,9 @@
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 use std::sync::Arc;
-use underlay_auth_password::PasswordStrengthAnalyzer;
+use underlay_auth::password::PasswordStrengthAnalyzer;
+use underlay_auth::ratelimit::{InMemoryBackend, RateLimitBackend, RateLimitConfig, RateLimitError};
 use underlay_core::Uuid;
-use underlay_ratelimit::{InMemoryBackend, RateLimitConfig, RateLimitResult, RateLimiter};
 
 // =============================================================================
 // Configuration
@@ -37,7 +37,8 @@ impl Default for LockoutConfig {
 
 pub struct AuthService {
     pool: PgPool,
-    rate_limiter: Arc<RateLimiter<InMemoryBackend>>,
+    rate_limiter: Arc<InMemoryBackend>,
+    login_config: RateLimitConfig,
     lockout_config: LockoutConfig,
     password_analyzer: PasswordStrengthAnalyzer,
 }
@@ -45,13 +46,7 @@ pub struct AuthService {
 impl AuthService {
     pub fn new(pool: PgPool) -> Self {
         // Configure rate limiter
-        let rate_limiter = Arc::new(RateLimiter::new(
-            InMemoryBackend::new(),
-            RateLimitConfig {
-                max_requests: 10,
-                window_seconds: 3600, // 10 attempts per hour
-            },
-        ));
+        let rate_limiter = Arc::new(InMemoryBackend::single_instance());
 
         // Configure password analyzer with 12 char minimum
         let password_analyzer = PasswordStrengthAnalyzer::new().with_min_length(12);
@@ -59,6 +54,7 @@ impl AuthService {
         Self {
             pool,
             rate_limiter,
+            login_config: RateLimitConfig::per_hour(10),
             lockout_config: LockoutConfig::default(),
             password_analyzer,
         }
@@ -70,7 +66,7 @@ impl AuthService {
 
     /// Validate password meets security requirements.
     fn validate_password(&self, password: &str) -> Result<(), AuthError> {
-        match self.password_analyzer.analyze(password) {
+        match self.password_analyzer.validate(password) {
             Ok(_) => Ok(()),
             Err(e) => Err(AuthError::WeakPassword(e.to_string())),
         }
@@ -84,12 +80,13 @@ impl AuthService {
     async fn check_rate_limit(&self, email: &str, ip: &str) -> Result<(), AuthError> {
         let key = format!("login:{}:{}", email.to_lowercase(), ip);
 
-        match self.rate_limiter.check(&key).await {
-            RateLimitResult::Allowed => Ok(()),
-            RateLimitResult::Limited { retry_after } => {
-                Err(AuthError::RateLimited { retry_after })
-            }
+        let result = self.rate_limiter.check_and_increment(&key, &self.login_config).await?;
+        if result.is_denied() {
+            return Err(AuthError::RateLimited {
+                retry_after: result.retry_after_secs(),
+            });
         }
+        Ok(())
     }
 
     // -------------------------------------------------------------------------
@@ -313,6 +310,9 @@ pub enum AuthError {
 
     #[error("Rate limited, try again in {retry_after} seconds")]
     RateLimited { retry_after: u64 },
+
+    #[error("Rate limiter unavailable")]
+    RateLimitBackend(#[from] RateLimitError),
 
     #[error("Account locked, try again in {retry_after_seconds} seconds")]
     AccountLocked { retry_after_seconds: u64 },

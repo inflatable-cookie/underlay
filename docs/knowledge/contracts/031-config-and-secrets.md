@@ -344,7 +344,7 @@ Enable the feature shown to build a service config from a section.
 | `underlay-blob` (`config` enables `s3`) | `S3Config` |
 | `underlay-core` (`aws`) | `AwsConfig`, including static credentials |
 | `underlay-http` (`config`) | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig` (`from_section` and `admin_from_section`), `AuthCookieConfig` (from `[web.cookies]` and `[auth]`) |
-| `underlay-auth-webauthn` (`config`) | `WebAuthnConfig` from `[auth]` and `[app.urls]` |
+| `underlay_auth::webauthn` (`webauthn` and `config`) | `WebAuthnConfig` from `[auth]` and `[app.urls]` |
 
 - `underlay-config` depends on `underlay-core`, serde and TOML (plus
   `thiserror` and `tracing`). Core is used with default features disabled.

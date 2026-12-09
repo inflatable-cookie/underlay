@@ -58,12 +58,12 @@ pub struct UserPrincipal {
 
 Your app implements Underlay's provider boundary (`underlay_auth::AuthProvider`).
 
-For production JWT, use Underlay's `underlay-auth-jwt` crate (it uses `jsonwebtoken` under the hood) and validate **Ed25519 / EdDSA** tokens.
+For production JWT, use Underlay's `underlay_auth::jwt` module (it uses `jsonwebtoken` under the hood) and validate **Ed25519 / EdDSA** tokens.
 
 ```rust
 use async_trait::async_trait;
 use underlay_auth::{AuthProvider, AuthResult, Principal, RoleSet};
-use underlay_auth_jwt::JwtService;
+use underlay_auth::jwt::JwtService;
 
 #[derive(Clone)]
 pub struct JwtAuthProvider {
@@ -172,7 +172,7 @@ pub use underlay::{user_principal_from_underlay, DevBearerUuidAuthProvider};
 | Mode | Provider | Security | Use Case |
 |------|----------|----------|----------|
 | Development | `DevBearerUuidAuthProvider` | ⚠️ NONE | Local development only |
-| Production | `JwtAuthProvider` (backed by `underlay-auth-jwt`) | ✅ Secure | Production deployment |
+| Production | `JwtAuthProvider` (backed by `underlay_auth::jwt`) | ✅ Secure | Production deployment |
 
 **Critical:** Never enable dev mode in production.
 
@@ -188,7 +188,7 @@ use myapp_auth::{AuthProvider, user_principal_from_underlay};
 #[derive(Clone)]
 pub struct AppState {
     pub auth_provider: Arc<dyn AuthProvider>,
-    pub auth_state: underlay_auth_state::AuthStateStore,
+    pub auth_state: underlay_auth::state_postgres::AuthStateStore,
     pub pool: myapp_db::PgPool,
 }
 
@@ -206,7 +206,7 @@ Create `apps/api/crates/auth/src/service.rs` to handle login logic and token iss
 ```rust
 use std::sync::Arc;
 use underlay_auth::{AuthError, AuthResult};
-use underlay_auth_jwt::JwtService;
+use underlay_auth::jwt::JwtService;
 use underlay_core::Uuid;
 
 use crate::{AuthSession, UserId};
@@ -264,7 +264,7 @@ impl MyAppAuthService {
 
 ```rust
 use myapp_auth::{DevBearerUuidAuthProvider, JwtAuthProvider};
-use underlay_auth_jwt::{JwtConfig, JwtService};
+use underlay_auth::jwt::{JwtConfig, JwtService};
 
 fn create_auth_provider() -> Arc<dyn underlay_auth::AuthProvider> {
     let dev_auth_enabled = std::env::var("MYAPP_API_DEV_AUTH")
@@ -316,22 +316,22 @@ pub async fn list_artists(
 
 ## TOTP Two-Factor Authentication
 
-Underlay provides `underlay-auth-totp` for Time-based One-Time Password support.
+Underlay provides `underlay_auth::totp` for Time-based One-Time Password support.
 
 ### Adding TOTP to Your App
 
 ```toml
 # apps/api/crates/auth/Cargo.toml
 [dependencies]
-underlay-auth-totp = { path = "../../../underlay/rust/crates/underlay-auth-totp" }
+underlay-auth = { path = "../../../underlay/rust/crates/underlay-auth", features = ["totp", "state-postgres"] }
 underlay-auth-state = { path = "../../../underlay/rust/crates/underlay-auth-state" }
 ```
 
 ### TOTP Service Setup
 
 ```rust
-use underlay_auth_totp::{TotpSetup, TotpError};
-use underlay_auth_state::AuthStateStore; // Add this
+use underlay_auth::totp::{TotpSetup, TotpError};
+use underlay_auth::state_postgres::AuthStateStore; // Add this
 
 pub struct TotpAuthService {
     totp: TotpService,
@@ -345,7 +345,7 @@ impl TotpAuthService {
             digits: 6,
             period_seconds: 30,
             skew_steps: 1,
-            algorithm: underlay_auth_totp::TotpAlgorithm::Sha1,
+            algorithm: underlay_auth::totp::TotpAlgorithm::Sha1,
         };
         Self {
             totp: TotpService::new(Some(config)),
@@ -358,7 +358,7 @@ impl TotpAuthService {
 ### Generating TOTP Setup (QR Code for User)
 
 ```rust
-use underlay_auth_totp::{TotpSetup, TotpError};
+use underlay_auth::totp::{TotpSetup, TotpError};
 
 impl TotpAuthService {
     /// Generate TOTP secret, provisioning URI, and QR code for user setup
@@ -385,7 +385,7 @@ The `TotpSetup` struct contains:
 ### Verifying TOTP Codes
 
 ```rust
-use underlay_auth_totp::{TwoFactorCode, TwoFactorVerified};
+use underlay_auth::totp::{TwoFactorCode, TwoFactorVerified};
 
 impl TotpAuthService {
     /// Verify a TOTP code or backup code during login
@@ -457,21 +457,21 @@ CREATE INDEX idx_auth_backup_codes_user_id ON auth_backup_codes(user_id);
 
 ## WebAuthn / PassKey Authentication
 
-Underlay provides `underlay-auth-webauthn` for passwordless authentication using WebAuthn/PassKeys.
+Underlay provides `underlay_auth::webauthn` for passwordless authentication using WebAuthn/PassKeys.
 
 ### Adding WebAuthn to Your App
 
 ```toml
 # apps/api/crates/auth/Cargo.toml
 [dependencies]
-underlay-auth-webauthn = { path = "../../../underlay/rust/crates/underlay-auth-webauthn" }
+underlay-auth = { path = "../../../underlay/rust/crates/underlay-auth", features = ["webauthn", "state-postgres"] }
 ```
 
 ### WebAuthn Service Setup
 
 ```rust
-use underlay_auth_webauthn::{WebAuthnService, WebAuthnConfig};
-use underlay_auth_state::AuthStateStore;
+use underlay_auth::webauthn::{WebAuthnService, WebAuthnConfig};
+use underlay_auth::state_postgres::AuthStateStore;
 use chrono::Duration;
 
 pub struct WebAuthnAuthService {
@@ -492,7 +492,7 @@ impl WebAuthnAuthService {
 ### PassKey Registration (User adds a PassKey)
 
 ```rust
-use underlay_auth_webauthn::{
+use underlay_auth::webauthn::{
     StartPasskeyRegistrationRequest, StartPasskeyRegistrationResponse,
     FinishPasskeyRegistrationRequest, FinishPasskeyRegistrationResponse,
     StoredPasskey,
@@ -577,7 +577,7 @@ impl WebAuthnAuthService {
 ### PassKey Authentication (Login)
 
 ```rust
-use underlay_auth_webauthn::{
+use underlay_auth::webauthn::{
     StartPasskeyAuthenticationRequest, StartPasskeyAuthenticationResponse,
     FinishPasskeyAuthenticationRequest, FinishPasskeyAuthenticationResponse,
 };
@@ -680,7 +680,7 @@ impl WebAuthnAuthService {
 -- secret_encrypted: CBOR-encoded credential data (or JSON via webauthn-rs serialization)
 -- metadata: { credential_id, transports, last_counter }
 
--- The underlay-auth-webauthn crate uses JSON serialization:
+-- The WebAuthn module uses JSON serialization:
 -- StoredPasskey { credential_id, passkey_json, counter }
 ```
 
@@ -796,7 +796,7 @@ Underlay provides `AuthStateStore` (from `underlay-auth-state`) for managing sho
 ### AuthStateStore API
 
 ```rust
-use underlay_auth_state::AuthStateStore;
+use underlay_auth::state_postgres::AuthStateStore;
 use underlay_core::Uuid;
 use chrono::Duration;
 use serde_json::Value;
@@ -900,7 +900,7 @@ This is a production-ready pattern showing how to split login into two steps whe
 
 ```rust
 use serde::{Deserialize, Serialize};
-use underlay_auth_state::AuthStateStore;
+use underlay_auth::state_postgres::AuthStateStore;
 use underlay_core::Uuid;
 use chrono::Duration;
 
@@ -1182,7 +1182,7 @@ loop {
 
 ## OAuth2 (Google) Authentication
 
-Underlay provides `underlay-auth-oauth` for Google Sign-In with two service layers:
+Underlay provides `underlay_auth::oauth` for Google Sign-In with two service layers:
 
 1. **`GoogleOAuthService`** - Low-level OAuth2 protocol helpers
 2. **`GoogleOAuthAppService`** - Higher-level service with repository integration for user/credential management
@@ -1192,13 +1192,13 @@ Underlay provides `underlay-auth-oauth` for Google Sign-In with two service laye
 ```toml
 # apps/api/crates/auth/Cargo.toml
 [dependencies]
-underlay-auth-oauth = { path = "../../../underlay/rust/crates/underlay-auth-oauth" }
+underlay-auth = { path = "../../../underlay/rust/crates/underlay-auth", features = ["oauth"] }
 ```
 
 ### OAuth Service Setup
 
 ```rust
-use underlay_auth_oauth::{GoogleOAuthService, GoogleOAuthConfig, GoogleOAuthAppService};
+use underlay_auth::oauth::{GoogleOAuthService, GoogleOAuthConfig, GoogleOAuthAppService};
 
 pub struct OAuthAuthService {
     // Low-level service for token operations
@@ -1229,7 +1229,7 @@ Use `GoogleOAuthService` directly when you need fine-grained control:
 ```rust
 impl OAuthAuthService {
     /// Step 1: Start OAuth flow - returns authorization URL and state
-    pub fn start_login(&self) -> AuthResult<underlay_auth_oauth::OAuthStart> {
+    pub fn start_login(&self) -> AuthResult<underlay_auth::oauth::OAuthStart> {
         self.google.start_login()
     }
 
@@ -1247,7 +1247,7 @@ impl OAuthAuthService {
         &self,
         code: &str,
         pkce_verifier: &str,
-    ) -> AuthResult<underlay_auth_oauth::TokenSet> {
+    ) -> AuthResult<underlay_auth::oauth::TokenSet> {
         self.google.exchange_code(code, pkce_verifier).await
     }
 
@@ -1255,7 +1255,7 @@ impl OAuthAuthService {
     pub async fn refresh_token(
         &self,
         refresh_token: &str,
-    ) -> AuthResult<underlay_auth_oauth::TokenSet> {
+    ) -> AuthResult<underlay_auth::oauth::TokenSet> {
         self.google.refresh(refresh_token).await
     }
 
@@ -1263,7 +1263,7 @@ impl OAuthAuthService {
     pub async fn fetch_userinfo(
         &self,
         access_token: &str,
-    ) -> AuthResult<underlay_auth_oauth::GoogleUserInfo> {
+    ) -> AuthResult<underlay_auth::oauth::GoogleUserInfo> {
         self.google.fetch_userinfo(access_token).await
     }
 }
@@ -1274,7 +1274,7 @@ impl OAuthAuthService {
 Use `GoogleOAuthAppService` for complete OAuth callback handling including user creation and credential linking:
 
 ```rust
-use underlay_auth_oauth::{
+use underlay_auth::oauth::{
     OAuthCallbackRequest, OAuthLoginState, OAuthLoginResult,
     CredentialRepository, UserRepository,
 };
@@ -1332,7 +1332,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
-use underlay_auth_oauth::{OAuthCallbackRequest, OAuthLoginState};
+use underlay_auth::oauth::{OAuthCallbackRequest, OAuthLoginState};
 use underlay_core::Uuid;
 use sqlx::PgPool;
 
@@ -1346,7 +1346,7 @@ pub async fn oauth_start(
     State(state): State<Arc<AppState>>,
 ) -> impl IntoResponse {
     // Generate PKCS wrapper for the exchange
-    let pkce_verifier = underlay_auth_oauth::generate_pkce_verifier();
+    let pkce_verifier = underlay_auth::oauth::generate_pkce_verifier();
     
     // Create a state ID to track this login attempt
     let state_id = Uuid::new_v7();
@@ -1536,14 +1536,14 @@ let config = GoogleOAuthConfig {
 
 ## Password Authentication
 
-Underlay provides `underlay-auth-password` for secure password authentication using Argon2id hashing with configurable security policies.
+Underlay provides `underlay_auth::password` for secure password authentication using Argon2id hashing with configurable security policies.
 
 ### Adding Password Auth to Your App
 
 ```toml
 # apps/api/crates/auth/Cargo.toml
 [dependencies]
-underlay-auth-password = { path = "../../../underlay/rust/crates/underlay-auth-password" }
+underlay-auth = { path = "../../../underlay/rust/crates/underlay-auth", features = ["password"] }
 ```
 
 ### Password Auth Components
@@ -1561,7 +1561,7 @@ The password crate provides:
 Configure security policies:
 
 ```rust
-use underlay_auth_password::{PasswordConfig, CompromisedPasswordStrategy};
+use underlay_auth::password::{PasswordConfig, CompromisedPasswordStrategy};
 
 let config = PasswordConfig {
     max_failed_attempts: 5,           // Lockout after 5 failures
@@ -1588,7 +1588,7 @@ Implement the `PasswordAuthRepository` trait for your database:
 
 ```rust
 use async_trait::async_trait;
-use underlay_auth_password::{PasswordAuthRepository, PasswordAuthResult, FailedLoginAttempt};
+use underlay_auth::password::{PasswordAuthRepository, PasswordAuthResult, FailedLoginAttempt};
 use underlay_core::Uuid;
 use underlay_auth::{User, Credential, CredentialMetadata};
 
@@ -1693,7 +1693,7 @@ impl PasswordAuthRepository for PgAuthRepository {
 ### Password Service Setup
 
 ```rust
-use underlay_auth_password::{PasswordAuthService, PasswordConfig, Argon2Hasher};
+use underlay_auth::password::{PasswordAuthService, PasswordConfig, Argon2Hasher};
 use std::sync::Arc;
 
 pub struct PasswordAuth {
@@ -1930,7 +1930,7 @@ CREATE INDEX idx_auth_rate_limits_expires ON auth_rate_limits(expires_at);
 ### Error Types
 
 ```rust
-use underlay_auth_password::PasswordAuthError;
+use underlay_auth::password::PasswordAuthError;
 
 match result {
     Ok(user) => { /* success */ }
@@ -1958,7 +1958,7 @@ match result {
 
 ## Email TOTP Verification
 
-Underlay provides `underlay-auth-email-totp` for email-based one-time password verification. This is useful for:
+Underlay provides `underlay_auth::email_totp` for email-based one-time password verification. This is useful for:
 
 - **Forgot password flows** - Verify email ownership before allowing password reset
 - **Login fallback** - Alternative 2FA when user doesn't have their authenticator app
@@ -1970,13 +1970,13 @@ Underlay provides `underlay-auth-email-totp` for email-based one-time password v
 ```toml
 # apps/api/crates/auth/Cargo.toml
 [dependencies]
-underlay-auth-email-totp = { path = "../../../underlay/rust/crates/underlay-auth-email-totp" }
+underlay-auth = { path = "../../../underlay/rust/crates/underlay-auth", features = ["email-totp"] }
 ```
 
 ### Configuration
 
 ```rust
-use underlay_auth_email_totp::EmailTotpConfig;
+use underlay_auth::email_totp::EmailTotpConfig;
 
 let config = EmailTotpConfig {
     code_expiry_minutes: 10,     // Code expires after 10 minutes
@@ -1999,7 +1999,7 @@ Email TOTP requires two repository traits for storage. Implement these for your 
 ```rust
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use underlay_auth_email_totp::{
+use underlay_auth::email_totp::{
     EmailTotpCodeRepository, EmailTotpResult, RateLimitStatus, StoredCode,
 };
 
@@ -2063,7 +2063,7 @@ impl EmailTotpCodeRepository for MyCodeRepository {
 **VerificationSessionRepository** - Manages verification sessions:
 
 ```rust
-use underlay_auth_email_totp::{
+use underlay_auth::email_totp::{
     VerificationSessionRepository, VerificationSession, EmailTotpResult,
 };
 
@@ -2108,7 +2108,7 @@ Implement the `EmailTotpSender` trait to send verification emails:
 
 ```rust
 use async_trait::async_trait;
-use underlay_auth_email_totp::{EmailTotpSender, EmailTotpResult};
+use underlay_auth::email_totp::{EmailTotpSender, EmailTotpResult};
 
 pub struct MyEmailSender {
     // Your email infrastructure (SMTP, SES, SendGrid, etc.)
@@ -2146,7 +2146,7 @@ impl EmailTotpSender for MyEmailSender {
 ### Service Setup
 
 ```rust
-use underlay_auth_email_totp::{EmailTotpConfig, EmailTotpService};
+use underlay_auth::email_totp::{EmailTotpConfig, EmailTotpService};
 use std::sync::Arc;
 
 pub struct EmailTotpAuth {
@@ -2176,7 +2176,7 @@ impl EmailTotpAuth {
 **Request a verification code:**
 
 ```rust
-use underlay_auth_email_totp::purposes;
+use underlay_auth::email_totp::purposes;
 
 impl EmailTotpAuth {
     /// Send a verification code to the user's email
@@ -2240,7 +2240,7 @@ impl EmailTotpAuth {
 Use the provided purpose constants for consistency:
 
 ```rust
-use underlay_auth_email_totp::purposes;
+use underlay_auth::email_totp::purposes;
 
 // Available purposes:
 purposes::LOGIN              // "login" - Email-based 2FA for login
@@ -2366,7 +2366,7 @@ CREATE INDEX idx_verification_sessions_expires ON auth.verification_sessions(exp
 ### Error Handling
 
 ```rust
-use underlay_auth_email_totp::EmailTotpError;
+use underlay_auth::email_totp::EmailTotpError;
 
 match result {
     Ok(_) => { /* success */ }
@@ -2467,7 +2467,7 @@ MYAPP_API_DEV_AUTH=false
 # === OAuth token encryption (recommended if storing refresh tokens) ===
 #
 # If you store OAuth refresh tokens (e.g. Google) in your database, encrypt them at rest.
-# Underlay provides `underlay-auth-oauth::OAuthTokenCipher` which expects:
+# Underlay provides `underlay_auth::oauth::OAuthTokenCipher` which expects:
 # - AUTH_OAUTH_SECRET_KEY: base64/base64url of 32 random bytes (AES-256-GCM key)
 #
 # Generate one with:
@@ -2484,7 +2484,7 @@ AUTH_GOOGLE_REDIRECT_URI=https://myapp.com/auth/oauth/google/callback
 
 ### Key Generation
 
-Because `underlay-auth-jwt` expects specific key encodings (PKCS#8 DER for the private key, raw 32-byte public key), the easiest way to generate correct env values is via the helper in:
+Because `underlay_auth::jwt` expects specific key encodings (PKCS#8 DER for the private key, raw 32-byte public key), the easiest way to generate correct env values is via the helper in:
 
 - `docs/guides/code/060-authentication/generate-jwt-env.rs`
 
@@ -2503,7 +2503,7 @@ This prints `AUTH_JWT_PRIVATE_KEY=...` and `AUTH_JWT_PUBLIC_KEY=...` ready to pa
 
 ## JWT Claims and Validation
 
-`underlay-auth-jwt` verifies **Ed25519 / EdDSA** tokens using `jsonwebtoken`.
+`underlay_auth::jwt` verifies **Ed25519 / EdDSA** tokens using `jsonwebtoken`.
 
 ### Required JWT claims
 

@@ -5525,152 +5525,36 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
+ "base32",
  "base64 0.23.1",
+ "base64urlsafedata",
  "chrono",
- "getrandom 0.4.3",
- "http 1.5.0",
- "rand 0.10.4",
- "serde",
- "serde_json",
- "tokio",
- "underlay-core",
- "uuid",
-]
-
-[[package]]
-name = "underlay-auth-email-totp"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "chrono",
- "rand 0.10.4",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-auth",
-]
-
-[[package]]
-name = "underlay-auth-jwt"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "chrono",
+ "dashmap",
  "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hex",
+ "hmac",
  "jsonwebtoken",
- "rand 0.10.4",
- "serde",
- "serde_json",
- "sha2 0.11.2",
- "thiserror 2.0.21",
- "tokio",
- "underlay-auth",
- "underlay-core",
- "uuid",
-]
-
-[[package]]
-name = "underlay-auth-oauth"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "chrono",
  "oauth2",
+ "qrcode",
+ "rand 0.10.4",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-auth",
- "underlay-core",
- "url",
-]
-
-[[package]]
-name = "underlay-auth-password"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "base64 0.23.1",
- "chrono",
- "rand 0.10.4",
- "serde",
  "sha1 0.11.0",
- "tokio",
- "underlay-auth",
- "underlay-core",
- "underlay-ratelimit",
- "uuid",
- "zxcvbn",
-]
-
-[[package]]
-name = "underlay-auth-session"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "chrono",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "underlay-auth",
- "underlay-auth-jwt",
- "underlay-core",
-]
-
-[[package]]
-name = "underlay-auth-state-postgres"
-version = "0.13.1"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
+ "sha2 0.11.2",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "underlay-config",
  "underlay-core",
  "underlay-db",
  "underlay-testing",
-]
-
-[[package]]
-name = "underlay-auth-totp"
-version = "0.13.1"
-dependencies = [
- "base32",
- "chrono",
- "hex",
- "hmac",
- "qrcode",
- "rand 0.10.4",
- "sha1 0.11.0",
- "sha2 0.11.2",
- "thiserror 2.0.21",
- "tokio",
- "underlay-auth",
- "underlay-core",
- "underlay-ratelimit",
-]
-
-[[package]]
-name = "underlay-auth-webauthn"
-version = "0.13.1"
-dependencies = [
- "base64urlsafedata",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-auth",
- "underlay-config",
- "underlay-core",
  "url",
+ "uuid",
  "webauthn-rs",
+ "zxcvbn",
 ]
 
 [[package]]
@@ -5923,20 +5807,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "underlay-core",
-]
-
-[[package]]
-name = "underlay-ratelimit"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "dashmap",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-db",
- "underlay-testing",
 ]
 
 [[package]]

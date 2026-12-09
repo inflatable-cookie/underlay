@@ -78,7 +78,7 @@ GET /v1/admin/{domain}/{entities}?profile=list&page&limit&filter[x]=…&search=�
 
 ## 5. Sessions & auth
 
-- Session lifecycle only through `underlay_auth_session::SessionService`.
+- Session lifecycle only through `underlay_auth::session::SessionService`.
 - Refresh re-checks account status and re-issues roles (built into the
   crate — do not reimplement).
 

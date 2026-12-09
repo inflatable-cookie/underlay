@@ -25,14 +25,7 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 
 | Crate | Purpose |
 |-------|---------|
-| `underlay-auth` | Auth boundary types + `AuthProvider` trait + Axum `Authenticated` extractor |
-| `underlay-auth-session` | Session contracts and workflow helpers |
-| `underlay-auth-jwt` | JWT token issuance, verification, claims, key loading, and token fingerprinting (session lifecycle lives in `underlay-auth-session`) |
-| `underlay-auth-password` | Password authentication with Argon2id hashing |
-| `underlay-auth-totp` | Time-based One-Time Password (TOTP) primitives |
-| `underlay-auth-email-totp` | Email-based OTP verification flows |
-| `underlay-auth-webauthn` | WebAuthn / Passkey registration and authentication |
-| `underlay-auth-oauth` | OAuth2 provider primitives (Google, etc.) |
+| `underlay-auth` | Auth contracts, opt-in Axum extractors, credential workflows, sessions, Postgres auth state and rate limiting |
 
 ### Data & Storage
 
@@ -51,8 +44,6 @@ batches, proven against the live consumer fleet, `underlay-reference` and `acowt
 | `underlay-jobs` | Background job contracts, runner, registry, dead-letter contracts, event hooks, and scheduler config |
 | `underlay-jobs-postgres` | PostgreSQL job adapter: repositories, LISTEN/NOTIFY, scheduler runtime, outbox processor, maintenance tasks, and SQL constants |
 | `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES) and templates |
-| `underlay-ratelimit` | Rate limiting with pluggable backends |
-| `underlay-auth-state-postgres` | PostgreSQL auth-state adapter (`AuthStateStore`) for `underlay-auth` workflow state; configurable table |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |
 
 ### Developer Tools
@@ -77,11 +68,8 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 | `underlay-jobs-postgres` | none | PostgreSQL job adapter |
 | `underlay-media` | `renditions`, `nightfire`, `object-keys`, `full` | Storage + processing; `object-keys` adds no dependencies |
 | `underlay-observability` | `opentelemetry` | OpenTelemetry integration gate; adds no dependencies |
-| `underlay-ratelimit` | `postgres` | Postgres-backed rate-limit backend (`sqlx`, `underlay-db`) |
 | `underlay-testing` | `db`, `server`, `full` | Test infrastructure scope |
-| `underlay-auth-password` | `hibp` | Have I Been Pwned breach check |
-| `underlay-auth` | `hashing` | Optional password hashing support |
-| `underlay-auth-webauthn` | `attestation` | Attested passkey verification |
+| `underlay-auth` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-auth) | Empty defaults. Enable features for the auth and rate-limit paths the app imports. |
 
 ## TypeScript + Svelte
 
