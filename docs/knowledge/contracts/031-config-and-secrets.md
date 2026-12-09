@@ -180,7 +180,9 @@ Rules:
 - `Loaded<T>` holds `env`, `env_name`, `shared` and `app`.
   `Loaded::env_var(KEY)` returns a declared key and refuses any other.
 - `ConfigLoader::require(&[Service::..])` picks which deployed checks run, so
-  an API, a job runner and a tool can share files.
+  an API, a job runner and a tool can share files. TypeScript uses
+  `loadConfig({ require: ["Postgres", "Web"] })` with the same service names;
+  both loaders default to no required services.
 - `ConfigLoader::env_source(..)` replaces the process environment in tests;
   `ConfigLoader::env_override(key, value)` overlays a single variable on top of
   the process environment or `env_source` (and an empty string masks it as
@@ -229,7 +231,7 @@ SQLx's default; setting it to zero uses unnamed statements and is unsafe with
 transaction pooling because prepare and bind can reach different backends (see
 [PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288) and
 [SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). A deployed load
-using transaction pooling requires `MIGRATION_DATABASE_URL` for session-bound
+requiring Postgres with transaction pooling requires `MIGRATION_DATABASE_URL` for session-bound
 migrations.
 
 ## Env overrides
@@ -393,6 +395,10 @@ Enable the feature shown to build a service config from a section.
   `underlay-env-authority` cross-checks it against source reads, the Effigy
   secrets manifest, Render blueprints, and `config/*.toml` overlays, and
   supports `--live --consumer <name>` for process-env presence checks.
+  The source scan resolves unambiguous Rust string constants used in env reads.
+  For dynamic reads, including keys iterated from a `const` string slice, put
+  `// env-authority: keys KEY_A, KEY_B` on the read or preceding line. This
+  explicit list covers helper and loop data flow without guessing at it.
   `underlay_config::assert_env_keys_declared` checks Rust `AppSection::env_keys`
   parity in unit tests. Legacy `config/env-manifest.txt` and
   `config/required-secrets.txt` remain accepted with a deprecation warning

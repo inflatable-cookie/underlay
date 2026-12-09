@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::support::Stack;
-use crate::{AppSection, Loaded};
+use crate::{AppSection, Loaded, Service};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct Open(BTreeMap<String, toml::Value>);
@@ -28,6 +28,8 @@ struct Case {
     name: String,
     files: BTreeMap<String, Vec<String>>,
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    require: Vec<String>,
     expect: Expect,
 }
 
@@ -61,9 +63,22 @@ fn run(file: &str) {
             .map(|(name, text)| (name.as_str(), text.as_str()))
             .collect();
         let stack = Stack::new(&borrowed);
+        let services: Vec<Service> = case
+            .require
+            .iter()
+            .map(|name| match name.as_str() {
+                "Postgres" => Service::Postgres,
+                "Web" => Service::Web,
+                "Auth" => Service::Auth,
+                "Email" => Service::Email,
+                "S3" => Service::S3,
+                _ => panic!("unknown service {name}"),
+            })
+            .collect();
         let result = crate::ConfigLoader::new()
             .config_dir(&stack.0)
             .env_source(case.env.clone())
+            .require(&services)
             .load::<Open>();
         check(&format!("{file}: {}", case.name), &case.expect, result);
     }

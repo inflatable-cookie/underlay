@@ -18,6 +18,7 @@ Each file holds `cases`:
 
 - `files`: config file name to its lines, joined with `\n`
 - `env`: the whole environment
+- `require`: optional service names whose deployed checks apply
 - `expect.env`, `expect.envName`: behaviour class and overlay name
 - `expect.values`: dotted path to effective value; `demo.*` is the app namespace
 - `expect.unset`: paths with no value
@@ -25,4 +26,4 @@ Each file holds `cases`:
 - `expect.warnings`: one substring per warning
 
 Values and paths use the TOML names. `server.trusted_proxy` is `"None"` by
-default. No service is required, so service checks do not run.
+default. No service is required unless listed in `require`.

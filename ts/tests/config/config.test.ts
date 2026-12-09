@@ -19,6 +19,7 @@ import {
 	loadConfig,
 	readDottedValue,
 	resolveServerApiBaseUrl,
+	type Service,
 } from "../../config/index.js";
 
 const roots: string[] = [];
@@ -42,6 +43,7 @@ interface FixtureCase {
 	name: string;
 	files: Record<string, string[]>;
 	env: NodeJS.ProcessEnv;
+	require?: Service[];
 	expect: {
 		envName?: string;
 		env?: string;
@@ -66,7 +68,7 @@ for (const file of readdirSync(fixtureDir).filter((name) => name.endsWith(".json
 				const stderr = vi.spyOn(console, "warn").mockImplementation(() => {});
 				let warnings: readonly string[];
 				try {
-					const loaded = loadConfig({ projectRoot, env: fixture.env });
+					const loaded = loadConfig({ projectRoot, env: fixture.env, require: fixture.require });
 					expect(fixture.expect.errors ?? []).toEqual([]);
 					if (fixture.expect.env) expect(loaded.env).toBe(fixture.expect.env);
 					if (fixture.expect.envName) expect(loaded.envName).toBe(fixture.expect.envName);
@@ -122,6 +124,18 @@ const profileEnv = {
 };
 
 describe("generatePublicConfig", () => {
+	it("defaults to no required services and forwards explicit requirements", () => {
+		const projectRoot = createProject({
+			"default.toml": ["[services.postgres]", 'pooling = "transaction"'],
+			"uat.toml": [],
+		});
+		const options = { projectRoot, env: { ENVIRONMENT: "uat" }, output: "generated.ts" };
+		expect(() => generatePublicConfig(options)).not.toThrow();
+		expect(() => generatePublicConfig({ ...options, require: ["Postgres"] })).toThrow(
+			"MIGRATION_DATABASE_URL",
+		);
+	});
+
 	it("writes the declared static config and only rewrites it when values change", async () => {
 		const projectRoot = createProject({ "default.toml": browserConfig });
 		const output = "src/generated.ts";

@@ -16,14 +16,6 @@ pub(crate) fn validate(
 ) {
     always(config, report);
     if env.is_deployed() {
-        if config.services.postgres.pooling == PostgresPooling::Transaction
-            && config.services.postgres.migration_url.is_none()
-        {
-            report.error(
-                "MIGRATION_DATABASE_URL",
-                "required for transaction pooling when deployed",
-            );
-        }
         for service in services {
             match service {
                 Service::Postgres => deployed_postgres(config, report),
@@ -222,6 +214,14 @@ fn passkeys(config: &SharedConfig, report: &mut Report) {
 }
 
 fn deployed_postgres(config: &SharedConfig, report: &mut Report) {
+    if config.services.postgres.pooling == PostgresPooling::Transaction
+        && config.services.postgres.migration_url.is_none()
+    {
+        report.error(
+            "MIGRATION_DATABASE_URL",
+            "required for transaction pooling when deployed",
+        );
+    }
     if config.services.postgres.url.is_none() {
         report.error("DATABASE_URL", "required when deployed");
     }

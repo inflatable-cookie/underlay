@@ -24,7 +24,7 @@ Reusable templates:
 ### Impact Class
 
 `breaking` on the first Rust train release containing the consolidation.
-The wire and config contracts remain at epoch 1, revision 0.
+The wire contract is at epoch 1, revision 0; the config contract is at epoch 1, revision 1.
 
 ### Who Needs to Act
 

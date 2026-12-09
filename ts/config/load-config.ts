@@ -14,7 +14,11 @@ import {
 
 export type ConfigEnvironment = "local" | "effigy" | "test" | "dev" | "staging" | "prod";
 
+export type Service = "Postgres" | "Web" | "Auth" | "Email" | "S3";
+
 export interface LoadConfigOptions {
+	/** Services whose deployed requirements apply. Defaults to none. */
+	require?: readonly Service[];
 	projectRoot?: string;
 	configDir?: string;
 	env?: NodeJS.ProcessEnv;
@@ -185,12 +189,13 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 	validateProfileRoles(config, error);
 	deriveDefaults(config);
 	validateUrls(config, error);
+	if (deployed) validateDeployed(config, options.require ?? [], error);
 	if (
-		deployed &&
-		readDottedValue(config, "services.postgres.pooling") === "transaction" &&
-		!readDottedValue(config, "services.postgres.migration_url")
+		tier === "prod" &&
+		readDottedValue(config, "services.email.adapter") === "smtp" &&
+		readDottedValue(config, "services.email.smtp_tls") !== "required"
 	) {
-		error("MIGRATION_DATABASE_URL", "required for transaction pooling when deployed");
+		error("services.email.smtp_tls", "must be required in production");
 	}
 	if (issues.length) throw new ConfigLoadError(issues, warnings);
 	return { env: tier, envName, config, warnings };
@@ -324,4 +329,98 @@ function isLoopback(host: string): boolean {
 		name === "[::]" ||
 		/^\[::ffff:(?:7f[\da-f]{2}:[\da-f]{1,4}|0:0)\]$/.test(name)
 	);
+}
+
+function validateDeployed(
+	config: ConfigTable,
+	services: readonly Service[],
+	error: AddIssue,
+): void {
+	const get = (path: string) => readDottedValue(config, path);
+	const required = (path: string, subject = path) => {
+		if (!isSet(get(path))) error(subject, "required when deployed");
+	};
+	const local = (host: string) => {
+		const name = host.toLowerCase().replace(/\.$/, "");
+		return isLoopback(name) || name === "test" || name.endsWith(".test");
+	};
+	for (const service of services) {
+		switch (service) {
+			case "Postgres":
+				if (
+					get("services.postgres.pooling") === "transaction" &&
+					!isSet(get("services.postgres.migration_url"))
+				)
+					error("MIGRATION_DATABASE_URL", "required for transaction pooling when deployed");
+				required("services.postgres.url", "DATABASE_URL");
+				break;
+			case "Web": {
+				const origins = get("web.cors.allowed_origins");
+				if (Array.isArray(origins)) {
+					if (!origins.length) error("web.cors.allowed_origins", "required when deployed");
+					for (const [index, origin] of origins.entries()) {
+						const url = parseWebUrl(origin);
+						if ((!url && origin !== "*") || (url && url.scheme === "https:" && !local(url.host)))
+							continue;
+						error(
+							`web.cors.allowed_origins[${index}]`,
+							"deployed origins must be https, with no wildcard, loopback or .test host",
+						);
+					}
+				}
+				for (const path of ["web.cookies.secure", "web.cookies.csrf_protection"])
+					if (get(path) === false) error(path, "must be true when deployed");
+				for (const path of ["app.urls.api_base_url", "app.urls.front_url", "app.urls.admin_url"]) {
+					const url = parseWebUrl(get(path));
+					if (url && local(url.host)) error(path, "must not be a local host when deployed");
+				}
+				break;
+			}
+			case "Auth": {
+				for (const [path, key] of [
+					["auth.jwt_private_key", "AUTH_JWT_PRIVATE_KEY"],
+					["auth.jwt_public_key", "AUTH_JWT_PUBLIC_KEY"],
+					["auth.encryption_key", "ENCRYPTION_KEY"],
+				])
+					required(path, key);
+				const rp = get("auth.webauthn_rp_id");
+				if (!isSet(rp)) error("auth.webauthn_rp_id", "required when deployed");
+				else if (typeof rp === "string" && local(rp))
+					error("auth.webauthn_rp_id", "must not be localhost when deployed");
+				break;
+			}
+			case "Email": {
+				const from = get("services.email.default_from");
+				if (!isSet(from)) error("services.email.default_from", "required when deployed");
+				else if (
+					typeof from === "string" &&
+					!/^[^@\s\p{Cc}]+@[^@\s\p{Cc}]+\.[^@\s\p{Cc}]*$/u.test(from)
+				)
+					error("services.email.default_from", "not a valid email address");
+				const adapter = get("services.email.adapter");
+				if (adapter === "noop") error("services.email.adapter", "noop is refused when deployed");
+				if (adapter === "smtp") {
+					const host = get("services.email.smtp_host");
+					if (!isSet(host)) error("services.email.smtp_host", "required when deployed");
+					else if (typeof host === "string" && isLoopback(host.toLowerCase()))
+						error("services.email.smtp_host", "must not be loopback when deployed");
+					if (
+						isSet(get("services.email.smtp_username")) !==
+						isSet(get("services.email.smtp_password"))
+					)
+						error(
+							"services.email.smtp_username",
+							"set both SMTP_USERNAME and SMTP_PASSWORD, or neither",
+						);
+				}
+				break;
+			}
+			case "S3":
+				if (!isSet(get("services.s3.bucket")) && !get("services.s3.allow_noop"))
+					error("services.s3.bucket", "required unless allow_noop is set");
+				if (get("services.s3.public_read"))
+					error("services.s3.public_read", "must be false when deployed");
+				break;
+		}
+	}
 }

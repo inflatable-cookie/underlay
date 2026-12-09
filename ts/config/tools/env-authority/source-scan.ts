@@ -273,9 +273,41 @@ function recordKeyRead(
 	}
 }
 
+// Lexical names can occur in different modules. Resolve only unambiguous values.
+function rustConstants(contents: readonly string[]): Map<string, string> {
+	const values = new Map<string, Set<string>>();
+	for (const content of contents) {
+		const production = content.split(/^\s*#\[cfg\(test\)\]/m)[0] ?? "";
+		const code = stripBlockCommentsPreservingLines(production)
+			.split(/\r?\n/)
+			.map(stripLineComment)
+			.join("\n");
+		const pattern =
+			/\bconst\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*;/g;
+		for (const match of code.matchAll(pattern)) {
+			const [, name, key] = match;
+			if (!name || !key) continue;
+			const keys = values.get(name) ?? new Set<string>();
+			keys.add(key);
+			values.set(name, keys);
+		}
+	}
+	return new Map(
+		[...values].flatMap(([name, keys]) => (keys.size === 1 ? [[name, [...keys][0]!]] : [])),
+	);
+}
+
+function rustKeyArgument(arg: string, constants: ReadonlyMap<string, string>): string | undefined {
+	const literal = /^"([A-Za-z_][A-Za-z0-9_]*)"$/.exec(arg.trim());
+	if (literal) return literal[1];
+	const name = /^(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)$/.exec(arg.trim());
+	return name?.[1] ? constants.get(name[1]) : undefined;
+}
+
 function scanRustFile(
 	relativePath: string,
 	content: string,
+	constants: ReadonlyMap<string, string>,
 	parsed: ParsedEnvToml,
 	referencedKeys: Set<string>,
 	violations: EnvAuthorityViolation[],
@@ -297,9 +329,9 @@ function scanRustFile(
 		let match: RegExpExecArray | null;
 		while ((match = rustEnvCall.exec(code)) !== null) {
 			const arg = (match[1] ?? "").trim();
-			const literal = /^"([A-Za-z_][A-Za-z0-9_]*)"(?:\s*,.*)?$/.exec(arg);
-			if (literal?.[1]) {
-				recordKeyRead(literal[1], relativePath, lineNumber, parsed, referencedKeys, violations);
+			const key = rustKeyArgument(arg.split(",")[0] ?? "", constants);
+			if (key) {
+				recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
 			} else if (annotated) {
 				for (const key of annotated) {
 					recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
@@ -314,23 +346,12 @@ function scanRustFile(
 			}
 		}
 
-		// EnvKey::string("KEY"), EnvKey::secret("KEY"), EnvKey::alias("OLD", "NEW"), etc.
-		const envKeyBinding =
-			/\bEnvKey::(?:string|bool|integer|list|secret)\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)/g;
-		while ((match = envKeyBinding.exec(code)) !== null) {
-			if (match[1]) {
-				recordKeyRead(match[1], relativePath, lineNumber, parsed, referencedKeys, violations);
-			}
-		}
-
-		const envKeyAlias =
-			/\bEnvKey::alias\s*\(\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*,\s*"([A-Za-z_][A-Za-z0-9_]*)"\s*\)/g;
-		while ((match = envKeyAlias.exec(code)) !== null) {
-			if (match[1]) {
-				recordKeyRead(match[1], relativePath, lineNumber, parsed, referencedKeys, violations);
-			}
-			if (match[2]) {
-				recordKeyRead(match[2], relativePath, lineNumber, parsed, referencedKeys, violations);
+		// Resolve literals and const paths in both constructor and alias arguments.
+		const envKey = /\bEnvKey::(string|bool|integer|list|secret|alias)\s*\(\s*([^)]*)\)/g;
+		while ((match = envKey.exec(code)) !== null) {
+			for (const arg of (match[2] ?? "").split(",").slice(0, match[1] === "alias" ? 2 : 1)) {
+				const key = rustKeyArgument(arg, constants);
+				if (key) recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
 			}
 		}
 	}
@@ -527,13 +548,20 @@ export async function findSourceKeyFiles(root: string): Promise<Map<string, Set<
 		aliasToCanonical: new Map(),
 	};
 
-	for (const relativePath of files) {
-		const content = await readTextFile(path.join(root, relativePath));
+	const sources = await Promise.all(
+		files.map(async (file) => [file, await readTextFile(path.join(root, file))] as const),
+	);
+	const constants = rustConstants(
+		sources
+			.filter(([file]) => file.endsWith(".rs"))
+			.flatMap(([, content]) => (content ? [content] : [])),
+	);
+	for (const [relativePath, content] of sources) {
 		if (!content) continue;
 		const referenced = new Set<string>();
 		const ignoredViolations: EnvAuthorityViolation[] = [];
 		if (relativePath.endsWith(".rs")) {
-			scanRustFile(relativePath, content, dummyParsed, referenced, ignoredViolations);
+			scanRustFile(relativePath, content, constants, dummyParsed, referenced, ignoredViolations);
 		} else {
 			scanTsOrSvelteFile(relativePath, content, dummyParsed, referenced, ignoredViolations);
 		}
@@ -558,11 +586,18 @@ export async function checkSourceReadsAndUnused(
 	const files = await collectSourceFiles(root, parsed.scan.sources);
 	const referencedKeys = new Set<string>();
 
-	for (const relativePath of files) {
-		const content = await readTextFile(path.join(root, relativePath));
+	const sources = await Promise.all(
+		files.map(async (file) => [file, await readTextFile(path.join(root, file))] as const),
+	);
+	const constants = rustConstants(
+		sources
+			.filter(([file]) => file.endsWith(".rs"))
+			.flatMap(([, content]) => (content ? [content] : [])),
+	);
+	for (const [relativePath, content] of sources) {
 		if (!content) continue;
 		if (relativePath.endsWith(".rs")) {
-			scanRustFile(relativePath, content, parsed, referencedKeys, violations);
+			scanRustFile(relativePath, content, constants, parsed, referencedKeys, violations);
 		} else {
 			scanTsOrSvelteFile(relativePath, content, parsed, referencedKeys, violations);
 		}

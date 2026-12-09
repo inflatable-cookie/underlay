@@ -10,7 +10,7 @@ license = "MIT"
 
 [workspace.metadata.underlay.contracts]
 wire = { epoch = 1, revision = 0 }
-config = { epoch = 1, revision = 0 }
+config = { epoch = 1, revision = 1 }
 
 [workspace.dependencies]
 async-trait = "0.1"
