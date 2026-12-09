@@ -1,4 +1,4 @@
-use crate::{LoginAttemptsTable, SecurityAlertEventsTable, SecurityAlertTables};
+use super::{LoginAttemptsTable, SecurityAlertEventsTable, SecurityAlertTables};
 
 #[test]
 fn alert_tables_accept_valid_names() {

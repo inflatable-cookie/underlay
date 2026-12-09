@@ -1,9 +1,9 @@
 //! Audit log query functions.
 
-use crate::entry::AuditLogRow;
-use crate::error::AuditResult;
-use crate::tables::AuditTable;
-use crate::DbPool;
+use super::entry::AuditLogRow;
+use super::error::AuditResult;
+use super::tables::AuditTable;
+use super::DbPool;
 use chrono::{DateTime, Utc};
 use tracing::instrument;
 use uuid::Uuid;

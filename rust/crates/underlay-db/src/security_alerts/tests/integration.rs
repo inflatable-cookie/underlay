@@ -4,7 +4,7 @@
 //!
 //! ```bash
 //! UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
-//!   effigy rust:test:db -- -p underlay-security-alerts
+//!   effigy rust:test:db -- -p underlay-db -- security_alerts::integration
 //! ```
 
 use chrono::{Duration, Utc};
@@ -13,19 +13,19 @@ use uuid::Uuid;
 
 use underlay_testing::TestDb;
 
-use crate::store::{
+use super::store::{
     has_recent_alert_in_table, has_recent_scoped_alert_in_table,
     insert_alert_event_if_not_in_cooldown, insert_alert_event_into_table,
     insert_scoped_alert_event_if_not_in_cooldown, insert_scoped_alert_event_into_table,
     load_account_signal_counts_from_table, load_global_signal_counts_from_table,
     load_ip_signal_counts_from_table,
 };
-use crate::tables::{LoginAttemptsTable, SecurityAlertEventsTable};
-use crate::types::{
+use super::tables::{LoginAttemptsTable, SecurityAlertEventsTable};
+use super::types::{
     LoginAttemptSignalCounts, ScopedSecurityAlertEventInput, SecurityAlertEventInput,
     SecurityAlertType,
 };
-use crate::{
+use super::{
     insert_alert_event_if_not_in_cooldown_in_tx, insert_alert_event_into_table_in_tx,
     insert_scoped_alert_event_if_not_in_cooldown_in_tx, insert_scoped_alert_event_into_table_in_tx,
 };

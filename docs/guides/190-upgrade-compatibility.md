@@ -35,9 +35,11 @@ Rust consumers importing the moved APIs. Prove the upgrade in
 
 1. Update the Underlay Rust dependencies to the same released `rust-v` tag.
 2. Use the [Rust migration table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
+   and [Underlay DB consolidation table](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-db)
    to replace the absorbed dependencies and imports. Enable `derive`
-   explicitly for request structs that derive `Validate`. Keep
-   `underlay-observability` where the app uses its HTTP middleware.
+   explicitly for request structs that derive `Validate`, and enable
+   `audit`, `soft-delete`, or `security-alerts` on `underlay-db` as needed.
+   Keep `underlay-observability` where the app uses its HTTP middleware.
 3. Regenerate the Cargo lockfile from the consuming workspace root.
 
 ### Cutover and Rollback

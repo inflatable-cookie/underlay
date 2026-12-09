@@ -5518,22 +5518,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "underlay-audit"
-version = "0.13.1"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-db",
- "underlay-testing",
- "uuid",
-]
-
-[[package]]
 name = "underlay-auth"
 version = "0.13.1"
 dependencies = [
@@ -5757,8 +5741,10 @@ dependencies = [
 name = "underlay-db"
 version = "0.13.1"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "chrono",
+ "pastey",
  "serde",
  "serde_json",
  "sqlx",
@@ -5769,6 +5755,7 @@ dependencies = [
  "tracing",
  "underlay-config",
  "underlay-core",
+ "underlay-testing",
  "url",
  "uuid",
 ]
@@ -5949,34 +5936,6 @@ dependencies = [
  "tokio",
  "tracing",
  "underlay-db",
- "underlay-testing",
-]
-
-[[package]]
-name = "underlay-security-alerts"
-version = "0.13.1"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "underlay-db",
- "underlay-testing",
- "uuid",
-]
-
-[[package]]
-name = "underlay-soft-delete"
-version = "0.13.1"
-dependencies = [
- "async-trait",
- "pastey",
- "sqlx",
- "tokio",
- "underlay-core",
  "underlay-testing",
 ]
 

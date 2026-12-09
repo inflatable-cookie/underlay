@@ -1,12 +1,12 @@
 # 080 - Audit Logging
 
-> **Underlay Crate**: `underlay-audit` provides types and database functions for recording audit trails of administrative actions.
+> **Underlay Module**: `underlay_db::audit` (feature `audit` on `underlay-db`) provides types and database functions for recording audit trails of administrative actions.
 
 This guide covers setting up audit logging for security, compliance, and debugging purposes.
 
 ## Overview
 
-The `underlay-audit` crate provides:
+The `underlay_db::audit` module provides:
 
 - **Types**: `AuditEntry`, `AuditAction`, `AuditLogRow`, `AuditLogFilters`
 - **Typed table config**: `AuditTable`
@@ -46,7 +46,7 @@ CREATE INDEX idx_audit_log_action ON platform.audit_log (action);
 ### Basic Usage
 
 ```rust
-use underlay_audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
+use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
 use serde_json::json;
 
 let audit_table = AuditTable::parse("platform.audit_log")?;
@@ -91,7 +91,7 @@ The `AuditAction` enum provides standard action types:
 For non-blocking audit logging (e.g., in request handlers):
 
 ```rust
-use underlay_audit::{append_audit_log_to_table_async, AuditTable};
+use underlay_db::audit::{append_audit_log_to_table_async, AuditTable};
 
 let audit_table = AuditTable::parse("platform.audit_log")?;
 
@@ -116,7 +116,7 @@ append_audit_log_to_table_async(
 ### List with Filters
 
 ```rust
-use underlay_audit::{list_audit_logs_from_table, AuditLogFilters, AuditTable};
+use underlay_db::audit::{list_audit_logs_from_table, AuditLogFilters, AuditTable};
 
 let filters = AuditLogFilters {
     user_id: Some(admin_id),
@@ -138,7 +138,7 @@ helpers.
 ### Get Single Entry
 
 ```rust
-use underlay_audit::{get_audit_log_by_id_from_table, AuditTable};
+use underlay_db::audit::{get_audit_log_by_id_from_table, AuditTable};
 
 let audit_table = AuditTable::parse("platform.audit_log")?;
 let entry = get_audit_log_by_id_from_table(&pool, &audit_table, log_id).await?;
@@ -147,7 +147,7 @@ let entry = get_audit_log_by_id_from_table(&pool, &audit_table, log_id).await?;
 ### Count Entries
 
 ```rust
-use underlay_audit::{count_audit_logs_from_table, AuditTable};
+use underlay_db::audit::{count_audit_logs_from_table, AuditTable};
 
 let audit_table = AuditTable::parse("platform.audit_log")?;
 let total = count_audit_logs_from_table(&pool, &audit_table, &filters).await?;

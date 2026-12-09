@@ -36,3 +36,41 @@ default = [
   "url",
   "uuid",
 ]
+audit = [
+  "base64",
+  "chrono",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]
+security-alerts = [
+  "base64",
+  "chrono",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]
+soft-delete = [
+  "async-trait",
+  "base64",
+  "chrono",
+  "pastey",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "tracing",
+  "url",
+  "uuid",
+]

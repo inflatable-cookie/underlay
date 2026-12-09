@@ -1,6 +1,6 @@
 #[cfg(test)]
 mod tests {
-    use crate::{
+    use crate::security_alerts::{
         evaluate_account_alerts, evaluate_alerts, evaluate_global_alerts, AccountSignalCounts,
         GlobalSignalCounts, LoginAttemptSignalCounts, SecurityAlertConfig, SecurityAlertType,
     };

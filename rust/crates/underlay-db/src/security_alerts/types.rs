@@ -1,7 +1,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{SecurityAlertError, SecurityAlertResult};
+use super::error::{SecurityAlertError, SecurityAlertResult};
 
 #[derive(Debug, Clone)]
 pub struct SecurityAlertConfig {

@@ -29,9 +29,9 @@ mod detector_tests;
 #[path = "tests/integration.rs"]
 mod integration;
 
-pub use crate::detector::{evaluate_account_alerts, evaluate_alerts, evaluate_global_alerts};
-pub use crate::error::{SecurityAlertError, SecurityAlertResult};
-pub use crate::store::{
+pub use self::detector::{evaluate_account_alerts, evaluate_alerts, evaluate_global_alerts};
+pub use self::error::{SecurityAlertError, SecurityAlertResult};
+pub use self::store::{
     has_recent_alert_in_table, has_recent_scoped_alert_in_table,
     insert_alert_event_if_not_in_cooldown, insert_alert_event_if_not_in_cooldown_in_tx,
     insert_alert_event_into_table, insert_alert_event_into_table_in_tx,
@@ -40,8 +40,8 @@ pub use crate::store::{
     insert_scoped_alert_event_into_table_in_tx, load_account_signal_counts_from_table,
     load_global_signal_counts_from_table, load_ip_signal_counts_from_table,
 };
-pub use crate::tables::{LoginAttemptsTable, SecurityAlertEventsTable, SecurityAlertTables};
-pub use crate::types::{
+pub use self::tables::{LoginAttemptsTable, SecurityAlertEventsTable, SecurityAlertTables};
+pub use self::types::{
     AccountSignalCounts, GlobalSignalCounts, LoginAttemptSignalCounts,
     ScopedSecurityAlertEventInput, SecurityAlertConfig, SecurityAlertEventInput, SecurityAlertType,
 };

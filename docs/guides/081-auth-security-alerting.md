@@ -6,7 +6,7 @@ This guide standardises login-failure alerting across Underlay-consuming APIs.
 
 Rate limiting and lockout prevent abuse, but operators still need signals when attacks are underway.
 
-Use `underlay-security-alerts` to:
+Use `underlay_db::security_alerts` (feature `security-alerts` on `underlay-db`) to:
 
 - evaluate suspicious login-attempt pressure from one IP,
 - dedupe alerts with cooldown windows,
@@ -19,7 +19,7 @@ Use `underlay-jobs-postgres` auth maintenance to:
 
 ## Shared crate
 
-Crate: `underlay-security-alerts`
+Module: `underlay_db::security_alerts` (feature `security-alerts` on `underlay-db`)
 
 Primary API:
 
@@ -38,7 +38,7 @@ Parse table locations once into typed app config.
 
 Copy and adapt:
 
-- `underlay/rust/crates/underlay-security-alerts/migrations/0001__security_alert_events.sql`
+- `underlay/rust/crates/underlay-db/migrations/0001__security_alert_events.sql`
 
 Expected tables:
 
@@ -74,7 +74,7 @@ The shared crate intentionally does not send email/webhooks directly. Notificati
 Example typed table setup:
 
 ```rust,ignore
-use underlay_security_alerts::{
+use underlay_db::security_alerts::{
     LoginAttemptsTable, SecurityAlertEventsTable, SecurityAlertTables,
 };
 

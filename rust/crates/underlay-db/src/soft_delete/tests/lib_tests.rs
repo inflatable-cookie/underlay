@@ -49,11 +49,11 @@ mod trait_signature_tests {
 
     use sqlx::{Postgres, Transaction};
 
-    use crate::{DeleteBatchId, SoftDeletable, SoftDeleteResult, Uuid};
+    use crate::soft_delete::{DeleteBatchId, SoftDeletable, SoftDeleteResult, Uuid};
 
     struct AlreadyDeletedEntity;
 
-    #[crate::__async_trait::async_trait]
+    #[crate::soft_delete::__async_trait::async_trait]
     impl SoftDeletable for AlreadyDeletedEntity {
         async fn soft_delete_in_tx(
             _tx: &mut Transaction<'_, Postgres>,

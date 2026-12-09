@@ -16,3 +16,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   move to `underlay-core`. Tracing initialization moves to
   `underlay_core::telemetry`. Enable the features and update imports using the
   [Rust migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core).
+- **Breaking:** Audit logging (`underlay-audit`), soft delete
+  (`underlay-soft-delete`), and security alerts (`underlay-security-alerts`)
+  move into `underlay-db` behind the `audit`, `soft-delete`, and
+  `security-alerts` features, with soft-delete `#[macro_export]` macros at
+  `underlay_db::`. Update imports and features using the
+  [Rust migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-db).

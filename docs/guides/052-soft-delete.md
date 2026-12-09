@@ -81,7 +81,7 @@ sqlx::query_as::<_, TrashRow>(
 
 ## The `SoftDeletable` Trait
 
-The `underlay-soft-delete` crate provides a trait-based approach for implementing soft delete operations.
+The `underlay_db::soft_delete` module (enabled via the `soft-delete` feature on `underlay-db`) provides a trait-based approach for implementing soft delete operations.
 
 ### Trait Definition
 
@@ -106,7 +106,7 @@ pub trait SoftDeletable: Send + Sync {
 Once you implement `SoftDeletable`, you get these generic functions:
 
 ```rust
-use underlay_soft_delete::{soft_delete, batch_soft_delete};
+use underlay_db::soft_delete::{soft_delete, batch_soft_delete};
 
 // Single item delete
 let result = soft_delete::<SummaryItem>(&pool, item_id).await?;
@@ -121,7 +121,7 @@ let (count, batch_id) = batch_soft_delete::<SummaryItem>(&pool, &ids).await?;
 If you need to control the batch ID (e.g., grouping across entity types):
 
 ```rust
-use underlay_soft_delete::{soft_delete_with_batch_id, batch_soft_delete_with_batch_id};
+use underlay_db::soft_delete::{soft_delete_with_batch_id, batch_soft_delete_with_batch_id};
 
 let batch_id = new_delete_batch_id();
 
@@ -135,7 +135,7 @@ soft_delete_with_batch_id::<VideoItem>(&pool, id2, batch_id).await?;
 For entities without cascading relationships, use the `impl_soft_deletable!` macro:
 
 ```rust
-use underlay_soft_delete::impl_soft_deletable;
+use underlay_db::impl_soft_deletable;
 
 /// Marker type for soft-deleting summary items.
 pub struct SummaryItem;
@@ -154,7 +154,7 @@ WHERE id = $1 AND deleted_at IS NULL
 ### Usage
 
 ```rust
-use underlay_soft_delete::{soft_delete, batch_soft_delete};
+use underlay_db::soft_delete::{soft_delete, batch_soft_delete};
 use crate::db::SummaryItem;
 
 // Single delete
@@ -175,7 +175,7 @@ A Module contains Sections, which contain Areas, which contain Outcomes, which h
 ```rust
 use async_trait::async_trait;
 use sqlx::{Postgres, Transaction};
-use underlay_soft_delete::SoftDeletable;
+use underlay_db::soft_delete::SoftDeletable;
 
 /// Marker type for soft-deleting modules with cascade.
 pub struct ModuleCascade;
@@ -288,7 +288,7 @@ async fn soft_delete_module_cascade_inner(
 ### Usage
 
 ```rust
-use underlay_soft_delete::{soft_delete, batch_soft_delete};
+use underlay_db::soft_delete::{soft_delete, batch_soft_delete};
 use crate::db::ModuleCascade;
 
 // Single module delete (cascades to children)
@@ -343,7 +343,7 @@ pub async fn restore_batch(
 For simple cases:
 
 ```rust
-use underlay_soft_delete::impl_restore_single;
+use underlay_db::impl_restore_single;
 
 impl_restore_single!(restore_summary, "content.summary_item");
 
@@ -356,7 +356,7 @@ let rows_affected = restore_summary(&pool, item_id).await?;
 Permanently delete soft-deleted records:
 
 ```rust
-use underlay_soft_delete::impl_purge_single;
+use underlay_db::impl_purge_single;
 
 impl_purge_single!(purge_summary, "content.summary_item");
 

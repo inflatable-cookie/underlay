@@ -1,3 +1,0 @@
-# Allowed direct third-party normal dependencies.
-[features]
-no-default-features = ["async-trait", "pastey", "sqlx"]

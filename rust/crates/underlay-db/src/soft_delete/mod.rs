@@ -9,7 +9,7 @@
 //! operations. For simple single-table entities, use the [`impl_soft_deletable!`] macro:
 //!
 //! ```ignore
-//! use underlay_soft_delete::impl_soft_deletable;
+//! use underlay_db::impl_soft_deletable;
 //!
 //! // Define a marker type for your entity
 //! pub struct SummaryItem;
@@ -43,12 +43,13 @@
 //! For restore and purge operations, macros are available:
 //!
 //! ```ignore
-//! use underlay_soft_delete::{impl_restore_single, impl_purge_single};
+//! use underlay_db::{impl_restore_single, impl_purge_single};
 //!
 //! impl_restore_single!(restore_summary, "content.summary_item");
 //! impl_purge_single!(purge_summary, "content.summary_item");
 //! ```
 
+pub use crate::{impl_purge_single, impl_restore_single, impl_soft_deletable};
 use async_trait::async_trait;
 use sqlx::{PgPool, Postgres, Transaction};
 pub use underlay_core::Uuid;
@@ -327,14 +328,20 @@ pub mod __private {
 #[macro_export]
 macro_rules! impl_soft_deletable {
     ($type:ty, $table:literal) => {
-        #[$crate::__async_trait::async_trait]
-        impl $crate::SoftDeletable for $type {
+        #[$crate::soft_delete::__async_trait::async_trait]
+        impl $crate::soft_delete::SoftDeletable for $type {
             async fn soft_delete_in_tx(
-                tx: &mut $crate::__sqlx::Transaction<'_, $crate::__sqlx::Postgres>,
-                id: $crate::Uuid,
-                batch_id: $crate::Uuid,
-            ) -> ::core::result::Result<$crate::SoftDeleteResult, $crate::__sqlx::Error> {
-                let result = $crate::__sqlx::query(::core::concat!(
+                tx: &mut $crate::soft_delete::__sqlx::Transaction<
+                    '_,
+                    $crate::soft_delete::__sqlx::Postgres,
+                >,
+                id: $crate::soft_delete::Uuid,
+                batch_id: $crate::soft_delete::Uuid,
+            ) -> ::core::result::Result<
+                $crate::soft_delete::SoftDeleteResult,
+                $crate::soft_delete::__sqlx::Error,
+            > {
+                let result = $crate::soft_delete::__sqlx::query(::core::concat!(
                     "UPDATE ",
                     $table,
                     " SET deleted_at = NOW(), delete_batch_id = $2 WHERE id = $1 AND deleted_at IS NULL"
@@ -346,12 +353,12 @@ macro_rules! impl_soft_deletable {
 
                 let rows_affected = result.rows_affected();
                 if rows_affected > 0 {
-                    return ::core::result::Result::Ok($crate::SoftDeleteResult::Deleted {
-                        batch_id,
-                    });
+                    return ::core::result::Result::Ok(
+                        $crate::soft_delete::SoftDeleteResult::Deleted { batch_id },
+                    );
                 }
 
-                let row_exists: bool = $crate::__sqlx::query_scalar(::core::concat!(
+                let row_exists: bool = $crate::soft_delete::__sqlx::query_scalar(::core::concat!(
                     "SELECT EXISTS(SELECT 1 FROM ",
                     $table,
                     " WHERE id = $1)"
@@ -360,7 +367,7 @@ macro_rules! impl_soft_deletable {
                 .fetch_one(&mut **tx)
                 .await?;
 
-                ::core::result::Result::Ok($crate::__private::classify_update(
+                ::core::result::Result::Ok($crate::soft_delete::__private::classify_update(
                     rows_affected,
                     row_exists,
                     batch_id,
@@ -378,12 +385,12 @@ macro_rules! impl_soft_deletable {
 #[macro_export]
 macro_rules! __impl_single_transition {
     ($fn_name:ident, $query:expr, $summary:literal) => {
-        $crate::__paste! {
+        $crate::soft_delete::__paste! {
             pub async fn $fn_name(
-                pool: &$crate::__sqlx::PgPool,
-                id: $crate::Uuid,
-            ) -> ::core::result::Result<u64, $crate::__sqlx::Error> {
-                $crate::__private::change_single(pool, id, $query).await
+                pool: &$crate::soft_delete::__sqlx::PgPool,
+                id: $crate::soft_delete::Uuid,
+            ) -> ::core::result::Result<u64, $crate::soft_delete::__sqlx::Error> {
+                $crate::soft_delete::__private::change_single(pool, id, $query).await
             }
 
             #[doc = $summary]
@@ -394,10 +401,10 @@ macro_rules! __impl_single_transition {
             ///
             /// Returns a database error if the statement fails.
             pub async fn [<$fn_name _in_tx>](
-                conn: &mut $crate::__sqlx::PgConnection,
-                id: $crate::Uuid,
-            ) -> ::core::result::Result<u64, $crate::__sqlx::Error> {
-                $crate::__private::change_single_in_tx(conn, id, $query).await
+                conn: &mut $crate::soft_delete::__sqlx::PgConnection,
+                id: $crate::soft_delete::Uuid,
+            ) -> ::core::result::Result<u64, $crate::soft_delete::__sqlx::Error> {
+                $crate::soft_delete::__private::change_single_in_tx(conn, id, $query).await
             }
         }
     };
