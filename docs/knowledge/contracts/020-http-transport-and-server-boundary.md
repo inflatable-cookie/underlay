@@ -164,6 +164,9 @@ seam.
 Rules:
 
 - `x-request-id` is the canonical request-correlation header
+- `RequestIdLayer` records the same ID in the request extension and response
+  header. Error logging reads the extension first and falls back to the
+  response header.
 - client IP resolution honours a declared trusted-proxy boundary
   (`TrustedProxyConfig` request extension). The default trusts no forwarding
   headers and uses the socket peer address; `x-forwarded-for` (rightmost
