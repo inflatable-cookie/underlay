@@ -69,7 +69,7 @@ impl PaginationBuilder {
     /// * `descending` - Whether the primary sort is descending (true for most recent first)
     ///
     /// # Example
-    /// ```rust,ignore
+    /// ```text
     /// let op = builder.keyset_operator(true); // "<" for forward, ">" for backward
     /// let sql = format!("WHERE (updated_at, id) {} ($1, $2)", op);
     /// ```
@@ -99,7 +99,7 @@ impl PaginationBuilder {
     /// Returns [`IdentifierError`] when `column` is not a valid SQL identifier.
     ///
     /// # Example
-    /// ```rust,ignore
+    /// ```text
     /// // For a query with existing WHERE clause
     /// let keyset = builder.keyset_condition("updated_at", 1, true)?;
     /// // Returns: `("updated_at", id) < ($1, $2)`
@@ -156,7 +156,7 @@ impl PaginationBuilder {
     /// Returns [`IdentifierError`] when `column` is not a valid SQL identifier.
     ///
     /// # Example
-    /// ```rust,ignore
+    /// ```text
     /// let order = builder.keyset_order_by("updated_at", true)?;
     /// // Returns: `"updated_at" DESC, id DESC`
     /// ```

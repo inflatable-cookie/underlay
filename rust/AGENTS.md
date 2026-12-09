@@ -37,6 +37,8 @@ effigy rust:clippy   # oxide clippy --workspace --all-targets -- -D warnings
 effigy rust:test     # full Rust workspace
 effigy rust:test -- -p underlay-a -p underlay-b
 effigy rust:test -- -p underlay-config -- some_test
+effigy rust:test:db  # ignored Docker/Postgres tests across the DB crates
+effigy rust:test:db -- -p underlay-db -- some_test
 ```
 
 Ordinary local Rust routes go through Oxide; there is no plain-Cargo `:cargo`
@@ -45,11 +47,18 @@ sibling. A tool that runs Cargo itself (Tarpaulin) runs
 `../docs/knowledge/contracts/123-local-rust-routing-and-scratch-placement.md`.
 
 `underlay-db`'s Postgres integration target is `#[ignore]`d and needs a Docker
-runtime:
+runtime. Pass `UNDERLAY_TEST_DATABASE_URL` to point the shared `TestDb` harness
+at a disposable database instead of a `testcontainers` container:
 
 ```bash
-effigy rust:test -- -p underlay-db --test postgres_integration -- --ignored
+effigy rust:test:db -- -p underlay-db
+UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
+  effigy rust:test:db
 ```
+
+The selector passes `--lib --tests`, so libtest's `--ignored` reaches ignored
+unit and integration tests and skips doctests, whose ignored examples are prose
+rather than runnable proof.
 
 ## Source of Truth
 

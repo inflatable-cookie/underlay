@@ -6,6 +6,14 @@ individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
 
 ## [Unreleased]
 
+### Added
+
+- `effigy rust:test:db` runs the `#[ignore]`d Docker/Postgres tests across the
+  DB crates, honouring `-p` and test filters the way `rust:test` does. It adds
+  `--lib --tests -- --ignored --test-threads=1`, so libtest's `--ignored` no
+  longer compiles the illustrative doctests. `underlay-db`'s non-compiling
+  existence and pagination examples are now `text` blocks.
+
 ### Changed
 
 - **Consumer Upgrade Impact (additive).** Wire and config contracts start at

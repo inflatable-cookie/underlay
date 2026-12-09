@@ -11,7 +11,7 @@ use underlay_db::{
 //   colima start
 //
 // Run with:
-//   oxide test -p underlay-db --test postgres_integration -- --ignored
+//   effigy rust:test:db -- -p underlay-db --test postgres_integration
 
 use testcontainers::runners::AsyncRunner;
 use testcontainers::ContainerAsync;

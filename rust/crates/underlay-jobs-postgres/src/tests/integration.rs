@@ -4,7 +4,7 @@
 //!
 //! ```bash
 //! UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres \
-//!   oxide test -p underlay-jobs-postgres --lib -- --ignored
+//!   effigy rust:test:db -- -p underlay-jobs-postgres
 //! ```
 //!
 //! This adapter hardcodes the `platform` schema, so per-test schema isolation
