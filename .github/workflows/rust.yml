@@ -3,6 +3,15 @@ name: Rust
 on:
   push:
     branches: ["**"]
+    tags: ["rust-v*"]
+    paths:
+      - "rust/**"
+      - "ts/config/fixtures/**"
+      - "ts/config/standard-env-keys.json"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/rust.yml"
   pull_request:
 
 permissions:
@@ -39,6 +48,19 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify Rust tag
+        if: github.ref_type == 'tag'
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["workspace"]["package"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          if tag != f"rust-v{version}":
+              raise SystemExit(f"{tag} does not match Cargo workspace version {version}")
+          PYTHON
 
       - name: Read rust-toolchain.toml
         id: toolchain
