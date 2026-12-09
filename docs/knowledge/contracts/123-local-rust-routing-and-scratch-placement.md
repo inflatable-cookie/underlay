@@ -39,11 +39,16 @@ The workspace check, Clippy and ordinary test selectors allow Oxide to choose a
 local or remote runner. When changing the Darwin extended-attribute code in
 the `underlay-blob` local adapter, run the relevant checks on macOS with
 `effigy --platform local <selector>`. Run the ignored Docker/Postgres tests on
-the host with a local container runtime.
+the host with a local container runtime; `rust:test:db` pins the host runner
+for that reason.
 
 - Modeled commands: `oxide check|test|clippy|build|run|fmt`. Effigy selectors
-  `rust:build`, `rust:check`, `rust:clippy`, `rust:test`, `fmt:rust` and
-  `fmt:rust:check` spell Oxide directly.
+  `rust:build`, `rust:check`, `rust:clippy`, `rust:test`, `rust:test:db`,
+  `fmt:rust` and `fmt:rust:check` spell Oxide directly. `rust:test:db` adds
+  `--lib --tests -- --ignored --test-threads=1`, so the ignored Docker/Postgres
+  tests run without libtest compiling doctests; it selects every DB-test crate
+  unless `-p` narrows the set, and pins the host runner because the Docker CLI
+  lives there.
 - A tool that runs Cargo itself, or needs its own target directory or
   `CARGO_TARGET_DIR`, runs `oxide exec -- <tool> …`. The inner `cargo` word
   belongs to that tool. Tarpaulin is the current case.

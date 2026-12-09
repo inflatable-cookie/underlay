@@ -99,14 +99,27 @@ Use `effigy doctor` when you want broader repo scans. Underlay currently carries
 
 ### Postgres Integration Tests
 
-Some `underlay-db` tests spin up Postgres via `testcontainers`.
+Rust tests that need Postgres are `#[ignore]`d by default. The shared `TestDb`
+harness uses `UNDERLAY_TEST_DATABASE_URL` when it is set and otherwise starts a
+`testcontainers` container; `underlay-db`'s own integration target always starts
+its own container. Either path needs a Docker runtime.
 
 - Install runtime and CLI:
   - `brew install colima docker`
   - `colima start`
   - verify with `docker ps`
-- Run the integration suite:
-  - `effigy rust:test -- -p underlay-db --test postgres_integration -- --ignored`
+- Run every ignored Docker/Postgres test across the DB crates:
+  - `effigy rust:test:db`
+- Narrow to packages, or filter test names, the way `rust:test` does:
+  - `effigy rust:test:db -- -p underlay-db -p underlay-jobs-postgres`
+  - `effigy rust:test:db -- -p underlay-db -- some_test`
+- Point the shared `TestDb` harness at a disposable database:
+  - `UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres effigy rust:test:db`
+
+The selector runs `--lib --tests -- --ignored --test-threads=1`, so `--ignored`
+reaches the ignored unit and integration tests but not doctests. Do not add
+`--ignored` to `rust:test` or `oxide test` for this: ignored doctests are still
+compiled, and the illustrative ones are prose rather than runnable proof.
 
 ### Coverage
 

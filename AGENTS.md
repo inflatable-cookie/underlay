@@ -92,6 +92,8 @@ effigy rust:clippy       # denies warnings
 effigy rust:test         # full Rust workspace
 effigy rust:test -- -p underlay-a -p underlay-b
 effigy rust:test -- -p underlay-config -- some_test
+effigy rust:test:db      # ignored Docker/Postgres tests across the DB crates
+effigy rust:test:db -- -p underlay-db -- some_test
 effigy fmt:rust:check    # oxide fmt --all --check; read-only
 effigy fmt:rust          # oxide fmt --all; mutates the workspace
 effigy fmt:ts -- ts/src/client/format.ts        # format the named TypeScript files
@@ -113,7 +115,10 @@ Pass the changed TypeScript paths explicitly to `fmt:ts` and `fmt:ts:check`.
 These selectors do not include Svelte formatting or run automatically in QA.
 
 `underlay-db` Postgres integration tests need a running Docker runtime and are
-`#[ignore]`d by default; see `README.md` for the bring-up.
+`#[ignore]`d by default; see `README.md` for the bring-up. Run them with
+`effigy rust:test:db` rather than adding `--ignored` to `rust:test`: the
+selector adds `--lib --tests`, so libtest's `--ignored` never compiles the
+illustrative doctests that are not runnable database proof.
 
 ## Scratch Placement
 

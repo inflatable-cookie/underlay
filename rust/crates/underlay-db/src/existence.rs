@@ -12,7 +12,7 @@
 //!
 //! ## Simple existence check
 //!
-//! ```rust,ignore
+//! ```text
 //! use underlay_db::{
 //!     value_exists_typed, value_exists_excluding_typed, QualifiedTableName, SqlIdentifier,
 //! };
@@ -30,7 +30,7 @@
 //!
 //! ## Builder pattern for composite constraints
 //!
-//! ```rust,ignore
+//! ```text
 //! use underlay_db::TypedExistsCheck;
 //!
 //! // Pathway: slug + year composite uniqueness

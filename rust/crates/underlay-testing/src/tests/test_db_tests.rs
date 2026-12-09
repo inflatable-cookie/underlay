@@ -1,7 +1,7 @@
 use super::*;
 
 // Docker-backed tests are ignored by default.
-// Run with: oxide test -p underlay-testing --features db -- --ignored
+// Run with: effigy rust:test:db -- -p underlay-testing
 
 #[tokio::test]
 #[ignore]

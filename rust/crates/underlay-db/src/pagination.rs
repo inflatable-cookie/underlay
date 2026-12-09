@@ -5,7 +5,7 @@
 //!
 //! # Example
 //!
-//! ```rust,ignore
+//! ```text
 //! use underlay_db::pagination::{CursorPaginationParams, PaginatedResponse, Cursor};
 //!
 //! // Parse pagination params from query string
