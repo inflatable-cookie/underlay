@@ -383,8 +383,8 @@ function scanTsOrSvelteFile(
 			}
 		}
 
-		// Property access: process.env.KEY, Bun.env.KEY, import.meta.env.KEY
-		const dotAccess = /\b(process\.env|Bun\.env|import\.meta\.env)\.([A-Za-z_][A-Za-z0-9_]*)\b/g;
+		// Property access (including optional chaining): process.env.KEY, process.env?.KEY, Bun.env?.KEY, import.meta.env?.KEY
+		const dotAccess = /\b(process\.env|Bun\.env|import\.meta\.env)\??\.([A-Za-z_][A-Za-z0-9_]*)\b/g;
 		while ((match = dotAccess.exec(code)) !== null) {
 			const obj = match[1];
 			const key = match[2];
@@ -393,8 +393,8 @@ function scanTsOrSvelteFile(
 			recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
 		}
 
-		// Bracket access: process.env["KEY"], Bun.env['KEY'], import.meta.env[expr]
-		const bracketAccess = /\b(process\.env|Bun\.env|import\.meta\.env)\s*\[\s*([^\]]+)\]/g;
+		// Bracket access (including optional chaining): process.env["KEY"], process.env?.["KEY"], process.env?.[expr]
+		const bracketAccess = /\b(process\.env|Bun\.env|import\.meta\.env)(?:\?\.)?\s*\[\s*([^\]]+)\]/g;
 		while ((match = bracketAccess.exec(code)) !== null) {
 			const obj = match[1];
 			const expr = (match[2] ?? "").trim();
@@ -416,30 +416,73 @@ function scanTsOrSvelteFile(
 			}
 		}
 
-		// Destructuring: const { KEY_A, KEY_B: b } = process.env
+		// Destructuring: const { KEY_A, KEY_B: b, ...rest } = process.env
 		const destructure = /\{([^}]+)\}\s*=\s*(?:process\.env|Bun\.env|import\.meta\.env)\b/g;
 		while ((match = destructure.exec(code)) !== null) {
 			const entries = (match[1] ?? "").split(",");
 			for (const entry of entries) {
-				const key = entry
-					.trim()
-					.split(/[:=\s]/)[0]
-					?.trim();
+				const trimmed = entry.trim();
+				if (trimmed.startsWith("...")) {
+					const restName = trimmed.slice(3).trim();
+					if (KEY_PATTERN.test(restName)) {
+						dynamicEnvBindings.add(restName);
+					}
+					continue;
+				}
+				const key = trimmed.split(/[:=\s]/)[0]?.trim();
 				if (key && KEY_PATTERN.test(key)) {
 					recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
 				}
 			}
 		}
 
-		// SvelteKit dynamic env object reads: env.KEY or env["KEY"] or env[expr]
+		// Aliasing the env object directly: const envObj = process.env (without property/bracket access)
+		const aliasAssign =
+			/\b(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:process\.env|Bun\.env|import\.meta\.env)\b(?!\s*(?:\??\.|\[))/g;
+		while ((match = aliasAssign.exec(code)) !== null) {
+			if (match[1] && KEY_PATTERN.test(match[1])) {
+				dynamicEnvBindings.add(match[1]);
+			}
+		}
+
+		// Bare-object dynamic reads: Object.keys/values/entries/getOwnPropertyNames(process.env),
+		// Reflect.ownKeys(process.env), { ...process.env }, for (... in process.env)
+		const bareObjectTargets = [
+			"process\\.env",
+			"Bun\\.env",
+			"import\\.meta\\.env",
+			...[...dynamicEnvBindings].map((b) => b.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+		];
+		const bareTargetUnion = bareObjectTargets.join("|");
+		const bareObjectRead = new RegExp(
+			`(?:(?:Object\\.(?:keys|values|entries|getOwnPropertyNames)|Reflect\\.ownKeys)\\s*\\(\\s*(${bareTargetUnion})\\s*\\)|\\.\\.\\.(${bareTargetUnion})\\b(?!\\s*(?:\\??\\.|\\[))|\\bin\\s+(${bareTargetUnion})\\b(?!\\s*(?:\\??\\.|\\[)))`,
+			"g",
+		);
+		while ((match = bareObjectRead.exec(code)) !== null) {
+			const target = match[1] ?? match[2] ?? match[3] ?? "env";
+			if (annotated) {
+				for (const key of annotated) {
+					recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
+				}
+			} else {
+				pushViolation(
+					violations,
+					ENV_AUTHORITY_RULE_IDS.DYNAMIC_ENV_READ_UNANNOTATED,
+					relativePath,
+					`line ${lineNumber}: dynamic ${target} object enumeration/spread requires // env-authority: keys ... annotation`,
+				);
+			}
+		}
+
+		// SvelteKit / aliased dynamic env object reads: env.KEY, env?.KEY, env["KEY"], env?.["KEY"], env[expr]
 		for (const binding of dynamicEnvBindings) {
-			const dynDot = new RegExp(`\\b${binding}\\.([A-Za-z_][A-Za-z0-9_]*)\\b`, "g");
+			const dynDot = new RegExp(`\\b${binding}\\??\\.([A-Za-z_][A-Za-z0-9_]*)\\b`, "g");
 			while ((match = dynDot.exec(code)) !== null) {
 				if (match[1]) {
 					recordKeyRead(match[1], relativePath, lineNumber, parsed, referencedKeys, violations);
 				}
 			}
-			const dynBracket = new RegExp(`\\b${binding}\\s*\\[\\s*([^\\]]+)\\]`, "g");
+			const dynBracket = new RegExp(`\\b${binding}(?:\\?\\.)?\\s*\\[\\s*([^\\]]+)\\]`, "g");
 			while ((match = dynBracket.exec(code)) !== null) {
 				const expr = (match[1] ?? "").trim();
 				const literal = /^["']([A-Za-z_][A-Za-z0-9_]*)["']$/.exec(expr);

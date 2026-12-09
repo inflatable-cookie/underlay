@@ -174,8 +174,11 @@ function applyEnvVarField(entry: BlueprintEnvVar, fieldLine: string): void {
 	} else if (field === "fromDatabase" || field === "fromService") {
 		entry.hasSafeSource = true;
 	} else if (field === "fromGroup") {
-		entry.fromGroup = unquoteYamlScalar(value);
-		entry.hasSafeSource = true;
+		const groupName = unquoteYamlScalar(value);
+		if (groupName.length > 0) {
+			entry.fromGroup = groupName;
+			entry.hasSafeSource = true;
+		}
 	}
 }
 

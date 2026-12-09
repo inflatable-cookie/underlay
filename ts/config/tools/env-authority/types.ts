@@ -15,6 +15,7 @@ export const ENV_AUTHORITY_RULE_IDS = {
 	// Rule 1: schema & standard-key class
 	ENV_TOML_INVALID: "env-toml-invalid",
 	STANDARD_KEY_CLASS_MISMATCH: "standard-key-class-mismatch",
+	REQUIRED_KEY_NO_CONSUMERS: "required-key-no-consumers",
 	// Rule 2: source reads
 	UNDECLARED_SOURCE_READ: "undeclared-source-read",
 	DYNAMIC_ENV_READ_UNANNOTATED: "dynamic-env-read-unannotated",
@@ -94,10 +95,6 @@ const standardKeysFixture = JSON.parse(
 
 export const STANDARD_ENV_KEYS: ReadonlyMap<string, "secret" | "runtime-env"> = new Map(
 	Object.entries(standardKeysFixture.keys),
-);
-
-export const STANDARD_BRIDGED_ALIASES: ReadonlyMap<string, string> = new Map(
-	Object.entries(standardKeysFixture.bridgedAliases),
 );
 
 export function pushViolation(

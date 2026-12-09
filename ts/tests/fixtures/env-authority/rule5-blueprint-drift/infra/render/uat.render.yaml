@@ -6,5 +6,7 @@ services:
         value: uat
       - key: API_SECRET
         value: super-secret-do-not-echo
+      - key: EMPTY_GROUP_SECRET
+        fromGroup:
       - key: UNDECLARED_RENDER_KEY
         value: hello

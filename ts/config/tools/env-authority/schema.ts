@@ -296,6 +296,16 @@ export function parseEnvToml(
 				}
 			}
 
+			if ((required === "always" || required === "deployed") && consumers.length === 0) {
+				pushViolation(
+					violations,
+					ENV_AUTHORITY_RULE_IDS.REQUIRED_KEY_NO_CONSUMERS,
+					ENV_TOML_RELATIVE,
+					`[keys.${keyName}] is required = "${required}" without consumers; --live --consumer and blueprint service checks will skip it`,
+					"warning",
+				);
+			}
+
 			let vaultTargets: string[] = [];
 			if (entry.vault_targets !== undefined) {
 				if (

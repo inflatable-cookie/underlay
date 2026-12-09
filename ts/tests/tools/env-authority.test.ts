@@ -192,21 +192,29 @@ describe("tools/env-authority (config/env.toml rules)", () => {
 		).toContain("DATABASE_URL");
 	});
 
-	it("Rule 2: flags undeclared Rust, TS, SvelteKit, and unannotated dynamic env reads", async () => {
+	it("Rule 2: flags undeclared Rust, TS, SvelteKit, optional-chained, aliased, and bare-object env reads", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("rule2-undeclared-read"));
 		const details = violations.map((v) => `${v.ruleId}:${v.detail}`);
-		expect(
-			details.some((d) => d.includes("undeclared-source-read") && d.includes("UNDECLARED_RUST")),
-		).toBe(true);
-		expect(
-			details.some((d) => d.includes("undeclared-source-read") && d.includes("UNDECLARED_TS")),
-		).toBe(true);
-		expect(
-			details.some((d) => d.includes("undeclared-source-read") && d.includes("UNDECLARED_SVELTE")),
-		).toBe(true);
-		expect(violations.map((v) => v.ruleId)).toContain(
-			ENV_AUTHORITY_RULE_IDS.DYNAMIC_ENV_READ_UNANNOTATED,
+		for (const expectedKey of [
+			"UNDECLARED_RUST",
+			"UNDECLARED_TS",
+			"UNDECLARED_SVELTE",
+			"UNDECLARED_OPTCHAIN",
+			"UNDECLARED_OPTCHAIN_BRACKET",
+			"UNDECLARED_ALIAS",
+		]) {
+			expect(
+				details.some((d) => d.includes("undeclared-source-read") && d.includes(expectedKey)),
+			).toBe(true);
+		}
+		const dynamicDetails = violations
+			.filter((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.DYNAMIC_ENV_READ_UNANNOTATED)
+			.map((v) => v.detail);
+		expect(dynamicDetails.some((d) => d.includes("process.env[]"))).toBe(true);
+		expect(dynamicDetails.some((d) => d.includes("process.env object enumeration/spread"))).toBe(
+			true,
 		);
+		expect(dynamicDetails.some((d) => d.includes("Bun.env object enumeration/spread"))).toBe(true);
 	});
 
 	it("Rule 3: warns on declared app keys that are never read in scanned sources", async () => {
@@ -226,13 +234,19 @@ describe("tools/env-authority (config/env.toml rules)", () => {
 		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.SECRETS_MANIFEST_MISSING_KEY);
 	});
 
-	it("Rule 5: flags undeclared blueprint keys, plaintext secrets without echoing values, and missing required service keys", async () => {
+	it("Rule 5: flags undeclared blueprint keys, plaintext/empty-fromGroup secrets without echoing values, and missing required service keys", async () => {
 		const dir = await loadFixture("rule5-blueprint-drift");
 		const violations = await checkEnvAuthority(dir);
 		const ruleIds = violations.map((v) => v.ruleId);
 		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.BLUEPRINT_KEY_UNDECLARED);
 		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.BLUEPRINT_SECRET_PLAINTEXT);
 		expect(ruleIds).toContain(ENV_AUTHORITY_RULE_IDS.BLUEPRINT_REQUIRED_KEY_MISSING);
+
+		const plaintextSecrets = violations
+			.filter((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.BLUEPRINT_SECRET_PLAINTEXT)
+			.map((v) => v.detail);
+		expect(plaintextSecrets.some((d) => d.includes("API_SECRET"))).toBe(true);
+		expect(plaintextSecrets.some((d) => d.includes("EMPTY_GROUP_SECRET"))).toBe(true);
 
 		const report = formatEnvAuthorityReport(dir, violations);
 		expect(report).not.toContain("super-secret-do-not-echo");
@@ -274,7 +288,7 @@ describe("tools/env-authority (config/env.toml rules)", () => {
 		expect(ok).toEqual([]);
 	});
 
-	it("round-trips migrate: drafted config/env.toml passes the new rules", async () => {
+	it("round-trips migrate: drafted config/env.toml passes the new rules with consumer warnings only", async () => {
 		const dir = await loadFixture("migrate-roundtrip");
 		const drafted = await migrateEnvAuthority(dir);
 
@@ -283,6 +297,36 @@ describe("tools/env-authority (config/env.toml rules)", () => {
 		await writeFile(path.join(dir, "config/env.toml"), drafted, "utf8");
 
 		const violations = await checkEnvAuthority(dir);
-		expect(violations).toEqual([]);
+		expect(violations.filter((v) => v.severity === "error")).toEqual([]);
+		expect(
+			violations.every((v) => v.ruleId === ENV_AUTHORITY_RULE_IDS.REQUIRED_KEY_NO_CONSUMERS),
+		).toBe(true);
+	});
+
+	it("refuses migrate --write when config/env.toml already exists unless --force is passed", async () => {
+		const dir = await loadFixture("toml-conflict");
+		const envTomlPath = path.join(dir, "config/env.toml");
+		const original = readFileSync(envTomlPath, "utf8");
+
+		let failed = false;
+		try {
+			await execFileAsync("bun", [publishedBin, "migrate", "--write", dir], { cwd: repoRoot });
+		} catch (error) {
+			failed = true;
+			const stderr = (error as { stderr?: string }).stderr ?? "";
+			expect(stderr).toContain("already exists");
+		}
+		expect(failed).toBe(true);
+		expect(readFileSync(envTomlPath, "utf8")).toBe(original);
+
+		const { stdout } = await execFileAsync(
+			"bun",
+			[publishedBin, "migrate", "--write", "--force", dir],
+			{ cwd: repoRoot },
+		);
+		expect(stdout).toContain("Wrote config/env.toml");
+		expect(readFileSync(envTomlPath, "utf8")).toContain(
+			"Drafted by `underlay-env-authority migrate`",
+		);
 	});
 });

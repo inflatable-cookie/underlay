@@ -42,6 +42,25 @@ import {
 	type EnvAuthorityViolation,
 } from "./env-authority/types.js";
 
+export interface MigrateWriteOptions {
+	force?: boolean;
+}
+
+export async function writeMigratedEnvAuthority(
+	rootPath: string,
+	options: MigrateWriteOptions = {},
+): Promise<string> {
+	const root = path.resolve(rootPath);
+	const target = path.join(root, ENV_TOML_RELATIVE);
+	if (!options.force && (await pathExists(target))) {
+		throw new Error(`${ENV_TOML_RELATIVE} already exists; refusing to overwrite without --force`);
+	}
+	const drafted = await migrateEnvAuthority(root);
+	await mkdir(path.dirname(target), { recursive: true });
+	await writeFile(target, drafted, "utf8");
+	return target;
+}
+
 export {
 	checkLiveEnvAuthority,
 	ENV_AUTHORITY_RULE_IDS,
@@ -166,12 +185,13 @@ Env authority - Consumer env/secret inventory conformance
 Usage:
   underlay-env-authority [path]
   underlay-env-authority --live [--consumer <name>] [path]
-  underlay-env-authority migrate [--write] [path]
+  underlay-env-authority migrate [--write [--force]] [path]
 
 Options:
   --live                 Check required keys are present in process env (names only)
   --consumer <name>      Filter --live checks to keys for one consumer
   --write                With "migrate", write config/env.toml instead of stdout
+  --force                With "migrate --write", overwrite an existing config/env.toml
   --help, -h             Show this help message
 
 The path defaults to the current working directory.
@@ -188,6 +208,7 @@ export function runEnvAuthorityCli(argv: string[] = process.argv): void {
 		let live = false;
 		let consumer: string | undefined;
 		let write = false;
+		let force = false;
 		let rootArg: string | undefined;
 
 		for (let i = 0; i < args.length; i++) {
@@ -211,6 +232,11 @@ export function runEnvAuthorityCli(argv: string[] = process.argv): void {
 
 			if (arg === "--write") {
 				write = true;
+				continue;
+			}
+
+			if (arg === "--force") {
+				force = true;
 				continue;
 			}
 
@@ -239,13 +265,11 @@ export function runEnvAuthorityCli(argv: string[] = process.argv): void {
 		const root = path.resolve(rootArg ?? process.cwd());
 
 		if (subcommand === "migrate") {
-			const drafted = await migrateEnvAuthority(root);
 			if (write) {
-				const target = path.join(root, ENV_TOML_RELATIVE);
-				await mkdir(path.dirname(target), { recursive: true });
-				await writeFile(target, drafted, "utf8");
+				await writeMigratedEnvAuthority(root, { force });
 				console.log(`Wrote ${ENV_TOML_RELATIVE}`);
 			} else {
+				const drafted = await migrateEnvAuthority(root);
 				process.stdout.write(drafted);
 			}
 			return;
