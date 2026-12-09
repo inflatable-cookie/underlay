@@ -16,6 +16,8 @@ and release notes in the affected train's log.
 
 Prepare and publish each require operator authorization. On a pre-1.0 train,
 a breaking change takes the minor version. Other changes take the patch.
+Mark breaking changes under `### Breaking` or start their changelog entry
+with `**Breaking:**`.
 See [Contract 023](023-release-and-compatibility-rollout.md) for consumer pins
 and compatibility.
 

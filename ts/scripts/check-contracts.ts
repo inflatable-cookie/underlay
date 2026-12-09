@@ -35,6 +35,11 @@ function fragment(source: string, pattern: RegExp, label: string): string {
 	return normalizedSource(match[0]);
 }
 
+function cookiePrefix(source: string, constructor: RegExp, label: string): string {
+	const config = fragment(source, constructor, label);
+	return fragment(config, /^cookie_prefix:\s*[\s\S]+?,(?=\n(?:\w+:|\}))/m, `${label} prefix`);
+}
+
 function rustStructs(file: string): string[] {
 	const declarations = Array.from(
 		read(file).matchAll(/(?:^#\[[^\n]*\]\n)*^pub struct [^\n{]+(?:\{\n[\s\S]*?^\})?/gm),
@@ -104,6 +109,16 @@ function wireArtifacts(openApi: unknown) {
 			),
 		},
 		cookies: {
+			defaultPrefix: cookiePrefix(
+				cookieConfig,
+				/^impl Default for AuthCookieConfig \{[\s\S]*?^\}/m,
+				"default cookie config",
+			),
+			localDevPrefix: cookiePrefix(
+				cookieConfig,
+				/pub fn local_dev\(\)[\s\S]*?\n    \}/,
+				"local development cookie config",
+			),
 			names: ["refresh_token_name", "logged_in_name", "csrf_token_name"].map((name) =>
 				fragment(cookieConfig, new RegExp(`pub fn ${name}\\([^\\n]*\\n[\\s\\S]*?\\n    \\}`), name),
 			),

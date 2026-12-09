@@ -25,12 +25,19 @@ function main(): void {
 		);
 	}
 
-	const next = plannedVersion(version, Boolean(field(result, "unreleased", "breaking")));
 	console.log(`${train}: ${version} (${manifest}), notes in ${changelog}.`);
 	if (empty) {
 		console.log("No unreleased entries.");
 		return;
 	}
+	const breaking =
+		Boolean(field(result, "unreleased", "breaking")) ||
+		/^- \*\*Breaking[:.]\*\*/m.test(
+			execFileSync("effigy", ["changelog", "extract", changelog, "--version", "Unreleased"], {
+				encoding: "utf8",
+			}),
+		);
+	const next = plannedVersion(version, breaking);
 	console.log(`Next: ${train}-v${next}.`);
 	console.log(`Prepare: ${manifest}, ${changelog}${train === "rust" ? ", Cargo.lock" : ""}.`);
 	if (train === "config")

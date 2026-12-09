@@ -51,7 +51,7 @@ afterEach(() => {
 	fixture = undefined;
 });
 
-it("requires the changed artifact's contract version and a refreshed lock", () => {
+function contractFixture() {
 	const cwd = mkdtempSync(path.join(tmpdir(), "underlay-contracts-"));
 	fixture = cwd;
 	for (const file of [
@@ -75,6 +75,11 @@ it("requires the changed artifact's contract version and a refreshed lock", () =
 	copy(cwd, lock);
 	git(cwd, "add", lock);
 	git(cwd, "commit", "-qm", "Record the contract lock");
+	return { cwd, introduction };
+}
+
+it("requires the changed artifact's contract version and a refreshed lock", () => {
+	const { cwd, introduction } = contractFixture();
 	expect(gate(cwd, "--base", "HEAD").status).toBe(0);
 
 	edit(
@@ -124,4 +129,47 @@ it("requires the changed artifact's contract version and a refreshed lock", () =
 	expect(lockAfter.wire).toEqual(lockBefore.wire);
 	expect(lockAfter.config.revision).toBe(revision + 1);
 	expect(lockAfter.config.sha256).not.toBe(lockBefore.config.sha256);
+});
+
+it("rejects a change to the default wire cookie prefix without a wire bump", () => {
+	const { cwd } = contractFixture();
+	expect(gate(cwd, "--base", "HEAD").status).toBe(0);
+
+	edit(
+		cwd,
+		"rust/crates/underlay-http/src/cookies/config.rs",
+		"            cookie_prefix: String::new(),",
+		'            cookie_prefix: "changed_".to_string(),',
+	);
+	const unbumped = gate(cwd, "--base", "HEAD");
+	expect(unbumped.status).toBe(1);
+	expect(unbumped.stderr).toContain("wire artifacts changed at");
+});
+
+it.each([
+	["### Changed\n\n- **Breaking:** Change the client API.", "0.15.0"],
+	["### Changed\n\n- **Breaking.** Change the client API.", "0.15.0"],
+	["### Breaking\n\n- Change the client API.", "0.15.0"],
+	["### Fixed\n\n- Fix a client error.", "0.14.1"],
+])("plans a TypeScript release for the unreleased notes %j", (notes, next) => {
+	const cwd = mkdtempSync(path.join(tmpdir(), "underlay-release-plan-"));
+	fixture = cwd;
+	mkdirSync(path.join(cwd, "ts"));
+	writeFileSync(path.join(cwd, "package.json"), '{"version":"0.14.0"}\n');
+	writeFileSync(
+		path.join(cwd, "ts/CHANGELOG.md"),
+		`# Changelog\n\n## [Unreleased]\n\n${notes}\n\n## [0.14.0] - 2026-12-09\n\n### Changed\n\n- **Breaking:** An older change.\n`,
+	);
+
+	const result = spawnSync(
+		"bun",
+		[path.join(repo, "ts/scripts/plan-release-train.ts"), "ts", "--plan"],
+		{
+			cwd,
+			encoding: "utf8",
+		},
+	);
+	if (result.error) throw result.error;
+	expect(result.status, result.stderr).toBe(0);
+	expect(result.stdout).toContain(`Next: ts-v${next}.`);
 });
