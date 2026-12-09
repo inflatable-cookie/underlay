@@ -40,7 +40,7 @@ mod tests {
         section.url = Some("postgres://db/acme".into());
         section.migration_url = Some("postgres://direct/acme".into());
         section.pooling = PostgresPooling::Transaction;
-        section.statement_cache_capacity = Some(0);
+        section.statement_cache_capacity = Some(42);
         section.max_connections = 20;
         section.min_connections = 2;
         section.acquire_timeout_secs = 5;
@@ -50,7 +50,7 @@ mod tests {
         assert_eq!(config.database_url(), "postgres://db/acme");
         assert_eq!(config.migration_url(), "postgres://direct/acme");
         assert_eq!(config.pooling(), PoolingMode::Transaction);
-        assert_eq!(config.statement_cache_capacity(), Some(0));
+        assert_eq!(config.statement_cache_capacity(), Some(42));
         assert_eq!(config.max_connections(), 20);
         assert_eq!(config.min_connections(), 2);
         assert_eq!(config.acquire_timeout_secs(), 5);

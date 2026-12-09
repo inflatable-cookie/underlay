@@ -59,14 +59,6 @@ pub enum PostgresPooling {
     Transaction,
 }
 
-impl PostgresSection {
-    /// Effective cache capacity; transaction pooling disables caching by default.
-    pub fn effective_statement_cache_capacity(&self) -> Option<usize> {
-        self.statement_cache_capacity
-            .or((self.pooling == PostgresPooling::Transaction).then_some(0))
-    }
-}
-
 /// `[services.email]`.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]

@@ -73,7 +73,7 @@ csrf_protection = true
 url = ""                     # secret: files in local-dev only
 test_url = ""                # secret: files in local-dev only
 pooling = "session"          # session | transaction
-# statement_cache_capacity = 0  # optional; transaction defaults to 0
+# statement_cache_capacity = 100  # optional; unset uses SQLx default
 max_connections = 10
 min_connections = 1
 acquire_timeout_secs = 30
@@ -223,9 +223,14 @@ Lowest first:
 5. env bindings, shared and app
 6. dev-profile values (`ENVIRONMENT=effigy` only)
 
-Transaction pooling requires a zero statement cache capacity. A deployed load
-using it requires `MIGRATION_DATABASE_URL` for session-bound migrations.
-Session pooling leaves the SQLx cache default unchanged unless configured.
+Transaction pooling requires PgBouncer 1.21 or newer with
+`max_prepared_statements` greater than zero. The statement cache defaults to
+SQLx's default; setting it to zero uses unnamed statements and is unsafe with
+transaction pooling because prepare and bind can reach different backends (see
+[PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288) and
+[SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). A deployed load
+using transaction pooling requires `MIGRATION_DATABASE_URL` for session-bound
+migrations.
 
 ## Env overrides
 

@@ -58,14 +58,6 @@ fn always(config: &SharedConfig, report: &mut Report) {
     }
 
     let db = &config.services.postgres;
-    if db.pooling == PostgresPooling::Transaction
-        && db.statement_cache_capacity.is_some_and(|n| n != 0)
-    {
-        report.error(
-            "services.postgres.statement_cache_capacity",
-            "must be 0 with transaction pooling",
-        );
-    }
     if db.max_connections == 0 {
         report.error("services.postgres.max_connections", "must be at least 1");
     }

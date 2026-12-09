@@ -213,17 +213,6 @@ function decodeShared(
 
 export function decodeConfig(config: ConfigTable, error: AddIssue): ConfigTable {
 	const result = decodeShared(config, defaults, error);
-	const postgres =
-		isTable(result.services) && isTable(result.services.postgres)
-			? result.services.postgres
-			: undefined;
-	if (
-		postgres?.pooling === "transaction" &&
-		typeof postgres.statement_cache_capacity === "number" &&
-		postgres.statement_cache_capacity !== 0
-	) {
-		error("services.postgres.statement_cache_capacity", "must be 0 with transaction pooling");
-	}
 	const app = result.app;
 	const namespaces = isTable(app) && Array.isArray(app.namespaces) ? app.namespaces : [];
 	if (namespaces.some((name) => typeof name === "string" && Object.hasOwn(defaults, name))) {

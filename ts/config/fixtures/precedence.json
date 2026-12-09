@@ -168,7 +168,7 @@
       }
     },
     {
-      "name": "transaction pooling rejects a cached statement",
+      "name": "transaction pooling accepts a configured statement cache",
       "files": {
         "default.toml": [
           "[services.postgres]",
@@ -180,7 +180,28 @@
         "ENVIRONMENT": "test"
       },
       "expect": {
-        "errors": [
+        "values": {
+          "services.postgres.pooling": "transaction",
+          "services.postgres.statement_cache_capacity": 3
+        }
+      }
+    },
+    {
+      "name": "transaction pooling keeps default cache unspecified",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction"
+        },
+        "unset": [
           "services.postgres.statement_cache_capacity"
         ]
       }

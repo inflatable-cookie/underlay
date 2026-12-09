@@ -41,11 +41,11 @@ fn db_config_debug_redacts_database_url() {
 }
 
 #[test]
-fn migration_url_falls_back_and_transaction_disables_cache() {
+fn migration_url_falls_back_and_transaction_preserves_default_cache() {
     let config =
         DbConfig::new("postgres://localhost/app").with_pooling(crate::PoolingMode::Transaction);
     assert_eq!(config.migration_url(), config.database_url());
-    assert_eq!(config.statement_cache_capacity(), Some(0));
+    assert_eq!(config.statement_cache_capacity(), None);
     let config = config.with_migration_url("postgres://user:secret@direct/app");
     assert_eq!(config.migration_url(), "postgres://user:secret@direct/app");
     assert!(!format!("{config:?}").contains("secret"));

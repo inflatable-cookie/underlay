@@ -1072,12 +1072,14 @@ Proceed to [060-authentication](./060-authentication.md).
 
 Set `services.postgres.pooling = "transaction"` for a transaction pooler and
 set `MIGRATION_DATABASE_URL` to a direct or session-pooled connection. The
-application pool disables SQLx's statement cache, so SQLx uses unnamed prepared
-statements. SQLx can send `Sync` between preparing and executing a statement;
-PgBouncer may switch backends at that boundary. Run queries inside an explicit
-transaction to keep the backend pinned. Direct queries against the application
-pool are not safe with this combination. Deployed configurations require the migration URL; locally it falls
-back to `DATABASE_URL`. Create a separate session pool with
+application pool keeps SQLx's default named prepared statement cache. Use
+PgBouncer 1.21 or newer with `max_prepared_statements` greater than zero so
+named statements are tracked across backend connections. Do not set the SQLx
+statement cache capacity to zero: unnamed statements can be prepared and bound
+on different backends ([PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288),
+[SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). Deployed
+configurations require the migration URL; locally it falls back to
+`DATABASE_URL`. Create a separate session pool with
 `underlay_db::create_migration_pool(&config)` and pass it to `run_migrations`,
 `run_sql_dir`, or other DDL and migration entry points. Existing helpers that
 accept a pool do not choose a URL themselves.
