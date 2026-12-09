@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import MediaEditor from "../../src/nightfire/media/MediaEditor.svelte";
 
   interface MediaBlock {
@@ -22,7 +23,7 @@
     onBlockChange
   }: Props = $props();
 
-  let block = $state<MediaBlock>(initialBlock);
+  let block = $state<MediaBlock>(untrack(() => initialBlock));
 
   function handleChange(next: MediaBlock) {
     block = next;

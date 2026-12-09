@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { useAuthenticatedData } from "../../src/patterns/authenticated-data.svelte";
 
   interface Props {
@@ -7,7 +8,8 @@
 
   let { fetcher }: Props = $props();
 
-  const pageData = useAuthenticatedData<string>(fetcher, {
+  const initialFetcher = untrack(() => fetcher);
+  const pageData = useAuthenticatedData<string>(initialFetcher, {
     defaultValue: "loading"
   });
 </script>

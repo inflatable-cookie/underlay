@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import {
 		createAiRoutingOpsController,
 		type AiRoutingOpsController,
@@ -25,16 +26,22 @@
 	}
 
 	let { paginationFetcher, onPaginationReady, aiSource, onAiReady }: Props = $props();
+	const initialProps = untrack(() => ({
+		paginationFetcher,
+		onPaginationReady,
+		aiSource,
+		onAiReady,
+	}));
 
-	if (paginationFetcher) {
-		const pagination = createPaginationController<{ id: string }>(paginationFetcher, {
+	if (initialProps.paginationFetcher) {
+		const pagination = createPaginationController<{ id: string }>(initialProps.paginationFetcher, {
 			getToken: () => "tok-1",
 		});
-		onPaginationReady?.(pagination);
+		initialProps.onPaginationReady?.(pagination);
 	}
 
-	if (aiSource) {
-		const ai = createAiRoutingOpsController(aiSource);
-		onAiReady?.(ai);
+	if (initialProps.aiSource) {
+		const ai = createAiRoutingOpsController(initialProps.aiSource);
+		initialProps.onAiReady?.(ai);
 	}
 </script>
