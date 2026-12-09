@@ -39,5 +39,6 @@ pub use crate::schemas::{
 };
 pub use crate::sql_dir::{run_sql_dir, run_sql_dir_with_options, SqlDirOptions};
 pub use crate::url::is_local_database_url;
+pub use underlay_core::field_mapping;
 
 // Media types

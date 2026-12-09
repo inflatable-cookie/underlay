@@ -5,6 +5,8 @@
 from_crate = "underlay-query"
 to_crate = "underlay-core"
 module = "query"
+# `field_mapping!` lives in `underlay-core` so core-only consumers do not pull
+# `underlay-db`/`sqlx`, and is also re-exported at `underlay_db::field_mapping!`.
 macros = ["field_mapping"]
 
 [[moves]]
