@@ -152,8 +152,8 @@ Default rollout order:
 
 1. land the shared Underlay change
 2. add compatibility posture if needed
-3. cut and validate an Underlay release tag
-4. repoint the clearest reference consumer to that tag
+3. cut and validate the affected Underlay release tags
+4. repoint the clearest reference consumer to the new tags
 5. repoint the remaining affected consumers
 6. update docs and inventories to treat the new surface as primary
 7. retire the old surface once consumer proof exists
@@ -215,6 +215,7 @@ Every consumer-affecting shared batch must ship release-facing upgrade notes.
 Minimum output:
 
 - impact class
+- affected train tags and the wire or config contract versions they provide or require
 - exact consumer actions
 - deprecation window or cutoff date when relevant
 - validation commands
@@ -269,15 +270,14 @@ publishes the TypeScript package `@inflatable-cookie/nightfire` to npm and
 exposes the Rust crate `nightfire` from immutable Git tags; neither remains an
 Underlay implementation.
 
-The synchronized Rust workspace and JavaScript package versions follow the
-release process and semantic versioning. Roadmap generation numbers never
-determine package versions.
+The [release procedure](release.md) defines the Rust, TypeScript, and config
+trains. Pin each surface to a released tag from its train. Existing pins on
+the combined 0.13.x releases remain usable.
 
-Consumers depend on Underlay as a released Git tag on both language surfaces.
-The only committed JavaScript form is:
+Use the TypeScript train tag for the root package:
 
 ```json
-"@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#vX.Y.Z"
+"@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#ts-vX.Y.Z"
 ```
 
 The only committed standalone Nightfire TypeScript form is the released npm
@@ -314,29 +314,25 @@ Two install routes exist for the TypeScript config loader (`loadConfig`,
 "@inflatable-cookie/underlay-config": "git+ssh://git@github.com/inflatable-cookie/underlay.git#config-vX.Y.Z"
 ```
 
-`vX.Y.Z` and `config-vX.Y.Z` carry the same version. The
-[release procedure](release.md) publishes both tags together.
-
-The committed Cargo form is:
+Use one Rust train tag across the Underlay crates in the Cargo workspace:
 
 ```toml
-underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z" }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 ```
 
 Rules:
 
-- pin one released Underlay version across the root and config package tags
-  and Rust declarations, one released
-  Nightfire npm version on the TypeScript declarations, and one released
-  Nightfire tag on the Rust declarations in that consumer
+- choose each Underlay train pin independently within the contract ranges
+  below, and use one released Nightfire npm version and one released
+  Nightfire Cargo tag in the consumer
 - consume the Nightfire TypeScript package from its released npm version, not
   from a `git+ssh` tag: Bun does not resolve the Nightfire repository's
   annotated tags, so a `...nightfire.git#vX.Y.Z` dependency fails lock
   regeneration
 - a consumer cannot pin an unreleased shared commit, branch, or local checkout
 - holding a consumer back means retaining its previous proven tag
-- upgrading means changing every declared Underlay tag in the consumer root,
-  regenerating the root locks, and validating from that root
+- when upgrading, update the affected train pins and their lockfiles, then
+  validate from the consumer root
 - when Bun cannot find a newly published tag, verify the exact upstream tag
   before using the isolated-cache install procedure in
   [the upgrade guide](../../guides/190-upgrade-compatibility.md#fresh-tags-missing-from-buns-cache);
@@ -356,6 +352,22 @@ Rules:
   the same released Nightfire implementation and cannot become a fork
 - the historical Rust `underlay-nightfire` facade is retired; consumers import
   `nightfire` directly
+
+### Installed contract compatibility
+
+The Rust wire epoch must match the root TS package's wire epoch. The Rust
+revision must be at least the TS package's declared `requires`. Rust and any
+installed config implementation must share a config epoch. Config revisions
+are additive within the same epoch.
+
+In a mixed workspace, install the pinned JS dependencies and resolve the Cargo
+lockfile. Run `bun run underlay-workspace-shape --check-contracts` from the
+consumer root. The command reads Cargo metadata and the installed
+`@inflatable-cookie/underlay` and `@inflatable-cookie/underlay-config` manifests.
+It discovers a root Cargo manifest or a single Cargo workspace under `apps/`.
+Use `--manifest-path apps/api/Cargo.toml` to select the Rust workspace when
+needed. Contract declarations first ship with the train tags. Move legacy
+Rust and TypeScript pins together when adopting the contract check.
 
 Contract `024` owns the workspace and bootstrap rule that this pin posture
 implements. Do not treat a local sibling checkout as a supported application
@@ -383,7 +395,7 @@ Good outcomes:
 - roadmap batches name the impact class and rollout posture clearly
 - compatibility aliases are time-boxed and documented
 - shared changes move through a visible repo order instead of surprise breakage
-- consumers pin the same released version across their Underlay tags
+- consumers pin train releases whose installed contracts are compatible
 - Underlay's Svelte peer matches Poodle's, so installing both is not a peer
   conflict
 - hold-back and rollback stay on known released tags

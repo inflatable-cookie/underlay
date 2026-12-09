@@ -11,6 +11,9 @@ merge, order, select and rewrite the same way. Contract:
 | `selection.json` | `ENVIRONMENT`, overlays, `local.toml` |
 | `origin-rewrite.json` | dev-profile URLs and the origin rewrite |
 
+The `underlay.contracts.config` declaration in [package.json](../package.json)
+versions these fixtures and the [standard env key table](../standard-env-keys.json).
+
 Each file holds `cases`:
 
 - `files`: config file name to its lines, joined with `\n`

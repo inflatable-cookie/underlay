@@ -1,0 +1,12 @@
+{
+	"wire": {
+		"epoch": 1,
+		"revision": 0,
+		"sha256": "40303699f230591de00a586d415e197b74a3b23af421fec86f27d80020703114"
+	},
+	"config": {
+		"epoch": 1,
+		"revision": 0,
+		"sha256": "31081421bc8c73ccb2754ca4e8b6352113d3739f4b1d11bb3aaf276b8d23b63e"
+	}
+}

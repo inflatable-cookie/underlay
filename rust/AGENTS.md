@@ -6,7 +6,7 @@ specific to `rust/`.
 ## Scope
 
 One Cargo workspace, 35 `underlay-*` crates under `rust/crates/`, all published
-together at a single `[workspace.package]` version. Crates are layered: a small
+together on the `rust-v` train at a single `[workspace.package]` version. Crates are layered: a small
 foundation (`underlay-core`, `underlay-config`, `underlay-validation`), then
 capability crates (`underlay-http`, `underlay-auth*`, `underlay-media`,
 `underlay-jobs`, `underlay-blob`), then Postgres adapters (`*-postgres`) and

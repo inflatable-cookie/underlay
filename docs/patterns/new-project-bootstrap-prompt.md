@@ -56,8 +56,8 @@ Do not ask me a layout question. There is one supported layout. Start at step 1.
 3) Wire dependencies
    - Internal packages use "workspace:*".
    - Underlay uses a pinned release tag:
-     JS:    "@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#vX.Y.Z"
-     Cargo: { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "vX.Y.Z" }
+     JS:    "@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#ts-vX.Y.Z"
+     Cargo: { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
    - Poodle uses released package versions.
    - Ask me for the Underlay tag to pin if you cannot determine the current release.
    - Never write a file: dependency and never symlink or vendor Underlay into the repo.
