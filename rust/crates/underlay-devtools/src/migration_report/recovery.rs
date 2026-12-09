@@ -1,7 +1,7 @@
-use underlay_migration_core::{FailureClass, PipelineRunReport, RecoveryAdvisory};
+use crate::migration::{FailureClass, PipelineRunReport, RecoveryAdvisory};
 
 pub fn build_recovery_advisories(report: &PipelineRunReport) -> Vec<RecoveryAdvisory> {
-    underlay_migration_core::recovery_advisories_from_run(report)
+    crate::migration::recovery_advisories_from_run(report)
 }
 
 pub fn format_recovery_advisories(advisories: &[RecoveryAdvisory]) -> Vec<String> {

@@ -189,10 +189,10 @@ tokio::spawn(async move {
 
 ### 2. Use correlation IDs
 
-Use the request ID from `underlay-observability::RequestId` for tracing:
+Use the request ID from `underlay_http::observability::RequestId` for tracing:
 
 ```rust
-use underlay_observability::RequestId;
+use underlay_http::observability::RequestId;
 
 let request_id = RequestId::generate();
 
@@ -254,5 +254,5 @@ See `Phase 8.3` in the roadmap for details.
 ## Related
 
 - `underlay-http::ErrorLogSink` - Trait for error logging
-- `underlay-observability::RequestId` - Request correlation
+- `underlay_http::observability::RequestId` - Request correlation
 - `underlay-db` - Database connection pool

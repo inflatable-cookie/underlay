@@ -174,7 +174,7 @@ Rules:
   callers use build, publish, pull, and run options instead of store-specific
   helpers
 - migration reports are durable post-run evidence over
-  `underlay-migration-core` artifacts, not ephemeral console-only output
+  `underlay_devtools::migration` artifacts, not ephemeral console-only output
 - devtools may expose CLI-friendly wrappers, but the shared contract is the
   library surface and artifact behavior, not one specific binary invocation
 

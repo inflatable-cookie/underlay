@@ -1,4 +1,4 @@
-use underlay_migration_core::OciLayerKind;
+use crate::migration::OciLayerKind;
 
 use super::model::{SeedBundlePullOptions, SeedBundlePullReport, SeedManifest};
 use super::package::{decode_payload, BundlePackage};

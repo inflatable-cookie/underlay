@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use serde_json::Value;
-use underlay_migration_core::{
+use underlay_devtools::migration::{
     AssetResolution, AssetResolver, DecisionFingerprintInput, DecisionOutcome, DecisionResolver,
     DecisionReusePolicy, LegacyRecordBatch, LegacySource, MaterializeResult, MigrationContext,
     MigrationError, MigrationPlugin, NormalizedBatch, TransformBatch, VerificationInput,
@@ -85,7 +85,7 @@ impl DecisionResolver for AppDecisionResolver {
     }
 
     async fn fingerprint(&self, input: &DecisionFingerprintInput) -> Result<String, MigrationError> {
-        underlay_migration_core::decision_fingerprint(input)
+        underlay_devtools::migration::decision_fingerprint(input)
             .map_err(|err| MigrationError::Plugin(err.to_string()))
     }
 
@@ -95,13 +95,13 @@ impl DecisionResolver for AppDecisionResolver {
         input: DecisionFingerprintInput,
         _reuse_policy: DecisionReusePolicy,
     ) -> Result<DecisionOutcome, Self::Error> {
-        let fingerprint = underlay_migration_core::decision_fingerprint(&input)
+        let fingerprint = underlay_devtools::migration::decision_fingerprint(&input)
             .map_err(|err| MigrationError::Plugin(err.to_string()))?;
         Ok(DecisionOutcome {
             fingerprint,
             outcome: Value::Object(Default::default()),
             confidence: Some(0.95),
-            provenance: underlay_migration_core::DecisionProvenance::Ai,
+            provenance: underlay_devtools::migration::DecisionProvenance::Ai,
         })
     }
 }

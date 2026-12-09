@@ -1,4 +1,4 @@
-use underlay_migration_core::{
+use crate::migration::{
     build_integrity_artifact, IntegrityArtifact, IntegrityRunScope, PipelineRunReport,
     SignatureEnforcementPhase,
 };

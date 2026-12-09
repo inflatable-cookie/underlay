@@ -65,7 +65,7 @@ pub async fn error_logging_middleware(
 
     let request_id = res
         .headers()
-        .get(underlay_observability::REQUEST_ID_HEADER)
+        .get(crate::observability::REQUEST_ID_HEADER)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("unknown")
         .to_string();

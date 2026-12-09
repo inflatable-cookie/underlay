@@ -290,8 +290,7 @@ fi
 # --------------------------------------------------------------------------
 if ! skip "refresh-recheck"; then
   if rg -lU 'underlay_auth\s*::\s*(\{[^;]*\b)?session\b' "$ROOT" --type rust -g '!target' 2>/dev/null \
-       | rg -qv '/underlay/' \
-    || rg -l "underlay_auth_session|underlay-auth-session" "$ROOT" -g 'Cargo.toml' 2>/dev/null | rg -q "."; then
+       | rg -qv '/underlay/'; then
     pass "refresh-recheck"
   else
     refresh_files=$(rg -l "verify_refresh_token" "$ROOT" --type rust -g '!target' 2>/dev/null \

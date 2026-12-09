@@ -1,8 +1,6 @@
 use std::path::Path;
 
-use underlay_migration_core::{
-    evaluate_governance_policy, GovernanceComplianceReport, GovernancePolicy,
-};
+use crate::migration::{evaluate_governance_policy, GovernanceComplianceReport, GovernancePolicy};
 
 use super::json::parse_json;
 use super::MigrationReportError;

@@ -20,7 +20,7 @@ Not `local` (ambiguous — host vs container), not per-app names.
   `COMPLI_ENV`, `COMPOSER_ENV`) are deprecated fallbacks. Config stacks also
   accept `ENVIRONMENT_NAME` as a deprecated fallback, for removal in the next
   minor; they warn once when it is used.
-- `Environment` (`underlay-core`, re-exported by `underlay-observability`) has
+- `Environment` (`underlay_core::Environment`) has
   the `Effigy` variant; gates use
   `is_local_dev()` (`Local | Effigy | Test`) for dev-only behavior (seeds,
   CORS mirror, loopback defaults).

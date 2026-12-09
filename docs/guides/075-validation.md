@@ -1803,15 +1803,16 @@ Add to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive", "validation-axum"] }
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive"] }
+underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["validation"] }
 ```
 
 #### Features
 
 | Feature | Description |
 |---------|-------------|
-| `derive` | Enables `#[derive(Validate)]` |
-| `validation-axum` | Enables the `ValidatedJson` extractor for Axum |
+| `underlay-core/derive` | Enables `#[derive(Validate)]` |
+| `underlay-http/validation` | Enables the `ValidatedJson` extractor for Axum |
 
 ### Basic Usage with Derive Macro
 
@@ -1926,7 +1927,7 @@ The `ValidatedJson` extractor automatically validates request bodies and returns
 
 ```rust
 use axum::{Json, extract::State};
-use underlay_core::validation::{Validate, ValidatedJson};
+use underlay_http::validation::ValidatedJson;
 
 // Handler using ValidatedJson - validation is automatic!
 pub async fn create_article(
@@ -1939,19 +1940,17 @@ pub async fn create_article(
 }
 ```
 
-When validation fails, `ValidatedJson` returns a `422 Unprocessable Entity` response:
+When validation fails, `ValidatedJson` returns a `400 Bad Request` response.
 
 ```json
 {
   "error": {
-    "code": "validation_failed",
-    "message": "Request validation failed",
-    "details": {
-      "fields": {
-        "email": ["Invalid email address"],
-        "password": ["Must be at least 8 characters"],
-        "age": ["Must be at least 18"]
-      }
+    "code": "validation.failed",
+    "message": "Validation failed",
+    "fieldErrors": {
+      "email": "Invalid email address",
+      "password": "Must be at least 8 characters",
+      "age": "Must be at least 18"
     }
   }
 }

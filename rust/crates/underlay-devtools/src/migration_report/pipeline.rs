@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use underlay_migration_core::PipelineRunReport;
+use crate::migration::PipelineRunReport;
 
 use super::json::parse_json;
 use super::MigrationReportError;

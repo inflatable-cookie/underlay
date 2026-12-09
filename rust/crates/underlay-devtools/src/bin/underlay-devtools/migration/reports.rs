@@ -313,7 +313,7 @@ fn drift(mut args: impl Iterator<Item = String>) {
         }
     };
 
-    let thresholds = underlay_migration_core::DriftThresholds {
+    let thresholds = underlay_devtools::migration::DriftThresholds {
         max_unresolved_decisions: max_unresolved,
         max_governance_issues: max_governance,
         max_lineage_mismatches: max_lineage,
@@ -336,7 +336,7 @@ fn drift(mut args: impl Iterator<Item = String>) {
                     std::process::exit(1);
                 }
             };
-            Some(underlay_migration_core::DecisionLineageInput {
+            Some(underlay_devtools::migration::DecisionLineageInput {
                 index,
                 journal_records,
                 expected_bundle_digest,

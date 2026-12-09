@@ -2,8 +2,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
+use crate::observability::RequestId;
 use underlay_core::{AppError, ErrorEnvelope};
-use underlay_observability::RequestId;
 
 const ERROR_CODE_HEADER: &str = "x-error-code";
 

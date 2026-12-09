@@ -1,9 +1,9 @@
 use std::net::IpAddr;
 
 #[cfg(feature = "opentelemetry")]
-use axum::http::HeaderMap;
+use crate::observability::TraceContext;
 #[cfg(feature = "opentelemetry")]
-use underlay_observability::TraceContext;
+use axum::http::HeaderMap;
 use uuid::Uuid;
 
 /// Request context containing common metadata extracted from the request.

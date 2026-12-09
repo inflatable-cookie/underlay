@@ -3,7 +3,7 @@
 Status: Historical detailed reference  
 Last updated: 2026-05-13
 
-This guide remains the detailed reference for the older migration-core and
+This guide remains the detailed reference for the deterministic migration pipeline and
 sample-script posture.
 
 It is not the current operator front door for Underlay-based apps that have
@@ -27,7 +27,7 @@ It is implementation-oriented and complements roadmap design docs:
 
 For current Underlay-site project layout policy and Effigy integration, use
 [Migration State Layout And Effigy](../usage/migration/000-state-layout-and-effigy.md).
-This guide remains the detailed migration-core operations playbook.
+This guide remains the detailed migration operations playbook.
 
 ## 1. Scope and Guarantees
 
@@ -47,7 +47,7 @@ Core guarantees:
 
 ## 2. Core Building Blocks
 
-### 2.1 Runtime traits (`underlay-migration-core`)
+### 2.1 Runtime traits (`underlay_devtools::migration`)
 
 Implement these traits in your consuming app:
 
@@ -106,24 +106,22 @@ your-api/
 
 ### 3.2 Add dependencies
 
-Add at minimum:
-
-1. `underlay-migration-core`
-2. `underlay-devtools` (CLI workflows)
-3. `serde`, `serde_json`, `chrono`, `tokio`, `async-trait`
+Enable `migration` on `underlay-devtools` for the pipeline APIs and CLI workflows.
+The runner scaffold also uses `serde`, `serde_json`, `chrono`, `tokio`, and
+`async-trait`.
 
 ### 3.3 Minimal orchestrator wiring
 
 ```rust
-use underlay_migration_core::{
+use underlay_devtools::migration::{
     DecisionReusePolicy, MigrationContext, MigrationOrchestrator, PipelinePolicy, RunMetadata,
 };
 
 pub async fn run_migration<R>(
     run_store: &R,
-) -> underlay_migration_core::MigrationResult<underlay_migration_core::PipelineRunReport>
+) -> underlay_devtools::migration::MigrationResult<underlay_devtools::migration::PipelineRunReport>
 where
-    R: underlay_migration_core::RunStore,
+    R: underlay_devtools::migration::RunStore,
 {
     let source = crate::source::AppLegacySource::new();
     let plugin = crate::plugin::AppMigrationPlugin::new();
@@ -145,12 +143,12 @@ where
 
 ### 3.4 Declarative verification rules
 
-`underlay-migration-core` now supports optional declarative verification rules in the existing
+`underlay_devtools::migration` supports optional declarative verification rules in the existing
 `verify` stage. These rules run before `MigrationPlugin::verify_semantics()`, and custom
 verification code still runs unchanged after them.
 
 ```rust
-use underlay_migration_core::{
+use underlay_devtools::migration::{
     standard_verification_rules, MigrationContext, PipelinePolicy, RunMetadata,
     VerificationMetric,
 };
@@ -283,7 +281,7 @@ Escalation rules:
 
 ## 5. Bundle Lifecycle (OCI)
 
-Use `underlay-devtools` CLI for bundle packaging/distribution:
+Build `underlay-devtools` with the `migration` feature to package and distribute bundles.
 
 ```bash
 # Build
@@ -486,11 +484,10 @@ Every automated pass should publish:
 
 Before marking migration release-ready:
 
-1. `cargo test -p underlay-migration-core --all-features`
-2. `cargo test -p underlay-devtools --all-features`
-3. Demo replay passes with digest pinning.
-4. Refresh replay reuses expected decision set.
-5. Pre-production replay passes all promotion gates.
+1. `effigy rust:test -- -p underlay-devtools`
+2. Demo replay passes with digest pinning.
+3. Refresh replay reuses expected decision set.
+4. Pre-production replay passes all promotion gates.
 
 ### 12.1 Declarative verification guidance
 

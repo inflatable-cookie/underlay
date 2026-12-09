@@ -8,19 +8,21 @@ license.workspace = true
 [dependencies]
 axum = { workspace = true }
 http = { workspace = true }
+pin-project-lite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
+tower = { workspace = true }
 tower-http = { workspace = true, features = ["cors"] }
 underlay-config = { workspace = true, optional = true }
 underlay-core = { path = "../underlay-core" }
-underlay-observability = { path = "../underlay-observability" }
 uuid = { workspace = true, features = ["v7"] }
 
-# Optional tracing integration
+# Optional tracing and metrics integrations
 tracing = { workspace = true, optional = true }
+prometheus = { workspace = true, optional = true }
 
 # Optional database error logging
 underlay-db = { path = "../underlay-db", optional = true }
@@ -33,14 +35,18 @@ utoipa = { workspace = true, optional = true }
 
 [features]
 default = []
-tracing = ["dep:tracing"]
+tracing = ["dep:tracing", "tower-http/trace"]
 error-logging = ["underlay-db", "sqlx", "chrono", "tokio/rt", "tracing"]
 openapi = ["dep:utoipa"]
 config = ["dep:underlay-config"]
-opentelemetry = ["underlay-observability/opentelemetry"]
+opentelemetry = ["tracing"]
+metrics = ["dep:prometheus", "dep:tracing"]
+metrics-process = ["metrics", "prometheus/process"]
+validation = ["underlay-core/validation"]
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = { workspace = true }
 serde_urlencoded = "0.7"
 tower = { workspace = true, features = ["util"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }

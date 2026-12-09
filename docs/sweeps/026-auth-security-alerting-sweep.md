@@ -11,15 +11,15 @@ API_REPO="/path/to/api-repo"
 UNDERLAY_REPO="/path/to/underlay"
 ```
 
-## Step 1 - Shared crate adoption
+## Step 1 - Shared feature adoption
 
 ```bash
-rg -n "underlay-security-alerts" "$API_REPO/Cargo.toml" "$API_REPO/crates"
+rg -n 'security-alerts|underlay_db::security_alerts' "$API_REPO/Cargo.toml" "$API_REPO/crates"
 ```
 
 Pass criteria:
 
-- API/auth crate depends on `underlay-security-alerts`.
+- API/auth crate enables `underlay-db`'s `security-alerts` feature.
 - Detection path uses shared helpers, not ad-hoc duplicated SQL.
 - If inactivity suspension policy is enabled, app uses shared `underlay-jobs` `SuspendInactiveAccountsJob`.
 

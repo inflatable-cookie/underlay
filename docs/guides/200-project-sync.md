@@ -37,14 +37,12 @@ Before taking a new Underlay feature or behavior change into an app:
 # Core Underlay crates
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["derive", "telemetry"] }
 underlay-db = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["openapi"] }
+underlay-http = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["openapi", "tracing", "metrics-process"] }
 underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-observability = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 
 # Optional crates based on features used
 underlay-email = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["templates"] }
 underlay-ai-runtime = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
-underlay-metrics = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z" }
 ```
 
 ### TypeScript Client (`packages/client/package.json`)
@@ -80,7 +78,6 @@ operation.
 - [ ] Add underlay-db dependency
 - [ ] Add underlay-http with required features
 - [ ] Add underlay-auth dependency
-- [ ] Add underlay-observability dependency
 - [ ] Add underlay-ai-runtime dependency (if app uses AI provider routing)
 - [ ] Sync migrations from Underlay
 - [ ] Run migrations on local database

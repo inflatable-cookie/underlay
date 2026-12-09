@@ -39,3 +39,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `underlay_storage::blob` and `underlay_storage::media`. Enable the features
   for the adapters and media capabilities you use. See the
   [storage migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage).
+- **Breaking:** HTTP request IDs and tracing move to `underlay_http::observability`,
+  Prometheus helpers to `underlay_http::metrics`, and `ValidatedJson` to
+  `underlay_http::validation`. Enable the features in the
+  [HTTP migration table](../docs/knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-http).
+- **Breaking:** Deterministic migration APIs move to `underlay_devtools::migration`.
+  Enable `migration` for the pipeline, migration bundles and reports, and seed
+  bundles, including the CLI's `migration` and `seed` commands.

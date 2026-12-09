@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
+use crate::migration::{
+    validate_oci_bundle_layout, OciBundleLayout, OciLayerDescriptor, OciLayerKind,
+};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use underlay_migration_core::{
-    validate_oci_bundle_layout, OciBundleLayout, OciLayerDescriptor, OciLayerKind,
-};
 
 use super::{media_shards, MigrationBundleError, SHA256_PREFIX};
 

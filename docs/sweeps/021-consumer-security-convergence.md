@@ -20,7 +20,7 @@ Status legend: **ok** = canonical, **var** = works but deviates, **gap** = actio
 ## 1. Environment resolution
 
 **Ideal:** env var read once in infra config; unset → `prod` (fail closed);
-unknown values → `Prod` via `underlay_observability::Environment::parse`;
+unknown values → `Prod` via `underlay_core::Environment::parse`;
 single source consumed by CORS, seeds, cookies, blob, docs gating. Staging is
 the single pre-production tier (`uat` is its alias); `is_deployed()` selects
 all tiers outside Local, Effigy and Test, while `is_production()` selects Prod
@@ -39,7 +39,7 @@ The table below records historical consumer evidence, not the supported contract
 
 Drift: resolved 2026-08-03. `ENVIRONMENT` is the single identifier
 fleet-wide (app-specific vars are deprecated fallbacks via
-`underlay_observability::Environment::resolve`); the effigy dev stack
+`underlay_core::Environment::resolve`); the effigy dev stack
 injects `ENVIRONMENT=effigy` from the bundle's env schema; CORS is built
 only via `underlay_http::admin_cors_layer` (conformance check
 `cors-canonical`). See the 2026-08-03 config convergence log in Git history.

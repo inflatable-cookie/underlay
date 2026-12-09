@@ -6,15 +6,16 @@ specific to `rust/`.
 ## Scope
 
 One Cargo workspace, with `underlay-*` crates under `rust/crates/`, all published
-together on the `rust-v` train at a single `[workspace.package]` version. Crates are layered: a small
-foundation (`underlay-core`, `underlay-config`), then
-capability crates (`underlay-http`, `underlay-auth`, `underlay-db`,
-`underlay-jobs`, `underlay-storage`, `underlay-email`), then tooling (`underlay-devtools`, `underlay-testing`).
+together on the `rust-v` train at a single `[workspace.package]` version.
+See [Contract 122](../docs/knowledge/contracts/122-rust-public-api-inventory.md)
+for the crate and feature layout.
 
 ## Hard Rules
 
-- A crate names its layer. Adapters depend on their capability crate, never the
-  reverse, and no runtime crate depends on `underlay-devtools`.
+- Dependencies point from higher features to lower ones. Runtime capability
+  features build on foundation features, and adapter features build on the
+  capability contracts they implement. Tooling can depend on runtime features.
+  Runtime features never depend on tooling in normal builds.
 - Shared dependency versions live in `[workspace.dependencies]` in the root
   `Cargo.toml`. Add a version there, not in a member manifest.
 - MSRV is 1.97.1, declared once at `[workspace.package]`. Do not use a newer

@@ -1,4 +1,4 @@
-use underlay_migration_core::{
+use crate::migration::{
     detect_drift_from_run, detect_drift_with_lineage, DecisionLineageInput, DriftDetectionReport,
     DriftSeverity, DriftThresholds, PipelineRunReport,
 };

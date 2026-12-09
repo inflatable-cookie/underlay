@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use underlay_migration_core::{
+use crate::migration::{
     parse_decision_index, parse_decision_journal_ndjson, DecideStageOutput,
     DecisionGovernanceIssue, DecisionInvalidationReason, PipelineRunReport,
 };
@@ -59,7 +59,7 @@ pub fn load_decide_stage_output(path: &Path) -> Result<DecideStageOutput, Migrat
 
 pub fn load_decision_index(
     path: &Path,
-) -> Result<underlay_migration_core::DecisionIndex, MigrationReportError> {
+) -> Result<crate::migration::DecisionIndex, MigrationReportError> {
     let bytes = std::fs::read(path).map_err(MigrationReportError::Io)?;
     let text = String::from_utf8(bytes)
         .map_err(|err| MigrationReportError::InvalidInput(err.to_string()))?;
@@ -68,7 +68,7 @@ pub fn load_decision_index(
 
 pub fn load_decision_journal(
     path: &Path,
-) -> Result<Vec<underlay_migration_core::DecisionJournalRecord>, MigrationReportError> {
+) -> Result<Vec<crate::migration::DecisionJournalRecord>, MigrationReportError> {
     let bytes = std::fs::read(path).map_err(MigrationReportError::Io)?;
     let text = String::from_utf8(bytes)
         .map_err(|err| MigrationReportError::InvalidInput(err.to_string()))?;
