@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Deployed transaction pooling requires a migration URL only when Postgres is required.
+
 ### Added
 
 - The Rust train gets its own `rust-v` tags. Consumers can check compatibility

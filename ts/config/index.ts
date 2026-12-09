@@ -5,6 +5,7 @@ export {
 	type ConfigIssue,
 	type LoadConfigOptions,
 	type LoadedConfig,
+	type Service,
 } from "./load-config.js";
 export {
 	generatePublicConfig,

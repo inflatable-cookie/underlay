@@ -207,7 +207,7 @@
       }
     },
     {
-      "name": "deployed transaction pooling requires migration URL",
+      "name": "frontend ignores deployed transaction pooling requirement",
       "files": {
         "default.toml": [
           "[services.postgres]",
@@ -219,10 +219,32 @@
         "ENVIRONMENT": "uat"
       },
       "expect": {
+        "values": {
+          "services.postgres.pooling": "transaction"
+        }
+      }
+    },
+    {
+      "name": "deployed transaction pooling requires migration URL",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\""
+        ],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat",
+        "DATABASE_URL": "postgres://db/example"
+      },
+      "expect": {
         "errors": [
           "MIGRATION_DATABASE_URL"
         ]
-      }
+      },
+      "require": [
+        "Postgres"
+      ]
     },
     {
       "name": "deployed transaction pooling accepts migration URL",
@@ -260,6 +282,101 @@
       "expect": {
         "errors": [
           "services.postgres.statement_cache_capacity"
+        ]
+      }
+    },
+    {
+      "name": "deployed web checks apply when requested",
+      "files": {
+        "default.toml": [],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat"
+      },
+      "require": [
+        "Web"
+      ],
+      "expect": {
+        "errors": [
+          "web.cors.allowed_origins"
+        ]
+      }
+    },
+    {
+      "name": "deployed auth checks apply when requested",
+      "files": {
+        "default.toml": [],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat"
+      },
+      "require": [
+        "Auth"
+      ],
+      "expect": {
+        "errors": [
+          "AUTH_JWT_PRIVATE_KEY",
+          "AUTH_JWT_PUBLIC_KEY",
+          "ENCRYPTION_KEY",
+          "auth.webauthn_rp_id"
+        ]
+      }
+    },
+    {
+      "name": "deployed email checks apply when requested",
+      "files": {
+        "default.toml": [],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat"
+      },
+      "require": [
+        "Email"
+      ],
+      "expect": {
+        "errors": [
+          "services.email.default_from",
+          "services.email.adapter"
+        ]
+      }
+    },
+    {
+      "name": "deployed s3 checks apply when requested",
+      "files": {
+        "default.toml": [],
+        "uat.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "uat"
+      },
+      "require": [
+        "S3"
+      ],
+      "expect": {
+        "errors": [
+          "services.s3.bucket"
+        ]
+      }
+    },
+    {
+      "name": "production smtp tls is always checked",
+      "files": {
+        "default.toml": [
+          "[services.email]",
+          "adapter = \"smtp\"",
+          "smtp_tls = \"optional\""
+        ],
+        "production.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "production"
+      },
+      "expect": {
+        "errors": [
+          "services.email.smtp_tls"
         ]
       }
     }

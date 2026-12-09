@@ -175,6 +175,54 @@ describe("tools/env-authority (config/env.toml rules)", () => {
 		expect(stdout).toContain("All env authority checks passed.");
 	});
 
+	it("resolves Rust const keys across files and annotations for dynamic allowlists", async () => {
+		const dir = await makeTempDir();
+		await mkdir(path.join(dir, "config"), { recursive: true });
+		await mkdir(path.join(dir, "apps/api/src"), { recursive: true });
+		await writeFile(
+			path.join(dir, "config/env.toml"),
+			`
+version = 1
+[scan]
+sources = ["apps"]
+[keys.CONST_KEY]
+class = "secret"
+[keys.LOOKUP_KEY]
+class = "runtime-env"
+[keys.ARRAY_KEY]
+class = "runtime-env"
+[keys.UNUSED_KEY]
+class = "runtime-env"
+`,
+		);
+		await writeFile(
+			path.join(dir, "apps/api/src/keys.rs"),
+			`
+pub const SECRET: &str = "CONST_KEY";
+pub const LOOKUP: &str = "LOOKUP_KEY";
+pub const UNUSED: &str = "UNUSED_KEY";
+`,
+		);
+		await writeFile(
+			path.join(dir, "apps/api/src/main.rs"),
+			`
+const ALLOWED: &[&str] = &["ARRAY_KEY"];
+const KEYS: &[EnvKey] = &[EnvKey::secret(keys::SECRET)];
+fn read() {
+    let _ = std::env::var(keys::LOOKUP);
+    for key in ALLOWED {
+        // env-authority: keys ARRAY_KEY
+        let _ = std::env::var(key);
+    }
+}
+`,
+		);
+		const violations = await checkEnvAuthority(dir);
+		expect(violations.map((v) => [v.ruleId, v.detail])).toEqual([
+			[ENV_AUTHORITY_RULE_IDS.DECLARED_KEY_UNUSED, expect.stringContaining("UNUSED_KEY")],
+		]);
+	});
+
 	it("fails when both config/env.toml and legacy .txt files exist", async () => {
 		const violations = await checkEnvAuthority(await loadFixture("toml-conflict"));
 		expect(violations.map((v) => v.ruleId)).toEqual([ENV_AUTHORITY_RULE_IDS.AUTHORITY_CONFLICT]);
