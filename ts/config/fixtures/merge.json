@@ -137,6 +137,24 @@
           "integrations"
         ]
       }
+    },
+    {
+      "name": "api_version must be listed in supported_versions",
+      "files": {
+        "default.toml": [
+          "[app.urls]",
+          "api_version = \"2026-02-01\"",
+          "supported_versions = [\"2026-01-01\"]"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
+          "app.urls.api_version"
+        ]
+      }
     }
   ]
 }

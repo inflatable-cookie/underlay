@@ -40,6 +40,15 @@ fn always(config: &SharedConfig, report: &mut Report) {
         }
     }
 
+    if let Some(version) = &config.app.urls.api_version {
+        if !config.app.urls.supported_versions.contains(version) {
+            report.error(
+                "app.urls.api_version",
+                "must be listed in app.urls.supported_versions",
+            );
+        }
+    }
+
     let db = &config.services.postgres;
     if db.max_connections == 0 {
         report.error("services.postgres.max_connections", "must be at least 1");
@@ -263,27 +272,59 @@ fn deployed_auth(config: &SharedConfig, report: &mut Report) {
             report.error(key, "required when deployed");
         }
     }
-    if auth.webauthn_rp_id.as_deref().is_some_and(is_local_host) {
-        report.error("auth.webauthn_rp_id", "must not be localhost when deployed");
+    match auth.webauthn_rp_id.as_deref() {
+        None => report.error("auth.webauthn_rp_id", "required when deployed"),
+        Some(rp_id) if is_local_host(rp_id) => {
+            report.error("auth.webauthn_rp_id", "must not be localhost when deployed");
+        }
+        Some(_) => {}
     }
 }
 
 fn deployed_email(config: &SharedConfig, report: &mut Report) {
     let email = &config.services.email;
+    match email.default_from.as_deref() {
+        None => report.error("services.email.default_from", "required when deployed"),
+        Some(addr) if !is_basic_email_address(addr) => {
+            report.error("services.email.default_from", "not a valid email address");
+        }
+        Some(_) => {}
+    }
     match email.adapter {
         EmailAdapterKind::Noop => {
             report.error("services.email.adapter", "noop is refused when deployed");
         }
-        EmailAdapterKind::Smtp => match &email.smtp_host {
-            None => report.error("services.email.smtp_host", "required when deployed"),
-            Some(host) if is_loopback_host(host) => report.error(
-                "services.email.smtp_host",
-                "must not be loopback when deployed",
-            ),
-            Some(_) => {}
-        },
+        EmailAdapterKind::Smtp => {
+            match &email.smtp_host {
+                None => report.error("services.email.smtp_host", "required when deployed"),
+                Some(host) if is_loopback_host(host) => report.error(
+                    "services.email.smtp_host",
+                    "must not be loopback when deployed",
+                ),
+                Some(_) => {}
+            }
+            if email.smtp_username.is_some() != email.smtp_password.is_some() {
+                report.error(
+                    "services.email.smtp_username",
+                    "set both SMTP_USERNAME and SMTP_PASSWORD, or neither",
+                );
+            }
+        }
         EmailAdapterKind::Ses => {}
     }
+}
+
+fn is_basic_email_address(email: &str) -> bool {
+    if email
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && !domain.is_empty() && !domain.contains('@') && domain.contains('.')
 }
 
 fn deployed_s3(config: &SharedConfig, report: &mut Report) {

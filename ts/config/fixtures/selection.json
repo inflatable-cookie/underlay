@@ -110,7 +110,7 @@
       }
     },
     {
-      "name": "local-dev works without an overlay",
+      "name": "test works without an overlay and ignores local.toml",
       "files": {
         "default.toml": [
           "[server]",
@@ -130,6 +130,28 @@
       },
       "expect": {
         "env": "test",
+        "values": {
+          "server.port": 1
+        }
+      }
+    },
+    {
+      "name": "effigy works without an overlay and reads local.toml",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "port = 1"
+        ],
+        "local.toml": [
+          "[server]",
+          "port = 3"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy"
+      },
+      "expect": {
+        "env": "effigy",
         "values": {
           "server.port": 3
         }

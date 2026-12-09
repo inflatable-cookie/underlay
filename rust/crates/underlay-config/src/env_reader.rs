@@ -13,6 +13,7 @@ pub(crate) enum EnvSource {
 
 pub(crate) struct EnvReader<'a> {
     source: &'a EnvSource,
+    overrides: &'a BTreeMap<String, String>,
     /// `(deprecated name, canonical name)`, in priority order.
     aliases: Vec<(String, &'static str)>,
 }
@@ -36,8 +37,30 @@ impl Found {
 }
 
 impl<'a> EnvReader<'a> {
-    pub(crate) fn new(source: &'a EnvSource, aliases: Vec<(String, &'static str)>) -> Self {
-        Self { source, aliases }
+    pub(crate) fn new(
+        source: &'a EnvSource,
+        overrides: &'a BTreeMap<String, String>,
+        aliases: Vec<(String, &'static str)>,
+    ) -> Self {
+        Self {
+            source,
+            overrides,
+            aliases,
+        }
+    }
+
+    /// True when `canonical` is set to a non-empty value, without recording
+    /// diagnostics. Used for presence checks before the owning step reads it.
+    pub(crate) fn is_set(&self, canonical: &str) -> bool {
+        if let Some(value) = self.overrides.get(canonical) {
+            return !value.trim().is_empty();
+        }
+        match self.source {
+            EnvSource::Map(map) => map.get(canonical).is_some_and(|v| !v.trim().is_empty()),
+            EnvSource::Process => std::env::var_os(canonical)
+                .and_then(|v| v.into_string().ok())
+                .is_some_and(|v| !v.trim().is_empty()),
+        }
     }
 
     /// `canonical`, else its first set alias with a deprecation warning. An
@@ -60,14 +83,18 @@ impl<'a> EnvReader<'a> {
     }
 
     fn read(&self, name: &str, report: &mut Report) -> Option<Found> {
-        let value = match self.source {
-            EnvSource::Map(map) => map.get(name).cloned(),
-            EnvSource::Process => std::env::var_os(name).and_then(|value| {
-                value
-                    .into_string()
-                    .map_err(|_| report.error(name, "value is not valid UTF-8"))
-                    .ok()
-            }),
+        let value = if let Some(overridden) = self.overrides.get(name) {
+            Some(overridden.clone())
+        } else {
+            match self.source {
+                EnvSource::Map(map) => map.get(name).cloned(),
+                EnvSource::Process => std::env::var_os(name).and_then(|value| {
+                    value
+                        .into_string()
+                        .map_err(|_| report.error(name, "value is not valid UTF-8"))
+                        .ok()
+                }),
+            }
         }?;
         (!value.trim().is_empty()).then(|| Found {
             name: name.to_owned(),

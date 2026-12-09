@@ -23,6 +23,33 @@ impl EmailManager {
         }
     }
 
+    /// Build an `EmailManager` from an [`EmailManagerConfig`].
+    ///
+    /// Returns [`crate::EmailError::AdapterUnavailable`] if the selected
+    /// adapter's crate feature (`smtp` or `ses`) is not enabled.
+    pub async fn from_config(config: &EmailManagerConfig) -> EmailResult<Self> {
+        let adapter: Arc<dyn EmailAdapter> = match config.adapter_type() {
+            AdapterType::Noop => Arc::new(crate::NoopAdapter::new()),
+            #[cfg(feature = "smtp")]
+            AdapterType::Smtp(smtp) => Arc::new(crate::SmtpAdapter::new(smtp)?),
+            #[cfg(not(feature = "smtp"))]
+            AdapterType::Smtp(_) => {
+                return Err(crate::EmailError::AdapterUnavailable(
+                    "smtp feature is not enabled".to_string(),
+                ));
+            }
+            #[cfg(feature = "ses")]
+            AdapterType::Ses(ses) => Arc::new(crate::SesAdapter::new(ses).await?),
+            #[cfg(not(feature = "ses"))]
+            AdapterType::Ses(_) => {
+                return Err(crate::EmailError::AdapterUnavailable(
+                    "ses feature is not enabled".to_string(),
+                ));
+            }
+        };
+        Ok(Self::new(adapter, config.default_from().clone()))
+    }
+
     /// Get the name of the underlying adapter.
     pub fn adapter_name(&self) -> &'static str {
         self.adapter.name()

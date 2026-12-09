@@ -179,7 +179,11 @@ Rules:
   `Loaded::env_var(KEY)` returns a declared key and refuses any other.
 - `ConfigLoader::require(&[Service::..])` picks which deployed checks run, so
   an API, a job runner and a tool can share files.
-- `ConfigLoader::env_source(..)` supplies variables in tests.
+- `ConfigLoader::env_source(..)` replaces the process environment in tests;
+  `ConfigLoader::env_override(key, value)` overlays a single variable on top of
+  the process environment or `env_source` (and an empty string masks it as
+  unset). In TypeScript, `loadConfig({ envVarOverrides })` provides the same
+  single-variable overlay.
 - Load failures return one `ConfigReport` with every problem. Nothing panics,
   and no message contains a value.
 - Warnings go to stderr, because config loads before tracing, and are also on
@@ -192,7 +196,8 @@ Rules:
 - `Environment::is_deployed()` is true for every tier outside Local, Effigy
   and Test, including Dev. Both loaders use this definition.
 - `default.toml` is always required. `<name>.toml` is required when deployed.
-- `local.toml` is a gitignored personal patch, read in local-dev only. Deployed
+- `local.toml` is a gitignored personal patch, read in `local` and `effigy`
+  only. `ENVIRONMENT=test` ignores `local.toml` so tests stay hermetic. Deployed
   processes ignore it with a warning in 0.13 and will reject it in 0.14.
 - `CONFIG_DIR` picks the directory; otherwise `config/` is discovered within the
   checkout.
@@ -262,7 +267,7 @@ Each warns when used and is removed in 0.14.0.
 | `TRUSTED_PROXY_MODE` | `TRUSTED_PROXY` |
 | `EMAIL_ADAPTER`, `SMTP_TLS`, `SES_REGION`, `SES_CONFIGURATION_SET` | `services.email.*` |
 | `LOG_LEVEL` | `logging.level` |
-| `PUBLIC_HOST`, `PUBLIC_PORT`, `PUBLIC_SCHEME` | `app.urls.api_base_url` |
+| `PUBLIC_HOST`, `PUBLIC_PORT`, `PUBLIC_SCHEME` | `app.urls.api_base_url` (skipped when `ENVIRONMENT=effigy` and `EFFIGY_PROFILE_API_PUBLIC_URL` is set) |
 | app aliases such as `ACME_DATABASE_URL` | the canonical key |
 
 ### Dev-profile values and the origin rewrite
@@ -286,12 +291,12 @@ rewrite behaviour for every loader.
 
 | When | Check |
 | --- | --- |
-| Always | parse and strict keys; URL shapes; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero Argon2 values and token lifetimes; S3 keys set as a pair |
+| Always | parse and strict keys; URL shapes; `app.urls.api_version` ∈ `app.urls.supported_versions`; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero Argon2 values and token lifetimes; S3 keys set as a pair |
 | Deployed | overlay present; no secrets in any file |
 | Deployed, `Postgres` | database URL set, so from the environment |
 | Deployed, `Web` | CORS origins present, https, no wildcard, loopback or `.test`; secure cookies; CSRF on; public URLs not local |
-| Deployed, `Auth` | JWT keys and `ENCRYPTION_KEY` present; RP ID not local |
-| Deployed, `Email` | no `noop`; SMTP host present and not loopback |
+| Deployed, `Auth` | JWT keys and `ENCRYPTION_KEY` present; `webauthn_rp_id` set and not local |
+| Deployed, `Email` | `default_from` set and valid; no `noop`; SMTP host present and not loopback; SMTP username and password set together or neither |
 | Deployed, `S3` | bucket set unless `allow_noop`; `public_read` false |
 | Production | SMTP uses `smtp_tls = "required"`; a UAT capture server stays allowed |
 
@@ -323,10 +328,10 @@ Enable a crate's `config` feature to build its config from a section.
 | Crate | Conversions |
 | --- | --- |
 | `underlay-db` | `DbConfig` |
-| `underlay-email` | `EmailManagerConfig` |
+| `underlay-email` | `EmailManagerConfig`, plus `EmailManager::from_config` |
 | `underlay-blob` (turns on `s3`) | `S3Config` |
 | `underlay-aws` | `AwsConfig`, including static credentials |
-| `underlay-http` | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig`, `AuthCookieConfig` |
+| `underlay-http` | `HttpServerConfig`, `TrustedProxyConfig`, `CorsConfig` (`from_section` and `admin_from_section`), `AuthCookieConfig` (from `[web.cookies]` and `[auth]`) |
 | `underlay-auth-webauthn` | `WebAuthnConfig` from `[auth]` and `[app.urls]` |
 
 - `underlay-config` depends on `underlay-core`, serde and TOML (plus

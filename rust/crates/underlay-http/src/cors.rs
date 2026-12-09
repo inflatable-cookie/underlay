@@ -265,23 +265,11 @@ pub(crate) fn admin_cors_empty_origins_warning(
     )
 }
 
-/// The canonical CORS config for Underlay admin APIs — the single construction
-/// point so consumers do not clone per-app builder functions.
-///
-/// Shape:
-/// - credentials allowed (cookie/token auth);
-/// - `x-api-version`, `x-csrf-token`, `if-match` added to the default allowed
-///   headers (they trigger browser preflight);
-/// - when `explicit_origins` is empty and `environment.is_local_dev()`, the
-///   request origin is mirrored (dev ergonomics — one stack, any port/host);
-/// - otherwise the explicit list is used (invalid origins are a boot-time
-///   panic, not a silent drop).
-///
-/// # Panics
-///
-/// Panics on an invalid origin value.
-pub fn admin_cors_config(environment: Environment, explicit_origins: Vec<String>) -> CorsConfig {
-    if let Some(warning) = admin_cors_empty_origins_warning(&environment, &explicit_origins) {
+pub(crate) fn try_admin_cors_config(
+    environment: Environment,
+    explicit_origins: &[String],
+) -> Result<CorsConfig, CorsConfigError> {
+    if let Some(warning) = admin_cors_empty_origins_warning(&environment, explicit_origins) {
         #[cfg(feature = "tracing")]
         tracing::warn!("{warning}");
         #[cfg(not(feature = "tracing"))]
@@ -299,12 +287,30 @@ pub fn admin_cors_config(environment: Environment, explicit_origins: Vec<String>
     if explicit_origins.is_empty() && environment.is_local_dev() {
         config = config.with_mirror_origin();
     } else if !explicit_origins.is_empty() {
-        config = config
-            .try_with_origins(&explicit_origins)
-            .expect("invalid CORS origin in admin_cors_config");
+        config = config.try_with_origins(explicit_origins)?;
     }
 
-    config
+    Ok(config)
+}
+
+/// The canonical CORS config for Underlay admin APIs — the single construction
+/// point so consumers do not clone per-app builder functions.
+///
+/// Shape:
+/// - credentials allowed (cookie/token auth);
+/// - `x-api-version`, `x-csrf-token`, `if-match` added to the default allowed
+///   headers (they trigger browser preflight);
+/// - when `explicit_origins` is empty and `environment.is_local_dev()`, the
+///   request origin is mirrored (dev ergonomics — one stack, any port/host);
+/// - otherwise the explicit list is used (invalid origins are a boot-time
+///   panic, not a silent drop).
+///
+/// # Panics
+///
+/// Panics on an invalid origin value.
+pub fn admin_cors_config(environment: Environment, explicit_origins: Vec<String>) -> CorsConfig {
+    try_admin_cors_config(environment, &explicit_origins)
+        .expect("invalid CORS origin in admin_cors_config")
 }
 
 /// The canonical CORS layer for Underlay admin APIs, built from

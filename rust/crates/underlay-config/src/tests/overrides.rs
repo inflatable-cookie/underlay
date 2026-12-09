@@ -482,3 +482,32 @@ fn app_keys_bind_into_the_namespace_and_env_var_refuses_undeclared() {
     assert!(loaded.env_var("DATABASE_URL").is_err());
     assert!(!format!("{loaded:?}").contains("key-value"));
 }
+
+#[test]
+fn env_override_overlays_single_variables_without_replacing_the_source() {
+    let stack = local("[server]\nport = 3000\nhost = \"127.0.0.1\"\n");
+    let loaded = stack
+        .loader(&[
+            ("ENVIRONMENT", "test"),
+            ("PORT", "4100"),
+            ("HOST", "0.0.0.0"),
+        ])
+        .env_override("PORT", "4200")
+        .load::<Demo>()
+        .expect("load");
+    assert_eq!(loaded.shared.server.port, 4200);
+    assert_eq!(loaded.shared.server.host, "0.0.0.0");
+
+    // Passing an empty string masks a set variable as unset.
+    let masked = stack
+        .loader(&[
+            ("ENVIRONMENT", "test"),
+            ("PORT", "4100"),
+            ("HOST", "0.0.0.0"),
+        ])
+        .env_override("HOST", "")
+        .load::<Demo>()
+        .expect("load");
+    assert_eq!(masked.shared.server.port, 4100);
+    assert_eq!(masked.shared.server.host, "127.0.0.1");
+}

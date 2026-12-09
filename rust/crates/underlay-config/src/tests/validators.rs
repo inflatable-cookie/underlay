@@ -448,6 +448,11 @@ fn deployed_auth() {
     }
     assert_rejects(
         "uat",
+        &[("auth.webauthn_rp_id", "\"\"")],
+        "auth.webauthn_rp_id",
+    );
+    assert_rejects(
+        "uat",
         &[
             ("auth.webauthn_rp_id", "\"localhost\""),
             ("auth.webauthn_rp_origins", "[\"http://localhost\"]"),
@@ -461,6 +466,16 @@ fn deployed_email() {
     for env_name in ["dev", "uat", "production"] {
         assert_rejects(
             env_name,
+            &[("services.email.default_from", "\"\"")],
+            "services.email.default_from",
+        );
+        assert_rejects(
+            env_name,
+            &[("services.email.default_from", "\"not-an-email\"")],
+            "services.email.default_from",
+        );
+        assert_rejects(
+            env_name,
             &[("services.email.adapter", "\"noop\"")],
             "services.email.adapter",
         );
@@ -471,6 +486,10 @@ fn deployed_email() {
                 "services.email.smtp_host",
             );
         }
+        assert_eq!(
+            subjects(deployed(env_name, &[], &[("SMTP_USERNAME", "mailer")])),
+            ["services.email.smtp_username"]
+        );
     }
 }
 

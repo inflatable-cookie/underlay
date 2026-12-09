@@ -39,6 +39,7 @@ const ENV_READER_PATTERNS = [
 	/\bBun\.env\b/,
 	/\bimport\.meta\.env\b/,
 	/\$env\/(?:static|dynamic)\/(?:private|public)/,
+	/\$app\/env\/(?:private|public)/,
 ];
 
 /** Built-in platform / toolchain / runtime env vars that do not need declaration. */
@@ -355,8 +356,9 @@ function scanTsOrSvelteFile(
 		const annotated = parseAnnotationKeys(rawLine) ?? parseAnnotationKeys(lines[i - 1]);
 
 		// SvelteKit static imports: import { FOO, BAR as bar } from "$env/static/private" | "$env/static/public"
+		// and "$app/env/private" | "$app/env/public"
 		const staticImport =
-			/\bimport\s*\{([^}]+)\}\s*from\s*["']\$env\/static\/(?:private|public)["']/g;
+			/\bimport\s*\{([^}]+)\}\s*from\s*["'](?:\$env\/static|\$app\/env)\/(?:private|public)["']/g;
 		let match: RegExpExecArray | null;
 		while ((match = staticImport.exec(code)) !== null) {
 			const specifiers = (match[1] ?? "").split(",");
@@ -366,6 +368,15 @@ function scanTsOrSvelteFile(
 				if (key && KEY_PATTERN.test(key)) {
 					recordKeyRead(key, relativePath, lineNumber, parsed, referencedKeys, violations);
 				}
+			}
+		}
+
+		// SvelteKit namespace imports: import * as privateEnv from "$app/env/private" | "$env/static/private"
+		const namespaceImport =
+			/\bimport\s*\*\s*as\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s*["'](?:\$env\/(?:static|dynamic)|\$app\/env)\/(?:private|public)["']/g;
+		while ((match = namespaceImport.exec(code)) !== null) {
+			if (match[1] && KEY_PATTERN.test(match[1])) {
+				dynamicEnvBindings.add(match[1]);
 			}
 		}
 
@@ -503,6 +514,40 @@ function scanTsOrSvelteFile(
 			}
 		}
 	}
+}
+
+export async function findSourceKeyFiles(root: string): Promise<Map<string, Set<string>>> {
+	const files = await collectSourceFiles(root);
+	const keyToFiles = new Map<string, Set<string>>();
+	const dummyParsed: ParsedEnvToml = {
+		version: 1,
+		scan: {},
+		blueprintServices: {},
+		keys: new Map(),
+		aliasToCanonical: new Map(),
+	};
+
+	for (const relativePath of files) {
+		const content = await readTextFile(path.join(root, relativePath));
+		if (!content) continue;
+		const referenced = new Set<string>();
+		const ignoredViolations: EnvAuthorityViolation[] = [];
+		if (relativePath.endsWith(".rs")) {
+			scanRustFile(relativePath, content, dummyParsed, referenced, ignoredViolations);
+		} else {
+			scanTsOrSvelteFile(relativePath, content, dummyParsed, referenced, ignoredViolations);
+		}
+		for (const key of referenced) {
+			let set = keyToFiles.get(key);
+			if (!set) {
+				set = new Set();
+				keyToFiles.set(key, set);
+			}
+			set.add(relativePath);
+		}
+	}
+
+	return keyToFiles;
 }
 
 export async function checkSourceReadsAndUnused(

@@ -1,5 +1,7 @@
 //! The shared environment override table (Contract 031).
 
+use underlay_core::Environment;
+
 use crate::env_reader::{parse_bool, parse_list, EnvReader, Found};
 use crate::report::Report;
 use crate::sections::{EmailAdapterKind, SharedConfig, SmtpTlsMode, TrustedProxyMode};
@@ -285,7 +287,7 @@ const TABLE: [(&str, Apply); 34] = [
 pub(crate) fn apply_shared(
     config: &mut SharedConfig,
     env: &EnvReader<'_>,
-    local_dev: bool,
+    environment: Environment,
     report: &mut Report,
 ) {
     for (name, apply) in &TABLE {
@@ -303,7 +305,7 @@ pub(crate) fn apply_shared(
         }
     }
 
-    if local_dev {
+    if environment.is_local_dev() {
         if let Some(found) = env.lookup("TEST_DATABASE_URL", report) {
             config.services.postgres.test_url = secret(&found);
         }
@@ -311,7 +313,9 @@ pub(crate) fn apply_shared(
 
     apply_trusted_proxy(config, env, report);
     apply_aws_credentials(config, env, report);
-    apply_public_url_parts(config, env, report);
+    if !(environment == Environment::Effigy && env.is_set("EFFIGY_PROFILE_API_PUBLIC_URL")) {
+        apply_public_url_parts(config, env, report);
+    }
 }
 
 fn apply_trusted_proxy(config: &mut SharedConfig, env: &EnvReader<'_>, report: &mut Report) {

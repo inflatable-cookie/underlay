@@ -242,6 +242,39 @@
           "auth.webauthn_rp_origins[1]"
         ]
       }
+    },
+    {
+      "name": "PUBLIC_* bridge does not defeat the API profile rewrite",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acme\"",
+          "profile_roles = [\"api\", \"front\", \"admin\"]"
+        ],
+        "effigy.toml": [
+          "[app.urls]",
+          "api_base_url = \"https://api.acme.test\"",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
+          "",
+          "[auth]",
+          "google_redirect_uri = \"https://api.acme.test/v1/auth/google/callback\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "PUBLIC_HOST": "api.acme-w1a2b.test",
+        "PUBLIC_SCHEME": "https",
+        "EFFIGY_PROFILE_API_PUBLIC_URL": "https://api.acme-w1a2b.test",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acme-w1a2b.test",
+        "EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "https://admin.acme-w1a2b.test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.api_base_url": "https://api.acme-w1a2b.test",
+          "auth.google_redirect_uri": "https://api.acme-w1a2b.test/v1/auth/google/callback"
+        }
+      }
     }
   ]
 }

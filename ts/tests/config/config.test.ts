@@ -313,3 +313,36 @@ it("refuses a deployed file secret even when an overlay or env binding would rep
 	expect(load).toThrow(/services.postgres.url.*secret set in default.toml/);
 	expect(load).not.toThrow(/opaque/);
 });
+
+it("overlays single-variable envVarOverrides on top of env without replacing other keys", () => {
+	const projectRoot = createProject({
+		"default.toml": ["[server]", "port = 3000", 'host = "127.0.0.1"'],
+	});
+	const baseEnv = { ENVIRONMENT: "test", PORT: "4100", HOST: "0.0.0.0" };
+	const overridden = loadConfig({
+		projectRoot,
+		env: baseEnv,
+		envVarOverrides: { PORT: "4200" },
+	});
+	expect(readDottedValue(overridden.config, "server.port")).toBe(4200);
+	expect(readDottedValue(overridden.config, "server.host")).toBe("0.0.0.0");
+
+	const masked = loadConfig({
+		projectRoot,
+		env: baseEnv,
+		envVarOverrides: { HOST: undefined },
+	});
+	expect(readDottedValue(masked.config, "server.port")).toBe(4100);
+	expect(readDottedValue(masked.config, "server.host")).toBe("127.0.0.1");
+});
+
+it("exports ./config from root package.json pointing to ts/config/index.ts", () => {
+	const pkgPath = fileURLToPath(new URL("../../../package.json", import.meta.url));
+	const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
+		exports: Record<string, { types?: string; default?: string }>;
+	};
+	expect(pkg.exports["./config"]).toEqual({
+		types: "./ts/config/index.ts",
+		default: "./ts/config/index.ts",
+	});
+});

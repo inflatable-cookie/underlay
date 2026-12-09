@@ -172,6 +172,7 @@ pub struct ConfigLoader {
     legacy_environment_vars: Vec<String>,
     services: Vec<Service>,
     env: EnvSource,
+    env_overrides: BTreeMap<String, String>,
 }
 
 impl ConfigLoader {
@@ -216,12 +217,20 @@ impl ConfigLoader {
         self
     }
 
+    /// Override a single environment variable on top of the process environment
+    /// (or [`Self::env_source`]). Pass an empty string to mask a set variable as
+    /// unset.
+    pub fn env_override(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env_overrides.insert(key.into(), value.into());
+        self
+    }
+
     /// Load, override and validate. Returns every failure at once.
     pub fn load<T: AppSection>(&self) -> Result<Loaded<T>, ConfigReport> {
         let mut report = Report::default();
         let keys = T::env_keys();
         check_registrations(T::NAMESPACE, keys, &mut report);
-        let reader = EnvReader::new(&self.env, self.aliases(keys));
+        let reader = EnvReader::new(&self.env, &self.env_overrides, self.aliases(keys));
 
         let Some(env_name) = select_environment(&reader, &mut report) else {
             return Err(report.into_failure());
@@ -253,7 +262,7 @@ impl ConfigLoader {
             check_secrets_in_files(&files, keys, &mut report);
         }
 
-        apply_shared(&mut shared, &reader, env.is_local_dev(), &mut report);
+        apply_shared(&mut shared, &reader, env, &mut report);
         let app_env = read_app_keys(keys, &reader, &mut report);
         if env == Environment::Effigy {
             apply_profile(&mut shared, &reader, &mut report);

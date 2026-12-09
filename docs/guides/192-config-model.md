@@ -68,15 +68,20 @@ feature:
 ```rust
 let db = DbConfig::from_section(&config.shared.services.postgres)?;
 let server = HttpServerConfig::from_section(&config.shared.server, &config.shared.app.urls)?;
-let cors = underlay_http::admin_cors_layer(
+let cors = underlay_http::try_cors_layer_for_env(
+    CorsConfig::admin_from_section(config.env, &config.shared.web.cors)?,
     config.env,
-    config.shared.web.cors.allowed_origins.clone(),
-);
+)?;
+let cookies = AuthCookieConfig::from_section(&config.shared.web.cookies, &config.shared.auth)?;
 let passkeys = WebAuthnConfig::from_section(&config.shared.auth, &config.shared.app.urls)?;
+let email = EmailManager::from_config(
+    &EmailManagerConfig::from_section(&config.shared.services.email)?,
+).await?;
 ```
 
-In tests, pass variables with `env_source` instead of changing the process
-environment.
+In tests, pass variables with `env_source` (to replace the process environment)
+or `env_override(key, value)` (to override individual variables on top of it)
+instead of mutating process env.
 
 `ENVIRONMENT` is required. Staging is the single pre-production tier: `uat`
 resolves to Staging but still selects `uat.toml`. Use `is_deployed()` for
@@ -99,8 +104,9 @@ dev-profile values         EFFIGY_PROFILE_*, ENVIRONMENT=effigy only
   object-store dev settings, `.test` hostnames, passkey dev origins). Real
   secrets stay in the effigy vault.
 - `<env>.toml` is required outside `local`, `effigy` and `test`.
-- `config/local.toml` layers over both files, so stale copies silently override
-  `effigy.toml`.
+- `config/local.toml` layers over both files in `local` and `effigy` (so stale
+  copies silently override `effigy.toml`). `ENVIRONMENT=test` ignores
+  `local.toml` so tests stay hermetic.
 
 ### Apps not yet on `ConfigLoader`
 
