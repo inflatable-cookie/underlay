@@ -3,13 +3,43 @@ name: CI
 on:
   push:
     branches: ["**"]
+    tags: ["ts-v*", "v*"]
+    paths:
+      - "ts/**"
+      - "contracts/**"
+      - "rust/crates/underlay-core/src/**"
+      - "rust/crates/underlay-auth/src/**"
+      - "rust/crates/underlay-http/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "deny.toml"
+      - "package.json"
+      - "bun.lock"
+      - "effigy.toml"
+      - "*.config.*"
+      - ".prettierrc.json"
+      - "docs/**"
+      - "*.md"
+      - "scripts/**"
+      - ".github/workflows/ci.yml"
   pull_request:
+  workflow_dispatch:
+    inputs:
+      config_tag:
+        description: "Published config-v tag"
+        required: true
+        type: string
+      source_commit:
+        description: "Prepared source commit SHA"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
   ts-and-docs:
+    if: github.event_name != 'workflow_dispatch'
     name: TS, Svelte, and docs
     runs-on: ubuntu-latest
 
@@ -27,6 +57,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Verify TypeScript tag
+        if: github.ref_type == 'tag'
+        run: effigy check:release-tag
+
       # `effigy qa` is `validate` (health, svelte-check, tsc, unit and component
       # tests) plus `qa:docs`, so CI and local Effigy share one definition.
       - name: Validate and docs (effigy qa)
@@ -42,6 +76,7 @@ jobs:
         run: effigy check:consumer-conformance-fixtures
 
   cargo-deny:
+    if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
     name: cargo-deny
     runs-on: ubuntu-latest
 
@@ -50,3 +85,24 @@ jobs:
 
       - name: Run cargo-deny
         uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
+
+  config-tag:
+    name: Verify config-v split tag
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    env:
+      CONFIG_TAG: ${{ inputs.config_tag }}
+      SOURCE_COMMIT: ${{ inputs.source_commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_commit }}
+      - name: Verify standalone package tree and version
+        shell: bash
+        run: |
+          [[ "$CONFIG_TAG" =~ ^config-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SOURCE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git fetch --no-tags origin "refs/tags/$CONFIG_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$(git rev-parse HEAD:ts/config)"
+          test "config-v$(jq -r .version ts/config/package.json)" = "$CONFIG_TAG"
