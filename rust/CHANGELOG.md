@@ -13,6 +13,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Fixed
 
+- `TestDb` starts `postgres:16-alpine` (`TEST_POSTGRES_TAG`) instead of the
+  testcontainers default `postgres:11-alpine`, which is end-of-life and lacks
+  built-in `gen_random_uuid()`.
 - Deployed transaction pooling requires a migration URL only when Postgres is required.
 - Default log formats now follow deployment status: deployed environments,
   including Dev, use JSON; Local, Effigy, and Test use pretty output.

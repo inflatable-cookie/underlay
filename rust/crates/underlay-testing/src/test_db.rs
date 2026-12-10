@@ -34,11 +34,16 @@
 
 use sqlx::PgPool;
 use testcontainers::runners::SyncRunner;
+use testcontainers::ImageExt;
 use testcontainers_modules::postgres::Postgres;
 use underlay_db::{
     create_pool, drop_schema_identifiers, DbConfig, DestructiveGuard, SqlIdentifier,
 };
 use uuid::Uuid;
+
+/// Postgres image tag for the testcontainer fallback. The module default is an
+/// end-of-life release; keep this on a supported major.
+pub const TEST_POSTGRES_TAG: &str = "16-alpine";
 
 /// Joins the dedicated non-Tokio container worker thread on execution or drop.
 ///
@@ -215,6 +220,7 @@ impl TestDb {
                 let (url, handle) = BlockingHandle::spawn(|| {
                     assert_docker_available();
                     let container = Postgres::default()
+                        .with_tag(TEST_POSTGRES_TAG)
                         .start()
                         .expect("failed to start postgres test container");
                     let url = format!(
