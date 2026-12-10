@@ -2,9 +2,9 @@
 
 /// Runtime environment for the application.
 ///
-/// Used to automatically select appropriate logging format:
-/// - Local/Dev: Pretty text format for readability
-/// - Staging/Prod/Test: JSON format for log aggregation
+/// Used to automatically select the default logging format:
+/// - Local/Effigy/Test: Pretty text format for readability
+/// - Deployed environments (including Dev): JSON format for log aggregation
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Environment {
@@ -135,11 +135,12 @@ impl Environment {
         matches!(self, Environment::Prod)
     }
 
-    /// Returns the recommended log format for this environment.
+    /// Returns JSON for deployed environments and pretty output otherwise.
     pub fn default_log_format(&self) -> LogFormat {
-        match self {
-            Environment::Local | Environment::Effigy | Environment::Dev => LogFormat::Pretty,
-            Environment::Staging | Environment::Prod | Environment::Test => LogFormat::Json,
+        if self.is_deployed() {
+            LogFormat::Json
+        } else {
+            LogFormat::Pretty
         }
     }
 }

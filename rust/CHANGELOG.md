@@ -4,9 +4,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Security
+
+- The http.request span field is renamed from uri to path and stores the
+  request path only. Database-backed HTTP error logs store only the request
+  path and do not copy query strings or values into context. The guarded Rust
+  HTTP client omits original URLs from request errors.
+
 ### Fixed
 
 - Deployed transaction pooling requires a migration URL only when Postgres is required.
+- Default log formats now follow deployment status: deployed environments,
+  including Dev, use JSON; Local, Effigy, and Test use pretty output.
 
 ### Added
 

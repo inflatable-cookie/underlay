@@ -195,6 +195,9 @@ Rules:
 
 ## Selection
 
+- The default log format is JSON exactly when Environment::is_deployed() is
+  true. Local, Effigy, and Test default to pretty output; Dev, Staging, and
+  Prod default to JSON.
 - `ENVIRONMENT` is required by both loaders. It picks the behaviour class
   and the `<name>.toml` overlay.
 - `Environment::is_deployed()` is true for every tier outside Local, Effigy

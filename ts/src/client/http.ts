@@ -177,7 +177,8 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 		req: HttpRequest,
 		opts?: HttpRequestOptions,
 	): Promise<HttpResponse<T>> {
-		const url = new URL(req.path, options.baseUrl).toString();
+		const requestUrl = new URL(req.path, options.baseUrl);
+		const url = requestUrl.toString();
 		const headers: Record<string, string> = {
 			...options.defaultHeaders,
 			...req.headers,
@@ -215,7 +216,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 			let retryStatus: number | undefined;
 
 			try {
-				log(req.method, req.path);
+				log(req.method, requestUrl.pathname);
 
 				const res = await fetchImpl(url, {
 					method: req.method,

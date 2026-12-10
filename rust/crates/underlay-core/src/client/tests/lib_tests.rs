@@ -249,6 +249,22 @@ async fn stalled_server() -> (
     (addr, request_seen)
 }
 
+async fn closing_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        if let Ok((mut socket, _)) = listener.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+        }
+    });
+    (addr, server)
+}
+
 #[tokio::test]
 async fn invalid_user_agent_fallback_retains_default_timeout() {
     use std::sync::atomic::Ordering;
@@ -519,4 +535,48 @@ async fn external_client_rejects_ip_literal_ssrf_targets() {
         .expect("public IP literal should be accepted")
         .build()
         .expect("request should build");
+}
+
+#[tokio::test]
+async fn reqwest_request_errors_do_not_include_query_strings() {
+    use super::{HttpClient, HttpClientError};
+
+    let (address, server) = closing_server().await;
+    let client = HttpClient::external().expect("external client should build");
+
+    let url = format!("http://{address}/reset?token=secret&email=a@b.c");
+    let reqwest_error = client
+        .inner
+        .get(url)
+        .send()
+        .await
+        .expect_err("the test server should close before responding");
+    server.await.expect("test server should finish");
+    let error = HttpClientError::from(reqwest_error);
+    let diagnostic = format!("{error} {error:?}");
+
+    assert!(
+        !diagnostic.contains("secret"),
+        "request token leaked through the HTTP client error: {diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("a@b.c"),
+        "request email leaked through the HTTP client error: {diagnostic}"
+    );
+}
+
+#[test]
+fn external_client_invalid_url_errors_preserve_reason_without_input_values() {
+    let client = HttpClient::external().expect("external client should build");
+    let error = client
+        .get("not a URL?token=secret&email=a@b.c")
+        .expect_err("invalid URL input should be rejected");
+    let diagnostic = format!("{error} {error:?}");
+
+    assert!(
+        diagnostic.contains("relative URL"),
+        "URL parse reason was lost: {diagnostic}"
+    );
+    assert!(!diagnostic.contains("secret"), "token leaked: {diagnostic}");
+    assert!(!diagnostic.contains("a@b.c"), "email leaked: {diagnostic}");
 }

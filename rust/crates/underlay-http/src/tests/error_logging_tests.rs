@@ -41,7 +41,7 @@ mod tests {
         let config = ErrorLoggingConfig::new(db.pool().clone()).with_source("underlay-http-test");
 
         let app = Router::new()
-            .route("/fail", get(failing_handler))
+            .route("/reset", get(failing_handler))
             .with_state(())
             .layer(middleware::from_fn_with_state(
                 config,
@@ -55,7 +55,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("GET")
-                    .uri("/fail?mode=integration")
+                    .uri("/reset?token=secret&email=a@b.c")
                     .header("user-agent", "underlay-http-integration-test")
                     .body(Body::empty())
                     .expect("request should build"),
@@ -73,7 +73,7 @@ mod tests {
             let entries = list_error_logs(
                 db.pool(),
                 ErrorLogFilters {
-                    endpoint: Some("/fail".to_string()),
+                    endpoint: Some("/reset".to_string()),
                     limit: 1,
                     ..Default::default()
                 },
@@ -90,6 +90,18 @@ mod tests {
         }
 
         let row = row.expect("expected middleware to persist one error log row");
+        assert_eq!(row.endpoint, "/reset");
+        let output = serde_json::json!({
+            "endpoint": &row.endpoint,
+            "context": &row.context,
+        })
+        .to_string();
+        assert!(
+            output.contains("/reset"),
+            "expected request path, got: {output}"
+        );
+        assert!(!output.contains("secret"), "query token leaked: {output}");
+        assert!(!output.contains("a@b.c"), "query email leaked: {output}");
         assert_eq!(row.correlation_id, response_id);
         assert_eq!(row.status_code, 500);
         assert_eq!(row.error_code, "test.internal_failure");
@@ -98,8 +110,10 @@ mod tests {
         let source = row.context.get("source").and_then(|v| v.as_str());
         assert_eq!(source, Some("underlay-http-test"));
 
-        let query = row.context.get("query").and_then(|v| v.as_str());
-        assert_eq!(query, Some("mode=integration"));
+        assert!(
+            row.context.get("query").is_none(),
+            "request query must not be persisted"
+        );
 
         let user_agent = row.context.get("user_agent").and_then(|v| v.as_str());
         assert_eq!(user_agent, Some("underlay-http-integration-test"));

@@ -20,6 +20,7 @@
 //! let inner: &reqwest::Client = client.inner();
 //! ```
 
+use std::error::Error;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,14 +37,37 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const EXTERNAL_MAX_REDIRECTS: usize = 3;
 
 /// Error building or validating an HTTP client / URL.
+///
+/// Request URLs are removed from reqwest errors before they are wrapped here,
+/// so formatting this error does not expose query strings.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpClientError {
     #[error(transparent)]
-    Build(#[from] reqwest::Error),
+    Build(reqwest::Error),
     #[error("blocked SSRF target: {0}")]
     BlockedTarget(String),
     #[error("invalid URL: {0}")]
     InvalidUrl(String),
+}
+
+impl From<reqwest::Error> for HttpClientError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Build(error.without_url())
+    }
+}
+
+fn safe_url_parse_reason(error: &reqwest::Error) -> &'static str {
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(parse_error) = cause.downcast_ref::<url::ParseError>() {
+            return match parse_error {
+                url::ParseError::RelativeUrlWithoutBase => "relative URL without a base",
+                _ => "invalid URL",
+            };
+        }
+        source = cause.source();
+    }
+    "could not parse URL"
 }
 
 /// A pre-configured HTTP client wrapping [`reqwest::Client`].
@@ -167,9 +191,9 @@ impl ExternalHttpClient {
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
     ) -> Result<ExternalRequestBuilder, HttpClientError> {
-        let parsed = url
-            .into_url()
-            .map_err(|err| HttpClientError::InvalidUrl(err.to_string()))?;
+        let parsed = url.into_url().map_err(|error| {
+            HttpClientError::InvalidUrl(safe_url_parse_reason(&error).to_string())
+        })?;
         validate_external_target(&parsed)?;
         Ok(ExternalRequestBuilder {
             inner: self.inner.request(method, parsed),
@@ -404,7 +428,7 @@ fn validate_external_target(url: &reqwest::Url) -> Result<(), HttpClientError> {
 
     let host = url
         .host()
-        .ok_or_else(|| HttpClientError::InvalidUrl(url.to_string()))?;
+        .ok_or_else(|| HttpClientError::InvalidUrl("URL must include a host".to_string()))?;
 
     match host {
         url::Host::Ipv4(v4) if !is_public_ip(IpAddr::V4(v4)) => {
@@ -435,7 +459,7 @@ fn external_redirect_policy() -> reqwest::redirect::Policy {
 fn host_is_blocked(url: &reqwest::Url) -> Result<bool, HttpClientError> {
     let host = url
         .host()
-        .ok_or_else(|| HttpClientError::InvalidUrl(url.to_string()))?;
+        .ok_or_else(|| HttpClientError::InvalidUrl("URL must include a host".to_string()))?;
 
     match host {
         url::Host::Ipv4(v4) => Ok(!is_public_ip(IpAddr::V4(v4))),

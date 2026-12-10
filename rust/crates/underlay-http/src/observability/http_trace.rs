@@ -25,7 +25,7 @@ impl<B> MakeSpan<B> for UnderlayMakeSpan {
             "http.request",
             request_id = %request_id,
             method = %req.method(),
-            uri = %req.uri(),
+            path = %req.uri().path(),
             trace_id = tracing::field::Empty,
             parent_span_id = tracing::field::Empty,
             trace_flags = tracing::field::Empty,
@@ -37,7 +37,7 @@ impl<B> MakeSpan<B> for UnderlayMakeSpan {
             "http.request",
             request_id = %request_id,
             method = %req.method(),
-            uri = %req.uri()
+            path = %req.uri().path()
         );
 
         #[cfg(feature = "opentelemetry")]
