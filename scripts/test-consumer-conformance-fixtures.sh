@@ -288,7 +288,8 @@ export const spaced = process.env.ENVIRONMENT; // conformance:  allow a differen
 EOF
 }
 
-if ! tr '\n' ' ' < "$REPO_ROOT/package.json" | grep -Eq '"files"[[:space:]]*:[[:space:]]*\[[[:space:]]*"ts"[[:space:]]*\]'; then
+if ! bun -e 'const { files } = JSON.parse(await Bun.file(process.argv[1]).text());
+process.exit(Number(!Array.isArray(files) || !files.includes("ts")));' "$REPO_ROOT/package.json"; then
 	echo "package.json must keep the checker under the published ts file set" >&2
 	exit 1
 fi

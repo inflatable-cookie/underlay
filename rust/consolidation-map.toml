@@ -223,3 +223,123 @@ from_crate = "underlay-migration-core"
 to_crate = "underlay-devtools"
 module = "migration"
 feature = "migration"
+
+# Extra features inferred from paths. A path also matches its descendants.
+[[path_features]]
+crate = "underlay-validation"
+paths = ["Validate"]
+feature = "derive"
+
+[[path_features]]
+crate = "underlay-validation"
+paths = ["field_validation", "FieldValidationResult", "parse_optional_uuid_for_validation", "parse_uuid_for_validation"]
+feature = "validation-uuid"
+
+[[path_features]]
+crate = "underlay-validation"
+paths = ["slugify"]
+feature = "validation-slug"
+
+[[path_features]]
+crate = "underlay-validation"
+paths = ["validation_to_app_error"]
+feature = "validation-validator"
+
+[[path_features]]
+crate = "underlay-validation"
+paths = ["nightfire_validation_to_app_error"]
+feature = "validation-nightfire"
+
+[[path_features]]
+crate = "underlay-auth"
+paths = ["Authenticated", "HasAuthProvider", "OptionalAuthenticated"]
+feature = "axum"
+
+[[path_features]]
+crate = "underlay-auth"
+paths = ["Argon2Hasher", "PasswordHasherExt", "PasswordVerifierExt", "hashing"]
+feature = "hashing"
+
+[[path_features]]
+crate = "underlay-auth-webauthn"
+paths = ["WebAuthnConfig::from_section"]
+feature = "config"
+
+[[path_features]]
+crate = "underlay-blob"
+paths = ["LocalAdapter", "LocalConfig", "adapters::LocalAdapter", "adapters::LocalConfig", "adapters::local"]
+feature = "local"
+
+[[path_features]]
+crate = "underlay-blob"
+paths = ["S3Adapter", "S3Config", "adapters::S3Adapter", "adapters::S3Config", "adapters::s3"]
+feature = "s3"
+
+[[path_features]]
+crate = "underlay-blob"
+paths = ["S3Config::from_section", "adapters::S3Config::from_section", "adapters::s3::S3Config::from_section"]
+feature = "config"
+
+[[path_features]]
+crate = "underlay-media"
+paths = ["image", "renditions"]
+feature = "renditions"
+
+[[path_features]]
+crate = "underlay-media"
+paths = ["nightfire"]
+feature = "nightfire"
+
+[[path_features]]
+crate = "underlay-devtools"
+paths = [
+  "migration",
+  "migration_bundle_build",
+  "migration_bundle_publish",
+  "migration_bundle_pull",
+  "migration_run",
+  "BundleBuildOptions",
+  "BundleBuildReport",
+  "BundlePublishOptions",
+  "BundlePublishReport",
+  "BundlePullOptions",
+  "BundlePullReport",
+  "BundleRunOptions",
+  "BundleRunReport",
+  "MigrationBundleError",
+  "MigrationBundleRef",
+  "build_audit_report",
+  "build_drift_report",
+  "build_drift_report_with_lineage",
+  "build_integrity_report",
+  "build_policy_report",
+  "build_recovery_advisories",
+  "build_verification_report",
+  "format_audit_summary",
+  "format_decision_governance_report",
+  "format_decision_invalidation_report",
+  "format_drift_category_summary",
+  "format_drift_report",
+  "format_integrity_summary",
+  "format_policy_summary",
+  "format_recovery_advisories",
+  "format_verification_summary",
+  "load_decide_stage_output",
+  "load_decision_index",
+  "load_decision_journal",
+  "load_governance_policy",
+  "load_pipeline_run_report",
+  "load_pipeline_run_report_from_path",
+  "top_governance_issues",
+  "write_audit_artifact",
+  "write_verification_artifact",
+  "MigrationReportError",
+  "seed_bundle_build",
+  "seed_bundle_publish",
+  "seed_bundle_pull",
+  "SeedBundleBuildOptions",
+  "SeedBundleBuildReport",
+  "SeedBundlePullOptions",
+  "SeedBundlePullReport",
+]
+feature = "migration"

@@ -31,6 +31,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Changed
 
+- **Breaking:** Consolidated crates are retired in the 0.14 Rust train. Run
+  `bun run underlay-migrate-0.14 .` from the consumer root with the 0.14
+  TypeScript package installed, or follow the
+  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#upgrading-to-014).
+
 - **Breaking:** Query, suggestions, validation, AWS setup and the HTTP client
   move to `underlay-core`. Tracing initialization moves to
   `underlay_core::telemetry`. Enable the features and update imports using the
