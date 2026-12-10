@@ -4,9 +4,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Security
+
+- Request traces and database-backed HTTP error logs now record request paths
+  only. Query strings are not copied into logs or error-log context; outbound
+  HTTP client errors omit the original URL.
+
 ### Fixed
 
 - Deployed transaction pooling requires a migration URL only when Postgres is required.
+- Default log formats now follow deployment status: deployed environments,
+  including Dev, use JSON; Local, Effigy, and Test use pretty output.
 
 ### Added
 

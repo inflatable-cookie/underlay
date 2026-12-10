@@ -137,7 +137,7 @@ Use this sequence to migrate an existing Underlay-based app with minimal local g
 6. Add structured context to high-value failures:
    - operation name
    - primary entity IDs
-   - safe query/filter metadata
+   - allowlisted, non-sensitive query/filter metadata (never raw query values)
 7. Run a migration sweep:
    - `rg -n "\\berror_response\\(" crates/api/src/routes`
    - `rg -n "StatusCode::(BAD_REQUEST|UNAUTHORIZED|FORBIDDEN|NOT_FOUND|CONFLICT|INTERNAL_SERVER_ERROR|TOO_MANY_REQUESTS).*into_response\\(" crates/api/src/routes`
@@ -268,7 +268,6 @@ The middleware automatically captures and stores context including:
 ```json
 {
   "source": "my-api",
-  "query": "?page=1&limit=10",
   "user_agent": "Mozilla/5.0...",
   "handler_context": {
     "db_error": "connection timeout",
@@ -276,6 +275,10 @@ The middleware automatically captures and stores context including:
   }
 }
 ```
+
+The endpoint field contains the request path only. The middleware never copies
+query strings or parameter names into the error record. Add only allowlisted,
+non-sensitive details to handler context.
 
 ## Best Practices
 

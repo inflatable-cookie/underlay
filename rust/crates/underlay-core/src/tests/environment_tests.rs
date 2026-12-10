@@ -108,10 +108,24 @@ fn environment_helpers_select_expected_formats() {
 
     assert_eq!(Environment::Local.default_log_format(), LogFormat::Pretty);
     assert_eq!(Environment::Effigy.default_log_format(), LogFormat::Pretty);
-    assert_eq!(Environment::Dev.default_log_format(), LogFormat::Pretty);
+    assert_eq!(Environment::Test.default_log_format(), LogFormat::Pretty);
+    assert_eq!(Environment::Dev.default_log_format(), LogFormat::Json);
     assert_eq!(Environment::Staging.default_log_format(), LogFormat::Json);
     assert_eq!(Environment::Prod.default_log_format(), LogFormat::Json);
-    assert_eq!(Environment::Test.default_log_format(), LogFormat::Json);
+    for env in [
+        Environment::Local,
+        Environment::Effigy,
+        Environment::Test,
+        Environment::Dev,
+        Environment::Staging,
+        Environment::Prod,
+    ] {
+        assert_eq!(
+            env.default_log_format() == LogFormat::Json,
+            env.is_deployed(),
+            "{env:?}"
+        );
+    }
 }
 
 #[test]

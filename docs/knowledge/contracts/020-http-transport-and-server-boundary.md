@@ -181,6 +181,23 @@ Rules:
 This contract does not define the auth middleware that sets the user id. It
 only defines the extraction seam and header vocabulary.
 
+### Request telemetry and error records
+
+Rules:
+
+- Inbound request spans record the HTTP method and request path only. Never
+  record a full URI or query string.
+- Database-backed HTTP error logs store the request path as the endpoint and do
+  not copy query strings or parameter names into the context.
+- Request IDs and trace context carry identifiers and trace headers, not
+  request URIs. Underlay metrics do not use request URLs as labels, and the
+  audit writer adds no request URI to caller-supplied domain details.
+- The guarded external HTTP client's debug output omits request URLs and
+  headers, and its request errors omit the original URL. Underlay does not log
+  outbound request URLs.
+- Application-owned logs and error context must follow the same rule: use
+  request paths only and never include query values.
+
 ### Cookie boundary
 
 `AuthCookieConfig` is the shared cookie-composition contract for browser auth

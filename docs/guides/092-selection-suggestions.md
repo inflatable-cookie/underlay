@@ -607,10 +607,10 @@ Always limit suggestion queries to prevent large result sets:
    console.log("History:", levelSelectionHistory.getRecentIds());
    ```
 
-3. **Check URL building**: Log the final URL
+3. **Check URL building**: Inspect the request path without logging query values
    ```typescript
    const path = appendSuggestionParams("/api/levels", options);
-   console.log("Request path:", path);
+   console.log("Request path:", new URL(path, window.location.origin).pathname);
    ```
 
 ### Suggestions Not Updating After Selection
