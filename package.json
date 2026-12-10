@@ -10,9 +10,11 @@
 	"private": true,
 	"type": "module",
 	"files": [
-		"ts"
+		"ts",
+		"rust/consolidation-map.toml"
 	],
 	"bin": {
+		"underlay-migrate-0.14": "./ts/bin/underlay-migrate-0.14.ts",
 		"underlay-consumer-security": "./ts/bin/underlay-consumer-security.sh",
 		"underlay-workspace-shape": "./ts/bin/underlay-workspace-shape.ts",
 		"underlay-env-authority": "./ts/config/bin/underlay-env-authority.ts"

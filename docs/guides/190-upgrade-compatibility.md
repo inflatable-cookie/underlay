@@ -19,43 +19,52 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
-## Upgrade Note for Rust Crate Consolidation
+## Upgrading to 0.14
 
-### Impact Class
+The Rust crate consolidation is a breaking change. Run the codemod from the
+consumer workspace root. To migrate before installing the new TypeScript
+package, run the script with Bun from a checkout of `ts-v0.14.0` where
+`bun install --frozen-lockfile` has already run.
 
-`breaking` on the first Rust train release containing the consolidation.
-At that release the wire contract was at epoch 1, revision 0 and the config
-contract at epoch 1, revision 1.
+```sh
+bun /path/to/underlay/ts/bin/underlay-migrate-0.14.ts --dry-run .
+bun /path/to/underlay/ts/bin/underlay-migrate-0.14.ts .
+```
 
-### Who Needs to Act
+With the TypeScript package installed, use `bun run underlay-migrate-0.14 .`.
+Use `--check` to detect remaining edits without writing files. The released
+pins are `tag = "rust-v0.14.0"` in Cargo, `#ts-v0.14.0` for
+`@inflatable-cookie/underlay` and `#config-v0.14.0` for
+`@inflatable-cookie/underlay-config`. Override them with `--rust-tag`,
+`--ts-tag` and `--config-tag`. You can test a pre-release checkout with
+`--rust-rev`, `--ts-path` and `--config-path` in a scratch copy.
 
-Rust consumers importing the moved APIs. Prove the upgrade in
-`underlay-reference` first, then in the affected `acowtancy` packages.
+Review the diff and resolve any paths or Cargo declarations the tool reports
+using the [Rust migration tables](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core).
+Expand globs in split crates such as `underlay-observability` into named imports
+to select the intended destinations. Review forwarded Cargo features, optional
+or renamed dependencies, and source overrides if the tool flags them. Review
+Bun patches against the new packages and remove patches for fixes included
+upstream.
 
-### Required App Actions
+If you use Nightfire or WebAuthn types directly across Underlay's Rust API,
+align those direct dependencies with the versions Underlay uses. At the 0.14
+cutover, use Nightfire's HTTPS Git source at `v0.7.0` and
+`webauthn-rs-proto` 0.6.2. Keep existing SQL migration versions and checksums.
 
-1. Update the Underlay Rust dependencies to the same released `rust-v` tag.
-2. Use the [Rust migration tables](../knowledge/contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-core)
-   to update dependencies, imports, and features. Enable `derive` on core for
-   request structs that derive `Validate`, and HTTP's `validation` feature for
-   `ValidatedJson`. Use HTTP's `observability` module for request IDs and
-   tracing. Enable `migration` on devtools for the pipeline and bundle tooling.
-   Keep existing jobs and domain-event migration versions and checksums.
-3. Regenerate the Cargo lockfile from the consuming workspace root.
+Resolve the Cargo lockfile, running `oxide update` if old locked versions
+conflict with the new dependency graph. Run `bun install` to refresh the Bun
+lockfile. From the consumer root, run:
 
-### Cutover and Rollback
+```sh
+bun run underlay-workspace-shape --check-contracts
+```
 
-The old crate paths are retired with that Rust release. To roll back, restore
-the previous Rust tags, imports and lockfile together.
-
-### Validation Commands
-
-Run the consuming workspace's Effigy Rust check and test selectors. In a
-mixed workspace, run `bun run underlay-workspace-shape --check-contracts`
-from the consumer root. Exercise login and refresh, any enabled second factors,
-and Postgres-backed auth state or rate limits if used. Run an enqueue and
-outbox smoke test and exercise upload, download and rendition generation
-where the app uses those capabilities.
+Run the consumer's Rust check and test selectors. Exercise login and refresh,
+any enabled second factors, and Postgres-backed auth state or rate limits if
+used. Verify enqueue and outbox processing, plus upload, download and rendition
+generation where the app uses them. To roll back, restore the previous pins,
+imports and lockfiles together.
 
 ## Version Expectations
 
