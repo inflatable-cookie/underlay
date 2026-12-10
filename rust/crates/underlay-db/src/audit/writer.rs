@@ -103,7 +103,7 @@ where
 
 /// Append an audit log entry to a typed table location without waiting.
 ///
-/// Concurrency is bounded by [`MAX_CONCURRENT_ASYNC_AUDIT_WRITES`]; when all
+/// Concurrency is bounded by `MAX_CONCURRENT_ASYNC_AUDIT_WRITES`; when all
 /// slots are busy, excess entries are dropped with a warning rather than
 /// spawning unbounded background tasks.
 pub fn append_audit_log_to_table_async(pool: DbPool, table: AuditTable, entry: AuditEntry) {

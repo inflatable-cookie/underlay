@@ -182,7 +182,8 @@ Use a unique directory under `AGENTS_SCRATCH_DIR` from the ignored
 `.agents.local.env` when set; otherwise use system temp via `mktemp -d`.
 `.agents.local.env.example` lists the admitted machine-local variables, including
 `AGENTS_WORKTREE_CONTAINER_DIR` for worktree placement. Environment values take
-precedence over the local file.
+precedence over the local file. If the configured scratch directory is missing,
+fixture scripts report the path and fall back to `TMPDIR` or system temp.
 
 - Delete only scratch your own run created. Preserve unknown state.
 - Evidence records key presence and outcomes, never raw secret values.

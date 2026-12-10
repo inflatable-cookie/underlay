@@ -7,6 +7,10 @@ if [[ -z "${AGENTS_SCRATCH_DIR+x}" && -f "$REPO_ROOT/.agents.local.env" ]]; then
   # shellcheck source=/dev/null
   source "$REPO_ROOT/.agents.local.env"
 fi
+if [[ -n "${AGENTS_SCRATCH_DIR:-}" && ! -d "$AGENTS_SCRATCH_DIR" ]]; then
+  printf 'Scratch directory does not exist: %s; falling back to temporary directory.\n' "$AGENTS_SCRATCH_DIR" >&2
+  unset AGENTS_SCRATCH_DIR
+fi
 SCRATCH_BASE="${AGENTS_SCRATCH_DIR:-${TMPDIR:-/tmp}}"
 TMP_ROOT="$(mktemp -d "$SCRATCH_BASE/consumer-conformance.XXXXXXXX")"
 trap 'rm -rf -- "$TMP_ROOT"' EXIT

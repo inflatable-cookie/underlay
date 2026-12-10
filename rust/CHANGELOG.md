@@ -13,6 +13,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Fixed
 
+- External Postgres test runs continue past container-only tests when Docker is
+  unavailable, with the skip reason visible in the test output.
 - `TestDb` starts `postgres:16-alpine` (`TEST_POSTGRES_TAG`) instead of the
   testcontainers default `postgres:11-alpine`, which is end-of-life and lacks
   built-in `gen_random_uuid()`.
