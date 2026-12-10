@@ -6,7 +6,7 @@
 	},
 	"config": {
 		"epoch": 1,
-		"revision": 1,
-		"sha256": "65e02a87563911d0bdaa861c0a663a6eea3fe647f2d4668ed248bcc54827703a"
+		"revision": 2,
+		"sha256": "55619782b0a0377ba5f2298eb608796f3b49c44b3d1f5c625ec8628aaf6f19a9"
 	}
 }

@@ -24,7 +24,7 @@ pub const WIRE: ContractVersion = ContractVersion {
 /// Config contract provided by the Rust workspace.
 pub const CONFIG: ContractVersion = ContractVersion {
     epoch: 1,
-    revision: 1,
+    revision: 2,
 };
 
 /// Assert that this workspace provides the wire contract a client requires.

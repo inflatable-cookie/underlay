@@ -161,20 +161,39 @@ fn rewrite_url(value: &mut String, swaps: &[Swap]) {
     }
 }
 
-/// The two S3 profile values arrive together: a server-side endpoint and the
-/// browser-facing URL of the same path-style store.
+/// The S3 profile values: a server-side endpoint, the browser-facing URL of
+/// the same path-style store, and the Effigy-provisioned bucket name.
 fn apply_s3_profile(config: &mut SharedConfig, env: &EnvReader<'_>, report: &mut Report) {
+    let bucket = env
+        .lookup("EFFIGY_PROFILE_BUCKET", report)
+        .map(|found| found.text().to_owned());
+    let previous = match &bucket {
+        Some(name) => config.services.s3.bucket.replace(name.clone()),
+        None => None,
+    };
     let endpoint = env.lookup("EFFIGY_PROFILE_S3_ENDPOINT", report);
     let public = env.lookup("EFFIGY_PROFILE_S3_PUBLIC_URL", report);
     match (endpoint, public) {
-        (None, None) => {}
+        (None, None) => {
+            // Without the URL pair only the bucket changes. When the bucket
+            // is also part of the public URL, move that path with it so the
+            // two stay consistent; otherwise leave the URL alone.
+            if let (Some(name), Some(old)) = (bucket.as_ref(), previous.as_ref()) {
+                if let Some(url) = config.services.s3.public_base_url.as_mut() {
+                    let trimmed = url.trim_end_matches('/').to_owned();
+                    if let Some(base) = trimmed.strip_suffix(&format!("/{old}")) {
+                        *url = join_bucket(base, name);
+                    }
+                }
+            }
+        }
         (Some(endpoint), Some(public)) => {
             let endpoint = endpoint.text().trim_end_matches('/').to_owned();
             let public = public.text().trim_end_matches('/').to_owned();
             let s3 = &mut config.services.s3;
             s3.endpoint_url = Some(endpoint);
             s3.public_base_url = Some(match &s3.bucket {
-                Some(bucket) => format!("{public}/{bucket}"),
+                Some(bucket) => join_bucket(&public, bucket),
                 None => public.clone(),
             });
             s3.presign_url_base = Some(public);
@@ -184,5 +203,16 @@ fn apply_s3_profile(config: &mut SharedConfig, env: &EnvReader<'_>, report: &mut
             "EFFIGY_PROFILE_S3_ENDPOINT",
             "EFFIGY_PROFILE_S3_ENDPOINT and EFFIGY_PROFILE_S3_PUBLIC_URL must be set together",
         ),
+    }
+}
+
+/// `public_base_url` carries the bucket as its last path segment. A profile
+/// public URL that already ends in the bucket stays as it is.
+fn join_bucket(public: &str, bucket: &str) -> String {
+    let base = public.trim_end_matches('/');
+    if base.strip_suffix(&format!("/{bucket}")).is_some() {
+        base.to_owned()
+    } else {
+        format!("{base}/{bucket}")
     }
 }

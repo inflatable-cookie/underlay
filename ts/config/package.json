@@ -3,7 +3,7 @@
 	"version": "0.13.1",
 	"underlay": {
 		"contracts": {
-			"config": { "epoch": 1, "revision": 1 }
+			"config": { "epoch": 1, "revision": 2 }
 		}
 	},
 	"private": true,

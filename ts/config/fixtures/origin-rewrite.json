@@ -275,6 +275,84 @@
           "auth.google_redirect_uri": "https://api.acme-w1a2b.test/v1/auth/google/callback"
         }
       }
+    },
+    {
+      "name": "profile bucket replaces the file bucket and joins the public S3 URL",
+      "files": {
+        "default.toml": [
+          "[services.s3]",
+          "bucket = \"media\"",
+          "endpoint_url = \"https://s3.acme.test\"",
+          "public_base_url = \"https://s3.acme.test/media\""
+        ],
+        "effigy.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_BUCKET": "worktree-media",
+        "EFFIGY_PROFILE_S3_ENDPOINT": "http://127.0.0.1:11940/",
+        "EFFIGY_PROFILE_S3_PUBLIC_URL": "https://s3.acme-w1.test"
+      },
+      "expect": {
+        "values": {
+          "services.s3.bucket": "worktree-media",
+          "services.s3.endpoint_url": "http://127.0.0.1:11940",
+          "services.s3.presign_url_base": "https://s3.acme-w1.test",
+          "services.s3.public_base_url": "https://s3.acme-w1.test/worktree-media",
+          "services.s3.path_style": true
+        }
+      }
+    },
+    {
+      "name": "a profile bucket alone rewrites the bucket path in the public S3 URL",
+      "files": {
+        "default.toml": [
+          "[services.s3]",
+          "bucket = \"media\"",
+          "public_base_url = \"https://s3.acme.test/media\""
+        ],
+        "effigy.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_BUCKET": "worktree-media"
+      },
+      "expect": {
+        "values": {
+          "services.s3.bucket": "worktree-media",
+          "services.s3.public_base_url": "https://s3.acme.test/worktree-media"
+        },
+        "unset": [
+          "services.s3.endpoint_url",
+          "services.s3.presign_url_base"
+        ]
+      }
+    },
+    {
+      "name": "a profile public URL that already carries the bucket is not doubled",
+      "files": {
+        "default.toml": [
+          "[services.s3]",
+          "bucket = \"media\"",
+          "public_base_url = \"https://s3.acme.test/media\""
+        ],
+        "effigy.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_BUCKET": "worktree-media",
+        "EFFIGY_PROFILE_S3_ENDPOINT": "http://127.0.0.1:11940",
+        "EFFIGY_PROFILE_S3_PUBLIC_URL": "https://s3.acme-w1.test/worktree-media"
+      },
+      "expect": {
+        "values": {
+          "services.s3.bucket": "worktree-media",
+          "services.s3.endpoint_url": "http://127.0.0.1:11940",
+          "services.s3.presign_url_base": "https://s3.acme-w1.test/worktree-media",
+          "services.s3.public_base_url": "https://s3.acme-w1.test/worktree-media",
+          "services.s3.path_style": true
+        }
+      }
     }
   ]
 }
