@@ -101,9 +101,9 @@ Use `effigy doctor` when you want broader repo scans. Underlay currently carries
 
 Rust tests that need Postgres are `#[ignore]`d by default. The shared `TestDb`
 harness uses `UNDERLAY_TEST_DATABASE_URL` when it is set and otherwise starts a
-`testcontainers` container. `underlay-db`'s `postgres_integration` target
-always needs Docker, including its PgBouncer test. With an external URL set and
-Docker unavailable, those container-only tests skip and the remaining tests run.
+`testcontainers` container. `underlay-db`'s `postgres_integration` tests need
+Docker, including the PgBouncer test. When an external URL is set and Docker is
+unavailable, those tests skip; the other crates' `TestDb` tests use that URL.
 
 - Install runtime and CLI:
   - `brew install colima docker`
@@ -117,7 +117,7 @@ Docker unavailable, those container-only tests skip and the remaining tests run.
 - Point the shared `TestDb` harness at a disposable database:
   - `UNDERLAY_TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres effigy rust:test:db`
 
-The selector runs `--lib --tests -- --ignored --test-threads=1`, so `--ignored`
+The selector runs `--lib --tests -- --ignored --test-threads=1 --show-output`, so `--ignored`
 reaches the ignored unit and integration tests but not doctests. Do not add
 `--ignored` to `rust:test` or `oxide test` for this: ignored doctests are still
 compiled, and the illustrative ones are prose rather than runnable proof.
