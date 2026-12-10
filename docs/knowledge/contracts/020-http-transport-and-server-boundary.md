@@ -192,9 +192,10 @@ Rules:
 - Request IDs and trace context carry identifiers and trace headers, not
   request URIs. Underlay metrics do not use request URLs as labels, and the
   audit writer adds no request URI to caller-supplied domain details.
-- The guarded external HTTP client's debug output omits request URLs and
-  headers, and its request errors omit the original URL. Underlay does not log
-  outbound request URLs.
+- The guarded Rust external HTTP client's debug output omits request URLs and
+  headers, and its request errors omit the original URL.
+- The TypeScript HTTP client's debug logs include the method and request
+  pathname only; they never include query strings or values.
 - Application-owned logs and error context must follow the same rule: use
   request paths only and never include query values.
 

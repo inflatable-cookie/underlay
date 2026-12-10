@@ -6,9 +6,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Security
 
-- Request traces and database-backed HTTP error logs now record request paths
-  only. Query strings are not copied into logs or error-log context; outbound
-  HTTP client errors omit the original URL.
+- The http.request span field is renamed from uri to path and stores the
+  request path only. Database-backed HTTP error logs store only the request
+  path and do not copy query strings or values into context. The guarded Rust
+  HTTP client omits original URLs from request errors.
 
 ### Fixed
 

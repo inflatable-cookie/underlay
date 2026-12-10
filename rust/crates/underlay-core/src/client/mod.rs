@@ -20,6 +20,7 @@
 //! let inner: &reqwest::Client = client.inner();
 //! ```
 
+use std::error::Error;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,6 +54,20 @@ impl From<reqwest::Error> for HttpClientError {
     fn from(error: reqwest::Error) -> Self {
         Self::Build(error.without_url())
     }
+}
+
+fn safe_url_parse_reason(error: &reqwest::Error) -> &'static str {
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if let Some(parse_error) = cause.downcast_ref::<url::ParseError>() {
+            return match parse_error {
+                url::ParseError::RelativeUrlWithoutBase => "relative URL without a base",
+                _ => "invalid URL",
+            };
+        }
+        source = cause.source();
+    }
+    "could not parse URL"
 }
 
 /// A pre-configured HTTP client wrapping [`reqwest::Client`].
@@ -176,9 +191,9 @@ impl ExternalHttpClient {
         method: reqwest::Method,
         url: impl reqwest::IntoUrl,
     ) -> Result<ExternalRequestBuilder, HttpClientError> {
-        let parsed = url
-            .into_url()
-            .map_err(|_| HttpClientError::InvalidUrl("could not parse URL".to_string()))?;
+        let parsed = url.into_url().map_err(|error| {
+            HttpClientError::InvalidUrl(safe_url_parse_reason(&error).to_string())
+        })?;
         validate_external_target(&parsed)?;
         Ok(ExternalRequestBuilder {
             inner: self.inner.request(method, parsed),
