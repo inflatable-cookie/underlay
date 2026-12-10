@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-/// Tunables for [`crate::SessionService`].
+/// Tunables for [`SessionService`](super::SessionService).
 #[derive(Debug, Clone)]
 pub struct SessionServiceConfig {
     /// Maximum total lifetime of a session regardless of activity.

@@ -123,7 +123,7 @@ impl Default for InMemoryBackend {
 }
 
 impl InMemoryBackend {
-    /// Create a new in-memory backend with the default key cap ([`DEFAULT_MAX_KEYS`]).
+    /// Create a new in-memory backend with the default key cap (`DEFAULT_MAX_KEYS`).
     pub fn new() -> Self {
         Self {
             entries: Arc::new(DashMap::new()),
@@ -160,7 +160,7 @@ impl InMemoryBackend {
     /// Create a new in-memory backend with periodic cleanup.
     ///
     /// Expired entries are cleaned up at the specified interval (clamped to at
-    /// least [`MIN_CLEANUP_INTERVAL`] to prevent busy-spinning) to prevent
+    /// least `MIN_CLEANUP_INTERVAL` to prevent busy-spinning) to prevent
     /// unbounded memory growth. The background task is aborted automatically
     /// when the last clone of this backend is dropped.
     pub fn with_cleanup(cleanup_interval: Duration) -> Self {
