@@ -17,6 +17,31 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::ContainerAsync;
 use testcontainers_modules::postgres::Postgres;
 
+fn skip_container_tests(external_url_set: bool, docker_available: bool) -> bool {
+    external_url_set && !docker_available
+}
+
+fn skip_without_docker() -> bool {
+    let external_url_set = std::env::var_os("UNDERLAY_TEST_DATABASE_URL").is_some();
+    let docker_available = std::process::Command::new("docker")
+        .args(["version", "--format", "{{.Server.Version}}"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if skip_container_tests(external_url_set, docker_available) {
+        eprintln!("Skipping container-only test: external Postgres is configured and Docker is unavailable");
+        return true;
+    }
+    false
+}
+
+#[test]
+fn container_tests_skip_only_for_external_postgres_without_docker() {
+    assert!(skip_container_tests(true, false));
+    assert!(!skip_container_tests(true, true));
+    assert!(!skip_container_tests(false, false));
+    assert!(!skip_container_tests(false, true));
+}
+
 fn assert_docker_available() {
     // `testcontainers` uses the `docker` CLI. We check it exists up front so
     // failures are actionable.
@@ -68,6 +93,9 @@ async fn postgres_fixture() -> (ContainerAsync<Postgres>, String) {
 #[tokio::test]
 #[ignore]
 async fn create_pool_connects() {
+    if skip_without_docker() {
+        return;
+    }
     let (_node, database_url) = postgres_fixture().await;
     let config = DbConfig::new(database_url).with_max_connections(5);
 
@@ -82,6 +110,9 @@ async fn create_pool_connects() {
 #[tokio::test]
 #[ignore = "requires Docker and PostgreSQL"]
 async fn scoped_reorder_in_tx_shares_commit_and_rollback_with_new_item() {
+    if skip_without_docker() {
+        return;
+    }
     let (_node, database_url) = postgres_fixture().await;
     let pool = create_pool(&DbConfig::new(database_url)).await.unwrap();
     sqlx::query("CREATE TABLE public.items (id uuid PRIMARY KEY, parent_id uuid NOT NULL, weight int NOT NULL)")
@@ -148,6 +179,9 @@ async fn scoped_reorder_in_tx_shares_commit_and_rollback_with_new_item() {
 #[tokio::test]
 #[ignore]
 async fn drop_schemas_requires_guard() {
+    if skip_without_docker() {
+        return;
+    }
     let (_node, database_url) = postgres_fixture().await;
     let config = DbConfig::new(database_url).with_max_connections(5);
 
@@ -172,6 +206,9 @@ async fn drop_schemas_requires_guard() {
 #[tokio::test]
 #[ignore]
 async fn drop_schemas_drops_schema() {
+    if skip_without_docker() {
+        return;
+    }
     let (_node, database_url) = postgres_fixture().await;
     let config = DbConfig::new(database_url).with_max_connections(5);
 
@@ -212,6 +249,9 @@ async fn drop_schemas_drops_schema() {
 #[tokio::test]
 #[ignore]
 async fn drop_schemas_rejects_invalid_schema_name() {
+    if skip_without_docker() {
+        return;
+    }
     let (_node, database_url) = postgres_fixture().await;
     let config = DbConfig::new(database_url).with_max_connections(5);
 
@@ -233,6 +273,9 @@ async fn drop_schemas_rejects_invalid_schema_name() {
 #[tokio::test]
 #[ignore]
 async fn sql_dir_runs_multi_statement_scripts_unsplit() {
+    if skip_without_docker() {
+        return;
+    }
     let (_node, database_url) = postgres_fixture().await;
     let config = DbConfig::new(database_url).with_max_connections(5);
 
@@ -280,6 +323,9 @@ END $$;
 #[tokio::test]
 #[ignore = "requires Docker and the PgBouncer image"]
 async fn pgbouncer_transaction_pool_tracks_prepared_statements() {
+    if skip_without_docker() {
+        return;
+    }
     use sqlx::Row;
     use testcontainers::{
         core::{IntoContainerPort, WaitFor},

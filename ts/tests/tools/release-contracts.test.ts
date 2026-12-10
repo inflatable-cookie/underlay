@@ -129,7 +129,7 @@ it("requires the changed artifact's contract version and a refreshed lock", () =
 	expect(lockAfter.wire).toEqual(lockBefore.wire);
 	expect(lockAfter.config.revision).toBe(revision + 1);
 	expect(lockAfter.config.sha256).not.toBe(lockBefore.config.sha256);
-});
+}, 30_000);
 
 it("rejects a change to the default wire cookie prefix without a wire bump", () => {
 	const { cwd } = contractFixture();

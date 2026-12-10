@@ -171,7 +171,7 @@ impl HttpServerConfig {
         Self::try_new(bind_addr, port, public_host)
     }
 
-    /// Get the socket address string for binding (e.g., "127.0.0.1:3000" or "[::1]:3000").
+    /// Get the socket address string for binding (e.g., `127.0.0.1:3000` or `[::1]:3000`).
     pub fn socket_addr(&self) -> String {
         format_host_port(&self.bind_addr, self.port)
     }

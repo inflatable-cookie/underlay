@@ -120,7 +120,7 @@ impl HttpClient {
     ///   private, loopback, link-local, and unspecified IP literals before any
     ///   network I/O.
     /// - Disables system/environment proxies (`.no_proxy()`) so `HTTP_PROXY` /
-    ///   `HTTPS_PROXY` cannot bypass [`ExternalDnsResolver`].
+    ///   `HTTPS_PROXY` cannot bypass `ExternalDnsResolver`.
     /// - Installs a custom async DNS resolver that validates every resolved IP
     ///   at connect time (closing the DNS-rebinding TOCTOU window).
     /// - Caps redirects at [`EXTERNAL_MAX_REDIRECTS`] and rejects any hop that
@@ -185,7 +185,7 @@ impl ExternalHttpClient {
     /// uses `http`/`https` and is not a non-public IP literal.
     ///
     /// Domain names are validated asynchronously at connect time by
-    /// [`ExternalDnsResolver`].
+    /// `ExternalDnsResolver`.
     pub fn request(
         &self,
         method: reqwest::Method,

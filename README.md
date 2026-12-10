@@ -101,8 +101,9 @@ Use `effigy doctor` when you want broader repo scans. Underlay currently carries
 
 Rust tests that need Postgres are `#[ignore]`d by default. The shared `TestDb`
 harness uses `UNDERLAY_TEST_DATABASE_URL` when it is set and otherwise starts a
-`testcontainers` container; `underlay-db`'s own integration target always starts
-its own container. Either path needs a Docker runtime.
+`testcontainers` container. `underlay-db`'s `postgres_integration` target
+always needs Docker, including its PgBouncer test. With an external URL set and
+Docker unavailable, those container-only tests skip and the remaining tests run.
 
 - Install runtime and CLI:
   - `brew install colima docker`
