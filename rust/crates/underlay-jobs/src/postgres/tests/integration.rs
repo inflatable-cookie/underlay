@@ -43,7 +43,7 @@ const MIGRATIONS: &[&str] = &[
     super::JOB_DEAD_LETTERS_SQL,
 ];
 
-async fn setup() -> PgPool {
+async fn setup() -> (TestDb, PgPool) {
     let db = TestDb::new().await;
     let pool = db.pool().clone();
 
@@ -59,15 +59,15 @@ async fn setup() -> PgPool {
             .expect("run job migration");
     }
 
-    // TestDb is dropped here, but the pool is cloned and kept alive by the
-    // returned repositories; the container (if any) lives as long as the pool.
-    pool
+    // The caller must hold the TestDb: it owns the container, and dropping it
+    // tears Postgres down even while cloned pools are still in use.
+    (db, pool)
 }
 
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn job_lifecycle_create_claim_succeed_fail_cancel() {
-    let pool = setup().await;
+    let (_db, pool) = setup().await;
     let repo = JobRepository::new(pool.clone());
     let config = JobConfig::new();
 
