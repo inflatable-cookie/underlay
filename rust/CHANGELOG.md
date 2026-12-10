@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Deployed transaction pooling requires a migration URL only when Postgres is required.
+
 ### Added
 
 - The Effigy dev profile binds `EFFIGY_PROFILE_BUCKET` to `services.s3.bucket`
@@ -11,12 +15,6 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   bucket onto the public URL without doubling one already there; on its own it
   moves a bucket path already inside `services.s3.public_base_url` with it.
   Additive config contract revision 2.
-
-### Fixed
-
-- Deployed transaction pooling requires a migration URL only when Postgres is required.
-
-### Added
 
 - The Rust train gets its own `rust-v` tags. Consumers can check compatibility
   from `underlay_core::contracts` and can upgrade Rust independently when their

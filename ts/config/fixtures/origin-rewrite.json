@@ -353,6 +353,55 @@
           "services.s3.path_style": true
         }
       }
+    },
+    {
+      "name": "a profile bucket alone leaves a public S3 URL without the previous bucket alone",
+      "files": {
+        "default.toml": [
+          "[services.s3]",
+          "bucket = \"media\"",
+          "public_base_url = \"https://s3.acme.test/shared\""
+        ],
+        "effigy.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_BUCKET": "worktree-media"
+      },
+      "expect": {
+        "values": {
+          "services.s3.bucket": "worktree-media",
+          "services.s3.public_base_url": "https://s3.acme.test/shared"
+        },
+        "unset": [
+          "services.s3.endpoint_url",
+          "services.s3.presign_url_base"
+        ]
+      }
+    },
+    {
+      "name": "a profile bucket alone leaves a bare public S3 origin alone",
+      "files": {
+        "default.toml": [
+          "[services.s3]",
+          "public_base_url = \"https://s3.acme.test\""
+        ],
+        "effigy.toml": []
+      },
+      "env": {
+        "ENVIRONMENT": "effigy",
+        "EFFIGY_PROFILE_BUCKET": "worktree-media"
+      },
+      "expect": {
+        "values": {
+          "services.s3.bucket": "worktree-media",
+          "services.s3.public_base_url": "https://s3.acme.test"
+        },
+        "unset": [
+          "services.s3.endpoint_url",
+          "services.s3.presign_url_base"
+        ]
+      }
     }
   ]
 }
