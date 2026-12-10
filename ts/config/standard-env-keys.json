@@ -25,6 +25,7 @@
 		"MIGRATION_DATABASE_URL": "secret",
 		"EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "runtime-env",
 		"EFFIGY_PROFILE_API_PUBLIC_URL": "runtime-env",
+		"EFFIGY_PROFILE_BUCKET": "runtime-env",
 		"EFFIGY_PROFILE_FRONT_PUBLIC_URL": "runtime-env",
 		"EFFIGY_PROFILE_S3_ENDPOINT": "runtime-env",
 		"EFFIGY_PROFILE_S3_PUBLIC_URL": "runtime-env",

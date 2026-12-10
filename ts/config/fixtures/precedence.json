@@ -362,6 +362,26 @@
       }
     },
     {
+      "name": "profile bucket is ignored outside effigy",
+      "files": {
+        "default.toml": [
+          "[services.s3]",
+          "bucket = \"media\"",
+          "public_base_url = \"https://s3.acme.test/media\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test",
+        "EFFIGY_PROFILE_BUCKET": "worktree-media"
+      },
+      "expect": {
+        "values": {
+          "services.s3.bucket": "media",
+          "services.s3.public_base_url": "https://s3.acme.test/media"
+        }
+      }
+    },
+    {
       "name": "production smtp tls is always checked",
       "files": {
         "default.toml": [

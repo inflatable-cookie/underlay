@@ -10,6 +10,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- The Effigy dev profile binds `EFFIGY_PROFILE_BUCKET` to `services.s3.bucket`
+  (`ENVIRONMENT=effigy` only). With the S3 endpoint/public-URL pair it joins the
+  bucket onto the public URL without doubling one already there; on its own it
+  moves a bucket path already inside `services.s3.public_base_url` with it.
+  Additive config contract revision 2.
+
 - The Rust train gets its own `rust-v` tags. Consumers can check compatibility
   from `underlay_core::contracts` and can upgrade Rust independently when their
   TypeScript client still satisfies the wire contract.

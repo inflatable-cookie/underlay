@@ -253,7 +253,7 @@ the value. Booleans are `true`, `false`, `1` or `0`; lists are comma-separated.
 | `AUTH_JWT_PRIVATE_KEY`, `AUTH_JWT_PUBLIC_KEY`, `ENCRYPTION_KEY`, `AUTH_OAUTH_SECRET_KEY`, `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET`, `AUTH_GOOGLE_REDIRECT_URI` | `auth.*` | all |
 | `ERROR_TRACKING_ADAPTER`, `ERROR_TRACKING_DSN`, `ERROR_TRACKING_AUTH` | `observability.error_tracking.*` | all |
 | `EFFIGY_PROFILE_API_PUBLIC_URL`, `EFFIGY_PROFILE_FRONT_PUBLIC_URL`, `EFFIGY_PROFILE_ADMIN_PUBLIC_URL` | `app.urls.*` and the origin rewrite | `effigy` |
-| `EFFIGY_PROFILE_S3_ENDPOINT`, `EFFIGY_PROFILE_S3_PUBLIC_URL` (together) | `services.s3.*` | `effigy` |
+| `EFFIGY_PROFILE_S3_ENDPOINT`, `EFFIGY_PROFILE_S3_PUBLIC_URL` (together), `EFFIGY_PROFILE_BUCKET` | `services.s3.*` | `effigy` |
 
 - Without `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, file credentials or
   the SDK chain apply. With either set, the pair and token from the environment
@@ -296,7 +296,9 @@ Each warns when used and is removed in 0.14.0.
   host or `.host`, are rewritten too.
 - When roles share a declared origin, front wins over admin, then API.
 - The S3 pair sets `endpoint_url`, `presign_url_base`, path style, and
-  `public_base_url` (public URL plus bucket).
+  `public_base_url` (public URL plus bucket, without doubling a bucket the
+  public URL already carries). `EFFIGY_PROFILE_BUCKET` sets `services.s3.bucket`;
+  on its own it moves a bucket path already inside `public_base_url` with it.
 
 Shared fixtures in `ts/config/fixtures/` define merge, precedence, selection and
 rewrite behaviour for every loader.

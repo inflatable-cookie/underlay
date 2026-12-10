@@ -9,7 +9,7 @@ merge, order, select and rewrite the same way. Contract:
 | `merge.json` | table merging, unset values, derived values |
 | `precedence.json` | files, environment bindings, profile values |
 | `selection.json` | `ENVIRONMENT`, overlays, `local.toml` |
-| `origin-rewrite.json` | dev-profile URLs and the origin rewrite |
+| `origin-rewrite.json` | dev-profile URLs, the origin rewrite and the S3 bucket |
 
 The `underlay.contracts.config` declaration in [package.json](../package.json)
 versions these fixtures and the [standard env key table](../standard-env-keys.json).

@@ -49,6 +49,13 @@ function joinOrigin(origin: string, rest: string): string {
 	return rest === "/" ? origin : origin + rest;
 }
 
+// `public_base_url` carries the bucket as its last path segment. A profile
+// public URL that already ends in the bucket stays as it is.
+function joinBucket(publicBase: string, bucket: string): string {
+	const base = publicBase.replace(/\/+$/, "");
+	return base.endsWith(`/${bucket}`) ? base : `${base}/${bucket}`;
+}
+
 export function validateProfileRoles(config: ConfigTable, error: AddIssue): void {
 	const required = readDottedValue(config, "app.profile_roles");
 	if (
@@ -116,17 +123,21 @@ export function applyProfile(config: ConfigTable, env: NodeJS.ProcessEnv, error:
 		if (host) setDottedValue(config, path, dot + host);
 	}
 
+	const bucket = env.EFFIGY_PROFILE_BUCKET?.trim();
+	const previousBucket = readDottedValue(config, "services.s3.bucket");
+	if (bucket) setDottedValue(config, "services.s3.bucket", bucket);
+
 	const s3Endpoint = env.EFFIGY_PROFILE_S3_ENDPOINT?.trim();
 	const s3Public = env.EFFIGY_PROFILE_S3_PUBLIC_URL?.trim();
 	if (s3Endpoint && s3Public) {
 		const publicBase = s3Public.replace(/\/+$/, "");
-		const bucket = readDottedValue(config, "services.s3.bucket");
+		const activeBucket = bucket || (typeof previousBucket === "string" ? previousBucket : "");
 		setDottedValue(config, "services.s3.endpoint_url", s3Endpoint.replace(/\/+$/, ""));
 		setDottedValue(config, "services.s3.presign_url_base", publicBase);
 		setDottedValue(
 			config,
 			"services.s3.public_base_url",
-			bucket ? `${publicBase}/${bucket}` : publicBase,
+			activeBucket ? joinBucket(publicBase, activeBucket) : publicBase,
 		);
 		setDottedValue(config, "services.s3.path_style", true);
 	} else if (s3Endpoint || s3Public) {
@@ -134,5 +145,18 @@ export function applyProfile(config: ConfigTable, env: NodeJS.ProcessEnv, error:
 			"EFFIGY_PROFILE_S3_ENDPOINT",
 			"EFFIGY_PROFILE_S3_ENDPOINT and EFFIGY_PROFILE_S3_PUBLIC_URL must arrive together",
 		);
+	} else if (bucket && typeof previousBucket === "string" && previousBucket) {
+		// Without the URL pair only the bucket changes. When the bucket is
+		// also part of the public URL, move that path with it so the two
+		// stay consistent; otherwise leave the URL alone.
+		const current = readDottedValue(config, "services.s3.public_base_url");
+		if (typeof current === "string") {
+			const trimmed = current.replace(/\/+$/, "");
+			const base = trimmed.endsWith(`/${previousBucket}`)
+				? trimmed.slice(0, -previousBucket.length - 1)
+				: undefined;
+			if (base !== undefined)
+				setDottedValue(config, "services.s3.public_base_url", joinBucket(base, bucket));
+		}
 	}
 }

@@ -15,7 +15,7 @@ pub(crate) const BRIDGED_ALIASES: [(&str, &str); 2] = [
 ];
 
 /// Names with a shared meaning. Apps cannot redeclare them.
-pub(crate) const SHARED_KEYS: [&str; 46] = [
+pub(crate) const SHARED_KEYS: [&str; 47] = [
     "ENVIRONMENT",
     "CONFIG_DIR",
     "HOST",
@@ -57,6 +57,7 @@ pub(crate) const SHARED_KEYS: [&str; 46] = [
     "EFFIGY_PROFILE_API_PUBLIC_URL",
     "EFFIGY_PROFILE_FRONT_PUBLIC_URL",
     "EFFIGY_PROFILE_ADMIN_PUBLIC_URL",
+    "EFFIGY_PROFILE_BUCKET",
     "EFFIGY_PROFILE_S3_ENDPOINT",
     "EFFIGY_PROFILE_S3_PUBLIC_URL",
     "PUBLIC_HOST",
