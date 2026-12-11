@@ -97,6 +97,9 @@ jobs:
 
       # Mirrors effigy rust:test:db; hosted runners do not install Oxide.
       - name: Test (ignored Postgres suites)
+        # Fail rather than skip if container-backed tests lose Docker.
+        env:
+          UNDERLAY_REQUIRE_CONTAINER_TESTS: "1"
         run: >-
           cargo test --locked --all-features --lib --tests
           -p underlay-auth -p underlay-db -p underlay-http
