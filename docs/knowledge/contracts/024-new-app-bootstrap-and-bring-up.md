@@ -344,13 +344,37 @@ A new workspace has one boring bring-up path:
 
 1. bootstrap the workspace, or prepare the already cloned root with its frozen
    install task
-2. start the local services needed by the workspace, then apply local state
+2. on first bring-up, create the local secrets vault (`effigy secrets init`;
+   re-running it on an existing checkout stops at
+   `[error] secrets vault already exists at ...`), then unlock it
+   (`effigy secrets unlock`) before starting anything secret-backed
+3. start the local services needed by the workspace, then apply local state
    through its Effigy task (the reference uses `effigy state:local`)
-3. run `effigy health`
-4. run `effigy test --plan`
-5. use `effigy dev` or `effigy dev <surface>` for the desired dev stack
-6. use the API package's `migration:*` front door through catalog routing when
+4. run `effigy health`
+5. run `effigy test --plan`
+6. use `effigy dev` or `effigy dev <surface>` for the desired dev stack
+7. use the API package's `migration:*` front door through catalog routing when
    schema work is needed
+
+Secrets unlock is once per vault on each machine, not once per session:
+`effigy secrets unlock` authorizes secret-backed commands and tasks until
+`effigy secrets lock` revokes it. A locked vault refuses secret-backed
+startup, e.g. `<vault> is locked: secret input requires an interactive TTY.
+Unlock it once with 'effigy secrets unlock', or set
+'EFFIGY_SECRET_PASSPHRASE' for this invocation`, so unlock before step 3.
+With no TTY for the passphrase prompt, export `EFFIGY_SECRET_PASSPHRASE`
+for each prompting command (`init` and `unlock` each prompt headlessly).
+The variable is a per-invocation passphrase source and is never stored;
+`unlock` run with it still seals the machine-local credential, so later
+commands and tasks need no passphrase until `secrets lock`.
+
+Headless services: without a terminal, plain `effigy dev` exits 0 after
+printing its managed-task plan and starts nothing. Bring the stack up
+headlessly with `effigy dev --headless` (follows the run as text in the
+foreground; also `EFFIGY_MANAGED_HEADLESS=1`) or `effigy dev --detach`
+(starts it in the background), then inspect it with the task-local
+`effigy dev status`, `effigy dev logs`, and `effigy dev stop` companions
+from another shell.
 
 Rules:
 
