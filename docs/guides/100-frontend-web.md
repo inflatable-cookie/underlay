@@ -90,7 +90,7 @@ Acowtancy deploys SvelteKit frontends with `@sveltejs/adapter-static` and uses:
 - `export const ssr = false` by default at `src/routes/+layout.ts`
 - route-level opt-in to SSR + prerender where needed (e.g. marketing/home pages)
 - a short dev-time import alias to the TS client’s `src/` folder (e.g. `@cattle-grid`)
-- CSP headers via Underlay’s server helpers (report-only while iterating)
+- CSP through SvelteKit, with the static host applying response headers
 
 ### 1) Adapter + Aliases (`vite.config.js`)
 
@@ -135,32 +135,13 @@ configureCattleGrid({
 });
 ```
 
-### 4) CSP Headers (`src/hooks.server.ts`)
+### 4) Content Security Policy
 
-```ts
-import type { Handle } from "@sveltejs/kit/hooks";
-import {
-  createCspConfig,
-  generateNonce,
-  applyCspHeaders,
-  createCspResolveOptions
-} from "@inflatable-cookie/underlay/server";
-import { env } from "$env/dynamic/public";
-
-const cspConfig = createCspConfig({
-  connectSrc: [env.PUBLIC_FARMYARD_BASE_URL],
-  reportOnly: true
-});
-
-export const handle: Handle = async ({ event, resolve }) => {
-  const nonce = generateNonce();
-  const response = await resolve(event, createCspResolveOptions(nonce, {
-    filterSerializedResponseHeaders: (name: string) => name === "content-type"
-  }));
-  applyCspHeaders(response, cspConfig, nonce);
-  return response;
-};
-```
+Add CSP to the SvelteKit configuration. Use hashes for a static-only
+deployment, including the SPA fallback. Configure deployment headers at the
+static host and check that its CSP permits the scripts authorized by the
+built HTML. See the [security guide](068-security.md#content-security-policy-csp)
+for configuration and verification.
 
 ### 5) Vite Dedupe + Underlay Excludes (`vite.config.ts`)
 

@@ -416,222 +416,97 @@ Consider adding real-time password strength feedback in the UI:
 
 ## Content Security Policy (CSP)
 
-### Overview
+Use SvelteKit's CSP configuration so the framework generates the policy and
+authorizes its own scripts with matching nonces or hashes. Use `mode: "nonce"`
+for dynamically served pages or `mode: "auto"` for a mix of dynamic and
+prerendered pages. With `auto`, SvelteKit uses hashes for prerendered pages.
 
-CSP prevents XSS attacks by controlling which resources can be loaded. Underlay provides a comprehensive CSP utility module with nonce support for SvelteKit applications.
+### Configure SvelteKit
 
-### Server-Only Import
+In SvelteKit 2, set `kit.csp` in `svelte.config.js`. Merge this example into the
+existing config and keep the sources your app needs, including its API origin.
 
-The CSP module uses Node.js crypto and must be imported from the server-only path:
-
-```typescript
-// In hooks.server.ts
-import {
-  createCspConfig,
-  generateNonce,
-  applyCspHeaders,
-  createCspResolveOptions
-} from "@inflatable-cookie/underlay/server";
+```js
+// svelte.config.js (Kit 2)
+export default {
+  kit: {
+    csp: {
+      mode: "auto",
+      directives: {
+        "default-src": ["self"],
+        "script-src": ["self"],
+        "style-src": ["self", "unsafe-inline"],
+        "connect-src": ["self", "https://api.example.com"],
+        "object-src": ["none"],
+        "base-uri": ["self"],
+        "frame-ancestors": ["none"]
+      }
+    }
+  }
+};
 ```
 
-> **Important**: Import from `@inflatable-cookie/underlay/server`, NOT `/client`. The client path is for browser-compatible utilities only.
+In SvelteKit 3, put the same `csp` object at the top level of the
+`sveltekit({ csp, ... })` plugin options in `vite.config.ts`. Kit 2.62+
+also supports this plugin form. Use unquoted source keywords in these
+options (for example, `"self"`); SvelteKit serializes them for the header.
+[Framework CSP configuration](https://svelte.dev/docs/kit/@sveltejs-kit-vite#csp)
 
-### Basic Setup
+Use `%sveltekit.nonce%` only on trusted script or link tags in
+`src/app.html` for a dynamically served app. For an app that prerenders,
+keep that placeholder out of the shared template. Keep injected HTML away
+from nonce substitution, including in `transformPageChunk`.
+
+To stage a policy on dynamic responses, put its directives in `csp.reportOnly`
+and include a `report-uri` or `report-to` destination. Check the reports and
+move the policy to `csp.directives` when ready to enforce it.
+
+### Update the server hook
+
+Remove `generateNonce`, `createCspResolveOptions`, and `applyCspHeaders` from
+`hooks.server.ts` in the same upgrade that configures SvelteKit CSP. Pass
+existing resolve options to `resolve` directly. Use
+`applySecurityHeaders` for other response headers in the hook.
 
 ```typescript
 import type { Handle } from "@sveltejs/kit/hooks";
 import {
-  createCspConfig,
-  generateNonce,
-  applyCspHeaders,
-  createCspResolveOptions
+  applySecurityHeaders,
+  createSecurityHeadersConfig
 } from "@inflatable-cookie/underlay/server";
-import { env } from "$env/dynamic/public";
 
-// Configure CSP once at module load
-const cspConfig = createCspConfig({
-  // Add your API URL to allowed connect sources
-  connectSrc: [env.PUBLIC_API_BASE_URL],
-  
-  // Add video embed domains if needed
-  frameSrc: [
-    "https://www.youtube.com",
-    "https://player.vimeo.com"
-  ],
-  
-  // Start in report-only mode to identify violations
-  reportOnly: true
-});
+const securityHeaders = createSecurityHeadersConfig();
 
 export const handle: Handle = async ({ event, resolve }) => {
-  // Generate a unique nonce for this request
-  const nonce = generateNonce();
-  
-  // Resolve with nonce injection for script tags
-  const response = await resolve(event, createCspResolveOptions(nonce, {
-    filterSerializedResponseHeaders: (name: string) => {
-      return name === "content-type";
-    }
-  }));
-  
-  // Apply CSP and security headers
-  applyCspHeaders(response, cspConfig, nonce);
-  
+  const response = await resolve(event, {
+    filterSerializedResponseHeaders: (name) => name === "content-type"
+  });
+
+  applySecurityHeaders(response, securityHeaders);
   return response;
 };
 ```
 
-### CSP Configuration Options
+Import `Handle` from `@sveltejs/kit` on Kit 2.
+`createSecurityHeadersConfig()` defaults to `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, and `Referrer-Policy: strict-origin-when-cross-origin`.
 
-```typescript
-interface CspConfig {
-  // Base sources - defaults to ['self']
-  defaultSrc?: string[] | false;
-  
-  // Script sources - nonce automatically added
-  scriptSrc?: string[] | false;
-  
-  // Style sources - defaults to ['self', 'unsafe-inline']
-  // Note: 'unsafe-inline' needed for Svelte component styles
-  styleSrc?: string[] | false;
-  
-  // Image sources - defaults to ['self', 'data:', 'https:']
-  imgSrc?: string[] | false;
-  
-  // Font sources - defaults to ['self']
-  fontSrc?: string[] | false;
-  
-  // Connect sources (fetch, XHR, WebSocket)
-  // Add your API URLs here
-  connectSrc?: string[] | false;
-  
-  // Frame sources (iframes) - add video embeds here
-  frameSrc?: string[] | false;
-  
-  // Media sources - defaults to ['self']
-  mediaSrc?: string[] | false;
-  
-  // Object/embed sources - defaults to ['none']
-  objectSrc?: string[] | false;
-  
-  // Form action targets - defaults to ['self']
-  formAction?: string[] | false;
-  
-  // Base URI - defaults to ['self']
-  baseUri?: string[] | false;
-  
-  // Frame ancestors (clickjacking protection)
-  // Defaults to ['none']
-  frameAncestors?: string[] | false;
-  
-  // Report-only mode - defaults to false
-  reportOnly?: boolean;
-  
-  // Violation report endpoint
-  reportUri?: string;
-}
-```
+### Verify the policy
 
-### Default Policy
+- On a dynamic HTML response served with `nonce` or `auto`, compare the
+  `'nonce-…'` source in the enforcing CSP header with the nonce attributes
+  on SvelteKit's inline scripts in the raw response. They must match.
+  Check that the app starts and hydrates under the enforced policy.
+- In a controlled regression check, confirm an injected body script with
+  `nonce="%sveltekit.nonce%"` keeps that literal value and stays inert.
+- For prerendered pages and static fallbacks, check the built HTML and the
+  deployed response. SvelteKit can supply script hashes via a CSP meta tag.
+  Check that the host CSP also permits the intended scripts, since both
+  policies apply. Keep header-only directives such as `frame-ancestors`
+  and the other security headers at the static host.
 
-The default policy provides strong security while remaining compatible with SvelteKit:
-
-```
-default-src 'self';
-script-src 'self' 'nonce-{generated}';
-style-src 'self' 'unsafe-inline';
-img-src 'self' data: https:;
-font-src 'self';
-connect-src 'self';
-frame-src 'self';
-media-src 'self';
-object-src 'none';
-form-action 'self';
-base-uri 'self';
-frame-ancestors 'none';
-```
-
-### Why 'unsafe-inline' for Styles?
-
-SvelteKit and Svelte 5 inject component styles as inline `<style>` tags. These cannot easily be given nonces because:
-
-1. Styles are injected during SSR and hydration
-2. Component styles are co-located with components
-3. Adding nonces to all style tags would require build-time changes
-
-The security impact is minimal because:
-- CSS cannot execute JavaScript directly
-- CSS injection attacks are rare and limited in scope
-- The main XSS vector (scripts) is protected by nonces
-
-### Nonce Injection
-
-The `createCspResolveOptions()` function creates SvelteKit resolve options that:
-
-1. Replace `%sveltekit.nonce%` placeholder with the generated nonce
-2. Preserve any existing `transformPageChunk` behavior
-3. Pass through other resolve options unchanged
-
-For this to work, ensure your `app.html` uses the nonce placeholder:
-
-```html
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  %sveltekit.head%
-</head>
-<body data-sveltekit-preload-data="hover">
-  <div style="display: contents">%sveltekit.body%</div>
-</body>
-</html>
-```
-
-SvelteKit will automatically add `nonce="%sveltekit.nonce%"` to inline scripts.
-
-### Report-Only Mode
-
-Start with `reportOnly: true` to identify CSP violations without breaking functionality:
-
-```typescript
-const cspConfig = createCspConfig({
-  connectSrc: [env.PUBLIC_API_BASE_URL],
-  reportOnly: true  // Log violations but don't block
-});
-```
-
-Check browser DevTools console for violation reports. Once you've verified no legitimate resources are blocked, switch to enforcing mode:
-
-```typescript
-const cspConfig = createCspConfig({
-  connectSrc: [env.PUBLIC_API_BASE_URL],
-  reportOnly: false  // Now enforcing
-});
-```
-
-### Additional Security Headers
-
-The `applyCspHeaders()` function also sets these headers by default:
-
-| Header | Default Value | Purpose |
-|--------|---------------|---------|
-| `X-Content-Type-Options` | `nosniff` | Prevent MIME sniffing |
-| `X-Frame-Options` | `DENY` | Prevent clickjacking |
-| `Referrer-Policy` | `strict-origin-when-cross-origin` | Control referrer info |
-
-Customize with `SecurityHeadersConfig`:
-
-```typescript
-import { applyCspHeaders, createSecurityHeadersConfig } from "@inflatable-cookie/underlay/server";
-
-const securityHeaders = createSecurityHeadersConfig({
-  frameOptions: "SAMEORIGIN",  // Allow same-origin framing
-  permissionsPolicy: "geolocation=(), microphone=()"  // Restrict browser features
-});
-
-applyCspHeaders(response, cspConfig, nonce, securityHeaders);
-```
+The [server boundary contract](../knowledge/contracts/020-http-transport-and-server-boundary.md#server-config-and-security-headers)
+owns the CSP integration rule.
 
 ---
 
@@ -841,7 +716,7 @@ tokenStore.clearTokens();
 - [ ] Refresh token rotation
 
 ### Headers
-- [ ] Content-Security-Policy with nonces
+- [ ] Enforced CSP with matching script nonces or hashes
 - [ ] X-Content-Type-Options: nosniff
 - [ ] X-Frame-Options: DENY
 - [ ] Referrer-Policy: strict-origin-when-cross-origin
@@ -863,31 +738,13 @@ tokenStore.clearTokens();
 ### @inflatable-cookie/underlay/server
 
 ```typescript
-// Nonce generation
-function generateNonce(): string;
-
-// CSP configuration
-function createCspConfig(config?: CspConfig): ResolvedCspConfig;
 function createSecurityHeadersConfig(config?: SecurityHeadersConfig): SecurityHeadersConfig;
-
-// Header building
-function buildCspHeader(config: ResolvedCspConfig, nonce?: string): string;
-function getCspHeaderName(config: ResolvedCspConfig): string;
-
-// Response helpers
-function applyCspHeaders(
-  response: Response,
-  cspConfig: ResolvedCspConfig,
-  nonce?: string,
-  securityHeaders?: SecurityHeadersConfig
-): void;
-
-// SvelteKit integration
-function createCspResolveOptions(
-  nonce: string,
-  existingOptions?: ResolveOptions
-): ResolveOptions;
+function applySecurityHeaders(response: Response, securityHeaders: SecurityHeadersConfig): void;
 ```
+
+For standalone CSP assembly, the server module also exports `createCspConfig`,
+`buildCspHeader`, and `getCspHeaderName`. The legacy `generateNonce`,
+`createCspResolveOptions`, and `applyCspHeaders` exports are deprecated.
 
 ### Rate-limit backends in Rust
 

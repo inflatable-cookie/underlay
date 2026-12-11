@@ -289,9 +289,15 @@ Rules:
 - bind address and public host are separate concepts
 - default local posture favors localhost-only binding unless environment
   settings imply a public bind
-- CSP config is nonce-capable and default-deny oriented
-- TS server helpers own CSP and basic security-header composition, not the full
-  server lifecycle
+- SvelteKit owns CSP and nonce or hash generation when rendering its app pages.
+  Configure `kit.csp` in SvelteKit 2 or the Vite plugin's `csp` option in
+  SvelteKit 3. Use `nonce` for dynamic rendering or `auto` when also prerendering.
+- Keep `%sveltekit.nonce%` substitution inside SvelteKit's trusted app template.
+  The deprecated `createCspResolveOptions` forwards the supplied options without
+  modifying rendered HTML.
+- TS server helpers compose standalone CSP and basic security headers. On
+  SvelteKit responses, use `applySecurityHeaders` for headers outside CSP.
+  The deprecated `applyCspHeaders` defers to either existing CSP header.
 
 ## Invariants
 
@@ -312,7 +318,7 @@ Allowed:
 - resource-local sort/filter field allowlists on top of the shared format
 - route-local limit clamping below the shared default max
 - app-local token refresh implementation via `HttpAuthOptions.refresh`
-- app-local CSP source expansion and header overrides
+- app-local CSP source configuration and serving-layer header policy
 - explicit route-local accepted-status handling through `requestWithMeta()`
 
 Not allowed:
