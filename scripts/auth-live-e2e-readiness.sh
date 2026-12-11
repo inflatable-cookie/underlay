@@ -29,14 +29,22 @@ ok() { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
 warn() { FAIL=$((FAIL + 1)); printf '[BLOCKED] %s\n' "$1"; }
 
 check_posture() {
-  local root="$1" label="$2" consumer="$3" authority="$1/node_modules/.bin/underlay-env-authority"
+  local root="$1" label="$2" consumer="$3" authority="$1/node_modules/.bin/underlay-env-authority" probe
   if bun "$REPO_ROOT/scripts/auth-readiness-config.mjs" "$root"; then
     ok "$label typed config"
   else
     warn "$label typed config"
   fi
-  if [[ ! -x "$authority" ]]; then
+  if [[ ! -f "$root/config/env.toml" && -f "$root/config/required-secrets.txt" ]]; then
+    printf '[INFO] %s uses legacy secret authority; live process key presence is not checked\n' "$label"
+  elif [[ ! -f "$root/config/env.toml" ]]; then
+    warn "$label config/env.toml missing; cannot check process keys"
+  elif [[ ! -x "$authority" ]]; then
     warn "$label env-authority executable missing; install consumer dependencies"
+  # A static-only checker can silently accept --live. Prove this consumer's
+  # live check rejects absent JWT keys before trusting a successful result.
+  elif probe="$(env -i PATH="$PATH" ENVIRONMENT=effigy "$authority" --live --consumer "$consumer" "$root" 2>&1)" || { [[ "$probe" != *AUTH_JWT_PRIVATE_KEY* || "$probe" != *AUTH_JWT_PUBLIC_KEY* ]]; }; then
+    warn "$label env-authority cannot verify missing JWT keys for $consumer"
   elif "$authority" --live --consumer "$consumer" "$root"; then
     ok "$label required process environment keys"
   else

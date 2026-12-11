@@ -2567,10 +2567,12 @@ With authentication configured, proceed to [070-api-handlers](./070-api-handlers
 Set `UNDERLAY_REFERENCE_DIR` and `ACOWTANCY_DIR` to the consumer roots in
 `.agents.local.env` (or export them), install each root's dependencies, and run
 `scripts/auth-live-e2e-readiness.sh`. It inspects the default, Effigy and
-optional local typed config layers and runs each consumer's
-`underlay-env-authority --live` against the current process environment. The
-checker reports required key names, not values; it cannot inspect secrets in
-running containers or prove conditional OAuth credentials are present.
+optional local typed config layers. Where `config/env.toml` is present, it
+runs the consumer's `underlay-env-authority --live` against the current
+process environment after checking that the tool detects missing JWT keys.
+Reference checkouts using legacy `required-secrets.txt` report that live key
+presence was not checked. The checker reports key names, not values; it cannot
+inspect running containers or prove conditional OAuth credentials are present.
 
 The HTTP probes use the standard Effigy local origins. Override
 `REFERENCE_API_ORIGIN`, `REFERENCE_ADMIN_ORIGIN`, `REFERENCE_FRONT_ORIGIN`,
