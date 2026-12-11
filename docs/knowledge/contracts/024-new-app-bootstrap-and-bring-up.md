@@ -210,8 +210,7 @@ Expected common root commands:
 - `effigy dev`
 - `effigy validate`
 - `effigy qa`
-- `effigy state plan`
-- `effigy state apply local --yes`
+- the workspace-owned local state task, such as `effigy state:local`
 
 Rules:
 
@@ -220,9 +219,8 @@ Rules:
   scripts;
 - the frozen root install is an Effigy task, for example a
   `workspace:js:prepare` task running `bun install --frozen-lockfile`;
-- local database and seed state is applied through the Effigy state stack
-  (`effigy state plan`, `effigy state apply local --yes`), not through
-  root-owned DB aliases;
+- local database and seed state is applied through a workspace-owned Effigy
+  state task, not through root-owned DB aliases;
 - the API package owns the migration runner and exposes a `migration:*` front
   door; call it from the workspace root through child-catalog routing;
 - do not reintroduce root `db:migrate` / `db:reset` aliases. They were retired
@@ -288,7 +286,17 @@ Rules:
 
 ### Bootstrap rule
 
-A normal Underlay workspace supports first-time setup through:
+A new consumer starts from the complete `underlay-reference` workspace,
+including its root Effigy config, API, web apps, packages and lockfiles. Copy
+it into a new repository without its Git history, rename the app identities,
+and select compatible released Rust and TypeScript train pins (and a config
+train pin only when using the standalone config package). Refresh and review
+the locks after changes, then restore with frozen locks. The
+[template quick start](../../../templates/README.md) explains the steps;
+[contract 023](023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin)
+owns pin compatibility.
+
+Once the consumer repository exists, it supports first-time setup through:
 
 - `effigy bootstrap <repo-url>`
 - optional `--start`
@@ -330,12 +338,13 @@ Rules:
 
 A new workspace has one boring bring-up path:
 
-1. bootstrap the workspace
-2. apply local state with `effigy state plan` then
-   `effigy state apply local --yes`
+1. bootstrap the workspace, or prepare the already cloned root with its frozen
+   install task
+2. start the local services needed by the workspace, then apply local state
+   through its Effigy task (the reference uses `effigy state:local`)
 3. run `effigy health`
 4. run `effigy test --plan`
-5. run `effigy dev` or `effigy dev <surface>`
+5. use `effigy dev` or `effigy dev <surface>` for the desired dev stack
 6. use the API package's `migration:*` front door through catalog routing when
    schema work is needed
 
