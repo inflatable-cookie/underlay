@@ -3,19 +3,17 @@
 //! Canonical contract: clients submit the complete ordered id list for a
 //! scope; the server diffs against the current set inside one transaction
 //! and either rewrites weights in a single statement or returns a
-//! [`ReorderConflict`] describing the set difference. Note that
-//! [`ReorderConflict`] names fields from the submission's perspective
-//! (`added_ids` = submitted but missing in DB; `removed_ids` = persisted in DB
-//! but missing from submission), which is the inverse of the server-mutation
-//! naming in `ts/src/patterns/reorder-conflict.ts`. HTTP handlers that surface
-//! this struct to the TS recovery helper must map accordingly.
+//! [`ReorderConflict`] describing the set difference. Membership writers
+//! take the same transaction lock with [`lock_reorder_scope_in_tx`]. HTTP
+//! handlers can use [`ReorderConflict::into_recovery_context`] for the 409
+//! response consumed by the TypeScript recovery helper.
 //!
 //! Replaces per-row UPDATE loops, which are non-transactional and corrupt
 //! weights on partial failure.
 
 use std::collections::HashSet;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::identifiers::{QualifiedTableName, SqlIdentifier};
@@ -30,14 +28,31 @@ use crate::identifiers::{QualifiedTableName, SqlIdentifier};
 /// - `removed_ids`: ids present in the persisted set that are missing from the
 ///   client's submission (for example, items created on the server concurrently).
 ///
-/// Handlers adapting this error for `ts/src/patterns/reorder-conflict.ts`
-/// (`extractReorderConflict`, which uses server-mutation semantics) must swap
-/// the two lists at the HTTP response boundary.
+/// Use [`Self::into_recovery_context`] for the HTTP response payload.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReorderConflict {
     /// Ids present in the submission but not in the persisted set (`submitted - persisted`).
     pub added_ids: Vec<Uuid>,
     /// Ids present in the persisted set but missing from the submission (`persisted - submitted`).
+    pub removed_ids: Vec<Uuid>,
+}
+
+impl ReorderConflict {
+    /// Convert to the context payload for an HTTP 409 reorder conflict.
+    pub fn into_recovery_context(self) -> ReorderConflictContext {
+        ReorderConflictContext {
+            added_ids: self.removed_ids,
+            removed_ids: self.added_ids,
+        }
+    }
+}
+
+/// Server-side membership changes for the TypeScript reorder recovery helper.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReorderConflictContext {
+    /// Persisted ids missing from the submission.
+    pub added_ids: Vec<Uuid>,
+    /// Submitted ids missing from the persisted set.
     pub removed_ids: Vec<Uuid>,
 }
 
@@ -95,9 +110,67 @@ impl<'a> ReorderScope<'a> {
     }
 }
 
+/// Coordinate a collection membership change with [`reorder_scoped_in_tx`].
+///
+/// Call inside a SQLx transaction before reading or changing membership, and
+/// use the same transaction for the write. The lock lasts until commit or
+/// rollback. Use `READ COMMITTED` so the membership query sees changes committed
+/// by the previous lock holder.
+///
+/// A scope with a parent locks that parent column and value. A scope without a
+/// parent locks the whole table, including all parent scopes. The soft-delete
+/// filter shares the same lock with its unfiltered scope. For a move between
+/// parents, lock both scopes in a consistent order before changing either.
+///
+/// # Errors
+///
+/// Returns an error if the connection is outside a SQLx transaction, the table
+/// cannot be resolved, or PostgreSQL cannot acquire the lock.
+pub async fn lock_reorder_scope_in_tx(
+    conn: &mut PgConnection,
+    table: &QualifiedTableName,
+    scope: ReorderScope<'_>,
+) -> Result<(), sqlx::Error> {
+    if !conn.is_in_transaction() {
+        return Err(sqlx::Error::InvalidArgument(
+            "reorder scope lock requires an open SQLx transaction".into(),
+        ));
+    }
+
+    // Resolve the relation on this connection so equivalent qualified and
+    // unqualified names lock the same table. The two-integer advisory lock
+    // namespace is independent of the bigint namespace used for parent locks.
+    const TABLE_LOCK_NAMESPACE: i32 = i32::from_be_bytes(*b"ULRO");
+    let table = table.quoted();
+    if let Some((parent_column, parent_id)) = scope.parent_column {
+        sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2::regclass::oid::integer)")
+            .bind(TABLE_LOCK_NAMESPACE)
+            .bind(&table)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended(
+                jsonb_build_array('underlay.reorder'::text, $1::regclass::oid, $2::text, $3::uuid)::text, 0
+            ))",
+        )
+        .bind(&table)
+        .bind(parent_column.as_str())
+        .bind(parent_id)
+        .execute(conn)
+        .await?;
+    } else {
+        sqlx::query("SELECT pg_advisory_xact_lock($1, $2::regclass::oid::integer)")
+            .bind(TABLE_LOCK_NAMESPACE)
+            .bind(&table)
+            .execute(conn)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Reorder the weight column of a table within a scope, transactionally.
 ///
-/// - Locks the current set (`FOR UPDATE`), diffs it against `ordered_ids`.
+/// - Locks the scope and current set, then diffs it against `ordered_ids`.
 /// - On set mismatch returns [`ReorderError::Conflict`] (no writes).
 /// - On match rewrites weights to 1..=N in a single `UPDATE ... FROM
 ///   unnest ... WITH ORDINALITY` statement.
@@ -132,8 +205,9 @@ pub async fn reorder_scoped(
 
 /// Reorder the weight column of a table within the caller's transaction.
 ///
-/// The current set is locked even when the submission conflicts. Row locks last
-/// until the caller's transaction ends.
+/// The scope and current set are locked even when the submission conflicts.
+/// Locks last until the caller's transaction ends. Use `READ COMMITTED` and
+/// coordinate membership writers with [`lock_reorder_scope_in_tx`].
 ///
 /// # Errors
 ///
@@ -176,6 +250,8 @@ async fn reorder_validated_in_tx(
     ordered_ids: &[Uuid],
     submitted: HashSet<Uuid>,
 ) -> Result<u64, ReorderError> {
+    lock_reorder_scope_in_tx(conn, table, scope).await?;
+
     let table_q = table.quoted();
     let id_q = id_column.quoted();
     let weight_q = weight_column.quoted();
@@ -192,7 +268,7 @@ async fn reorder_validated_in_tx(
         format!("AND {scope_sql}")
     };
 
-    // Lock the current set so concurrent writers serialize on the diff.
+    // Keep existing rows stable until the weight rewrite finishes.
     let select_sql = format!(
         "SELECT {id_q} FROM {table_q} {where_sql} ORDER BY {weight_q} ASC, {id_q} ASC FOR UPDATE"
     );

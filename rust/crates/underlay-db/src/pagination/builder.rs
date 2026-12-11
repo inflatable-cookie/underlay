@@ -1,9 +1,22 @@
+use underlay_core::query::FieldMapping;
+
 use super::cursor::Cursor;
 use super::errors::CursorError;
 use super::params::{CursorPaginationParams, PaginationDirection};
 use super::response::PaginatedResponse;
 use super::typed_cursors::{TimestampCursor, WeightCursor};
-use crate::identifiers::{IdentifierError, SqlIdentifier};
+use crate::identifiers::{IdentifierError, QualifiedTableName, SqlIdentifier};
+
+/// Failure to resolve an API sort field to a keyset column.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeysetFieldError {
+    /// The sort map has no usable column for this field.
+    #[error("unmapped keyset sort field: {0}")]
+    UnmappedField(String),
+    /// The mapped column fails PostgreSQL identifier validation.
+    #[error(transparent)]
+    InvalidColumn(#[from] IdentifierError),
+}
 
 /// Helper for building paginated queries with a common pattern.
 ///
@@ -22,7 +35,7 @@ impl PaginationBuilder {
 
     /// Get the effective LIMIT value (limit + 1 to detect has_more).
     pub fn query_limit(&self) -> i64 {
-        self.params.effective_limit() + 1
+        self.page_size() + 1
     }
 
     /// Get the SQL OFFSET value for page-number pagination.
@@ -32,7 +45,7 @@ impl PaginationBuilder {
 
     /// Get the page size (without the +1).
     pub fn page_size(&self) -> i64 {
-        self.params.effective_limit()
+        self.params.limit()
     }
 
     /// Check if we should include total count.
@@ -88,6 +101,7 @@ impl PaginationBuilder {
     /// pagination. The sort column is validated and quoted as a
     /// [`SqlIdentifier`], so an invalid column name is an error rather than a
     /// panic or an injection path.
+    /// For a request-controlled sort field, use [`Self::mapped_keyset_condition`].
     ///
     /// # Arguments
     /// * `column` - The primary sort column name (e.g., "updated_at", "weight").
@@ -115,15 +129,36 @@ impl PaginationBuilder {
         param_offset: usize,
         descending: bool,
     ) -> Result<String, IdentifierError> {
-        let op = self.keyset_operator(descending);
         let column = SqlIdentifier::parse(column)?;
-        Ok(format!(
-            "({}, id) {} (${}, ${})",
-            column.quoted(),
-            op,
-            param_offset,
+        Ok(self.format_keyset_condition(&column.quoted(), "id", param_offset, descending))
+    }
+
+    /// Generate the keyset condition for an API field in the consumer's sort map.
+    ///
+    /// Use the same field, map and sort direction for [`Self::mapped_keyset_order_by`].
+    pub fn mapped_keyset_condition(
+        &self,
+        field: &str,
+        mapping: &FieldMapping,
+        param_offset: usize,
+        descending: bool,
+    ) -> Result<String, KeysetFieldError> {
+        let (column, id) = mapped_keyset_columns(field, mapping)?;
+        Ok(self.format_keyset_condition(&column, &id, param_offset, descending))
+    }
+
+    fn format_keyset_condition(
+        &self,
+        column: &str,
+        id: &str,
+        param_offset: usize,
+        descending: bool,
+    ) -> String {
+        let op = self.keyset_operator(descending);
+        format!(
+            "({column}, {id}) {op} (${param_offset}, ${})",
             param_offset + 1
-        ))
+        )
     }
 
     /// Get the ORDER BY direction string.
@@ -146,6 +181,7 @@ impl PaginationBuilder {
     /// The sort column is validated and quoted as a [`SqlIdentifier`], so an
     /// invalid column name is an error rather than a panic or an injection
     /// path.
+    /// For a request-controlled sort field, use [`Self::mapped_keyset_order_by`].
     ///
     /// # Arguments
     /// * `column` - The primary sort column name. Must be a valid
@@ -165,9 +201,28 @@ impl PaginationBuilder {
         column: &str,
         descending: bool,
     ) -> Result<String, IdentifierError> {
-        let dir = self.order_direction(descending);
         let column = SqlIdentifier::parse(column)?;
-        Ok(format!("{} {}, id {}", column.quoted(), dir, dir))
+        Ok(self.format_keyset_order_by(&column.quoted(), "id", descending))
+    }
+
+    /// Generate the keyset order for an API field in the consumer's sort map.
+    ///
+    /// Unmapped and filter-only fields return an error. Mapped columns may be
+    /// plain identifiers or `alias.column`. An alias also qualifies the `id`
+    /// tie-breaker. Identifiers must satisfy PostgreSQL validation.
+    pub fn mapped_keyset_order_by(
+        &self,
+        field: &str,
+        mapping: &FieldMapping,
+        descending: bool,
+    ) -> Result<String, KeysetFieldError> {
+        let (column, id) = mapped_keyset_columns(field, mapping)?;
+        Ok(self.format_keyset_order_by(&column, &id, descending))
+    }
+
+    fn format_keyset_order_by(&self, column: &str, id: &str, descending: bool) -> String {
+        let dir = self.order_direction(descending);
+        format!("{column} {dir}, {id} {dir}")
     }
 
     /// Build response from fetched items.
@@ -234,4 +289,19 @@ impl PaginationBuilder {
             total,
         }
     }
+}
+
+fn mapped_keyset_columns(
+    field: &str,
+    mapping: &FieldMapping,
+) -> Result<(String, String), KeysetFieldError> {
+    let column = mapping
+        .get_sort(field)
+        .ok_or_else(|| KeysetFieldError::UnmappedField(field.to_owned()))?;
+    let column = QualifiedTableName::parse(column)?;
+    let id = match column.schema() {
+        Some(alias) => format!("{}.id", alias.quoted()),
+        None => "id".to_owned(),
+    };
+    Ok((column.quoted(), id))
 }

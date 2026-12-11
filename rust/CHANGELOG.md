@@ -4,6 +4,26 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Breaking
+
+- Scoped reorders now hold a transaction advisory lock even for empty or
+  conflicting submissions. For `rust-v0.15.0`, wrap membership changes in a
+  `READ COMMITTED` transaction and call `lock_reorder_scope_in_tx` before
+  touching the collection. Acquire both scopes for moves. Call
+  `reorder_scoped_in_tx` on a connection from an open SQLx transaction.
+  Verify insert, restore, and move races in the consumer's database tests.
+  See [reorder scope coordination](../docs/knowledge/contracts/021-database-migration-and-schema-workflow.md#reorder-scope-coordination).
+
+### Added
+
+- `ReorderConflict::into_recovery_context()` maps Rust's conflict lists to the
+  existing 409 payload for TypeScript reorder recovery. Use it in handlers
+  that populate the [reorder conflict context](../docs/guides/186-reorder-conflict-recovery.md#backend-contract).
+- `CursorPaginationParams::limit()` returns a clamped SQL page size. Use
+  `PaginationBuilder::mapped_keyset_order_by` and `mapped_keyset_condition`
+  for request-selected fields in a consumer sort map. Cursor encoding and
+  response shapes stay the same. See [Pagination](../docs/guides/093-pagination.md#paginationbuilder).
+
 ## [0.14.2] - 2026-12-11
 
 ### Changed
