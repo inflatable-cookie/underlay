@@ -5,7 +5,7 @@ use std::collections::HashMap;
 /// Accepts a plain identifier (`title`) or one `alias.column` pair (`m.title`),
 /// where each part matches `[a-zA-Z_][a-zA-Z0-9_]*`. Quotes, spaces, semicolons,
 /// comments, and extra dots are rejected.
-pub(crate) fn is_safe_column_identifier(column: &str) -> bool {
+pub fn is_safe_column_identifier(column: &str) -> bool {
     fn is_identifier(part: &str) -> bool {
         let mut chars = part.chars();
         matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())

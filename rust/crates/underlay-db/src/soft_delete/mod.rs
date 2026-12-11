@@ -260,7 +260,7 @@ pub mod __private {
     /// Classify the outcome of a soft-delete `UPDATE`.
     ///
     /// `rows_affected` is the update's affected row count and `row_exists` is
-    /// whether the target row still exists, which is what distinguishes
+    /// whether the statement found a target row, which distinguishes
     /// [`SoftDeleteResult::AlreadyDeleted`] from
     /// [`SoftDeleteResult::NotFound`].
     pub fn classify_update(
@@ -307,10 +307,10 @@ pub mod __private {
 
 /// Generates a [`SoftDeletable`] implementation for a simple single-table entity.
 ///
-/// This macro creates an implementation that updates a single row in the specified
-/// table, setting `deleted_at` and `delete_batch_id`. When the update matches no
-/// row, the generated implementation checks whether the row still exists so
-/// callers can tell an already-deleted row from a missing one.
+/// The generated statement locks the target row, updates `deleted_at` and
+/// `delete_batch_id` if it was live, and distinguishes an already-deleted
+/// row from a missing one using the same locked observation. Any row lock
+/// lasts until the caller's transaction ends.
 ///
 /// All crate paths are hygienic (`$crate::`), so the consuming crate does not
 /// need to depend on `sqlx`, `async-trait`, or `uuid` directly.
@@ -341,34 +341,23 @@ macro_rules! impl_soft_deletable {
                 $crate::soft_delete::SoftDeleteResult,
                 $crate::soft_delete::__sqlx::Error,
             > {
-                let result = $crate::soft_delete::__sqlx::query(::core::concat!(
-                    "UPDATE ",
-                    $table,
-                    " SET deleted_at = NOW(), delete_batch_id = $2 WHERE id = $1 AND deleted_at IS NULL"
-                ))
-                .bind(id.into_inner())
-                .bind(batch_id.into_inner())
-                .execute(&mut **tx)
-                .await?;
-
-                let rows_affected = result.rows_affected();
-                if rows_affected > 0 {
-                    return ::core::result::Result::Ok(
-                        $crate::soft_delete::SoftDeleteResult::Deleted { batch_id },
-                    );
-                }
-
-                let row_exists: bool = $crate::soft_delete::__sqlx::query_scalar(::core::concat!(
-                    "SELECT EXISTS(SELECT 1 FROM ",
-                    $table,
-                    " WHERE id = $1)"
-                ))
-                .bind(id.into_inner())
-                .fetch_one(&mut **tx)
-                .await?;
+                let (updated, row_exists): (bool, bool) =
+                    $crate::soft_delete::__sqlx::query_as(::core::concat!(
+                        "WITH target AS MATERIALIZED (SELECT id, deleted_at FROM ",
+                        $table,
+                        " WHERE id = $1 FOR UPDATE), updated AS (UPDATE ",
+                        $table,
+                        " AS item SET deleted_at = NOW(), delete_batch_id = $2 FROM target ",
+                        "WHERE item.id = target.id AND target.deleted_at IS NULL RETURNING 1) ",
+                        "SELECT EXISTS(SELECT 1 FROM updated), EXISTS(SELECT 1 FROM target)"
+                    ))
+                    .bind(id.into_inner())
+                    .bind(batch_id.into_inner())
+                    .fetch_one(&mut **tx)
+                    .await?;
 
                 ::core::result::Result::Ok($crate::soft_delete::__private::classify_update(
-                    rows_affected,
+                    u64::from(updated),
                     row_exists,
                     batch_id,
                 ))

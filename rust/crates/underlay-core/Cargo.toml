@@ -14,7 +14,7 @@ validation-slug = ["validation", "dep:deunicode"]
 validation-validator = ["validation", "dep:validator"]
 validation-nightfire = ["validation", "dep:nightfire"]
 derive = ["validation", "dep:underlay-validation-derive"]
-aws = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-types"]
+aws = ["dep:aws-config", "dep:aws-credential-types", "dep:aws-types", "dep:url"]
 client = ["dep:reqwest", "dep:thiserror", "dep:tokio", "dep:tracing", "dep:url"]
 telemetry = ["dep:tracing-subscriber"]
 
@@ -41,6 +41,7 @@ validator = { workspace = true, optional = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "test-util"] }
+tracing = { workspace = true }
 
 [[test]]
 name = "derive_tests"

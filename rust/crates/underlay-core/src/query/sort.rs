@@ -94,29 +94,32 @@ impl SortField {
     }
 }
 
-/// Parse a sort string like "field1:asc,field2:desc" into SortFields
+/// Parse a sort string like `field1:asc,field2:desc`, defaulting unknown directions to ascending.
 pub fn parse_sort_string(s: &str) -> Vec<SortField> {
-    s.split(',')
-        .filter_map(|part| {
-            let part = part.trim();
-            if part.is_empty() {
-                return None;
-            }
-
-            let (field, direction) = if let Some((f, d)) = part.split_once(':') {
-                let dir = d.trim().parse().unwrap_or(SortDirection::Asc);
-                (f.trim().to_string(), dir)
-            } else {
-                (part.to_string(), SortDirection::Asc)
-            };
-
-            if field.is_empty() {
-                return None;
-            }
-
-            Some(SortField { field, direction })
-        })
+    sort_parts(s)
+        .map(|(field, direction)| SortField::new(field, direction.unwrap_or_default()))
         .collect()
+}
+
+/// Parse a sort string, rejecting an explicitly supplied unsupported direction.
+/// A field without a direction still sorts ascending.
+pub fn parse_sort_string_strict(s: &str) -> Result<Vec<SortField>, ParseSortDirectionError> {
+    sort_parts(s)
+        .map(|(field, direction)| direction.map(|direction| SortField::new(field, direction)))
+        .collect()
+}
+
+fn sort_parts(
+    s: &str,
+) -> impl Iterator<Item = (&str, Result<SortDirection, ParseSortDirectionError>)> {
+    s.split(',').filter_map(|part| {
+        let (field, direction) = match part.split_once(':') {
+            Some((field, direction)) => (field, Some(direction.trim())),
+            None => (part, None),
+        };
+        let field = field.trim();
+        (!field.is_empty()).then(|| (field, direction.map_or(Ok(SortDirection::Asc), str::parse)))
+    })
 }
 
 #[cfg(test)]
@@ -140,6 +143,25 @@ mod tests {
         assert_eq!(
             parse_sort_string(" created_at : DESC , name : asc "),
             vec![SortField::desc("created_at"), SortField::asc("name")]
+        );
+    }
+
+    #[test]
+    fn strict_sort_rejects_unknown_and_empty_directions() {
+        assert_eq!(
+            parse_sort_string("field:sideways"),
+            vec![SortField::asc("field")]
+        );
+        assert_eq!(
+            parse_sort_string_strict("field:sideways")
+                .unwrap_err()
+                .input(),
+            "sideways"
+        );
+        assert!(parse_sort_string_strict("field:").is_err());
+        assert_eq!(
+            parse_sort_string_strict("name, createdAt : Descending").unwrap(),
+            vec![SortField::asc("name"), SortField::desc("createdAt")]
         );
     }
 }

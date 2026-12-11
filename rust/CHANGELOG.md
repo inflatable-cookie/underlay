@@ -6,6 +6,26 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Breaking
 
+- `Environment::default()` now returns `Prod`. Set `Environment::Local`,
+  `Effigy`, or `Test` explicitly when you need local behavior. Whitespace around
+  primary or legacy environment values is trimmed for both overlay selection
+  and runtime behavior. Correct padded values if you relied on their former
+  fallback to production.
+- The guarded HTTP client follows the documented third redirect. Update tests
+  that expected a rejection on hop three. If an integration must stop at two
+  hops, enforce that lower limit in its outbound policy.
+- `AwsConfig` debug output shows only the endpoint origin. Use `endpoint_url()`
+  in code that needs the full service URL and keep it out of logs.
+- `impl_soft_deletable!` locks existing rows through transaction completion,
+  including when it returns `AlreadyDeleted`. Finish transactions promptly
+  where restore or purge may wait for that lock.
+- The audit writer's success trace now says `Audit log INSERT statement
+  succeeded`. Update log matchers and use the transaction commit or the stored
+  row as evidence of persistence.
+- Rust suggestion parameters deduplicate hints in first-seen order before
+  applying the cap. Callers that used `hint_count()` to count duplicate inputs
+  should count the raw inputs separately.
+
 - Scoped reorders now hold a transaction advisory lock even for empty or
   conflicting submissions. For `rust-v0.15.0`, wrap membership changes in a
   `READ COMMITTED` transaction and call `lock_reorder_scope_in_tx` before
@@ -15,6 +35,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   See [reorder scope coordination](../docs/knowledge/contracts/021-database-migration-and-schema-workflow.md#reorder-scope-coordination).
 
 ### Added
+
+- `try_init_tracing` returns initialization errors for applications that share
+  a process with another subscriber. Existing tracing helpers remain available.
+- `redacted_error_for_status` and `read_bounded_body` handle guarded HTTP
+  responses without exposing URLs in errors or collecting oversized bodies.
+- Opt-in strict query parsing rejects unsupported operators and directions.
+  `sql_order_by_checked` accepts only plain or qualified column identifiers.
 
 - `ReorderConflict::into_recovery_context()` maps Rust's conflict lists to the
   existing 409 payload for TypeScript reorder recovery. Use it in handlers

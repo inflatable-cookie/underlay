@@ -435,7 +435,7 @@ use underlay_core::{telemetry::init_tracing_for_env, Environment};
 
 #[tokio::main]
 async fn main() {
-    // Initialize tracing (pretty for dev, JSON for prod)
+    // Local, Effigy, and Test use pretty output. Deployed tiers use JSON.
     init_tracing_for_env(Environment::resolve("ENVIRONMENT", None), "info");
 
     // Handlers automatically get tracing context
@@ -872,37 +872,35 @@ Both helpers return `Result<Uuid, Response>` - on error, they return a properly 
 
 ### Live Field Validation
 
-For real-time validation endpoints (e.g., checking slug availability as user types), use `ValidationResult` instead of HTTP errors:
+For live checks such as slug availability, return `FieldValidationResult` from
+`underlay_core::validation`. Enable the `validation-uuid` feature on `underlay-core`
+to use the UUID helpers.
 
 ```rust
-use underlay_http::{ValidationResult, parse_uuid_for_validation};
-use axum::{Json, response::IntoResponse};
+use axum::Json;
+use underlay_core::validation::{FieldValidationResult, parse_uuid_for_validation};
 
-async fn validate_slug(payload: Json<ValidatePayload>) -> impl IntoResponse {
-    // Parse UUID with validation result (not HTTP error)
+async fn validate_slug(payload: Json<ValidatePayload>) -> Json<FieldValidationResult> {
     let module_id = match parse_uuid_for_validation(&payload.module_id, "moduleId") {
         Ok(id) => id,
         Err(result) => return Json(result),
     };
 
-    // Check business logic
     if slug_exists(&module_id, &payload.slug).await {
-        return Json(ValidationResult::invalid("Slug already exists"));
+        let result = match generate_unique_slug(&payload.slug).await {
+            Some(suggestion) => {
+                FieldValidationResult::invalid_with_suggestion("Slug already exists", suggestion)
+            }
+            None => FieldValidationResult::invalid("Slug already exists"),
+        };
+        return Json(result);
     }
 
-    // Optionally suggest alternatives
-    if let Some(suggestion) = generate_unique_slug(&payload.slug).await {
-        return Json(ValidationResult::invalid_with_suggestion(
-            "Slug already exists",
-            suggestion,
-        ));
-    }
-
-    Json(ValidationResult::valid())
+    Json(FieldValidationResult::valid())
 }
 ```
 
-#### ValidationResult Methods
+#### FieldValidationResult Methods
 
 | Method | Description |
 |--------|-------------|
@@ -916,11 +914,11 @@ async fn validate_slug(payload: Json<ValidatePayload>) -> impl IntoResponse {
 ```rust
 use underlay_core::validation::{parse_optional_uuid_for_validation, parse_uuid_for_validation};
 
-// Required UUID - returns Err(ValidationResult) on invalid
-let id = parse_uuid_for_validation(&value, "moduleId")?;
+// Required UUID - returns Err(FieldValidationResult) on invalid
+let id = parse_uuid_for_validation(&module_id_value, "moduleId")?;
 
 // Optional UUID - returns Ok(None) if missing
-let exclude_id = parse_optional_uuid_for_validation(value.as_deref(), "excludeId")?;
+let exclude_id = parse_optional_uuid_for_validation(exclude_id_value.as_deref(), "excludeId")?;
 ```
 
 ### Validator Crate Integration

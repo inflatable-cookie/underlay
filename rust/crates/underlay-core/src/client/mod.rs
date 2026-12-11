@@ -56,6 +56,55 @@ impl From<reqwest::Error> for HttpClientError {
     }
 }
 
+/// Error reading a response with [`read_bounded_body`].
+#[derive(Debug, thiserror::Error)]
+pub enum ResponseBodyError {
+    #[error("response body exceeds the {limit}-byte limit")]
+    TooLarge { limit: usize },
+    #[error(transparent)]
+    Read(HttpClientError),
+}
+
+/// Return the response on success, or a URL-redacted error for a 4xx or 5xx.
+///
+/// Use on responses from [`ExternalRequestBuilder::send`] or
+/// [`ExternalHttpClient::execute`] before reading a successful body.
+pub fn redacted_error_for_status(
+    response: reqwest::Response,
+) -> Result<reqwest::Response, HttpClientError> {
+    response.error_for_status().map_err(HttpClientError::from)
+}
+
+/// Collect a response body of at most `limit` bytes, including when its length is unknown.
+///
+/// Returns an error if the limit is exceeded and strips the URL from body read
+/// errors. Call [`redacted_error_for_status`] first if error statuses should
+/// be rejected.
+pub async fn read_bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, ResponseBodyError> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(ResponseBodyError::TooLarge { limit });
+    }
+
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ResponseBodyError::Read(error.into()))?
+    {
+        if chunk.len() > limit - body.len() {
+            return Err(ResponseBodyError::TooLarge { limit });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 fn safe_url_parse_reason(error: &reqwest::Error) -> &'static str {
     let mut source = error.source();
     while let Some(cause) = source {
@@ -249,6 +298,7 @@ impl ExternalHttpClient {
     }
 
     /// Validate `request.url()` and execute the pre-built [`reqwest::Request`].
+    /// See [`redacted_error_for_status`] and [`read_bounded_body`] for response handling.
     pub async fn execute(
         &self,
         request: reqwest::Request,
@@ -335,6 +385,7 @@ impl ExternalRequestBuilder {
     }
 
     /// Re-validate the target URL and send the request.
+    /// See [`redacted_error_for_status`] and [`read_bounded_body`] for response handling.
     pub async fn send(self) -> Result<reqwest::Response, HttpClientError> {
         let (client, request) = self.inner.build_split();
         let request = request?;
@@ -445,7 +496,9 @@ fn validate_external_target(url: &reqwest::Url) -> Result<(), HttpClientError> {
 
 fn external_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= EXTERNAL_MAX_REDIRECTS {
+        // The history includes the initial URL. Its length is the hop number
+        // of the redirect being considered.
+        if attempt.previous().len() > EXTERNAL_MAX_REDIRECTS {
             return attempt.error("too many redirects");
         }
         match validate_external_target(attempt.url()) {

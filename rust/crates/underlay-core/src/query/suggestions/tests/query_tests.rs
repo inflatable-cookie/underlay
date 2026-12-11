@@ -1,4 +1,5 @@
 use super::*;
+use crate::query::suggestions::{SuggestionParams, MAX_RECENT_HINTS};
 
 #[test]
 fn test_default_query() {
@@ -39,4 +40,21 @@ fn test_with_hints_deduplicates_and_enforces_max_recent_hints() {
     assert_eq!(query.hint_ids()[0], "dup");
     assert_eq!(query.hint_ids()[1], "first");
     assert_eq!(query.hint_ids()[2], "hint-0");
+}
+
+#[test]
+fn request_hints_reach_the_builder_in_first_seen_order_before_the_cap() {
+    let duplicates = std::iter::repeat_n("first", MAX_RECENT_HINTS)
+        .collect::<Vec<_>>()
+        .join(",");
+    let ids: Vec<_> = (0..MAX_RECENT_HINTS).map(|i| format!("hint-{i}")).collect();
+    let params = SuggestionParams::from_query_string(&format!(
+        "suggestions=true&recentHints=,first+,{duplicates},{}",
+        ids.join(",")
+    ));
+    assert!(params.wants_suggestions());
+    let query = SuggestionQuery::new().with_hints(params.recent_hints());
+    assert_eq!(params.hint_count(), MAX_RECENT_HINTS);
+    assert_eq!(query.hint_ids()[0], "first");
+    assert_eq!(&query.hint_ids()[1..], &ids[..MAX_RECENT_HINTS - 1]);
 }

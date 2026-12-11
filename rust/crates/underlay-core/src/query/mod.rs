@@ -16,7 +16,9 @@ pub mod where_builder;
 pub use crate::field_mapping;
 pub use field_mapping::FieldMapping;
 pub use filter::{FilterField, FilterOperator, ParseFilterOperatorError};
-pub use sort::{parse_sort_string, ParseSortDirectionError, SortDirection, SortField};
+pub use sort::{
+    parse_sort_string, parse_sort_string_strict, ParseSortDirectionError, SortDirection, SortField,
+};
 pub use where_builder::WhereBuilder;
 
 /// Create a [`FieldMapping`] with a concise syntax.

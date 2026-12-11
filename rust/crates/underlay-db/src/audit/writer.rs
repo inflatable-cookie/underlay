@@ -16,6 +16,8 @@ static AUDIT_WRITE_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_AS
 /// Append an audit log entry to a typed table location.
 ///
 /// The table must have the expected schema (see crate documentation).
+/// With a transaction executor, the returned row and success event confirm
+/// the INSERT statement succeeded. The caller commits or rolls it back.
 ///
 /// # Arguments
 ///
@@ -95,17 +97,19 @@ where
         action = %entry.action,
         resource_type = %entry.resource_type,
         resource_id = %entry.resource_id,
-        "Audit log entry created"
+        "Audit log INSERT statement succeeded"
     );
 
     Ok(row)
 }
 
-/// Append an audit log entry to a typed table location without waiting.
+/// Append an optional audit log entry to a typed table location without waiting.
 ///
 /// Concurrency is bounded by `MAX_CONCURRENT_ASYNC_AUDIT_WRITES`; when all
 /// slots are busy, excess entries are dropped with a warning rather than
 /// spawning unbounded background tasks.
+/// For events that must commit with a mutation, use [`append_audit_log_to_table`]
+/// with the mutation's transaction.
 pub fn append_audit_log_to_table_async(pool: DbPool, table: AuditTable, entry: AuditEntry) {
     let Ok(permit) = AUDIT_WRITE_SEMAPHORE.try_acquire() else {
         tracing::warn!(

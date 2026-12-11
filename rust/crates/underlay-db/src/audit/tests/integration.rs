@@ -8,6 +8,9 @@
 //! ```
 
 use serde_json::json;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
 
 use underlay_testing::TestDb;
@@ -23,6 +26,19 @@ use super::writer::append_audit_log_to_table;
 struct Fixture {
     db: TestDb,
     table: AuditTable,
+}
+
+#[derive(Clone, Default)]
+struct TraceOutput(Arc<Mutex<Vec<u8>>>);
+
+impl Write for TraceOutput {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Create the audit-log table in this test's isolated schema (matches the
@@ -95,6 +111,68 @@ async fn append_returns_stored_row_and_get_by_id_round_trips() {
         .await
         .expect("get_by_id missing");
     assert!(missing.is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn executor_append_shares_commit_and_rollback_with_the_mutation() {
+    let fx = setup().await;
+    fx.db
+        .load_fixture("CREATE TABLE invoices (id uuid PRIMARY KEY)")
+        .await
+        .unwrap();
+    let pool = fx.db.pool();
+
+    for commit in [false, true] {
+        let id = Uuid::now_v7();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO invoices (id) VALUES ($1)")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+        let output = TraceOutput::default();
+        let writer = output.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let row = append_audit_log_to_table(
+            &mut *tx,
+            &fx.table,
+            AuditEntry::new(None, AuditAction::Create, "invoice", id),
+        )
+        .with_subscriber(subscriber)
+        .await
+        .unwrap();
+
+        let trace = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+        assert!(trace.contains("Audit log INSERT statement succeeded"));
+        assert!(get_audit_log_by_id_from_table(pool, &fx.table, row.id)
+            .await
+            .unwrap()
+            .is_none());
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        let invoice_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM invoices WHERE id = $1)")
+                .bind(id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(invoice_exists, commit);
+        let stored = get_audit_log_by_id_from_table(pool, &fx.table, row.id)
+            .await
+            .unwrap();
+        assert_eq!(stored.map(|row| row.resource_id), commit.then_some(id));
+    }
+
+    fx.db.cleanup().await.unwrap();
 }
 
 #[tokio::test]
