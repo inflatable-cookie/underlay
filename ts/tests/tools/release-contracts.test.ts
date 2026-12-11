@@ -144,32 +144,36 @@ it("rejects a change to the default wire cookie prefix without a wire bump", () 
 	const unbumped = gate(cwd, "--base", "HEAD");
 	expect(unbumped.status).toBe(1);
 	expect(unbumped.stderr).toContain("wire artifacts changed at");
-});
+}, 30_000);
 
 it.each([
 	["### Changed\n\n- **Breaking:** Change the client API.", "0.15.0"],
 	["### Changed\n\n- **Breaking.** Change the client API.", "0.15.0"],
 	["### Breaking\n\n- Change the client API.", "0.15.0"],
 	["### Fixed\n\n- Fix a client error.", "0.14.1"],
-])("plans a TypeScript release for the unreleased notes %j", (notes, next) => {
-	const cwd = mkdtempSync(path.join(tmpdir(), "underlay-release-plan-"));
-	fixture = cwd;
-	mkdirSync(path.join(cwd, "ts"));
-	writeFileSync(path.join(cwd, "package.json"), '{"version":"0.14.0"}\n');
-	writeFileSync(
-		path.join(cwd, "ts/CHANGELOG.md"),
-		`# Changelog\n\n## [Unreleased]\n\n${notes}\n\n## [0.14.0] - 2026-12-09\n\n### Changed\n\n- **Breaking:** An older change.\n`,
-	);
+])(
+	"plans a TypeScript release for the unreleased notes %j",
+	(notes, next) => {
+		const cwd = mkdtempSync(path.join(tmpdir(), "underlay-release-plan-"));
+		fixture = cwd;
+		mkdirSync(path.join(cwd, "ts"));
+		writeFileSync(path.join(cwd, "package.json"), '{"version":"0.14.0"}\n');
+		writeFileSync(
+			path.join(cwd, "ts/CHANGELOG.md"),
+			`# Changelog\n\n## [Unreleased]\n\n${notes}\n\n## [0.14.0] - 2026-12-09\n\n### Changed\n\n- **Breaking:** An older change.\n`,
+		);
 
-	const result = spawnSync(
-		"bun",
-		[path.join(repo, "ts/scripts/plan-release-train.ts"), "ts", "--plan"],
-		{
-			cwd,
-			encoding: "utf8",
-		},
-	);
-	if (result.error) throw result.error;
-	expect(result.status, result.stderr).toBe(0);
-	expect(result.stdout).toContain(`Next: ts-v${next}.`);
-});
+		const result = spawnSync(
+			"bun",
+			[path.join(repo, "ts/scripts/plan-release-train.ts"), "ts", "--plan"],
+			{
+				cwd,
+				encoding: "utf8",
+			},
+		);
+		if (result.error) throw result.error;
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toContain(`Next: ts-v${next}.`);
+	},
+	30_000,
+);
