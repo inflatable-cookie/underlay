@@ -4,7 +4,8 @@
 //! scope; the server diffs against the current set inside one transaction
 //! and either rewrites weights in a single statement or returns a
 //! [`ReorderConflict`] describing the set difference. Membership writers
-//! take the same transaction lock with [`lock_reorder_scope_in_tx`]. HTTP
+//! take the same transaction lock with [`lock_reorder_scope_in_tx`], or
+//! [`lock_reorder_scopes_in_tx`] when one write touches several parents. HTTP
 //! handlers can use [`ReorderConflict::into_recovery_context`] for the 409
 //! response consumed by the TypeScript recovery helper.
 //!
@@ -120,7 +121,9 @@ impl<'a> ReorderScope<'a> {
 /// A scope with a parent locks that parent column and value. A scope without a
 /// parent locks the whole table, including all parent scopes. The soft-delete
 /// filter shares the same lock with its unfiltered scope. For a move between
-/// parents, lock both scopes in a consistent order before changing either.
+/// parents, lock both scopes in a consistent order before changing either; a
+/// write that touches several parents at once should use
+/// [`lock_reorder_scopes_in_tx`] instead of locking scopes one by one.
 ///
 /// # Errors
 ///
@@ -131,41 +134,117 @@ pub async fn lock_reorder_scope_in_tx(
     table: &QualifiedTableName,
     scope: ReorderScope<'_>,
 ) -> Result<(), sqlx::Error> {
-    if !conn.is_in_transaction() {
-        return Err(sqlx::Error::InvalidArgument(
-            "reorder scope lock requires an open SQLx transaction".into(),
-        ));
-    }
+    ensure_in_transaction(conn)?;
 
     // Resolve the relation on this connection so equivalent qualified and
     // unqualified names lock the same table. The two-integer advisory lock
     // namespace is independent of the bigint namespace used for parent locks.
-    const TABLE_LOCK_NAMESPACE: i32 = i32::from_be_bytes(*b"ULRO");
     let table = table.quoted();
     if let Some((parent_column, parent_id)) = scope.parent_column {
-        sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2::regclass::oid::integer)")
-            .bind(TABLE_LOCK_NAMESPACE)
-            .bind(&table)
-            .execute(&mut *conn)
-            .await?;
-        sqlx::query(
-            "SELECT pg_advisory_xact_lock(hashtextextended(
-                jsonb_build_array('underlay.reorder'::text, $1::regclass::oid, $2::text, $3::uuid)::text, 0
-            ))",
-        )
-        .bind(&table)
-        .bind(parent_column.as_str())
-        .bind(parent_id)
-        .execute(conn)
-        .await?;
+        lock_table_shared(conn, &table).await?;
+        lock_parent_scope(conn, &table, parent_column.as_str(), parent_id).await?;
     } else {
-        sqlx::query("SELECT pg_advisory_xact_lock($1, $2::regclass::oid::integer)")
-            .bind(TABLE_LOCK_NAMESPACE)
-            .bind(&table)
-            .execute(conn)
-            .await?;
+        lock_table_exclusive(conn, &table).await?;
     }
     Ok(())
+}
+
+/// Coordinate a membership change that touches several parent scopes at once,
+/// such as a batch or cascade writer, with [`reorder_scoped_in_tx`].
+///
+/// Takes the shared table lock once, then locks each distinct parent under
+/// `parent_column` in sorted UUID order. Sorting makes overlapping batches
+/// acquire their parents in the same order whatever order the caller lists
+/// them in, so two batches cannot deadlock against each other, and it avoids
+/// falling back to the whole-table lock for writes that know their parents.
+/// Duplicate parents are locked once. An empty `parents` list takes only the
+/// shared table lock and locks no parent scope.
+///
+/// Call inside a SQLx transaction before reading or changing membership, and
+/// use the same transaction for the write. The locks last until commit or
+/// rollback. Use `READ COMMITTED` so the membership query sees changes
+/// committed by the previous lock holder.
+///
+/// # Errors
+///
+/// Returns an error if the connection is outside a SQLx transaction, the table
+/// cannot be resolved, or PostgreSQL cannot acquire the lock.
+pub async fn lock_reorder_scopes_in_tx(
+    conn: &mut PgConnection,
+    table: &QualifiedTableName,
+    parent_column: &SqlIdentifier,
+    parents: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    ensure_in_transaction(conn)?;
+
+    let table = table.quoted();
+    lock_table_shared(conn, &table).await?;
+    for parent_id in sorted_distinct_parents(parents) {
+        lock_parent_scope(conn, &table, parent_column.as_str(), parent_id).await?;
+    }
+    Ok(())
+}
+
+/// The two-integer advisory lock namespace for the table lock, independent of
+/// the bigint namespace used for parent locks.
+const TABLE_LOCK_NAMESPACE: i32 = i32::from_be_bytes(*b"ULRO");
+
+/// The membership read must see rows committed by the previous lock holder, so
+/// the pool path does not inherit the database's default isolation level.
+const READ_COMMITTED_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+fn ensure_in_transaction(conn: &PgConnection) -> Result<(), sqlx::Error> {
+    if conn.is_in_transaction() {
+        Ok(())
+    } else {
+        Err(sqlx::Error::InvalidArgument(
+            "reorder scope lock requires an open SQLx transaction".into(),
+        ))
+    }
+}
+
+async fn lock_table_shared(conn: &mut PgConnection, table: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1, $2::regclass::oid::integer)")
+        .bind(TABLE_LOCK_NAMESPACE)
+        .bind(table)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn lock_table_exclusive(conn: &mut PgConnection, table: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, $2::regclass::oid::integer)")
+        .bind(TABLE_LOCK_NAMESPACE)
+        .bind(table)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+async fn lock_parent_scope(
+    conn: &mut PgConnection,
+    table: &str,
+    parent_column: &str,
+    parent_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+            jsonb_build_array('underlay.reorder'::text, $1::regclass::oid, $2::text, $3::uuid)::text, 0
+        ))",
+    )
+    .bind(table)
+    .bind(parent_column)
+    .bind(parent_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+fn sorted_distinct_parents(parents: &[Uuid]) -> Vec<Uuid> {
+    let mut sorted = parents.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
 }
 
 /// Reorder the weight column of a table within a scope, transactionally.
@@ -178,6 +257,10 @@ pub async fn lock_reorder_scope_in_tx(
 /// Identifiers must come through [`QualifiedTableName`]/[`SqlIdentifier`],
 /// so table and column names are validated, never interpolated raw.
 ///
+/// The transaction runs at Read Committed whatever the database default is,
+/// so the membership read sees changes committed by the previous lock holder
+/// instead of a stale snapshot under a stricter default.
+///
 /// Returns the number of rows updated.
 pub async fn reorder_scoped(
     pool: &PgPool,
@@ -188,7 +271,7 @@ pub async fn reorder_scoped(
     ordered_ids: &[Uuid],
 ) -> Result<u64, ReorderError> {
     let submitted = unique_ids(ordered_ids)?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with(READ_COMMITTED_BEGIN).await?;
     let rows = reorder_validated_in_tx(
         &mut tx,
         table,

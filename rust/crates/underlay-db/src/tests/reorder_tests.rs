@@ -339,6 +339,192 @@ async fn empty_reorder_holds_the_scope_lock_until_the_caller_commits() {
 }
 
 #[test]
+fn multi_scope_parents_are_sorted_and_deduplicated() {
+    let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+    assert_eq!(sorted_distinct_parents(&[c, a, b, a, c]), vec![a, b, c]);
+    assert!(sorted_distinct_parents(&[]).is_empty());
+}
+
+/// Two batches whose parent sets overlap but are listed in opposite order
+/// must take the parents in the same sorted order, or each holds one parent
+/// and blocks on the other. The forward batch queues on the lowest parent
+/// first, behind a holder; the reversed batch then queues behind it. On
+/// release the queue head takes the lowest parent next, so an unsorted
+/// reversed batch (already holding the higher parent) deadlocks with it,
+/// while a sorted one is still waiting for the lowest parent and holds
+/// nothing.
+#[tokio::test]
+#[ignore]
+async fn multi_scope_lock_orders_overlapping_batches_without_deadlock() {
+    let db = test_db().await;
+    let pool = db.pool();
+    let table = table(&db);
+    let parent_col = col("parent_id");
+    let (low, high) = (Uuid::from_u128(1), Uuid::from_u128(2));
+
+    let mut holder = pool.begin().await.unwrap();
+    let holder_pid = backend_pid(&mut holder).await;
+    lock_reorder_scope_in_tx(&mut holder, &table, ReorderScope::parent(&parent_col, low))
+        .await
+        .unwrap();
+
+    let spawn_batch = |parents: Vec<Uuid>| {
+        let pool = pool.clone();
+        let table = table.clone();
+        let parent_col = parent_col.clone();
+        let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let mut tx = pool.begin().await.unwrap();
+            let _ = pid_tx.send(backend_pid(&mut tx).await);
+            lock_reorder_scopes_in_tx(&mut tx, &table, &parent_col, &parents)
+                .await
+                .unwrap();
+            sleep(Duration::from_millis(200)).await;
+            tx.commit().await.unwrap();
+        });
+        (pid_rx, handle)
+    };
+    let (forward_pid, forward) = spawn_batch(vec![low, high]);
+    let forward_pid = forward_pid.await.unwrap();
+    wait_for_blocker(pool, forward_pid, holder_pid).await;
+    let (reversed_pid, reversed) = spawn_batch(vec![high, low]);
+    let reversed_pid = reversed_pid.await.unwrap();
+    wait_for_blocker(pool, reversed_pid, holder_pid).await;
+
+    holder.commit().await.unwrap();
+    timeout(Duration::from_secs(5), reversed)
+        .await
+        .expect("reversed batch deadlocked")
+        .unwrap();
+    timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("forward batch deadlocked")
+        .unwrap();
+    db.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn multi_scope_lock_excludes_parent_scoped_reorder() {
+    let db = test_db().await;
+    let pool = db.pool();
+    let table = table(&db);
+    let parent_col = col("parent_id");
+    let parent_a = Uuid::now_v7();
+    let parent_b = Uuid::now_v7();
+    let existing = insert(pool, parent_b, 1).await;
+
+    let mut writer = pool.begin().await.unwrap();
+    let writer_pid = backend_pid(&mut writer).await;
+    lock_reorder_scopes_in_tx(&mut writer, &table, &parent_col, &[parent_b, parent_a])
+        .await
+        .unwrap();
+    let entering = insert(&mut *writer, parent_b, 9).await;
+
+    let mut reorder = pool.begin().await.unwrap();
+    let reorder_pid = backend_pid(&mut reorder).await;
+    let id_col = col("id");
+    let weight_col = col("weight");
+    let submitted = [existing];
+    let mut pending = Box::pin(reorder_scoped_in_tx(
+        &mut reorder,
+        &table,
+        &id_col,
+        &weight_col,
+        ReorderScope::parent(&parent_col, parent_b),
+        &submitted,
+    ));
+    tokio::select! {
+        result = &mut pending => panic!("reorder finished before the multi-scope writer committed: {result:?}"),
+        () = wait_for_blocker(pool, reorder_pid, writer_pid) => {}
+    }
+    writer.commit().await.unwrap();
+    let result = timeout(Duration::from_secs(5), pending).await.unwrap();
+    assert!(
+        matches!(result, Err(ReorderError::Conflict(conflict)) if conflict.added_ids.is_empty() && conflict.removed_ids == [entering])
+    );
+    reorder.rollback().await.unwrap();
+    db.cleanup().await.unwrap();
+}
+
+/// The pool wrapper must not inherit a stricter database default: under
+/// Repeatable Read its membership snapshot predates the writer's commit and
+/// it would rewrite weights from a stale set instead of reporting a conflict.
+#[tokio::test]
+#[ignore]
+async fn pool_reorder_runs_at_read_committed_under_a_stricter_default() {
+    let db = test_db().await;
+    let pool = db.pool();
+    let schema = db.schema_name().to_string();
+    let strict_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(move |conn, _meta| {
+            let schema = schema.clone();
+            Box::pin(async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "SET default_transaction_isolation TO 'repeatable read'; \
+                     SET search_path TO {schema}, public"
+                )))
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("strict-default pool");
+
+    let table = table(&db);
+    let parent_col = col("parent_id");
+    let parent = Uuid::now_v7();
+    let existing = insert(pool, parent, 1).await;
+    let scope = ReorderScope::parent(&parent_col, parent);
+
+    let mut holder = strict_pool.begin().await.unwrap();
+    lock_reorder_scope_in_tx(&mut holder, &table, scope)
+        .await
+        .unwrap();
+    let entering = insert(&mut *holder, parent, 2).await;
+
+    let (contender_pool, contender_table, contender_parent_col, id_col, weight_col) = (
+        strict_pool.clone(),
+        table.clone(),
+        parent_col.clone(),
+        col("id"),
+        col("weight"),
+    );
+    let mut contender = tokio::spawn(async move {
+        reorder_scoped(
+            &contender_pool,
+            &contender_table,
+            &id_col,
+            &weight_col,
+            ReorderScope::parent(&contender_parent_col, parent),
+            &[existing],
+        )
+        .await
+    });
+    assert!(
+        timeout(Duration::from_millis(400), &mut contender)
+            .await
+            .is_err(),
+        "pool reorder must wait for the membership writer"
+    );
+    holder.commit().await.unwrap();
+
+    let result = timeout(Duration::from_secs(5), contender)
+        .await
+        .expect("pool reorder deadlocked")
+        .unwrap();
+    assert!(
+        matches!(result, Err(ReorderError::Conflict(ref conflict)) if conflict.added_ids.is_empty() && conflict.removed_ids == [entering]),
+        "pool reorder must see the committed row, got {result:?}"
+    );
+    strict_pool.close().await;
+    db.cleanup().await.unwrap();
+}
+
+#[test]
 fn recovery_context_serializes_server_membership_changes() {
     let submitted_only = Uuid::from_u128(1);
     let persisted_only = Uuid::from_u128(2);

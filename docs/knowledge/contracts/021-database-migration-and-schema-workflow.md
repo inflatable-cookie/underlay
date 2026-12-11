@@ -109,7 +109,9 @@ caller finishes the transaction.
 `reorder_scoped` and `reorder_scoped_in_tx` take a transaction advisory lock
 before reading the complete set of IDs, including for an empty collection.
 They also lock the selected rows through the weight update. Use `READ COMMITTED`
-so the membership read sees changes committed by the previous lock holder.
+so the membership read sees changes committed by the previous lock holder; the
+`reorder_scoped` pool wrapper begins at Read Committed explicitly, whatever
+the database default isolation level is.
 
 Before an insert, delete, restore, or move changes membership, call
 `underlay_db::lock_reorder_scope_in_tx(&mut tx, &table, scope)` in the same
@@ -124,6 +126,16 @@ example, by UUID for the same parent column). Use the whole-table scope when a
 write cannot identify every affected parent scope. The whole-table lock also
 coordinates with parent locks, so acquire it first when a transaction needs
 both.
+
+A batch or cascade writer that changes membership under several parents in
+one transaction calls
+`underlay_db::lock_reorder_scopes_in_tx(&mut tx, &table, &parent_column, &parents)`
+instead of the whole-table scope. It takes the shared table lock once, then
+locks each distinct parent in sorted UUID order, so overlapping batches
+acquire their parents in the same order and cannot deadlock against each
+other. Duplicate parents are locked once; an empty parent list takes only
+the shared table lock. These locks coordinate with single-parent and
+whole-table reorder locks on the same table.
 
 ### Structural migration rule
 
