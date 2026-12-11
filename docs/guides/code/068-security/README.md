@@ -6,10 +6,11 @@ This directory contains reference implementations for the security patterns docu
 
 ### `hooks.server.ts`
 Complete SvelteKit hooks example showing:
-- CSP configuration with nonce support
 - Security headers (X-Frame-Options, etc.)
 - Authentication flow integration
 - Cookie token store setup
+
+Configure CSP in SvelteKit as shown in the [security guide](../../068-security.md#content-security-policy-csp).
 
 ### `add_login_attempts.sql`
 Database migration for account lockout tracking:
@@ -36,7 +37,7 @@ These examples are meant to be adapted to your application. Key customization po
 
 ## Security Recommendations
 
-1. **Start with report-only CSP**: Set `reportOnly: true` initially to identify violations
+1. **Stage CSP changes** in `csp.reportOnly` with a reporting destination
 2. **Monitor login attempts**: Build dashboards to detect attack patterns
 3. **Alert on lockouts**: Notify users and admins when accounts are locked
 4. **Review logs regularly**: Check `login_attempts` for suspicious patterns
