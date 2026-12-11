@@ -124,7 +124,7 @@ checkout callers. The package exposes `underlay-consumer-security` so a
 consumer pinned to a release can run the same checker without a sibling
 checkout. It verifies env fail-closed behavior, DB-error hygiene, per-mount
 OpenAPI development gates, seed gates (env AND local DB host), `{@html}`
-sanitization, no SVG regex blacklists, CSP at the serving layer, no tracked
+sanitization, no SVG regex blacklists, CSP configuration for each discovered web app, no tracked
 secrets, TOTP via `SecretCipher`, sessions via `underlay_auth::session`, role
 hierarchy guards, bounded list/search reads, sequential row-enrichment loops,
 and refresh via the crate. Bounded reads and deliberate sequential loops carry

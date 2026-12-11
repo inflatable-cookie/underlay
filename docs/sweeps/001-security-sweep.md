@@ -147,6 +147,7 @@ rg -ni -g '_headers' -g '*.toml' -g '*.yaml' -g '*.yml' \
   'content-security-policy' "$ADMIN_REPO" "$WEB_REPO"
 ```
 
+The consumer security checker proves configuration, not the policy a browser receives.
 Inspect the configuration and confirm the policy on production HTML responses.
 
 Pass criteria:

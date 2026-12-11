@@ -13,6 +13,11 @@ const workspaceShapeTool = path.join(repoRoot, "ts/src/tools/workspace-shape.ts"
 const envAuthorityTool = path.join(repoRoot, "ts/config/tools/env-authority.ts");
 
 const hasRg = spawnSync("rg", ["--version"]).status === 0;
+const cspOnlyEnv = {
+	...process.env,
+	CONFORMANCE_SKIP:
+		"env-fail-closed,db-errors,openapi-gated,seeds-gated,html-sanitized,svg-blacklist,tracked-secrets,totp-cipher,canonical-sessions,role-hierarchy,refresh-recheck,per-row-reorder,row-enrichment-loop,bounded-queries,detail-fanout,cors-canonical,build-env-read",
+};
 
 const tempDirs: string[] = [];
 
@@ -103,35 +108,107 @@ describe("tools CLI entrypoints and security script", () => {
 		}
 	});
 
-	it.skipIf(!hasRg)("accepts SvelteKit csp config as a serving-layer CSP source", async () => {
-		async function cspServed(files: Record<string, string>): Promise<string> {
-			const dir = await makeTempDir();
-			for (const [name, body] of Object.entries(files)) {
-				const file = path.join(dir, name);
-				await mkdir(path.dirname(file), { recursive: true });
-				await writeFile(file, body);
+	it.skipIf(!hasRg)(
+		"accepts SvelteKit csp config as a serving-layer CSP source",
+		async () => {
+			async function cspServed(files: Record<string, string>): Promise<string> {
+				const dir = await makeTempDir();
+				for (const [name, body] of Object.entries(files)) {
+					const file = path.join(dir, name);
+					await mkdir(path.dirname(file), { recursive: true });
+					await writeFile(file, body);
+				}
+				try {
+					const { stdout } = await execFileAsync("/bin/bash", [securityCli, dir], {
+						env: cspOnlyEnv,
+					});
+					return stdout;
+				} catch (err) {
+					return (err as { stdout?: string }).stdout ?? "";
+				}
 			}
-			try {
-				const { stdout } = await execFileAsync("/bin/bash", [securityCli, dir]);
-				return stdout;
-			} catch (err) {
-				return (err as { stdout?: string }).stdout ?? "";
+
+			const kit2 = await cspServed({
+				"apps/front/svelte.config.js": "export default { kit: { csp: { mode: 'auto' } } };\n",
+			});
+			const kit3 = await cspServed({
+				"apps/front/vite.config.ts":
+					"export default { plugins: [sveltekit({ csp: { mode: 'hash' } })] };\n",
+			});
+			const shorthand = await cspServed({
+				"apps/front/vite.config.ts":
+					"const csp = {}; export default { plugins: [sveltekit({ csp })] };",
+			});
+			const none = await cspServed({
+				"apps/front/svelte.config.js": "export default { kit: {} };\n",
+			});
+
+			expect(kit2).toMatch(/PASS\s+csp-served/);
+			expect(kit3).toMatch(/PASS\s+csp-served/);
+			expect(shorthand).toMatch(/PASS\s+csp-served/);
+			expect(none).toMatch(/FAIL\s+csp-served/);
+		},
+		30_000,
+	);
+	it.skipIf(!hasRg)(
+		"checks CSP separately for each web app",
+		async () => {
+			async function run(files: Record<string, string>): Promise<string> {
+				const dir = await makeTempDir();
+				for (const [name, body] of Object.entries(files)) {
+					const file = path.join(dir, name);
+					await mkdir(path.dirname(file), { recursive: true });
+					await writeFile(file, body);
+				}
+				try {
+					return (await execFileAsync("/bin/bash", [securityCli, dir], { env: cspOnlyEnv })).stdout;
+				} catch (error) {
+					return (error as { stdout?: string }).stdout ?? "";
+				}
 			}
-		}
 
-		const kit2 = await cspServed({
-			"apps/front/svelte.config.js": "export default { kit: { csp: { mode: 'auto' } } };\n",
-		});
-		const kit3 = await cspServed({
-			"apps/front/vite.config.ts":
-				"export default { plugins: [sveltekit({ csp: { mode: 'hash' } })] };\n",
-		});
-		const none = await cspServed({
-			"apps/front/svelte.config.js": "export default { kit: {} };\n",
-		});
-
-		expect(kit2).toMatch(/PASS\s+csp-served/);
-		expect(kit3).toMatch(/PASS\s+csp-served/);
-		expect(none).toMatch(/FAIL\s+csp-served/);
-	});
+			const common = {
+				"apps/front/package.json": "{}",
+				"apps/front/svelte.config.js": "export default { kit: { csp: {} } };",
+				"apps/front/tests/browser/vite.config.ts": "export default {};",
+				"packages/shared/preview/vite.config.ts": "export default {};",
+				"apps/admin/package.json": "{}",
+				"apps/admin/vite.config.ts": "export default {};",
+				"packages/shared/package.json": "{}",
+				"packages/shared/src/headers.ts": "setHeader('Content-Security-Policy', policy);",
+			};
+			const protectedApps = await run({
+				...common,
+				"apps/admin/static/_headers": "/*\n  Content-Security-Policy: default-src 'self'\n",
+			});
+			const unprotectedApp = await run(common);
+			expect(protectedApps).toMatch(/PASS\s+csp-served.*apps\/front/);
+			expect(protectedApps).toMatch(/PASS\s+csp-served.*apps\/admin/);
+			expect(protectedApps).not.toMatch(/FAIL\s+csp-served/);
+			expect(protectedApps).not.toMatch(/csp-served[^\n]*tests\/browser|csp-served[^\n]*preview/);
+			expect(unprotectedApp).toMatch(/PASS\s+csp-served.*apps\/front/);
+			expect(unprotectedApp).toMatch(/FAIL\s+csp-served.*apps\/admin/);
+			expect(unprotectedApp).not.toMatch(/csp-served[^\n]*packages\/shared/);
+			const serverProtected = await run({
+				...common,
+				"apps/admin/src/hooks.server.ts": "applyCspHeaders(response);",
+			});
+			expect(serverProtected).toMatch(/PASS\s+csp-served.*apps\/admin/);
+			const nestedConfigOnly = await run({
+				...common,
+				"apps/admin/tests/vite.config.ts": "sveltekit({ csp: {} });",
+			});
+			expect(nestedConfigOnly).toMatch(/FAIL\s+csp-served.*apps\/admin/);
+			const unrelatedOption = await run({
+				...common,
+				"apps/admin/vite.config.ts": "export default { plugins: [sveltekit({})], csp: {} };",
+			});
+			expect(unrelatedOption).toMatch(/FAIL\s+csp-served.*apps\/admin/);
+			const staticOnly = await run({
+				"site/static/_headers": "/*\n  Content-Security-Policy: default-src 'self'\n",
+			});
+			expect(staticOnly).toMatch(/PASS\s+csp-served.*site/);
+		},
+		30_000,
+	);
 });
