@@ -189,7 +189,7 @@ fi
 # check-no-svg-blacklist: no regex-blacklist SVG "validation"
 # --------------------------------------------------------------------------
 if ! skip "svg-blacklist"; then
-  hits=$(rg "validateQrSvg|dangerous = /<script|dangerous = /\\\\bon" "$ROOT" -g '!node_modules' -g '!target' -g '!*.md' 2>/dev/null || true)
+  hits=$(rg "validateQrSvg|dangerous = /<script|dangerous = /\\\\bon" "$ROOT" --type-add 'appsource:*.{ts,tsx,js,jsx,mts,cts,mjs,cjs,svelte}' --type appsource -g '**/{src,apps,packages}/**' -g '!node_modules' -g '!target' -g '!**/scripts/**' -g '!**/test/**' -g '!**/tests/**' -g '!**/*.test.*' -g '!**/*.spec.*' 2>/dev/null || true)
   if [[ -z "$hits" ]]; then
     pass "svg-blacklist"
   else
@@ -211,7 +211,7 @@ if ! skip "csp-served"; then
     while IFS= read -r line; do
       case "$line" in
         pass\ *) pass "csp-served ${line#pass }" ;;
-        fail\ *) fail "csp-served" "${line#fail }: no CSP source found" ;;
+        fail\ *) fail "csp-served" "${line#fail }: no CSP source found (looked for serving headers, app/index HTML meta, Tauri app.security.csp, SvelteKit config, and imported workspace dependency helpers)" ;;
       esac
     done <<<"$analysis"
   fi

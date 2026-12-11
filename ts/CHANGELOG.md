@@ -4,6 +4,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Consumer security checks recognize Tauri CSP and directly imported workspace
+  CSP helpers, and count HTML CSP only in app entry files. SVG blacklist checks
+  scan application source rather than QA scripts. Acowtancy's desktop app and
+  shared helper layouts may therefore report different results.
+
 ## [0.16.0] - 2026-12-11
 
 ### Breaking

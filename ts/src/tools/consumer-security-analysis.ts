@@ -1418,6 +1418,34 @@ function checkCspServed(rootArgument: string): boolean {
 		throw new Error(result.stderr.trim() || `rg exited with status ${result.status}`);
 	}
 	const files = result.stdout.split("\0").filter(Boolean);
+	// Built entry points are commonly gitignored but can be the served artifact.
+	const built = spawnSync(
+		"rg",
+		[
+			"--files",
+			"--no-ignore",
+			"--null",
+			"-g",
+			"**/dist/index.html",
+			"-g",
+			"**/build/index.html",
+			"-g",
+			"!node_modules",
+			"-g",
+			"!target",
+			"-g",
+			"!.git",
+		],
+		{
+			cwd: root,
+			encoding: "utf8",
+			maxBuffer: 32 * 1024 * 1024,
+		},
+	);
+	if (built.error) throw built.error;
+	if (built.status !== 0 && built.status !== 1)
+		throw new Error(built.stderr.trim() || `rg exited with status ${built.status}`);
+	files.push(...built.stdout.split("\0").filter((file) => file && !files.includes(file)));
 	const packages = new Set(
 		files.filter((file) => path.basename(file) === "package.json").map(path.dirname),
 	);
@@ -1449,6 +1477,22 @@ function checkCspServed(rootArgument: string): boolean {
 		);
 	}
 	const boundaries = new Set([...packages, ...apps]);
+	const manifests = new Map<
+		string,
+		{
+			name?: string;
+			dependencies?: Record<string, string>;
+			devDependencies?: Record<string, string>;
+			optionalDependencies?: Record<string, string>;
+		}
+	>();
+	for (const dir of packages) {
+		try {
+			manifests.set(dir, JSON.parse(readFileSync(path.join(root, dir, "package.json"), "utf8")));
+		} catch {
+			// Invalid manifests cannot establish a workspace dependency.
+		}
+	}
 	const serverResult = spawnSync(
 		"rg",
 		[
@@ -1487,17 +1531,70 @@ function checkCspServed(rootArgument: string): boolean {
 			const dir = path.dirname(file);
 			return nearest(dir, boundaries) === app;
 		});
-		const protectedApp = owned.some((file) => {
-			const name = path.basename(file);
-			if (name === "_headers")
-				return /content-security-policy/i.test(readFileSync(path.join(root, file), "utf8"));
-			if (/^(svelte|vite)\.config\./.test(name) && path.dirname(file) !== app) return false;
-			if (/^svelte\.config\./.test(name))
-				return hasCspOption(readFileSync(path.join(root, file), "utf8"), "svelte");
-			if (/^vite\.config\./.test(name))
-				return hasCspOption(readFileSync(path.join(root, file), "utf8"), "vite");
-			return serverFiles.has(file);
-		});
+		const manifest = manifests.get(app);
+		const dependencies = {
+			...manifest?.dependencies,
+			...manifest?.devDependencies,
+			...manifest?.optionalDependencies,
+		};
+		const importedDependencies = new Set<string>();
+		for (const file of owned.filter((entry) => /\.[cm]?[jt]sx?$|\.svelte$/.test(entry))) {
+			const source = readFileSync(path.join(root, file), "utf8");
+			for (const match of source.matchAll(
+				/(?:from\s*|import\s*\(|require\s*\(|import\s*)["']([^"']+)["']/g,
+			)) {
+				for (const name of Object.keys(dependencies)) {
+					if (match[1] === name || match[1]?.startsWith(`${name}/`)) importedDependencies.add(name);
+				}
+			}
+		}
+		const dependencyCsp = [...manifests].some(
+			([dir, pkg]) =>
+				pkg.name &&
+				importedDependencies.has(pkg.name) &&
+				dependencies[pkg.name]?.startsWith("workspace:") &&
+				files.some(
+					(file) =>
+						nearest(path.dirname(file), boundaries) === dir &&
+						serverFiles.has(file) &&
+						/\.[cm]?[jt]sx?$|\.svelte$/.test(file),
+				),
+		);
+		const protectedApp =
+			dependencyCsp ||
+			owned.some((file) => {
+				const name = path.basename(file);
+				if (name === "tauri.conf.json") {
+					try {
+						const config = JSON.parse(readFileSync(path.join(root, file), "utf8"));
+						const csp = config?.app?.security?.csp;
+						return (
+							(typeof csp === "string" && csp.trim().length > 0) ||
+							(csp !== null && typeof csp === "object" && Object.keys(csp).length > 0)
+						);
+					} catch {
+						return false;
+					}
+				}
+				if (name.endsWith(".html")) {
+					const relative = path.relative(app, file).replaceAll(path.sep, "/");
+					if (
+						!/^(?:app\.html|index\.html|src\/app\.html|(?:build|dist)\/index\.html)$/.test(relative)
+					)
+						return false;
+					return /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy\b/i.test(
+						readFileSync(path.join(root, file), "utf8"),
+					);
+				}
+				if (name === "_headers")
+					return /content-security-policy/i.test(readFileSync(path.join(root, file), "utf8"));
+				if (/^(svelte|vite)\.config\./.test(name) && path.dirname(file) !== app) return false;
+				if (/^svelte\.config\./.test(name))
+					return hasCspOption(readFileSync(path.join(root, file), "utf8"), "svelte");
+				if (/^vite\.config\./.test(name))
+					return hasCspOption(readFileSync(path.join(root, file), "utf8"), "vite");
+				return serverFiles.has(file);
+			});
 		console.log(`${protectedApp ? "pass" : "fail"} ${app}`);
 		if (!protectedApp) failed = true;
 	}

@@ -211,4 +211,90 @@ describe("tools CLI entrypoints and security script", () => {
 		},
 		30_000,
 	);
+	it.skipIf(!hasRg)(
+		"recognizes entry HTML, Tauri CSP and imported workspace helpers",
+		async () => {
+			async function run(files: Record<string, string>): Promise<string> {
+				const dir = await makeTempDir();
+				for (const [name, body] of Object.entries(files)) {
+					await mkdir(path.dirname(path.join(dir, name)), { recursive: true });
+					await writeFile(path.join(dir, name), body);
+				}
+				try {
+					return (await execFileAsync("/bin/bash", [securityCli, dir], { env: cspOnlyEnv })).stdout;
+				} catch (error) {
+					return (error as { stdout?: string }).stdout ?? "";
+				}
+			}
+			const base = {
+				"apps/desktop/package.json": "{}",
+				"apps/desktop/vite.config.ts": "export default {};",
+			};
+			const meta = `<meta http-equiv="Content-Security-Policy" content="default-src 'self'">`;
+			expect(await run({ ...base, "apps/desktop/preview-video.html": meta })).toMatch(
+				/FAIL\s+csp-served.*looked for/,
+			);
+			expect(await run({ ...base, "apps/desktop/preview/index.html": meta })).toMatch(
+				/FAIL\s+csp-served/,
+			);
+			expect(await run({ ...base, "apps/desktop/index.html": meta })).toMatch(/PASS\s+csp-served/);
+			expect(
+				await run({ ...base, ".gitignore": "dist/\n", "apps/desktop/dist/index.html": meta }),
+			).toMatch(/PASS\s+csp-served/);
+			expect(
+				await run({
+					...base,
+					"apps/desktop/src-tauri/tauri.conf.json": JSON.stringify({
+						app: { security: { csp: "default-src 'self'" } },
+					}),
+				}),
+			).toMatch(/PASS\s+csp-served/);
+			expect(
+				await run({
+					...base,
+					"apps/desktop/src-tauri/tauri.conf.json": JSON.stringify({
+						app: { security: { csp: null } },
+					}),
+				}),
+			).toMatch(/FAIL\s+csp-served/);
+			const shared = {
+				...base,
+				"apps/desktop/package.json": JSON.stringify({
+					dependencies: { "@fixture/security": "workspace:*" },
+				}),
+				"packages/security/package.json": JSON.stringify({ name: "@fixture/security" }),
+				"packages/security/src/headers.ts": "setHeader('Content-Security-Policy', policy);",
+			};
+			expect(await run(shared)).toMatch(/FAIL\s+csp-served/);
+			expect(
+				await run({
+					...shared,
+					"apps/desktop/src/hooks.server.ts": `import { secure } from "@fixture/security"; secure();`,
+				}),
+			).toMatch(/PASS\s+csp-served/);
+		},
+		30_000,
+	);
+
+	it.skipIf(!hasRg)(
+		"ignores QA scripts but detects SVG blacklists in application source",
+		async () => {
+			const dir = await makeTempDir();
+			await mkdir(path.join(dir, "scripts/tasks"), { recursive: true });
+			await mkdir(path.join(dir, "apps/front/src"), { recursive: true });
+			await writeFile(path.join(dir, "scripts/tasks/qa-security.sh"), "rg validateQrSvg .");
+			const env = {
+				...process.env,
+				CONFORMANCE_SKIP: cspOnlyEnv.CONFORMANCE_SKIP.replace("svg-blacklist,", "") + ",csp-served",
+			};
+			expect((await execFileAsync("/bin/bash", [securityCli, dir], { env })).stdout).toMatch(
+				/PASS\s+svg-blacklist/,
+			);
+			await writeFile(path.join(dir, "apps/front/src/svg.ts"), "function validateQrSvg() {} ");
+			await expect(execFileAsync("/bin/bash", [securityCli, dir], { env })).rejects.toMatchObject({
+				stdout: expect.stringMatching(/FAIL\s+svg-blacklist/),
+			});
+		},
+		30_000,
+	);
 });
