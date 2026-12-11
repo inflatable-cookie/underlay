@@ -14,8 +14,9 @@ use underlay_db::{
 //   effigy rust:test:db -- -p underlay-db --test postgres_integration
 
 use testcontainers::runners::AsyncRunner;
-use testcontainers::ContainerAsync;
+use testcontainers::{ContainerAsync, ImageExt};
 use testcontainers_modules::postgres::Postgres;
+use underlay_testing::TEST_POSTGRES_TAG;
 
 /// Env var that turns a would-be skip into a failure. Set it on hosted runners
 /// that must run the container-only suites.
@@ -118,6 +119,7 @@ async fn postgres_fixture() -> (ContainerAsync<Postgres>, String) {
     //
     // IMPORTANT: We intentionally keep these tests `#[ignore]` by default.
     let node = Postgres::default()
+        .with_tag(TEST_POSTGRES_TAG)
         .start()
         .await
         .expect("failed to start postgres test container");
@@ -518,7 +520,7 @@ async fn pgbouncer_transaction_pool_tracks_prepared_statements() {
     use sqlx::Row;
     use testcontainers::{
         core::{IntoContainerPort, WaitFor},
-        GenericImage, ImageExt,
+        GenericImage,
     };
     use underlay_db::PoolingMode;
 
@@ -531,6 +533,7 @@ async fn pgbouncer_transaction_pool_tracks_prepared_statements() {
                 .as_bytes()
                 .to_vec(),
         )
+        .with_tag(TEST_POSTGRES_TAG)
         .with_network(&network)
         .with_container_name(&postgres_name)
         .start()
