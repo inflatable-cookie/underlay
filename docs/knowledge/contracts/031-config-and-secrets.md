@@ -231,7 +231,10 @@ Lowest first:
 Transaction pooling requires PgBouncer 1.21 or newer with
 `max_prepared_statements` greater than zero. The statement cache defaults to
 SQLx's default; setting it to zero uses unnamed statements and is unsafe with
-transaction pooling because prepare and bind can reach different backends (see
+transaction pooling because prepare and bind can reach different backends, so
+`statement_cache_capacity = 0` with `pooling = "transaction"` is a config error
+and `underlay_db::create_pool` rejects the same effective value, including one
+from the URL's `statement-cache-capacity` option. Session pooling accepts zero (see
 [PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288) and
 [SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). A deployed load
 requiring Postgres with transaction pooling requires `MIGRATION_DATABASE_URL` for session-bound

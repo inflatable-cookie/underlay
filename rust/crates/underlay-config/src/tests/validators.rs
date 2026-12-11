@@ -584,6 +584,16 @@ fn transaction_pooling_preserves_cache_and_requires_deployed_migration_url() {
         config.shared.services.postgres.statement_cache_capacity,
         Some(2)
     );
+    let zero =
+        local("[services.postgres]\npooling = \"transaction\"\nstatement_cache_capacity = 0\n")
+            .load(&[("ENVIRONMENT", "test")]);
+    assert_eq!(
+        subjects(zero),
+        ["services.postgres.statement_cache_capacity"]
+    );
+    local("[services.postgres]\nstatement_cache_capacity = 0\n")
+        .load(&[("ENVIRONMENT", "test")])
+        .expect("session pooling allows a zero cache");
     let changes = [("services.postgres.pooling", "\"transaction\"")];
     assert_eq!(
         subjects(deployed("uat", &changes, &[])),

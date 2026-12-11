@@ -118,6 +118,13 @@ features, library and integration-test targets, and serial execution. Locally,
 that selector uses `UNDERLAY_TEST_DATABASE_URL` when supplied and otherwise
 falls back to Docker-backed test databases.
 
+`underlay-db`'s container-only tests (the PgBouncer proof among them) skip when
+an external Postgres URL is set and Docker is unavailable, and print a
+`::warning` annotation naming each skipped test. Setting
+`UNDERLAY_REQUIRE_CONTAINER_TESTS=1` turns that skip into a failure. The hosted
+job has Docker, so it runs them; setting the variable there guarantees a
+missing runtime cannot pass silently.
+
 Run `effigy rust:test:registry` locally with Docker to exercise the ignored
 migration bundle OCI registry round trip. The fixture starts and removes its
 own registry container; it is separate from the hosted Postgres job.

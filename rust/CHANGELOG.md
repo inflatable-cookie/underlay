@@ -14,6 +14,44 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   Verify insert, restore, and move races in the consumer's database tests.
   See [reorder scope coordination](../docs/knowledge/contracts/021-database-migration-and-schema-workflow.md#reorder-scope-coordination).
 
+- A zero statement cache capacity is rejected with transaction pooling.
+  `services.postgres.statement_cache_capacity = 0` with
+  `pooling = "transaction"` now fails config load
+  (`services.postgres.statement_cache_capacity`, and `DbConfig::from_section`
+  returns the same key). `create_pool` also returns
+  `sqlx::Error::Configuration` before connecting when the effective capacity
+  is zero, whether it came from `with_statement_cache_capacity(0)` or the URL's
+  `statement-cache-capacity=0`; an explicit override still wins over the URL.
+  Zero used unnamed statements, which are unsafe behind PgBouncer. A consumer
+  that set zero should unset it (SQLx's default of 100) or pick a positive
+  value; session pooling is unchanged.
+- Security-alert cooldown locks use new keys. The advisory lock now names the
+  table by its resolved relation instead of its spelling, so `events` and
+  `public.events` serialise together. During a rolling deploy, instances on
+  the old and new version do not exclude each other until all run the new
+  version. `insert_alert_event_if_not_in_cooldown` and
+  `insert_scoped_alert_event_if_not_in_cooldown` now begin at Read Committed
+  whatever the database default is. The `_in_tx` variants still run in the
+  caller's transaction, which must be Read Committed.
+- `run_sql_dir` and `run_sql_dir_with_options` read every script before
+  executing any, then run all statements on one pooled connection and close it
+  afterwards, so session state (`SET`, temporary tables, session locks) carries
+  from one file to the next and never reaches other pool users. An unreadable
+  file now fails the run before any SQL executes rather than after earlier
+  files ran. Nothing to change unless a script relied on landing on different
+  connections.
+
+### Fixed
+
+- `drop_schemas` and `drop_schema_identifiers` run in one transaction, and
+  `drop_schemas` validates every name before any DDL, so a bad name or a failing
+  drop no longer leaves earlier schemas dropped.
+- Container-only `underlay-db` tests that skip because an external Postgres is
+  set and Docker is missing now print a `::warning` annotation, and
+  `UNDERLAY_REQUIRE_CONTAINER_TESTS=1` turns the skip into a failure. The
+  PgBouncer proof now sends the app pool through PgBouncer and the migration
+  pool to Postgres directly.
+
 ### Added
 
 - `ReorderConflict::into_recovery_context()` maps Rust's conflict lists to the
