@@ -4,6 +4,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **Behaviour change:** `underlay-consumer-security` checks CSP per web app;
+  workspaces that relied on another app’s CSP configuration can now fail.
+
 ## [0.15.0] - 2026-12-11
 
 ### Breaking

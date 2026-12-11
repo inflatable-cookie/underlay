@@ -201,26 +201,19 @@ fi
 # check-csp-served: CSP must exist at the real serving layer
 # --------------------------------------------------------------------------
 if ! skip "csp-served"; then
-  found=""
-  # static-host _headers files
-  if rg -q "Content-Security-Policy" "$ROOT" -g '_headers' -g '!node_modules' 2>/dev/null; then
-    found="static _headers"
-  fi
-  # server-side header emission (node adapter, gateway, Rust middleware)
-  if rg -q "content-security-policy|Content-Security-Policy|applyCspHeaders" "$ROOT" \
-    -g '!node_modules' -g '!target' -g '!*.md' -g '!_headers' 2>/dev/null; then
-    found="server headers"
-  fi
-  # SvelteKit-managed CSP: kit.csp in svelte.config (Kit 2) or the
-  # sveltekit({ csp }) plugin options in vite.config (Kit 3)
-  if rg -q "\bcsp\s*:" "$ROOT" -g 'svelte.config.*' -g 'vite.config.*' \
-    -g '!node_modules' 2>/dev/null; then
-    found="sveltekit csp config"
-  fi
-  if [[ -n "$found" ]]; then
-    pass "csp-served"
+  status=0
+  analysis=$(bun "$ANALYZER" csp-served "$ROOT" 2>&1) || status=$?
+  if [[ $status -gt 1 ]]; then
+    fail "csp-served" "CSP analysis could not run (status $status):\n$analysis"
+  elif [[ -z "$analysis" ]]; then
+    pass "csp-served (no web apps)"
   else
-    fail "csp-served" "no CSP at any serving layer (static _headers, server headers, hooks, or SvelteKit csp config)"
+    while IFS= read -r line; do
+      case "$line" in
+        pass\ *) pass "csp-served ${line#pass }" ;;
+        fail\ *) fail "csp-served" "${line#fail }: no CSP source found" ;;
+      esac
+    done <<<"$analysis"
   fi
 fi
 

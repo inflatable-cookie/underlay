@@ -134,4 +134,53 @@ describe("tools CLI entrypoints and security script", () => {
 		expect(kit3).toMatch(/PASS\s+csp-served/);
 		expect(none).toMatch(/FAIL\s+csp-served/);
 	});
+	it.skipIf(!hasRg)("checks CSP separately for each web app", async () => {
+		async function run(files: Record<string, string>): Promise<string> {
+			const dir = await makeTempDir();
+			for (const [name, body] of Object.entries(files)) {
+				const file = path.join(dir, name);
+				await mkdir(path.dirname(file), { recursive: true });
+				await writeFile(file, body);
+			}
+			try {
+				return (await execFileAsync("/bin/bash", [securityCli, dir])).stdout;
+			} catch (error) {
+				return (error as { stdout?: string }).stdout ?? "";
+			}
+		}
+
+		const common = {
+			"apps/front/package.json": "{}",
+			"apps/front/svelte.config.js": "export default { kit: { csp: {} } };",
+			"apps/admin/package.json": "{}",
+			"apps/admin/vite.config.ts": "export default {};",
+			"packages/shared/package.json": "{}",
+			"packages/shared/src/headers.ts": "setHeader('Content-Security-Policy', policy);",
+		};
+		const protectedApps = await run({
+			...common,
+			"apps/admin/static/_headers": "/*\n  Content-Security-Policy: default-src 'self'\n",
+		});
+		const unprotectedApp = await run(common);
+		expect(protectedApps).toMatch(/PASS\s+csp-served.*apps\/front/);
+		expect(protectedApps).toMatch(/PASS\s+csp-served.*apps\/admin/);
+		expect(protectedApps).not.toMatch(/FAIL\s+csp-served/);
+		expect(unprotectedApp).toMatch(/PASS\s+csp-served.*apps\/front/);
+		expect(unprotectedApp).toMatch(/FAIL\s+csp-served.*apps\/admin/);
+		expect(unprotectedApp).not.toMatch(/csp-served[^\n]*packages\/shared/);
+		const serverProtected = await run({
+			...common,
+			"apps/admin/src/hooks.server.ts": "applyCspHeaders(response);",
+		});
+		expect(serverProtected).toMatch(/PASS\s+csp-served.*apps\/admin/);
+		const unrelatedOption = await run({
+			...common,
+			"apps/admin/vite.config.ts": "export default { plugins: [sveltekit({})], csp: {} };",
+		});
+		expect(unrelatedOption).toMatch(/FAIL\s+csp-served.*apps\/admin/);
+		const staticOnly = await run({
+			"site/static/_headers": "/*\n  Content-Security-Policy: default-src 'self'\n",
+		});
+		expect(staticOnly).toMatch(/PASS\s+csp-served.*site/);
+	});
 });

@@ -71,20 +71,18 @@ function rustFiles(root: string): string[] {
 }
 
 function stringValue(source: string, start: number, end: number): string {
-	return source
-		.slice(start, end)
-		.replace(/\\([\\"'nrt0])/g, (_match, escaped: string) => {
-			const replacements: Record<string, string> = {
-				"\\": "\\",
-				'"': '"',
-				"'": "'",
-				n: "\n",
-				r: "\r",
-				t: "\t",
-				0: "\0",
-			};
-			return replacements[escaped] ?? escaped;
-		});
+	return source.slice(start, end).replace(/\\([\\"'nrt0])/g, (_match, escaped: string) => {
+		const replacements: Record<string, string> = {
+			"\\": "\\",
+			'"': '"',
+			"'": "'",
+			n: "\n",
+			r: "\r",
+			t: "\t",
+			0: "\0",
+		};
+		return replacements[escaped] ?? escaped;
+	});
 }
 
 function tokenizeRust(source: string): Token[] {
@@ -189,8 +187,9 @@ function tokenizeRust(source: string): Token[] {
 		}
 
 		const start = index;
-		const operator = ["::", "=>", "&&", "||", "==", "!=", "<=", ">=", "->", ".."]
-			.find((candidate) => source.startsWith(candidate, index));
+		const operator = ["::", "=>", "&&", "||", "==", "!=", "<=", ">=", "->", ".."].find(
+			(candidate) => source.startsWith(candidate, index),
+		);
 		if (operator) index += operator.length;
 		else index += 1;
 		const text = source.slice(start, index);
@@ -270,15 +269,15 @@ function lineAt(source: string, offset: number): number {
 type GateKind = "environment" | "docs";
 
 const DOCS_GATE_NAMES = new Set([
-		"include_docs",
-		"include_api_docs",
-		"with_docs",
-		"show_docs",
-		"enable_docs",
-		"docs_enabled",
-		"openapi_enabled",
-		"swagger_enabled",
-	]);
+	"include_docs",
+	"include_api_docs",
+	"with_docs",
+	"show_docs",
+	"enable_docs",
+	"docs_enabled",
+	"openapi_enabled",
+	"swagger_enabled",
+]);
 
 const ENVIRONMENT_GATE_NAMES = new Set(["is_development", "is_local", "is_dev"]);
 
@@ -292,17 +291,11 @@ function gateKindAtomic(condition: Token[], negated: boolean): GateKind | undefi
 		const token = condition[index]!;
 		let kind: GateKind | undefined;
 		let environmentVariant = false;
-		if (token.kind === "identifier" && ENVIRONMENT_GATE_NAMES.has(token.value)) kind = "environment";
+		if (token.kind === "identifier" && ENVIRONMENT_GATE_NAMES.has(token.value))
+			kind = "environment";
 		if (token.kind === "identifier" && DOCS_GATE_NAMES.has(token.value)) kind = "docs";
-		if (
-			token.value === "Local" ||
-			token.value === "Development" ||
-			token.value === "Dev"
-		) {
-			if (
-				condition[index - 1]?.value === "::" &&
-				condition[index - 2]?.value === "Environment"
-			) {
+		if (token.value === "Local" || token.value === "Development" || token.value === "Dev") {
+			if (condition[index - 1]?.value === "::" && condition[index - 2]?.value === "Environment") {
 				kind = "environment";
 				environmentVariant = true;
 			}
@@ -362,11 +355,14 @@ function splitCondition(condition: Token[], operator: "&&" | "||"): Token[][] {
 
 function gateKind(condition: Token[], negated: boolean): GateKind | undefined {
 	if (negated) {
-		const clauses = condition.reduce<Token[][]>((parts, token) => {
-			if (token.value === "&&" || token.value === "||") parts.push([]);
-			else parts[parts.length - 1]!.push(token);
-			return parts;
-		}, [[]]);
+		const clauses = condition.reduce<Token[][]>(
+			(parts, token) => {
+				if (token.value === "&&" || token.value === "||") parts.push([]);
+				else parts[parts.length - 1]!.push(token);
+				return parts;
+			},
+			[[]],
+		);
 		const kinds = clauses.map((clause) => gateKindAtomic(clause, true));
 		if (kinds.some((kind) => kind === undefined)) return undefined;
 		return kinds.includes("environment") ? "environment" : "docs";
@@ -433,7 +429,14 @@ function functionBodies(
 		const bodyEnd = braces.get(bodyOpen);
 		if (bodyEnd === undefined) continue;
 
-		const parameterTokens = splitTopLevel(tokens, paramsOpen + 1, paramsClose, braces, parens, brackets);
+		const parameterTokens = splitTopLevel(
+			tokens,
+			paramsOpen + 1,
+			paramsClose,
+			braces,
+			parens,
+			brackets,
+		);
 		const parameters = parameterTokens.flatMap((parameter) => {
 			const colon = parameter.findIndex((token) => token.value === ":");
 			if (colon < 0) return [];
@@ -445,19 +448,29 @@ function functionBodies(
 			start: bodyOpen,
 			end: bodyEnd,
 			parameters,
-			publicAsync: prior.some((token) => token.value === "pub") && prior.some((token) => token.value === "async"),
+			publicAsync:
+				prior.some((token) => token.value === "pub") &&
+				prior.some((token) => token.value === "async"),
 		});
 	}
 	return functions;
 }
 
-function enclosingFunction(functions: FunctionBody[], tokenIndex: number): FunctionBody | undefined {
+function enclosingFunction(
+	functions: FunctionBody[],
+	tokenIndex: number,
+): FunctionBody | undefined {
 	return functions
 		.filter((fn) => fn.start < tokenIndex && tokenIndex < fn.end)
 		.sort((left, right) => left.end - left.start - (right.end - right.start))[0];
 }
 
-function hasTopLevelReturn(tokens: Token[], bodyStart: number, bodyEnd: number, braces: Map<number, number>): boolean {
+function hasTopLevelReturn(
+	tokens: Token[],
+	bodyStart: number,
+	bodyEnd: number,
+	braces: Map<number, number>,
+): boolean {
 	for (let index = bodyStart + 1; index < bodyEnd; index += 1) {
 		if (tokens[index]!.value === "return") return true;
 		if (tokens[index]!.value === "{" && braces.has(index)) index = braces.get(index)!;
@@ -511,8 +524,11 @@ function parseRustModule(root: string, file: string): RustModule {
 function isOpenApiSourcePath(relative: string): boolean {
 	const segments = relative.split("/");
 	const file = segments.at(-1) ?? "";
-	return !segments.some((segment) => segment === "underlay" || segment === "test" || segment === "tests") &&
-		!file.endsWith("_test.rs");
+	return (
+		!segments.some(
+			(segment) => segment === "underlay" || segment === "test" || segment === "tests",
+		) && !file.endsWith("_test.rs")
+	);
 }
 
 function isEnvironmentGatedAt(module: RustModule, tokenIndex: number): boolean {
@@ -570,7 +586,14 @@ function callArguments(module: RustModule, callIndex: number): Token[][] | undef
 	const open = callIndex + 1;
 	const close = module.parens.get(open);
 	if (close === undefined) return undefined;
-	return splitTopLevel(module.tokens, open + 1, close, module.braces, module.parens, module.brackets);
+	return splitTopLevel(
+		module.tokens,
+		open + 1,
+		close,
+		module.braces,
+		module.parens,
+		module.brackets,
+	);
 }
 
 function localBindingExpression(
@@ -610,13 +633,14 @@ function localBindingExpression(
 		let end = equalsIndex + 1;
 		while (end < beforeIndex) {
 			const value = module.tokens[end]!.value;
-			const pairedEnd = value === "("
-				? module.parens.get(end)
-				: value === "["
-					? module.brackets.get(end)
-					: value === "{"
-						? module.braces.get(end)
-						: undefined;
+			const pairedEnd =
+				value === "("
+					? module.parens.get(end)
+					: value === "["
+						? module.brackets.get(end)
+						: value === "{"
+							? module.braces.get(end)
+							: undefined;
 			if (pairedEnd !== undefined && pairedEnd < beforeIndex) {
 				end = pairedEnd + 1;
 				continue;
@@ -649,7 +673,9 @@ function simpleIdentifier(expression: Token[]): string | undefined {
 	const identifiers = expression.filter((token) => token.kind === "identifier");
 	if (
 		identifiers.length !== 1 ||
-		expression.some((token) => token !== identifiers[0] && token.value !== "(" && token.value !== ")")
+		expression.some(
+			(token) => token !== identifiers[0] && token.value !== "(" && token.value !== ")",
+		)
 	) {
 		return undefined;
 	}
@@ -685,10 +711,7 @@ function argumentHasLocallyDerivedDocsFlag(
 		if (!DOCS_GATE_NAMES.has(token.value)) continue;
 		if (argument[index + 1]?.value === ":") {
 			const value = argument[index + 2];
-			if (
-				value?.kind === "identifier" &&
-				[",", "}"].includes(argument[index + 3]?.value ?? "}")
-			) {
+			if (value?.kind === "identifier" && [",", "}"].includes(argument[index + 3]?.value ?? "}")) {
 				names.add(value.value);
 			}
 		} else if ([",", "}"].includes(argument[index + 1]?.value ?? "}")) {
@@ -748,7 +771,8 @@ function localDocsFlagIsDevelopment(
 			if (module.tokens[index]!.value !== "let") continue;
 			let nameIndex = index + 1;
 			if (module.tokens[nameIndex]?.value === "mut") nameIndex += 1;
-			if (module.tokens[nameIndex]?.value !== flag || module.tokens[nameIndex + 1]?.value !== "=") continue;
+			if (module.tokens[nameIndex]?.value !== flag || module.tokens[nameIndex + 1]?.value !== "=")
+				continue;
 			let end = nameIndex + 2;
 			while (end < fn.end && module.tokens[end]!.value !== ";") end += 1;
 			if (gateKind(module.tokens.slice(nameIndex + 2, end), false) === "environment") return true;
@@ -790,7 +814,16 @@ function analyzeOpenApiModule(module: RustModule, modules: RustModule[]): Findin
 				guarded = true;
 				break;
 			}
-			if (gate === "docs" && docsGateIsDevelopment(module, enclosingFunction(module.functions, mount), condition, mount, modules)) {
+			if (
+				gate === "docs" &&
+				docsGateIsDevelopment(
+					module,
+					enclosingFunction(module.functions, mount),
+					condition,
+					mount,
+					modules,
+				)
+			) {
 				guarded = true;
 				break;
 			}
@@ -826,7 +859,9 @@ function analyzeOpenApiModule(module: RustModule, modules: RustModule[]): Findin
 
 				const lowerBound = Math.max(fn.start, mount - 14);
 				const prefix = module.tokens.slice(lowerBound, mount);
-				const thenIndex = prefix.findIndex((token) => token.value === "then" || token.value === "then_some");
+				const thenIndex = prefix.findIndex(
+					(token) => token.value === "then" || token.value === "then_some",
+				);
 				if (thenIndex !== -1) {
 					const condition = prefix.slice(0, thenIndex);
 					const gate = gateKind(condition, false);
@@ -887,9 +922,10 @@ function sqlCode(sql: string): string {
 			continue;
 		}
 
-		const dollarQuote = sql[index] === "$"
-			? /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/.exec(sql.slice(index))?.[0]
-			: undefined;
+		const dollarQuote =
+			sql[index] === "$"
+				? /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/.exec(sql.slice(index))?.[0]
+				: undefined;
 		if (dollarQuote) {
 			const start = index;
 			const close = sql.indexOf(dollarQuote, index + dollarQuote.length);
@@ -985,7 +1021,10 @@ function hasSqlLimit(sql: string): boolean {
 		) {
 			return true;
 		}
-		if (word.value === "FETCH" && /^\s*(?:FIRST|NEXT)\s+(?:\$\d+|\?|\d+)\s+ROWS?\s+ONLY\b/i.test(remainder)) {
+		if (
+			word.value === "FETCH" &&
+			/^\s*(?:FIRST|NEXT)\s+(?:\$\d+|\?|\d+)\s+ROWS?\s+ONLY\b/i.test(remainder)
+		) {
 			return true;
 		}
 	}
@@ -1092,13 +1131,14 @@ function moduleSqlConstants(
 		let end = equalsIndex + 1;
 		while (end < tokens.length) {
 			const value = tokens[end]!.value;
-			const pairedEnd = value === "("
-				? parens.get(end)
-				: value === "["
-					? brackets.get(end)
-					: value === "{"
-						? braces.get(end)
-						: undefined;
+			const pairedEnd =
+				value === "("
+					? parens.get(end)
+					: value === "["
+						? brackets.get(end)
+						: value === "{"
+							? braces.get(end)
+							: undefined;
 			if (pairedEnd !== undefined) {
 				end = pairedEnd + 1;
 				continue;
@@ -1172,11 +1212,12 @@ function analyzeBoundedQueriesFile(root: string, file: string): Finding[] {
 		if (!fn.publicAsync || !/^(?:list|search)_/.test(fn.name)) continue;
 		for (let index = fn.start + 1; index < fn.end; index += 1) {
 			const token = tokens[index]!;
-			const sql = token.kind === "string"
-				? token.value
-				: token.kind === "identifier"
-					? sqlConstants.get(token.value)
-					: undefined;
+			const sql =
+				token.kind === "string"
+					? token.value
+					: token.kind === "identifier"
+						? sqlConstants.get(token.value)
+						: undefined;
 			if (!sql || !startsWithSelect(sql)) continue;
 
 			let searchFrom = index + 1;
@@ -1320,23 +1361,155 @@ function analyze(rootArgument: string, rule: AnalysisRule): AnalysisResult {
 				.sort((left, right) => left.path.localeCompare(right.path) || left.line - right.line),
 		};
 	}
-	const findings = rule === "openapi-gated"
-		? (() => {
-				const modules = files.map((file) => parseRustModule(root, file));
-				return modules.flatMap((module) => analyzeOpenApiModule(module, modules));
-			})()
-		: files.flatMap((file) => analyzeBoundedQueriesFile(root, file));
+	const findings =
+		rule === "openapi-gated"
+			? (() => {
+					const modules = files.map((file) => parseRustModule(root, file));
+					return modules.flatMap((module) => analyzeOpenApiModule(module, modules));
+				})()
+			: files.flatMap((file) => analyzeBoundedQueriesFile(root, file));
 	return {
-		findings: findings.sort((left, right) => left.path.localeCompare(right.path) || left.line - right.line),
+		findings: findings.sort(
+			(left, right) => left.path.localeCompare(right.path) || left.line - right.line,
+		),
 		allowances: [],
 	};
 }
 
+// Check the named option inside the actual object, ignoring comments and strings.
+function hasCspOption(source: string, config: "svelte" | "vite"): boolean {
+	const masked = source.replace(
+		/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
+		(match) => " ".repeat(match.length),
+	);
+	const start = config === "svelte" ? /\bkit\s*:\s*\{/g : /\bsveltekit\s*\(\s*\{/g;
+	for (const match of masked.matchAll(start)) {
+		let depth = 1;
+		const bodyStart = match.index + match[0].length;
+		for (let i = bodyStart; i < masked.length && depth > 0; i += 1) {
+			if (masked[i] === "{") depth += 1;
+			else if (masked[i] === "}") depth -= 1;
+			else if (
+				depth === 1 &&
+				/^csp\s*:/.test(masked.slice(i)) &&
+				(i === 0 || !/[\w$]/.test(masked[i - 1]!))
+			)
+				return true;
+		}
+	}
+	return false;
+}
+
+// A config defines an app root. A static-host file belongs to its nearest
+// package or enclosing configured app; without either, static/public is the
+// conventional directory directly below the app root.
+function checkCspServed(rootArgument: string): boolean {
+	const root = path.resolve(rootArgument);
+	if (!statSync(root).isDirectory()) throw new Error(`not a directory: ${root}`);
+	const result = spawnSync("rg", ["--files", "--null", "-g", "!node_modules", "-g", "!target"], {
+		cwd: root,
+		encoding: "utf8",
+		maxBuffer: 32 * 1024 * 1024,
+	});
+	if (result.error) throw result.error;
+	if (result.status !== 0 && result.status !== 1) {
+		throw new Error(result.stderr.trim() || `rg exited with status ${result.status}`);
+	}
+	const files = result.stdout.split("\0").filter(Boolean);
+	const packages = new Set(
+		files.filter((file) => path.basename(file) === "package.json").map(path.dirname),
+	);
+	const configs = files.filter((file) =>
+		/^(svelte|vite)\.config\.[^/]+$/.test(path.basename(file)),
+	);
+	const apps = new Set(configs.map(path.dirname));
+	const parent = (dir: string): string | undefined => (dir === "." ? undefined : path.dirname(dir));
+	const nearest = (dir: string, candidates: Set<string>): string | undefined => {
+		for (let current: string | undefined = dir; current !== undefined; current = parent(current)) {
+			if (candidates.has(current)) return current;
+		}
+		return undefined;
+	};
+	for (const file of files.filter((entry) => path.basename(entry) === "_headers")) {
+		const dir = path.dirname(file);
+		const owner = nearest(dir, new Set([...packages, ...apps]));
+		const staticRoot = /^(static|public)$/.test(path.basename(dir)) ? path.dirname(dir) : undefined;
+		apps.add(
+			staticRoot &&
+				(!owner || (owner !== staticRoot && !path.relative(owner, staticRoot).startsWith("..")))
+				? staticRoot
+				: (owner ?? dir),
+		);
+	}
+	const boundaries = new Set([...packages, ...apps]);
+	const serverResult = spawnSync(
+		"rg",
+		[
+			"-l",
+			"--null",
+			"-i",
+			"content-security-policy|applyCspHeaders",
+			"-g",
+			"!node_modules",
+			"-g",
+			"!target",
+			"-g",
+			"!*.md",
+			"-g",
+			"!_headers",
+			"-g",
+			"!svelte.config.*",
+			"-g",
+			"!vite.config.*",
+			".",
+		],
+		{ cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+	);
+	if (serverResult.error) throw serverResult.error;
+	if (serverResult.status !== 0 && serverResult.status !== 1)
+		throw new Error(serverResult.stderr.trim() || `rg exited with status ${serverResult.status}`);
+	const serverFiles = new Set(
+		serverResult.stdout
+			.split("\0")
+			.filter(Boolean)
+			.map((file) => file.replace(/^\.\//, "")),
+	);
+	let failed = false;
+	for (const app of [...apps].sort()) {
+		const owned = files.filter((file) => {
+			const dir = path.dirname(file);
+			return nearest(dir, boundaries) === app;
+		});
+		const protectedApp = owned.some((file) => {
+			const name = path.basename(file);
+			if (name === "_headers")
+				return /content-security-policy/i.test(readFileSync(path.join(root, file), "utf8"));
+			if (/^svelte\.config\./.test(name))
+				return hasCspOption(readFileSync(path.join(root, file), "utf8"), "svelte");
+			if (/^vite\.config\./.test(name))
+				return hasCspOption(readFileSync(path.join(root, file), "utf8"), "vite");
+			return serverFiles.has(file);
+		});
+		console.log(`${protectedApp ? "pass" : "fail"} ${app}`);
+		if (!protectedApp) failed = true;
+	}
+	return failed;
+}
+
 function main(): void {
 	const [, , rule, root = "."] = process.argv;
+	if (rule === "csp-served") {
+		try {
+			process.exitCode = checkCspServed(root) ? 1 : 0;
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : String(error));
+			process.exitCode = 2;
+		}
+		return;
+	}
 	if (rule !== "openapi-gated" && rule !== "bounded-queries" && rule !== "row-enrichment-loop") {
 		console.error(
-			"usage: consumer-security-analysis.ts <openapi-gated|bounded-queries|row-enrichment-loop> [consumer-root]",
+			"usage: consumer-security-analysis.ts <openapi-gated|bounded-queries|row-enrichment-loop|csp-served> [consumer-root]",
 		);
 		process.exitCode = 2;
 		return;
@@ -1357,4 +1530,5 @@ function main(): void {
 	}
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
+	main();
