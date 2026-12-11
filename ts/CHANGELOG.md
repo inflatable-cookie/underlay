@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Security
 
 - HTTP client debug logs now include the method and request pathname only, so

@@ -5504,7 +5504,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "underlay-ai-runtime"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "reqwest 0.13.5",
@@ -5518,7 +5518,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-auth"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -5558,7 +5558,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-config"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5570,7 +5570,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-core"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -5594,7 +5594,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-db"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5617,7 +5617,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-devtools"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -5638,7 +5638,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-email"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "aws-sdk-sesv2",
@@ -5656,7 +5656,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-http"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "axum",
  "chrono",
@@ -5685,7 +5685,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-jobs"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5703,7 +5703,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-storage"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -5733,7 +5733,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-testing"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -5752,7 +5752,7 @@ dependencies = [
 
 [[package]]
 name = "underlay-validation-derive"
-version = "0.13.1"
+version = "0.14.0"
 dependencies = [
  "proc-macro2",
  "quote",

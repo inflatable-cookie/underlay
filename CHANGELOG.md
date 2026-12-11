@@ -6,6 +6,8 @@ individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Added
 
 - `effigy rust:test:db` runs the `#[ignore]`d Docker/Postgres tests across the

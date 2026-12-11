@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Fixed
 
 - `loadConfig` accepts service requirements for deployed checks, and env-authority resolves Rust string constants used at read sites.

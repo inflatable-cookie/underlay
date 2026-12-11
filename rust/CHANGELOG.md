@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Security
 
 - The http.request span field is renamed from uri to path and stores the
@@ -35,6 +37,20 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   TypeScript client still satisfies the wire contract.
 
 ### Changed
+
+- Upgrade block, impact class breaking:
+  - Affected consumers: every Rust consumer of the retired crates (Acowtancy
+    Farmyard, underlay-reference acme-api).
+  - Train pins and contracts: `rust-v0.14.0`, `ts-v0.14.0` and, where used,
+    `config-v0.14.0`. Wire contract 1.0, config contract 1.2.
+  - Required actions: run `bun run underlay-migrate-0.14 . --dry-run`, then
+    without `--dry-run`, from the consumer root with the 0.14 TypeScript
+    package installed. Then run `underlay-workspace-shape --check-contracts`.
+    Deployed Dev now logs JSON by default; set the log format explicitly to
+    keep pretty output there.
+  - Validation: the consumer's `oxide check`, Rust tests and Postgres tests.
+  - Rollback: pin the previous `v0.13.1` tags.
+  - Reference: [upgrade guide](../docs/guides/190-upgrade-compatibility.md#upgrading-to-014).
 
 - **Breaking:** Consolidated crates are retired in the 0.14 Rust train. Run
   `bun run underlay-migrate-0.14 .` from the consumer root with the 0.14
