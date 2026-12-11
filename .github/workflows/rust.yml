@@ -95,27 +95,13 @@ jobs:
       - name: Test (unit)
         run: cargo test --workspace --all-features --locked
 
-      # The #[ignore]d Postgres adapter integration tests, run explicitly against
-      # the service above.
-      - name: Test (Postgres adapters)
-        run: |
-          cargo test --locked --lib \
-            -p underlay-auth --features underlay-auth/state-postgres \
-            -p underlay-jobs --features underlay-jobs/postgres \
-            -- --ignored
-          cargo test --locked --lib \
-            -p underlay-db --features audit,soft-delete,security-alerts \
-            -- --ignored --test-threads=1
-          cargo test --locked -p underlay-db --test postgres_integration -- --ignored
-          cargo test --locked -p underlay-db --features soft-delete --test soft_delete_transactions -- --ignored
-
-      # Feature-gated separately: the distributed rate-limit window test
-      # (two backend instances sharing one Postgres).
-      - name: Test (Postgres rate-limit backend)
+      # Mirrors effigy rust:test:db; hosted runners do not install Oxide.
+      - name: Test (ignored Postgres suites)
         run: >-
-          cargo test --locked --lib
-          -p underlay-auth --features ratelimit-postgres
-          -- --ignored
+          cargo test --locked --all-features --lib --tests
+          -p underlay-auth -p underlay-db -p underlay-http
+          -p underlay-jobs -p underlay-testing
+          -- --ignored --test-threads=1 --show-output
 
   # Minimum supported Rust version: the workspace declares rust-version 1.97.1
   # in Cargo.toml. rust-toolchain.toml pins the development channel, so the

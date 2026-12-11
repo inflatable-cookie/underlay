@@ -102,12 +102,31 @@ Rules:
 
 Install Tarpaulin with `oxide install cargo-tarpaulin`. The coverage script
 still requires `cargo-tarpaulin` and runs the tool as
-`oxide exec -- cargo tarpaulin --workspace --out Xml`: Tarpaulin invokes Cargo
+`oxide exec -- cargo tarpaulin --workspace --all-features --out Xml`: Tarpaulin invokes Cargo
 itself, so its inner `cargo` word belongs to the tool, and the `oxide exec`
 lease is routing only. Arguments, thresholds and exit behaviour stay in
 `rust/scripts/check-coverage.sh`. Routing does not qualify Tarpaulin's
 instrumentation, profile or platform behaviour. See
 [`123-local-rust-routing-and-scratch-placement.md`](123-local-rust-routing-and-scratch-placement.md).
+
+### Underlay repository test routes
+
+The hosted Rust job runs the ignored Postgres suites in `underlay-auth`,
+`underlay-db`, `underlay-http`, `underlay-jobs`, and `underlay-testing`
+against its Postgres service. It mirrors `effigy rust:test:db` with all
+features, library and integration-test targets, and serial execution. Locally,
+that selector uses `UNDERLAY_TEST_DATABASE_URL` when supplied and otherwise
+falls back to Docker-backed test databases.
+
+Run `effigy rust:test:registry` locally with Docker to exercise the ignored
+migration bundle OCI registry round trip. The fixture starts and removes its
+own registry container; it is separate from the hosted Postgres job.
+
+Coverage is separately invoked, not part of `validate` or per-PR CI. Rust
+coverage includes all features to measure feature-gated consumer code.
+TypeScript coverage includes `ts/src`, `ts/config`, and TypeScript CLI sources
+in `ts/bin`; the existing runtime thresholds remain enforced separately from
+the newly included config and tools.
 
 ### Underlay repository TypeScript formatting
 
