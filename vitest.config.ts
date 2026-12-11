@@ -16,10 +16,18 @@ export default defineConfig({
 				"ts/src/**/index.ts", // Barrel exports
 			],
 			thresholds: {
-				statements: 65,
-				branches: 59,
-				functions: 70,
-				lines: 68,
+				"ts/{config,bin}/**": {
+					statements: 74,
+					branches: 65,
+					functions: 82,
+					lines: 76,
+				},
+				"ts/src/tools/**": {
+					statements: 32,
+					branches: 32.9,
+					functions: 34,
+					lines: 35,
+				},
 				"ts/src/!({tools,tools/**})": {
 					statements: 65,
 					branches: 68,

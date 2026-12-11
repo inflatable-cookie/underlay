@@ -130,9 +130,11 @@ own registry container; it is separate from the hosted Postgres job.
 
 Coverage is separately invoked, not part of `validate` or per-PR CI. Rust
 coverage includes all features to measure feature-gated consumer code.
-TypeScript coverage includes `ts/src`, `ts/config`, and TypeScript CLI sources
-in `ts/bin`; the existing runtime thresholds remain enforced separately from
-the newly included config and tools.
+Run `effigy test:coverage` for the TypeScript coverage gate. It includes
+`ts/src`, `ts/config`, and TypeScript CLI sources in `ts/bin`. Thresholds
+are enforced separately for runtime, `ts/src/tools`, and config plus CLI code;
+the runtime bar is unchanged. The CLI figures include entry points exercised
+in subprocesses, which V8 does not credit to the parent test process.
 
 ### Underlay repository TypeScript formatting
 

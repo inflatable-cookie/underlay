@@ -73,6 +73,7 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "fmt:rust:check" = { visibility = "public", group = "format", description = "Check Rust workspace formatting", run = "cd {repo} && oxide fmt --all --check" }
 "fmt:ts" = { visibility = "public", group = "format", description = "Format selected TypeScript files", run = "cd {repo} && ./node_modules/.bin/prettier --write {args}" }
 "fmt:ts:check" = { visibility = "public", group = "format", description = "Check formatting of selected TypeScript files", run = "cd {repo} && ./node_modules/.bin/prettier --check {args}" }
+"test:coverage" = { visibility = "public", group = "tests", description = "Run TypeScript unit tests with coverage thresholds", run = "cd {repo} && bun x vitest run --coverage {args}" }
 "test:unit" = { visibility = "public", group = "tests", description = "Run unit tests", run = "cd {repo} && bun x vitest run {args}" }
 "test:ui" = { visibility = "public", group = "tests", description = "Open the unit test UI", run = "cd {repo} && bun x vitest --ui {args}" }
 "test:components" = { visibility = "public", group = "tests", description = "Run component tests", run = "cd {repo} && bun x vitest run -c vitest.component.config.ts {args}" }
