@@ -59,6 +59,12 @@ fn always(config: &SharedConfig, report: &mut Report) {
             "must not exceed max_connections",
         );
     }
+    if db.pooling == PostgresPooling::Transaction && db.statement_cache_capacity == Some(0) {
+        report.error(
+            "services.postgres.statement_cache_capacity",
+            "must be greater than 0 with transaction pooling",
+        );
+    }
     for (path, value) in [
         (
             "services.postgres.acquire_timeout_secs",

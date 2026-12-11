@@ -1,5 +1,5 @@
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::PgPool;
+use sqlx::{ConnectOptions, PgPool};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -30,7 +30,11 @@ pub enum PoolingMode {
 /// Transaction pooling requires PgBouncer 1.21 or newer with
 /// `max_prepared_statements` greater than zero, and SQLx's named statement
 /// cache enabled. A zero cache uses unnamed statements, which are unsafe when
-/// PgBouncer switches backends between SQLx's prepare and execute messages.
+/// PgBouncer switches backends between SQLx's prepare and execute messages, so
+/// [`create_pool`] rejects an effective capacity of zero in this mode before it
+/// connects. The effective value is the explicit
+/// [`DbConfig::with_statement_cache_capacity`] override when set, otherwise the
+/// URL's `statement-cache-capacity` option, otherwise SQLx's default.
 /// See [PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288)
 /// and [SQLx #67](https://github.com/transact-rs/sqlx/issues/67).
 /// Transaction-scoped advisory locks work; session state, session-level `SET`
@@ -137,7 +141,10 @@ impl DbConfig {
         self
     }
 
-    /// Set the SQLx statement cache capacity. Zero is unsafe with transaction pooling.
+    /// Set the SQLx statement cache capacity.
+    ///
+    /// Zero is allowed with session pooling. [`create_pool`] rejects it with
+    /// transaction pooling, where it would use unsafe unnamed statements.
     pub fn with_statement_cache_capacity(mut self, capacity: usize) -> Self {
         self.statement_cache_capacity = Some(capacity);
         self
@@ -186,11 +193,37 @@ impl DbConfig {
     }
 }
 
+/// Message for a zero statement cache under transaction pooling. It names no
+/// URL or credential, so it is safe to log.
+const TRANSACTION_CACHE_ERROR: &str =
+    "transaction pooling requires a statement cache capacity greater than zero";
+
+/// Statement cache capacity SQLx will use for `options`, if it reports one.
+///
+/// SQLx exposes no getter, but its URL rendering includes the resolved value.
+fn effective_statement_cache_capacity(options: &PgConnectOptions) -> Option<usize> {
+    options
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(key, _)| key == "statement-cache-capacity")
+        .and_then(|(_, value)| value.parse().ok())
+}
+
 /// Create a connection pool with the given configuration.
+///
+/// # Errors
+///
+/// Returns [`sqlx::Error::Configuration`] without connecting when the config
+/// uses transaction pooling and the effective statement cache capacity is zero.
 pub async fn create_pool(config: &DbConfig) -> Result<DbPool, sqlx::Error> {
     let mut options = PgConnectOptions::from_str(config.database_url())?;
     if let Some(capacity) = config.statement_cache_capacity() {
         options = options.statement_cache_capacity(capacity);
+    }
+    if config.pooling() == PoolingMode::Transaction
+        && effective_statement_cache_capacity(&options) == Some(0)
+    {
+        return Err(sqlx::Error::Configuration(TRANSACTION_CACHE_ERROR.into()));
     }
     pool_options(config).connect_with(options).await
 }

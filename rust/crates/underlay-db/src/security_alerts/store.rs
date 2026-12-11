@@ -9,6 +9,11 @@ use super::types::{
     ScopedSecurityAlertEventInput, SecurityAlertEventInput, SecurityAlertType,
 };
 
+/// The cooldown check and insert rely on each statement seeing rows committed
+/// by the previous holder of the advisory lock, so the pool wrappers do not
+/// inherit the database's default isolation level.
+const READ_COMMITTED_BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
 pub async fn load_ip_signal_counts_from_table(
     pool: &PgPool,
     login_attempts_table: &LoginAttemptsTable,
@@ -299,10 +304,11 @@ pub async fn insert_alert_event_into_table_in_tx(
 
 /// Atomically check the cooldown window and insert an IP-scoped alert event.
 ///
-/// Uses a transaction-scoped Postgres advisory lock keyed on the table, alert
-/// type, and normalized IP address together with a conditional `INSERT ... WHERE
-/// NOT EXISTS`, so concurrent requests cannot insert duplicate alerts within
-/// the cooldown window.
+/// Uses a transaction-scoped Postgres advisory lock keyed on the resolved table
+/// (not its spelling), alert type, and normalized IP address together with a
+/// conditional `INSERT ... WHERE NOT EXISTS`, so concurrent requests cannot
+/// insert duplicate alerts within the cooldown window. The transaction runs at
+/// Read Committed regardless of the database default.
 ///
 /// Returns `Ok(Some(id))` when the event was inserted, or `Ok(None)` when an
 /// alert of the same type for the same IP was already recorded within `cooldown`.
@@ -313,7 +319,7 @@ pub async fn insert_alert_event_if_not_in_cooldown(
     cooldown: Duration,
     now: DateTime<Utc>,
 ) -> SecurityAlertResult<Option<Uuid>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with(READ_COMMITTED_BEGIN).await?;
     let id = insert_alert_event_if_not_in_cooldown_in_tx(
         &mut tx,
         alert_events_table,
@@ -343,14 +349,22 @@ pub async fn insert_alert_event_if_not_in_cooldown_in_tx(
     now: DateTime<Utc>,
 ) -> SecurityAlertResult<Option<Uuid>> {
     let table_quoted = alert_events_table.quoted();
-    let lock_prefix = format!("{table_quoted}:ip:{}", input.alert_type.as_str());
     let since = now - cooldown;
 
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || host($2::inet), 0))")
-        .bind(&lock_prefix)
-        .bind(input.ip_address.as_str())
-        .execute(&mut *conn)
-        .await?;
+    // The key names the relation by its resolved OID, so `events` and
+    // `public.events` (or any other spelling that resolves to the same table)
+    // contend on one lock. An unresolvable name falls back to its spelling;
+    // the insert below then fails with the real "relation does not exist".
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(\
+         'relation:' || COALESCE(to_regclass($1)::oid::text, $1) \
+         || ':ip:' || $2 || ':' || host($3::inet), 0))",
+    )
+    .bind(&table_quoted)
+    .bind(input.alert_type.as_str())
+    .bind(input.ip_address.as_str())
+    .execute(&mut *conn)
+    .await?;
 
     let query = format!(
         r#"
@@ -400,10 +414,11 @@ pub async fn insert_alert_event_if_not_in_cooldown_in_tx(
 /// Atomically check the cooldown window and insert a scoped (account/global)
 /// alert event (requires the `0002__security_alert_scopes` migration).
 ///
-/// Uses a transaction-scoped Postgres advisory lock keyed on the table, alert
-/// type, and `scope_key` together with a conditional `INSERT ... WHERE NOT
-/// EXISTS`, so concurrent requests cannot insert duplicate alerts within the
-/// cooldown window.
+/// Uses a transaction-scoped Postgres advisory lock keyed on the resolved table
+/// (not its spelling), alert type, and `scope_key` together with a conditional
+/// `INSERT ... WHERE NOT EXISTS`, so concurrent requests cannot insert
+/// duplicate alerts within the cooldown window. The transaction runs at Read
+/// Committed regardless of the database default.
 ///
 /// Returns `Ok(Some(id))` when the event was inserted, or `Ok(None)` when an
 /// alert of the same type and `scope_key` was already recorded within `cooldown`.
@@ -414,7 +429,7 @@ pub async fn insert_scoped_alert_event_if_not_in_cooldown(
     cooldown: Duration,
     now: DateTime<Utc>,
 ) -> SecurityAlertResult<Option<Uuid>> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with(READ_COMMITTED_BEGIN).await?;
     let id = insert_scoped_alert_event_if_not_in_cooldown_in_tx(
         &mut tx,
         alert_events_table,
@@ -445,17 +460,19 @@ pub async fn insert_scoped_alert_event_if_not_in_cooldown_in_tx(
     now: DateTime<Utc>,
 ) -> SecurityAlertResult<Option<Uuid>> {
     let table_quoted = alert_events_table.quoted();
-    let lock_key = format!(
-        "{table_quoted}:scope:{}:{}",
-        input.alert_type.as_str(),
-        input.scope_key
-    );
     let since = now - cooldown;
 
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(&lock_key)
-        .execute(&mut *conn)
-        .await?;
+    // Keyed on the resolved relation, as for IP alerts.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended(\
+         'relation:' || COALESCE(to_regclass($1)::oid::text, $1) \
+         || ':scope:' || $2 || ':' || $3, 0))",
+    )
+    .bind(&table_quoted)
+    .bind(input.alert_type.as_str())
+    .bind(&input.scope_key)
+    .execute(&mut *conn)
+    .await?;
 
     let query = format!(
         r#"

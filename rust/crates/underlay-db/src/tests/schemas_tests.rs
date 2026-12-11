@@ -1,4 +1,4 @@
-use super::{parse_schema_name, validate_schema_name, DestructiveGuard};
+use super::{drop_schemas, parse_schema_name, validate_schema_name, DestructiveGuard};
 
 #[test]
 fn schema_validation_allows_simple_names() {
@@ -94,4 +94,21 @@ fn schema_parse_returns_typed_identifier() {
 #[test]
 fn schema_parse_rejects_qualified_names() {
     assert!(parse_schema_name("content.media").is_err());
+}
+
+#[tokio::test]
+async fn drop_schemas_validates_the_whole_batch_before_any_ddl() {
+    // A lazy pool to a dead port: reaching the database would surface a
+    // connection error, so an "invalid schema name" error proves the later bad
+    // name was rejected before the first schema was dropped.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://underlay:underlay@127.0.0.1:1/underlay")
+        .expect("lazy pool");
+    let err = drop_schemas(&pool, DestructiveGuard::allow(), ["first_ok", "Not Valid"])
+        .await
+        .expect_err("invalid name in the batch");
+    assert!(
+        err.to_string().contains("invalid schema name"),
+        "unexpected error: {err}"
+    );
 }

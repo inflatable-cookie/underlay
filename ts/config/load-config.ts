@@ -189,6 +189,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 	validateProfileRoles(config, error);
 	deriveDefaults(config);
 	validateUrls(config, error);
+	validatePostgresPooling(config, error);
 	if (deployed) validateDeployed(config, options.require ?? [], error);
 	if (
 		tier === "prod" &&
@@ -199,6 +200,19 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 	}
 	if (issues.length) throw new ConfigLoadError(issues, warnings);
 	return { env: tier, envName, config, warnings };
+}
+
+/** A zero statement cache uses unnamed statements, which are unsafe behind a transaction pooler. */
+function validatePostgresPooling(config: ConfigTable, error: AddIssue): void {
+	if (
+		readDottedValue(config, "services.postgres.pooling") === "transaction" &&
+		readDottedValue(config, "services.postgres.statement_cache_capacity") === 0
+	) {
+		error(
+			"services.postgres.statement_cache_capacity",
+			"must be greater than 0 with transaction pooling",
+		);
+	}
 }
 
 function deriveDefaults(config: ConfigTable): void {
