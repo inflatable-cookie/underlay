@@ -344,13 +344,30 @@ A new workspace has one boring bring-up path:
 
 1. bootstrap the workspace, or prepare the already cloned root with its frozen
    install task
-2. start the local services needed by the workspace, then apply local state
+2. create the local secrets vault (`effigy secrets init`) and unlock it
+   (`effigy secrets unlock`) before starting anything secret-backed
+3. start the local services needed by the workspace, then apply local state
    through its Effigy task (the reference uses `effigy state:local`)
-3. run `effigy health`
-4. run `effigy test --plan`
-5. use `effigy dev` or `effigy dev <surface>` for the desired dev stack
-6. use the API package's `migration:*` front door through catalog routing when
+4. run `effigy health`
+5. run `effigy test --plan`
+6. use `effigy dev` or `effigy dev <surface>` for the desired dev stack
+7. use the API package's `migration:*` front door through catalog routing when
    schema work is needed
+
+Secrets unlock is once per vault on each machine, not once per session:
+`effigy secrets unlock` authorizes secret-backed commands and tasks until
+`effigy secrets lock` revokes it. A locked vault fails secret-backed startup
+with a locked/unlocked-passphrase error, so unlock before step 3. With no TTY
+for the passphrase prompt, supply it for that one invocation with
+`EFFIGY_SECRET_PASSPHRASE` (single-invocation only; the vault stays locked).
+
+Headless services: without a terminal, plain `effigy dev` exits 0 after
+printing its managed-task plan and starts nothing. Bring the stack up
+headlessly with `effigy dev --headless` (follows the run as text in the
+foreground; also `EFFIGY_MANAGED_HEADLESS=1`) or `effigy dev --detach`
+(starts it in the background), then inspect it with the task-local
+`effigy dev status`, `effigy dev logs`, and `effigy dev stop` companions
+from another shell.
 
 Rules:
 

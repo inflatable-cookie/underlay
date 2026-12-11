@@ -50,10 +50,17 @@ owns the workspace and bring-up rules.
    the reference names, substitute `acme-api` for `myapp-api` above.
 5. Follow the reference README's local prerequisites and
    [contract 024's bring-up](../docs/knowledge/contracts/024-new-app-bootstrap-and-bring-up.md#bring-up-rule):
-   run `effigy dev` to start the reference services, then `effigy state:local`,
-   `effigy health`, and `effigy test --plan`. The reference README describes
-   its host prerequisites and `effigy dev:down`. Once your repository is published,
-   teammates can use `effigy bootstrap <your-repo-url>` from outside it.
+   create and unlock the local secrets vault (`effigy secrets init`, then
+   `effigy secrets unlock`; with no TTY, supply `EFFIGY_SECRET_PASSPHRASE`
+   for that one invocation). Unlock once per vault on each machine: it lasts
+   until `effigy secrets lock`. Then run `effigy dev` to start the reference
+   services, `effigy state:local`, `effigy health`, and `effigy test --plan`.
+   Without a terminal, plain `effigy dev` prints its plan and starts nothing:
+   use `effigy dev --headless` (foreground) or `effigy dev --detach`
+   (background, then `effigy dev status` / `logs` / `stop`). The reference
+   README describes its host prerequisites and `effigy dev:down`. Once your
+   repository is published, teammates can use
+   `effigy bootstrap <your-repo-url>` from outside it.
 
 ## Rename checklist
 
