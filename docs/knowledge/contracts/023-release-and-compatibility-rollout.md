@@ -361,7 +361,7 @@ installed config implementation must share a config epoch. Config revisions
 are additive within the same epoch.
 
 In a mixed workspace, install the pinned JS dependencies and resolve the Cargo
-lockfile. Run `bun run underlay-workspace-shape --check-contracts` from the
+lockfile. Run `bun run underlay-workspace-shape . --check-contracts` from the
 consumer root. The command reads Cargo metadata and the installed
 `@inflatable-cookie/underlay` and `@inflatable-cookie/underlay-config` manifests.
 It discovers a root Cargo manifest or a single Cargo workspace under `apps/`.
