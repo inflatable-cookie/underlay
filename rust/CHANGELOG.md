@@ -4,6 +4,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Security
+
+- The workspace lock moves to `p521` 0.14.1 and `ecdsa` 0.17.1 for
+  RUSTSEC-2026-0662. Underlay pulls `p521` in only through `webauthn-rs`
+  attestation verification and holds no P-521 signing keys. Consumers should
+  run `cargo update -p p521 -p ecdsa` so their own lockfiles clear the
+  advisory.
+
 ## [0.14.0] - 2026-12-11
 
 ### Security
