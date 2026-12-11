@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 ### Breaking
 
 - In `ts-v0.15.0`, `createCspResolveOptions` stops stamping nonces into rendered
@@ -29,6 +31,28 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
   The `underlay-consumer-security` `csp-served` check now accepts a `csp`
   option in `svelte.config.*` or `vite.config.*` as a serving-layer source.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference (`acme-front`, `acme-admin`) and
+  Acowtancy Dairy, wherever `src/hooks.server.ts` calls `generateNonce`,
+  `createCspResolveOptions` or `applyCspHeaders`.
+- Train pins and contract versions: `ts-v0.15.0`; wire and config contracts
+  unchanged. Pair with `rust-v0.14.2` for the auth security fixes.
+- Required actions:
+  - Move CSP to `kit.csp` (Kit 2) or `sveltekit({ csp })` (Kit 3) and drop the
+    manual nonce calls, per the migration note above.
+- Validation:
+  - A served page's CSP header nonce matches its script nonces, and an
+    injected `nonce="%sveltekit.nonce%"` stays literal.
+  - `bunx underlay-consumer-security .` reports `PASS csp-served`.
+- Deprecation/removal date: `n/a` (the deprecated helpers remain until a
+  later minor).
+- Rollback: pin `ts-v0.14.0`. That restores nonce stamping and drops the
+  route-protection fix.
+- Reference docs:
+  - [Security guide](../docs/guides/068-security.md#content-security-policy-csp)
 
 ### Security
 

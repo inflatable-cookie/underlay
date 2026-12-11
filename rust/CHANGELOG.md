@@ -4,6 +4,25 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-11
+
+### Changed
+
+- Impact class: `additive` (security behaviour change, no signature changes)
+- Affected consumers: apps using `underlay-auth` password login or email
+  TOTP codes (underlay-reference, Acowtancy Farmyard).
+- Train pins and contract versions: `rust-v0.14.2`; wire and config contracts
+  unchanged.
+- Required actions:
+  - Update any handler that matched `AccountLocked` on a failed password; it
+    now sees `WrongPassword`.
+  - Override `EmailTotpCodeRepository::reserve_code_send` with one atomic
+    statement where you implement the repository.
+- Validation:
+  - The app's auth test suite, especially lockout and email-code tests.
+- Deprecation/removal date: `n/a`
+- Rollback: pin `rust-v0.14.1`.
+
 ### Security
 
 - Password login no longer reveals which emails have accounts through
