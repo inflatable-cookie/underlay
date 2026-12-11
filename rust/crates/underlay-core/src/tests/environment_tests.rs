@@ -2,6 +2,7 @@ use super::*;
 
 #[test]
 fn environment_parse_and_display_cover_known_values() {
+    assert_eq!(Environment::default(), Environment::Prod);
     assert_eq!(Environment::parse("local"), Environment::Local);
     assert_eq!(Environment::parse("effigy"), Environment::Effigy);
     assert_eq!(Environment::parse("EFFIGY"), Environment::Effigy);
@@ -69,16 +70,25 @@ fn environment_resolve_name_keeps_raw_overlay_names() {
 
     // Arbitrary overlay names pass through un-normalized (uat is not an
     // Environment variant and must not become "prod").
-    std::env::set_var(LEGACY, "uat");
+    std::env::set_var(PRIMARY, " \t ");
+    std::env::set_var(LEGACY, " UAT ");
     assert_eq!(
         Environment::resolve_name(PRIMARY, Some(LEGACY)),
-        Some("uat".to_string())
+        Some("UAT".to_string())
+    );
+    assert_eq!(
+        Environment::resolve(PRIMARY, Some(LEGACY)),
+        Environment::Staging
     );
 
     std::env::set_var(PRIMARY, " effigy ");
     assert_eq!(
         Environment::resolve_name(PRIMARY, Some(LEGACY)),
         Some("effigy".to_string())
+    );
+    assert_eq!(
+        Environment::resolve(PRIMARY, Some(LEGACY)),
+        Environment::Effigy
     );
 
     std::env::remove_var(PRIMARY);

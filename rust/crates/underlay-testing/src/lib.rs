@@ -45,7 +45,7 @@ mod test_server;
 pub use fixtures::{AuthFixtures, Fixtures, TimestampFixtures};
 
 #[cfg(feature = "db")]
-pub use test_db::TestDb;
+pub use test_db::{TestDb, TEST_POSTGRES_TAG};
 
 #[cfg(feature = "server")]
 pub use test_server::{RequestBuilder, TestResponse, TestServer};

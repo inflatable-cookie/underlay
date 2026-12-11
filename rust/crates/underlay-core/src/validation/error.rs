@@ -118,9 +118,37 @@ impl ValidationError {
         }
     }
 
-    /// Check if there are any field errors.
+    /// Check if there are any errors, field-level or overall.
+    ///
+    /// An overall failure is a non-empty `message` or `code` with no field
+    /// errors, as produced by [`ValidationError::with_message`] or a manual
+    /// `Validate` implementation reporting a cross-field failure.
     pub fn has_errors(&self) -> bool {
         !self.field_errors.is_empty()
+            || self.message.as_deref().is_some_and(Self::is_set)
+            || self.code.as_deref().is_some_and(Self::is_set)
+    }
+
+    fn is_set(value: &str) -> bool {
+        !value.is_empty()
+    }
+
+    /// Adopt overall `message`/`code` components this error does not have.
+    ///
+    /// Each component is adopted independently: a supplied message never
+    /// discards a supplied code and vice versa, and an existing non-empty
+    /// component always wins over the incoming one.
+    fn merge_overall(&mut self, other: &ValidationError) {
+        if !self.message.as_deref().is_some_and(Self::is_set)
+            && other.message.as_deref().is_some_and(Self::is_set)
+        {
+            self.message = other.message.clone();
+        }
+        if !self.code.as_deref().is_some_and(Self::is_set)
+            && other.code.as_deref().is_some_and(Self::is_set)
+        {
+            self.code = other.code.clone();
+        }
     }
 
     /// Check if a specific field has an error.
@@ -138,7 +166,11 @@ impl ValidationError {
         self.field_errors.get(field)
     }
 
-    /// Convert to a Result, returning Ok if no errors.
+    /// Convert to a Result, returning Ok only when there are no errors.
+    ///
+    /// Overall failures (a `message` and/or `code` with no field errors)
+    /// are failures too: they convert to `Err` with the supplied message
+    /// and code preserved.
     pub fn into_result(self) -> ValidationResult<()> {
         if self.has_errors() {
             Err(self.finalize())
@@ -147,17 +179,31 @@ impl ValidationError {
         }
     }
 
-    /// Finalize the error, setting the message if needed.
+    /// Finalize the error, defaulting a missing message and code independently.
+    ///
+    /// A supplied message or code is never replaced: only a missing or
+    /// empty component receives the default (`"Validation failed"` /
+    /// `"validation.failed"`). An error with no failures is left unchanged.
     pub fn finalize(mut self) -> Self {
-        if self.message.is_none() && self.has_errors() {
-            self.message = Some("Validation failed".to_string());
-            self.code = Some("validation.failed".to_string());
+        if self.has_errors() {
+            if !self.message.as_deref().is_some_and(Self::is_set) {
+                self.message = Some("Validation failed".to_string());
+            }
+            if !self.code.as_deref().is_some_and(Self::is_set) {
+                self.code = Some("validation.failed".to_string());
+            }
         }
         self
     }
 
     /// Merge another validation error into this one.
+    ///
+    /// Field errors accumulate as in [`ValidationError::add_field`]. An
+    /// overall failure in `other` is preserved: its message and code are
+    /// adopted independently for any component this error does not already
+    /// have, so merging a message-only error never yields `Ok` downstream.
     pub fn merge(&mut self, other: ValidationError) {
+        self.merge_overall(&other);
         for (field, error) in other.field_errors {
             self.add_field(field, error);
         }
@@ -174,7 +220,14 @@ impl ValidationError {
     }
 
     /// Merge another validation error with a prefix.
+    ///
+    /// Field errors are namespaced under `prefix`. An overall failure in
+    /// `other` (no field errors of its own) is promoted to this error's
+    /// overall message/code, adopted independently as in
+    /// [`ValidationError::merge`], so a nested message-only failure still
+    /// fails the parent instead of being discarded.
     pub fn merge_nested(&mut self, prefix: &str, other: ValidationError) {
+        self.merge_overall(&other);
         for (field, error) in other.field_errors {
             self.add_nested(prefix, &field, error);
         }

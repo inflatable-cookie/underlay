@@ -25,7 +25,7 @@ fi
 MIN_OVERALL=50
 
 echo "Running tarpaulin (workspace)…"
-OUTPUT="$(oxide exec -- cargo tarpaulin --workspace --out Xml 2>&1)" || {
+OUTPUT="$(oxide exec -- cargo tarpaulin --workspace --all-features --out Xml 2>&1)" || {
   echo "$OUTPUT" >&2
   exit 1
 }

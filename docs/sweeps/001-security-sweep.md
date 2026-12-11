@@ -138,21 +138,29 @@ Pass criteria:
 
 ## Step 4 - CSP, XSS, and dangerous HTML sinks
 
-### 4.1 Confirm CSP is active in frontend hooks
+### 4.1 Confirm CSP is enforced on frontend pages
 
 ```bash
-rg -n "createCspConfig|generateNonce|applyCspHeaders|createCspResolveOptions" "$ADMIN_REPO/src" "$WEB_REPO/src"
+rg -n -g 'svelte.config.*' -g 'vite.config.*' \
+  'kit\.csp|(^|[[:space:]{,])csp[[:space:]]*[:,}]' "$ADMIN_REPO" "$WEB_REPO"
+rg -ni -g '_headers' -g '*.toml' -g '*.yaml' -g '*.yml' \
+  'content-security-policy' "$ADMIN_REPO" "$WEB_REPO"
 ```
+
+The consumer security checker proves configuration, not the policy a browser receives.
+Inspect the configuration and confirm the policy on production HTML responses.
 
 Pass criteria:
 
-- Both admin and web apps apply nonce-based CSP in server hooks.
-- CSP is not silently disabled in production.
+- Both admin and web enforce CSP in production. SvelteKit's `kit.csp` in
+  Kit 2 or the `sveltekit({ csp })` Vite plugin option in Kit 3 satisfies this
+  when the resulting policy is enforced.
+- On dynamic pages using nonce mode, script nonces match the enforcing header.
+  On prerendered pages or static fallbacks, check that both the built policy
+  and deployed headers allow the intended scripts.
 
-Acowtancy references:
-
-- `dairy/src/hooks.server.ts`
-- `cream/src/hooks.server.ts`
+See the [security guide](../guides/068-security.md#verify-the-policy) for
+verification steps.
 
 ### 4.2 Inventory all raw HTML rendering
 

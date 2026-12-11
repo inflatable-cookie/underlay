@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::{HttpClient, DEFAULT_CONNECT_TIMEOUT, DEFAULT_TIMEOUT};
+use super::{ExternalHttpClient, HttpClient, DEFAULT_CONNECT_TIMEOUT, DEFAULT_TIMEOUT};
 
 #[test]
 fn default_client_builds_requests() {
@@ -362,6 +362,101 @@ async fn redirect_server(location: &'static str) -> std::net::SocketAddr {
         }
     });
     addr
+}
+
+async fn serve_responses(
+    responses: Vec<String>,
+) -> (ExternalHttpClient, String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for response in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let inner = reqwest::Client::builder()
+        .no_proxy()
+        .resolve("underlay.test", addr)
+        .timeout(Duration::from_secs(5))
+        .redirect(super::external_redirect_policy())
+        .build()
+        .unwrap();
+    (
+        ExternalHttpClient { inner },
+        format!("http://underlay.test:{}", addr.port()),
+        server,
+    )
+}
+
+#[tokio::test]
+async fn external_redirect_limit_allows_third_hop_and_denies_fourth() {
+    for allow in [true, false] {
+        let mut responses: Vec<_> = (1..=3)
+            .map(|hop| format!("HTTP/1.1 302 Found\r\nLocation: /hop-{hop}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+            .collect();
+        responses.push(if allow {
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+        } else {
+            "HTTP/1.1 302 Found\r\nLocation: /hop-4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+        });
+        let (client, url, server) = serve_responses(responses).await;
+        let result = client.get(url).unwrap().send().await;
+        if allow {
+            assert_eq!(result.unwrap().url().path(), "/hop-3");
+        } else {
+            let super::HttpClientError::Build(error) = result.unwrap_err() else {
+                panic!("expected reqwest redirect error");
+            };
+            assert!(error.is_redirect());
+        }
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn external_response_helpers_bound_bodies_and_omit_urls_from_errors() {
+    use super::{read_bounded_body, redacted_error_for_status, ResponseBodyError};
+
+    let (client, url, server) = serve_responses(vec![
+        "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd".into(),
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n".into(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc".into(),
+        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\na".into(),
+    ]).await;
+    let url = format!("{url}/private-path?token=private-value");
+    let req = client.get(&url).unwrap().build().unwrap();
+    let status = redacted_error_for_status(client.execute(req).await.unwrap()).unwrap_err();
+    let super::HttpClientError::Build(error) = &status else {
+        panic!("expected reqwest status error");
+    };
+    assert_eq!(error.status(), Some(reqwest::StatusCode::BAD_REQUEST));
+    assert!(error.url().is_none());
+    assert!(!format!("{status:?} {status}").contains("private-"));
+
+    for length in [Some(4), None] {
+        let response = client.get(&url).unwrap().send().await.unwrap();
+        assert_eq!(response.content_length(), length);
+        assert!(matches!(
+            read_bounded_body(response, 3).await,
+            Err(ResponseBodyError::TooLarge { limit: 3 })
+        ));
+    }
+    let response = client.get(&url).unwrap().send().await.unwrap();
+    assert_eq!(read_bounded_body(response, 3).await.unwrap(), b"abc");
+    let response = client.get(&url).unwrap().send().await.unwrap();
+    let error = read_bounded_body(response, 3).await.unwrap_err();
+    assert!(matches!(error, ResponseBodyError::Read(_)));
+    assert!(!format!("{error:?} {error}").contains("private-"));
+    server.await.unwrap();
 }
 
 #[tokio::test]

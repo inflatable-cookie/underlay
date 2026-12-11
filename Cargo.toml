@@ -3,14 +3,14 @@ members = ["rust/crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.14.1"
+version = "0.15.0"
 rust-version = "1.97.1"
 edition = "2021"
 license = "MIT"
 
 [workspace.metadata.underlay.contracts]
 wire = { epoch = 1, revision = 0 }
-config = { epoch = 1, revision = 2 }
+config = { epoch = 2, revision = 0 }
 
 [workspace.dependencies]
 async-trait = "0.1"

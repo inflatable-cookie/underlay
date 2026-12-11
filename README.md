@@ -103,7 +103,10 @@ Rust tests that need Postgres are `#[ignore]`d by default. The shared `TestDb`
 harness uses `UNDERLAY_TEST_DATABASE_URL` when it is set and otherwise starts a
 `testcontainers` container. `underlay-db`'s `postgres_integration` tests need
 Docker, including the PgBouncer test. When an external URL is set and Docker is
-unavailable, those tests skip; the other crates' `TestDb` tests use that URL.
+unavailable, those tests skip with a visible `::warning` line (shown with
+`--show-output`); set `UNDERLAY_REQUIRE_CONTAINER_TESTS=1` to fail instead, as a
+hosted job that must run the PgBouncer proof should. The other crates' `TestDb`
+tests use the external URL.
 
 - Install runtime and CLI:
   - `brew install colima docker`
@@ -126,6 +129,6 @@ compiled, and the illustrative ones are prose rather than runnable proof.
 
 - Install tarpaulin: `oxide install cargo-tarpaulin`
 - Run coverage check: `rust/scripts/check-coverage.sh`, which launches the tool
-  through `oxide exec -- cargo tarpaulin --workspace --out Xml`
+  through `oxide exec -- cargo tarpaulin --workspace --all-features --out Xml`
 - Prove the wrapper's dispatch, output and exit behaviour without running
   Tarpaulin: `effigy check:coverage-route`

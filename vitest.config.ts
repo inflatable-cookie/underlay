@@ -10,17 +10,22 @@ export default defineConfig({
 		coverage: {
 			provider: "v8",
 			reporter: ["text", "json", "html"],
-			include: ["ts/src/**/*.ts"],
+			include: ["ts/src/**/*.ts", "ts/config/**/*.ts", "ts/bin/**/*.ts"],
 			exclude: [
 				"ts/src/**/*.d.ts",
 				"ts/src/**/index.ts", // Barrel exports
-				"ts/src/tools/**", // CLI tools
 			],
 			thresholds: {
 				statements: 65,
-				branches: 68,
-				functions: 67,
-				lines: 65,
+				branches: 59,
+				functions: 70,
+				lines: 68,
+				"ts/src/!({tools,tools/**})": {
+					statements: 65,
+					branches: 68,
+					functions: 67,
+					lines: 65,
+				},
 			},
 		},
 	},

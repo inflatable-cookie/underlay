@@ -1,4 +1,5 @@
 use super::*;
+use underlay_core::query::FieldMapping;
 use uuid::Uuid;
 
 fn test_uuid() -> Uuid {
@@ -89,6 +90,24 @@ fn test_pagination_params_effective_limit() {
 
     let params = CursorPaginationParams::new().with_limit(0);
     assert_eq!(params.effective_limit(), 1); // Clamped to min
+}
+
+#[test]
+fn requested_limit_uses_the_same_bounds_as_sql_and_response_limits() {
+    for (requested, expected) in [(i64::MIN, 1), (0, 1), (25, 25), (i64::MAX, MAX_PAGE_SIZE)] {
+        let params: CursorPaginationParams = serde_json::from_value(serde_json::json!({
+            "page": 3,
+            "limit": requested,
+        }))
+        .unwrap();
+        assert_eq!(params.limit, requested);
+        assert_eq!(params.limit(), expected);
+        assert_eq!(params.effective_limit(), expected);
+        let builder = PaginationBuilder::new(params);
+        assert_eq!(builder.page_size(), expected);
+        assert_eq!(builder.query_limit(), expected + 1);
+        assert_eq!(builder.query_offset(), 2 * expected);
+    }
 }
 
 #[test]
@@ -198,6 +217,58 @@ fn test_keyset_order_by_backward() {
     assert_eq!(
         builder.keyset_order_by("updated_at", true).unwrap(),
         "\"updated_at\" ASC, id ASC"
+    );
+}
+
+#[test]
+fn mapped_keyset_resolves_the_same_columns_for_order_and_condition() {
+    let builder = PaginationBuilder::new(
+        CursorPaginationParams::new().with_direction(PaginationDirection::Backward),
+    );
+    let mapping = FieldMapping::new().sort_only("lastUpdated", "items.updated_at");
+
+    assert_eq!(
+        builder
+            .mapped_keyset_order_by("lastUpdated", &mapping, true)
+            .unwrap(),
+        "\"items\".\"updated_at\" ASC, \"items\".id ASC"
+    );
+    assert_eq!(
+        builder
+            .mapped_keyset_condition("lastUpdated", &mapping, 3, true)
+            .unwrap(),
+        "(\"items\".\"updated_at\", \"items\".id) > ($3, $4)"
+    );
+}
+
+#[test]
+fn mapped_keyset_requires_a_valid_explicit_sort_mapping() {
+    let builder = PaginationBuilder::new(CursorPaginationParams::new());
+    let mapping = FieldMapping::new()
+        .map("rank", "weight")
+        .filter_only("owner", "owner_id")
+        .sort_only("unsafe", "weight DESC")
+        .sort_only("tooLong", &"a".repeat(64));
+
+    for field in ["weight", "owner", "unsafe"] {
+        assert_eq!(
+            builder.mapped_keyset_order_by(field, &mapping, false),
+            Err(KeysetFieldError::UnmappedField(field.to_owned()))
+        );
+        assert_eq!(
+            builder.mapped_keyset_condition(field, &mapping, 1, false),
+            Err(KeysetFieldError::UnmappedField(field.to_owned()))
+        );
+    }
+    assert!(matches!(
+        builder.mapped_keyset_order_by("tooLong", &mapping, false),
+        Err(KeysetFieldError::InvalidColumn(_))
+    ));
+    assert_eq!(
+        builder
+            .mapped_keyset_order_by("rank", &mapping, false)
+            .unwrap(),
+        "\"weight\" ASC, id ASC"
     );
 }
 

@@ -198,6 +198,9 @@ Rules:
 - The default log format is JSON exactly when Environment::is_deployed() is
   true. Local, Effigy, and Test default to pretty output; Dev, Staging, and
   Prod default to JSON.
+- `try_init_tracing` reports global subscriber initialization failures to the
+  caller. It uses the same `RUST_LOG` filter and configured fallback level as
+  `init_tracing`.
 - `ENVIRONMENT` is required by both loaders. It picks the behaviour class
   and the `<name>.toml` overlay.
 - `Environment::is_deployed()` is true for every tier outside Local, Effigy
@@ -214,7 +217,9 @@ Rules:
   Prod only.
 - `ENVIRONMENT_NAME` is a deprecated fallback when `ENVIRONMENT` is unset.
 - Rust `ConfigStack` and the deprecated TypeScript `loadConfigStack` default
-  to the `dev` overlay when unset. `Environment::resolve` defaults to Prod.
+  to the `dev` overlay when unset. `Environment::default()` and
+  `Environment::resolve` both default to Prod. `resolve` and `resolve_name`
+  trim surrounding whitespace on both primary and legacy values.
   The root TypeScript config-stack export remains available during 0.13.
 
 ## Precedence
@@ -231,7 +236,10 @@ Lowest first:
 Transaction pooling requires PgBouncer 1.21 or newer with
 `max_prepared_statements` greater than zero. The statement cache defaults to
 SQLx's default; setting it to zero uses unnamed statements and is unsafe with
-transaction pooling because prepare and bind can reach different backends (see
+transaction pooling because prepare and bind can reach different backends, so
+`statement_cache_capacity = 0` with `pooling = "transaction"` is a config error
+and `underlay_db::create_pool` rejects the same effective value, including one
+from the URL's `statement-cache-capacity` option. Session pooling accepts zero (see
 [PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288) and
 [SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). A deployed load
 requiring Postgres with transaction pooling requires `MIGRATION_DATABASE_URL` for session-bound
@@ -358,7 +366,10 @@ Enable the feature shown to build a service config from a section.
   The [config weight budget](../../../rust/crates/underlay-config/weight.toml)
   excludes SQLx, Tokio and AWS from the normal dependency tree.
 - To honour file or env S3 credentials, load `AwsConfig::from_section` and pass
-  the SDK config to `S3Adapter::from_aws_config`.
+  the SDK config to `S3Adapter::from_aws_config`. A complete credential pair
+  and its optional session token replace the SDK's ambient provider chain.
+  Without a pair, the SDK uses that chain. `AwsConfig` debug output includes
+  only the endpoint origin.
 - `server.host` defaults to loopback in every environment. A container sets
   `HOST` or `server.host`.
 

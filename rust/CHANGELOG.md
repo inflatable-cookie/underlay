@@ -4,6 +4,177 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
+### Breaking
+
+- `Environment::default()` now returns `Prod`. Set `Environment::Local`,
+  `Effigy`, or `Test` explicitly when you need local behavior. Whitespace around
+  primary or legacy environment values is trimmed for both overlay selection
+  and runtime behavior. Correct padded values if you relied on their former
+  fallback to production.
+- The guarded HTTP client follows the documented third redirect. Update tests
+  that expected a rejection on hop three. If an integration must stop at two
+  hops, enforce that lower limit in its outbound policy.
+- `AwsConfig` debug output shows only the endpoint origin. Use `endpoint_url()`
+  in code that needs the full service URL and keep it out of logs.
+- `impl_soft_deletable!` locks existing rows through transaction completion,
+  including when it returns `AlreadyDeleted`. Finish transactions promptly
+  where restore or purge may wait for that lock.
+- The audit writer's success trace now says `Audit log INSERT statement
+  succeeded`. Update log matchers and use the transaction commit or the stored
+  row as evidence of persistence.
+- Rust suggestion parameters deduplicate hints in first-seen order before
+  applying the cap. Callers that used `hint_count()` to count duplicate inputs
+  should count the raw inputs separately.
+
+- Scoped reorders now hold a transaction advisory lock even for empty or
+  conflicting submissions. For `rust-v0.15.0`, wrap membership changes in a
+  `READ COMMITTED` transaction and call `lock_reorder_scope_in_tx` before
+  touching the collection. Acquire both scopes for moves. Call
+  `reorder_scoped_in_tx` on a connection from an open SQLx transaction.
+  Verify insert, restore, and move races in the consumer's database tests.
+  See [reorder scope coordination](../docs/knowledge/contracts/021-database-migration-and-schema-workflow.md#reorder-scope-coordination).
+- **Overall validation failures are preserved (F-004).** A message-only
+  (overall) `ValidationError` is no longer discarded. `into_result`,
+  `merge` and `merge_nested` previously dropped the overall `message`
+  and `code` when there were no field errors, so a cross-field rule, and
+  a nested validator reporting only an overall failure through a derived
+  parent, validated as `Ok`. Overall failures now fail validation,
+  merge into the parent's overall message and code (each component adopted
+  independently, first non-empty value wins), and surface through
+  `ValidatedJson` in the existing error envelope (`error.code` and
+  `error.message`, with no `fieldErrors`). `has_errors()` now also
+  reports overall-only failures, and finalisation defaults a missing
+  message and code independently without replacing a supplied code.
+  Input that was accepted before can now return a validation error.
+  Consumer action: review manual `Validate` implementations and clients
+  that relied on overall-only errors being ignored; expect such requests
+  to fail with 400 and update tests accordingly. Rollback: pin the
+  previous Rust train.
+- **Repeated derive bounds no longer compile (F-006).**
+  `#[validate(length(min = …, min = …))]`, and the same repetition in
+  `range` and `collection_length`, previously kept only the last bound
+  silently. A duplicated `min` or `max` bound inside one validator is
+  now a compile error naming the duplicated bound and validator.
+  Consumer action: remove the repeated bound so each bound is specified
+  once per validator; separate `length(…)`, `range(…)` or
+  `collection_length(…)` attributes on one field still accumulate.
+
+- A zero statement cache capacity is rejected with transaction pooling.
+  `services.postgres.statement_cache_capacity = 0` with
+  `pooling = "transaction"` now fails config load
+  (`services.postgres.statement_cache_capacity`, and `DbConfig::from_section`
+  returns the same key). `create_pool` also returns
+  `sqlx::Error::Configuration` before connecting when the effective capacity
+  is zero, whether it came from `with_statement_cache_capacity(0)` or the URL's
+  `statement-cache-capacity=0`; an explicit override still wins over the URL.
+  Zero used unnamed statements, which are unsafe behind PgBouncer. A consumer
+  that set zero should unset it (SQLx's default of 100) or pick a positive
+  value; session pooling is unchanged. This is config contract 2.0 (was 1.2):
+  upgrade Rust, the root TypeScript package and `@inflatable-cookie/underlay-config`
+  together.
+- Security-alert cooldown locks use new keys. The advisory lock now names the
+  table by its resolved relation instead of its spelling, so `events` and
+  `public.events` serialise together. During a rolling deploy, instances on
+  the old and new version do not exclude each other until all run the new
+  version. `insert_alert_event_if_not_in_cooldown` and
+  `insert_scoped_alert_event_if_not_in_cooldown` now begin at Read Committed
+  whatever the database default is. The `_in_tx` variants still run in the
+  caller's transaction, which must be Read Committed.
+- `run_sql_dir` and `run_sql_dir_with_options` read every script before
+  executing any, then run all statements on one pooled connection and close it
+  afterwards, so session state (`SET`, temporary tables, session locks) carries
+  from one file to the next and never reaches other pool users. An unreadable
+  file now fails the run before any SQL executes rather than after earlier
+  files ran. Nothing to change unless a script relied on landing on different
+  connections.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference (acme-api) and Acowtancy Farmyard.
+- Train pins and contract versions: `rust-v0.15.0`, config contract 2.0,
+  wire contract 1.0 unchanged. Pair with `ts-v0.16.0`, plus `config-v0.15.0`
+  where the standalone package is used.
+- Required actions:
+  - Review the Breaking items above: overall validation failures, duplicate
+    derive bounds, the `Environment::default()` change, the transaction-pool
+    cache rule, the reorder scope lock for membership writers, and the
+    security-alert lock keys during a rolling deploy.
+  - Membership writers for reordered collections call
+    `lock_reorder_scope_in_tx` in a Read Committed transaction.
+- Validation:
+  - `cargo check --all-features`, the app's test suite, and its DB tests,
+    including reorder races and validation rejection cases.
+  - `underlay-workspace-shape . --check-contracts`
+- Deprecation/removal date: `n/a`
+- Rollback: pin `rust-v0.14.2` with `ts-v0.15.0` and `config-v0.14.0`.
+
+### Fixed
+
+- `drop_schemas` and `drop_schema_identifiers` run in one transaction, and
+  `drop_schemas` validates every name before any DDL, so a bad name or a failing
+  drop no longer leaves earlier schemas dropped.
+- Container-only `underlay-db` tests that skip because an external Postgres is
+  set and Docker is missing now print a `::warning` annotation, and
+  `UNDERLAY_REQUIRE_CONTAINER_TESTS=1` turns the skip into a failure. The
+  PgBouncer proof now sends the app pool through PgBouncer and the migration
+  pool to Postgres directly.
+
+### Added
+
+- `try_init_tracing` returns initialization errors for applications that share
+  a process with another subscriber. Existing tracing helpers remain available.
+- `redacted_error_for_status` and `read_bounded_body` handle guarded HTTP
+  responses without exposing URLs in errors or collecting oversized bodies.
+- Opt-in strict query parsing rejects unsupported operators and directions.
+  `sql_order_by_checked` accepts only plain or qualified column identifiers.
+
+- `ReorderConflict::into_recovery_context()` maps Rust's conflict lists to the
+  existing 409 payload for TypeScript reorder recovery. Use it in handlers
+  that populate the [reorder conflict context](../docs/guides/186-reorder-conflict-recovery.md#backend-contract).
+- `CursorPaginationParams::limit()` returns a clamped SQL page size. Use
+  `PaginationBuilder::mapped_keyset_order_by` and `mapped_keyset_condition`
+  for request-selected fields in a consumer sort map. Cursor encoding and
+  response shapes stay the same. See [Pagination](../docs/guides/093-pagination.md#paginationbuilder).
+
+## [0.14.2] - 2026-12-11
+
+### Changed
+
+- Impact class: `additive` (security behaviour change, no signature changes)
+- Affected consumers: apps using `underlay-auth` password login or email
+  TOTP codes (underlay-reference, Acowtancy Farmyard).
+- Train pins and contract versions: `rust-v0.14.2`; wire and config contracts
+  unchanged.
+- Required actions:
+  - Update any handler that matched `AccountLocked` on a failed password; it
+    now sees `WrongPassword`.
+  - Override `EmailTotpCodeRepository::reserve_code_send` with one atomic
+    statement where you implement the repository.
+- Validation:
+  - The app's auth test suite, especially lockout and email-code tests.
+- Deprecation/removal date: `n/a`
+- Rollback: pin `rust-v0.14.1`.
+
+### Security
+
+- Password login no longer reveals which emails have accounts through
+  lockout. A wrong password on a locked account gets the same
+  `WrongCredentials` answer as an unknown email, and so does the attempt that
+  trips the lockout. `PasswordAuthError::AccountLocked` with its retry-after
+  is returned only for the correct password, after the usual hash verify.
+  Lockout still blocks sign-in. Code that matched `AccountLocked` for any
+  failed password should expect `WrongPassword` instead.
+- Email TOTP code sends reserve their slot before the email goes out.
+  Concurrent `request_code` calls can no longer exceed
+  `max_codes_per_hour`, and a failed send still counts toward the cap.
+  `EmailTotpCodeRepository` gains `reserve_code_send` with a default
+  implementation, so existing implementations compile unchanged. The default
+  calls `increment_send_count` before sending, not after. Implementations
+  should override `reserve_code_send` with one atomic statement.
+
 ## [0.14.1] - 2026-12-11
 
 ### Security

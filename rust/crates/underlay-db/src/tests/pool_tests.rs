@@ -50,3 +50,58 @@ fn migration_url_falls_back_and_transaction_preserves_default_cache() {
     assert_eq!(config.migration_url(), "postgres://user:secret@direct/app");
     assert!(!format!("{config:?}").contains("secret"));
 }
+
+// An unreachable address proves the zero-cache check runs before connecting: a
+// config error is returned only when no connection was attempted.
+const UNREACHABLE: &str = "postgres://user:secretpw@127.0.0.1:1/app";
+
+/// Config that gives up on the dead address after one second.
+fn dead(url: &str) -> DbConfig {
+    DbConfig::new(url).with_acquire_timeout_secs(1)
+}
+
+fn is_cache_config_error(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Configuration(_))
+        && error.to_string().contains("statement cache capacity")
+        && !error.to_string().contains("secretpw")
+}
+
+#[tokio::test]
+async fn transaction_pool_rejects_an_explicit_zero_cache_before_connecting() {
+    let config = dead(UNREACHABLE)
+        .with_pooling(PoolingMode::Transaction)
+        .with_statement_cache_capacity(0);
+    let error = create_pool(&config).await.expect_err("zero cache");
+    assert!(is_cache_config_error(&error), "{error}");
+}
+
+#[tokio::test]
+async fn transaction_pool_rejects_a_zero_cache_from_the_url() {
+    let config = dead(&format!("{UNREACHABLE}?statement-cache-capacity=0"))
+        .with_pooling(PoolingMode::Transaction);
+    let error = create_pool(&config).await.expect_err("zero url cache");
+    assert!(is_cache_config_error(&error), "{error}");
+}
+
+#[tokio::test]
+async fn an_explicit_cache_overrides_a_zero_url_cache() {
+    let config = dead(&format!("{UNREACHABLE}?statement-cache-capacity=0"))
+        .with_pooling(PoolingMode::Transaction)
+        .with_statement_cache_capacity(25);
+    let error = create_pool(&config).await.expect_err("nothing listens");
+    assert!(!is_cache_config_error(&error), "{error}");
+}
+
+#[tokio::test]
+async fn transaction_pool_keeps_the_default_cache_and_session_pool_allows_zero() {
+    for config in [
+        dead(UNREACHABLE).with_pooling(PoolingMode::Transaction),
+        dead(UNREACHABLE)
+            .with_pooling(PoolingMode::Session)
+            .with_statement_cache_capacity(0),
+        dead(&format!("{UNREACHABLE}?statement-cache-capacity=0")),
+    ] {
+        let error = create_pool(&config).await.expect_err("nothing listens");
+        assert!(!is_cache_config_error(&error), "{error}");
+    }
+}

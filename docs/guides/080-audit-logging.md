@@ -43,32 +43,40 @@ CREATE INDEX idx_audit_log_action ON platform.audit_log (action);
 
 ## Recording Audit Events
 
-### Basic Usage
+### Record Required Audit Events in the Mutation Transaction
 
 ```rust
-use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditTable};
 use serde_json::json;
+use sqlx::{types::Uuid, PgPool};
+use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry, AuditResult, AuditTable};
 
-let audit_table = AuditTable::parse("platform.audit_log")?;
-
-// Log an admin action
-append_audit_log_to_table(
-    &pool,
-    &audit_table,
-    AuditEntry {
-        user_id: Some(admin_user.id),
-        action: AuditAction::Create,
-        resource_type: "project".to_string(),
-        resource_id: project_id,
-        details: json!({
-            "name": "New Project",
-            "description": "Project description"
-        }),
-        correlation_id: Some(request_id.to_string()),
-        ip_address: Some(client_ip.to_string()),
-    },
-).await?;
+async fn create_project(
+    pool: &PgPool,
+    audit_table: &AuditTable,
+    admin_id: Uuid,
+    project_id: Uuid,
+    name: &str,
+) -> AuditResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO projects (id, name) VALUES ($1, $2)")
+        .bind(project_id)
+        .bind(name)
+        .execute(&mut *tx)
+        .await?;
+    append_audit_log_to_table(
+        &mut *tx,
+        audit_table,
+        AuditEntry::new(Some(admin_id), AuditAction::Create, "project", project_id)
+            .with_details(json!({ "name": name })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
 ```
+
+The audit helper returns once the INSERT succeeds. The caller's commit makes
+the mutation and its audit row durable together.
 
 ### Available Actions
 
@@ -79,36 +87,31 @@ The `AuditAction` enum provides standard action types:
 | `Create` | Resource creation |
 | `Update` | Resource modification |
 | `Delete` | Resource deletion (soft or hard) |
-| `View` | Sensitive resource access |
 | `Login` | User authentication |
 | `Logout` | Session termination |
-| `Export` | Data export |
-| `Import` | Data import |
-| `Custom(String)` | App-specific actions |
+| `Custom(String)` | App-specific actions such as report access or data export |
 
-### Async Logging
+### Optional Events
 
-For non-blocking audit logging (e.g., in request handlers):
+Use fire-and-forget only for optional events. The writer may drop events when
+it is saturated, and a spawned write can fail after the handler returns.
 
 ```rust
-use underlay_db::audit::{append_audit_log_to_table_async, AuditTable};
+use sqlx::{types::Uuid, PgPool};
+use underlay_db::audit::{append_audit_log_to_table_async, AuditAction, AuditEntry, AuditTable};
 
-let audit_table = AuditTable::parse("platform.audit_log")?;
-
-// Fire-and-forget audit logging
-append_audit_log_to_table_async(
-    pool.clone(),
-    audit_table,
-    AuditEntry {
-        user_id: Some(user.id),
-        action: AuditAction::View,
-        resource_type: "report".to_string(),
-        resource_id: report_id,
-        details: json!({}),
-        correlation_id: None,
-        ip_address: None,
-    },
-);
+fn record_optional_report_preview(pool: &PgPool, audit_table: &AuditTable, user_id: Uuid, report_id: Uuid) {
+    append_audit_log_to_table_async(
+        pool.clone(),
+        audit_table.clone(),
+        AuditEntry::new(
+            Some(user_id),
+            AuditAction::Custom("report_preview".to_owned()),
+            "report",
+            report_id,
+        ),
+    );
+}
 ```
 
 ## Querying Audit Logs

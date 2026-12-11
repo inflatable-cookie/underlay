@@ -1,84 +1,122 @@
-# Underlay Project Templates
+# Starting a new Underlay app
 
-This directory contains template files for setting up new Underlay-based projects.
-For workspace topology, bootstrap, and bring-up rules, see
-`docs/knowledge/contracts/024-new-app-bootstrap-and-bring-up.md`.
+Start with the complete [underlay-reference](https://github.com/inflatable-cookie/underlay-reference)
+workspace. It supplies the API, web apps, packages, root Effigy configuration,
+config and lockfiles. [Contract 024](../docs/knowledge/contracts/024-new-app-bootstrap-and-bring-up.md)
+owns the workspace and bring-up rules.
 
-## Placeholders
+## Quick start
 
-All templates use mustache-style placeholders that should be replaced before use:
+1. Clone the reference into a new directory, discard its Git history, and
+   initialize your own repository. The reference is not a GitHub template.
+   You need Git, Bun, Rust, Oxide, Effigy, and access to the released Git
+   dependencies and the reference's Effigy bundle.
 
-| Placeholder | Description | Example |
-|-------------|-------------|---------|
-| `{{PROJECT_NAME}}` | Human-readable project name | `Acme`, `MyApp` |
-| `{{PROJECT_SLUG}}` | Lowercase project identifier | `acme`, `myapp` |
-| `{{DB_NAME}}` | PostgreSQL database name | `acme`, `myapp_dev` |
-| `{{DB_USER}}` | PostgreSQL username | `root`, `postgres` |
-| `{{DB_PASSWORD}}` | PostgreSQL password | `postgres` |
-| `{{API_PORT}}` | API server port | `40011`, `3000` |
-| `{{ADMIN_PORT}}` | Admin frontend port | `40012`, `3001` |
-| `{{FRONT_PORT}}` | Public frontend port | `40013`, `3002` |
+   ```bash
+   git clone --depth 1 git@github.com:inflatable-cookie/underlay-reference.git myapp
+   cd myapp
+   rm -rf .git
+   git init
+   ```
 
-## Templates
+2. Rename the reference identities and paths for your app. Use the checklist
+   below; review replacements in context, especially migrations and example
+   data. Keep the root workspace and Effigy configuration.
+3. Choose compatible **released** Underlay train tags using
+   [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin).
+   Set the same `rust-v*` tag for all Underlay crates in
+   `apps/myapp-api/Cargo.toml`, and the `ts-v*` tag in the root and web app
+   `package.json` files. Set `config-v*` only if adding the standalone
+   `@inflatable-cookie/underlay-config` package; the reference uses the root
+   Underlay package's config export. Do not replace Nightfire or Poodle pins
+   with Underlay tags.
+4. Rename and pin changes require refreshed locks. Renaming also changes
+   identifier lengths and import order, so format the Rust workspace in write
+   mode first; the API's `oxide fmt --all --check` step reports the drift
+   otherwise. From the new root, resolve the locks once, review `bun.lock`
+   and `apps/myapp-api/Cargo.lock`, then verify reproducible restoration:
 
-### docker/docker-compose.dev.yml
+   ```bash
+   oxide fmt --all --manifest-path apps/myapp-api/Cargo.toml
+   bun install
+   oxide generate-lockfile --manifest-path apps/myapp-api/Cargo.toml
+   effigy workspace:js:prepare
+   oxide check --manifest-path apps/myapp-api/Cargo.toml --workspace --locked
+   bun run underlay-workspace-shape . --check-contracts
+   ```
 
-Docker Compose configuration for local development services:
+   The Effigy task performs the frozen root Bun install; `--locked` checks the
+   Cargo lock without changing it. Do not install per package. If you retain
+   the reference names, substitute `acme-api` for `myapp-api` above.
+5. Follow the reference README's local prerequisites and
+   [contract 024's bring-up](../docs/knowledge/contracts/024-new-app-bootstrap-and-bring-up.md#bring-up-rule):
+   run `effigy dev` to start the reference services, then `effigy state:local`,
+   `effigy health`, and `effigy test --plan`. The reference README describes
+   its host prerequisites and `effigy dev:down`. Once your repository is published,
+   teammates can use `effigy bootstrap <your-repo-url>` from outside it.
 
-- **PostgreSQL 16**: Database on port 5432
-- **MinIO**: S3-compatible blob storage (API: 9000, Console: 9001)
-- **MailHog**: Email testing (SMTP: 1025, Web UI: 8025)
+## Rename checklist
 
-Usage:
+For a project called `myapp`, rename `apps/acme-api`, `apps/acme-admin`,
+`apps/acme-front`, `packages/acme-client` and `packages/acme-ui` to the
+corresponding `myapp-*` paths. Search the entire tracked tree for the reference
+identities, including case variants; the search results give the exact files
+for the reference revision you copied:
+
 ```bash
-# Copy and customize
-cp templates/docker/docker-compose.dev.yml ./docker-compose.yml
-sed -i 's/{{PROJECT_NAME}}/myapp/g' docker-compose.yml
-sed -i 's/{{DB_NAME}}/myapp/g' docker-compose.yml
-sed -i 's/{{DB_USER}}/root/g' docker-compose.yml
-sed -i 's/{{DB_PASSWORD}}/postgres/g' docker-compose.yml
-
-# Start services
-docker compose up -d
+rg -n --hidden -i 'acme|underlay[-_ ]reference' --glob '!.git/**' --glob '!bun.lock' --glob '!Cargo.lock'
 ```
 
-## Quick Start
+Update these together:
 
-For a new project named "MyApp":
+- Root `package.json` workspace paths and name; each app/package `package.json`
+  name, `acme-client` workspace dependency and TypeScript imports.
+- Root and child `effigy.toml` catalog aliases, `bundle.dirs`, catalog and task
+  references, `host`, `project_name`, `workspace_subdir` and database name.
+- `apps/myapp-api/Cargo.toml` and `crates/*/Cargo.toml` crate names and
+  dependencies; Rust imports (`acme_*`), types such as
+  `AcmeLocalAuthService`, binary/task references and tests.
+- `config/*.toml`, API config code and tests: `acme_api` namespace,
+  hostnames, URLs, database, audience, mail addresses and media bucket. Keep
+  `config/effigy.toml`'s bucket aligned with the renamed Effigy project name.
+- SQL migrations and dev seeds using the `acme` schema, and all SQL queries
+  that address it. For an existing database, plan a migration instead of
+  rewriting applied migrations.
+- Web/client imports and identifiers such as `configureAcmeClient`, token and
+  storage keys (`acme_access_token`, `acme_refresh_token`), UI text, and
+  `ACME_*` variables if present. Review static-host headers and origins.
+- Root and package READMEs, `AGENTS.md`, `docs/`, and project metadata such
+  as `paseo.json`: replace reference-specific names, URLs and instructions
+  with your app's actual setup. Review historical examples rather than blindly
+  rewriting their meaning.
+
+Format the Rust workspace in write mode after renaming, before committing:
 
 ```bash
-# 1. Create project structure
-mkdir myapp && cd myapp
-
-# 2. Copy docker template
-cp /path/to/underlay/templates/docker/docker-compose.dev.yml ./docker-compose.yml
-
-# 3. Replace placeholders (macOS)
-sed -i '' 's/{{PROJECT_NAME}}/MyApp/g' docker-compose.yml
-sed -i '' 's/{{PROJECT_SLUG}}/myapp/g' docker-compose.yml
-sed -i '' 's/{{DB_NAME}}/myapp/g' docker-compose.yml
-sed -i '' 's/{{DB_USER}}/root/g' docker-compose.yml
-sed -i '' 's/{{DB_PASSWORD}}/postgres/g' docker-compose.yml
-sed -i '' 's/{{API_PORT}}/3000/g' scripts/*.sh
-sed -i '' 's/{{ADMIN_PORT}}/3001/g' scripts/*.sh
-sed -i '' 's/{{FRONT_PORT}}/3002/g' scripts/*.sh
-
-# 4. Run setup
-./scripts/setup.sh
+oxide fmt --all --manifest-path apps/myapp-api/Cargo.toml
 ```
 
-## Customization
+Leave `changelog.d` historical entries alone on purpose: they record the
+reference's own past, so do not rewrite their names or meaning.
 
-These templates are starting points. You should customize them for your project:
+Regenerate the locks after renaming; do not edit lockfiles by hand. Review the
+search results and the resulting diff for any remaining reference-specific
+values before committing.
 
-- Add or remove Docker services as needed
-- Adjust port mappings to avoid conflicts
-- Add project-specific setup steps
-- Include seed data creation
-- Add health checks and monitoring
+## Optional templates
 
-## See Also
+These files supplement the reference; copy them from an Underlay checkout only
+when needed, and adapt them to the consumer's setup:
 
-- [Local Development Guide](../docs/guides/140-local-development.md)
-- [Configuration Guide](../docs/guides/120-configuration.md)
-- [Database Guide](../docs/guides/050-database.md)
+- [`docker/docker-compose.dev.yml`](docker/docker-compose.dev.yml): local
+  PostgreSQL, MinIO and MailHog when not using the reference's Effigy-managed
+  services. Replace the four placeholders shown in the file before use.
+- [`config/env.example.toml`](config/env.example.toml): starting point for a
+  workspace that needs to create `config/env.toml`; the reference already has
+  one. Declare keys, not secret values.
+- [`config/env-usage-allowlist.example.txt`](config/env-usage-allowlist.example.txt):
+  starting allowlist for the optional env-usage boundary check; tailor its paths
+  to the consumer. See the [config rollout kit](../docs/guides/121-consumer-config-rollout-kit.md).
+- [`static-host/headers.example`](static-host/headers.example): security
+  headers for an adapter-static app served by a compatible static host. Follow
+  the [static-host notes](static-host/README.md) and set the API origin.

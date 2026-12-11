@@ -4,6 +4,104 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-11
+
+### Breaking
+
+- The embedded config contract moves to 2.0 (was 1.2). The TypeScript config
+  loader now fails with `services.postgres.statement_cache_capacity` when
+  `services.postgres.pooling = "transaction"` and the capacity is `0`,
+  matching the Rust loader. Unset the value or set a positive one. Session
+  pooling still accepts zero. Upgrade together with `rust-v0.15.0` (and
+  `config-v0.15.0` where the standalone package is used), since every train
+  in a consumer must share the config epoch.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference and Acowtancy (Dairy, Cream and the
+  root, wherever the config contract is checked).
+- Train pins and contract versions: `ts-v0.16.0`, config contract 2.0, wire
+  contract 1.0 unchanged. Requires `rust-v0.15.0`, plus `config-v0.15.0`
+  for standalone config users.
+- Required actions:
+  - Remove `statement_cache_capacity = 0` under transaction pooling, if set.
+  - Bump all three trains together.
+- Validation:
+  - `underlay-workspace-shape . --check-contracts` reports config 2.0 on
+    every train.
+  - `underlay-consumer-security .` passes for each web app (CSP is now
+    checked per app).
+- Deprecation/removal date: `n/a`
+- Rollback: pin `ts-v0.15.0` together with `rust-v0.14.2` and
+  `config-v0.14.0`.
+
+### Changed
+
+- **Behaviour change:** `underlay-consumer-security` checks CSP per web app;
+  workspaces that relied on another app’s CSP configuration can now fail.
+
+## [0.15.0] - 2026-12-11
+
+### Breaking
+
+- In `ts-v0.15.0`, `createCspResolveOptions` stops stamping nonces into rendered
+  HTML and forwards the supplied options unchanged. Its return type now makes
+  `transformPageChunk` optional. `generateNonce` and `applyCspHeaders` are
+  also deprecated. `applyCspHeaders` preserves existing enforcing and
+  report-only CSP headers. On a response without either header, its nonce
+  argument still adds a CSP source, so standalone callers must supply a
+  matching nonce through their own renderer.
+
+  **Migration for underlay-reference (`acme-front`, `acme-admin`) and Acowtancy
+  Dairy.** Remove the manual nonce and CSP calls from `src/hooks.server.ts`.
+  Pass existing options to `resolve` directly and use `applySecurityHeaders`
+  for non-CSP headers. Move the policy to `kit.csp` in Kit 2 or to the
+  `sveltekit({ csp })` plugin options in Kit 3. Keep Dairy's existing hash
+  mode for its static build. For static output, verify the built hashes and
+  the host's CSP together.
+
+  On a dynamically served page, verify that the enforcing CSP header nonce
+  matches the script nonces in the HTML and that an injected body script with
+  `nonce="%sveltekit.nonce%"` keeps the literal value and stays inert. See the
+  [security guide](../docs/guides/068-security.md#content-security-policy-csp).
+
+  The `underlay-consumer-security` `csp-served` check now accepts a `csp`
+  option in `svelte.config.*` or `vite.config.*` as a serving-layer source.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference (`acme-front`, `acme-admin`) and
+  Acowtancy Dairy, wherever `src/hooks.server.ts` calls `generateNonce`,
+  `createCspResolveOptions` or `applyCspHeaders`.
+- Train pins and contract versions: `ts-v0.15.0`; wire and config contracts
+  unchanged. Pair with `rust-v0.14.2` for the auth security fixes.
+- Required actions:
+  - Move CSP to `kit.csp` (Kit 2) or `sveltekit({ csp })` (Kit 3) and drop the
+    manual nonce calls, per the migration note above.
+- Validation:
+  - A served page's CSP header nonce matches its script nonces, and an
+    injected `nonce="%sveltekit.nonce%"` stays literal.
+  - `bunx underlay-consumer-security .` reports `PASS csp-served`.
+- Deprecation/removal date: `n/a` (the deprecated helpers remain until a
+  later minor).
+- Rollback: pin `ts-v0.14.0`. That restores nonce stamping and drops the
+  route-protection fix.
+- Reference docs:
+  - [Security guide](../docs/guides/068-security.md#content-security-policy-csp)
+
+### Security
+
+- Route protection now fails closed on encoded separators and dot segments:
+  `isPublicPath` never treats a path containing `%2F`, `%5C` or `%2E` (any
+  case, including double-encoded forms) as public, and `normalizePath`
+  returns `""` for encoded separators and nested percent escapes. This
+  closes bypasses where `/admin/users/..%2F..%2Flogin` or `/%256cogin`
+  matched the public `/login` path while SvelteKit routing served a
+  protected dynamic route. Matching otherwise mirrors the router's single
+  `decode_pathname` pass (`%25` preserved, `decodeURI` per piece).
+
 ## [0.14.0] - 2026-12-11
 
 ### Security

@@ -473,3 +473,194 @@ async fn atomic_cooldown_insert_deduplicates_concurrent_requests() {
         "exactly one concurrent scoped alert should insert"
     );
 }
+
+fn ip_input(now: chrono::DateTime<Utc>, ip: &str) -> SecurityAlertEventInput {
+    SecurityAlertEventInput {
+        alert_type: SecurityAlertType::LoginFailuresFromIp,
+        ip_address: ip.to_string(),
+        window_started_at: now - Duration::minutes(5),
+        window_ended_at: now,
+        counts: LoginAttemptSignalCounts {
+            failed_attempts: 10,
+            distinct_users: 2,
+            lockouts: 0,
+        },
+        details: json!({}),
+    }
+}
+
+fn scoped_input(now: chrono::DateTime<Utc>, scope_key: &str) -> ScopedSecurityAlertEventInput {
+    ScopedSecurityAlertEventInput {
+        alert_type: SecurityAlertType::LoginFailuresForAccount,
+        scope_key: scope_key.to_string(),
+        ip_address: None,
+        window_started_at: now - Duration::minutes(5),
+        window_ended_at: now,
+        failed_attempts: 15,
+        details: json!({}),
+    }
+}
+
+/// The fixture's schema is first on the search path, so these name one table.
+fn spellings(fx: &Fixture) -> (SecurityAlertEventsTable, SecurityAlertEventsTable) {
+    (
+        fx.alert_events.clone(),
+        SecurityAlertEventsTable::parse("security_alert_events").expect("unqualified table"),
+    )
+}
+
+async fn assert_blocks_until_commit<T: std::fmt::Debug + Send + 'static>(
+    contender: tokio::task::JoinHandle<T>,
+    holder: sqlx::Transaction<'static, sqlx::Postgres>,
+) -> T {
+    tokio::pin!(contender);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(400), &mut contender).await;
+    assert!(
+        early.is_err(),
+        "a differently spelled name for the same table must wait on the same lock, got {early:?}"
+    );
+    holder.commit().await.expect("commit holder");
+    contender.await.expect("contender task")
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn ip_cooldown_lock_is_shared_across_table_spellings() {
+    let fx = setup().await;
+    let (qualified, unqualified) = spellings(&fx);
+    let now = Utc::now();
+    let input = ip_input(now, "203.0.113.77");
+    let cooldown = Duration::minutes(30);
+
+    let mut holder = fx.db.pool().begin().await.unwrap();
+    insert_alert_event_if_not_in_cooldown_in_tx(&mut holder, &qualified, &input, cooldown, now)
+        .await
+        .unwrap()
+        .expect("holder inserts");
+
+    let pool = fx.db.pool().clone();
+    let contender_input = input.clone();
+    let contender = tokio::spawn(async move {
+        insert_alert_event_if_not_in_cooldown(&pool, &unqualified, &contender_input, cooldown, now)
+            .await
+            .unwrap()
+    });
+    let result = assert_blocks_until_commit(contender, holder).await;
+    assert_eq!(result, None, "the waiter sees the committed alert");
+    fx.db.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn scoped_cooldown_lock_is_shared_across_table_spellings() {
+    let fx = setup().await;
+    let (qualified, unqualified) = spellings(&fx);
+    let now = Utc::now();
+    let input = scoped_input(now, "account:spelling");
+    let cooldown = Duration::minutes(30);
+
+    let mut holder = fx.db.pool().begin().await.unwrap();
+    insert_scoped_alert_event_if_not_in_cooldown_in_tx(
+        &mut holder,
+        &unqualified,
+        &input,
+        cooldown,
+        now,
+    )
+    .await
+    .unwrap()
+    .expect("holder inserts");
+
+    let pool = fx.db.pool().clone();
+    let contender_input = input.clone();
+    let contender = tokio::spawn(async move {
+        insert_scoped_alert_event_if_not_in_cooldown(
+            &pool,
+            &qualified,
+            &contender_input,
+            cooldown,
+            now,
+        )
+        .await
+        .unwrap()
+    });
+    let result = assert_blocks_until_commit(contender, holder).await;
+    assert_eq!(result, None, "the waiter sees the committed alert");
+    fx.db.cleanup().await.unwrap();
+}
+
+/// Pool wrappers must not inherit a stricter database default: under Repeatable
+/// Read the waiter's snapshot predates the holder's commit and it would insert
+/// a duplicate.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn cooldown_wrappers_run_at_read_committed_under_a_stricter_default() {
+    let fx = setup().await;
+    let schema = fx.db.schema_name().to_string();
+    let strict_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(move |conn, _meta| {
+            let schema = schema.clone();
+            Box::pin(async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "SET default_transaction_isolation TO 'repeatable read'; \
+                     SET search_path TO {schema}, public"
+                )))
+                .execute(&mut *conn)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*fx.db.pool().connect_options()).clone())
+        .await
+        .expect("strict-default pool");
+    let now = Utc::now();
+    let cooldown = Duration::minutes(30);
+    let table = fx.alert_events.clone();
+
+    let ip = ip_input(now, "203.0.113.88");
+    let scoped = scoped_input(now, "account:isolation");
+
+    let mut holder = strict_pool.begin().await.unwrap();
+    insert_alert_event_if_not_in_cooldown_in_tx(&mut holder, &table, &ip, cooldown, now)
+        .await
+        .unwrap()
+        .expect("holder inserts ip alert");
+    insert_scoped_alert_event_if_not_in_cooldown_in_tx(&mut holder, &table, &scoped, cooldown, now)
+        .await
+        .unwrap()
+        .expect("holder inserts scoped alert");
+
+    let (ip_pool, ip_table, ip_in) = (strict_pool.clone(), table.clone(), ip.clone());
+    let ip_waiter = tokio::spawn(async move {
+        insert_alert_event_if_not_in_cooldown(&ip_pool, &ip_table, &ip_in, cooldown, now)
+            .await
+            .unwrap()
+    });
+    let (sc_pool, sc_table, sc_in) = (strict_pool.clone(), table.clone(), scoped.clone());
+    let scoped_waiter = tokio::spawn(async move {
+        insert_scoped_alert_event_if_not_in_cooldown(&sc_pool, &sc_table, &sc_in, cooldown, now)
+            .await
+            .unwrap()
+    });
+    // Let both waiters take their snapshot position and block on the locks.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    holder.commit().await.unwrap();
+
+    assert_eq!(ip_waiter.await.unwrap(), None, "no duplicate IP alert");
+    assert_eq!(
+        scoped_waiter.await.unwrap(),
+        None,
+        "no duplicate scoped alert"
+    );
+    let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {}",
+        table.quoted()
+    )))
+    .fetch_one(fx.db.pool())
+    .await
+    .unwrap();
+    assert_eq!(rows, 2);
+    strict_pool.close().await;
+    fx.db.cleanup().await.unwrap();
+}

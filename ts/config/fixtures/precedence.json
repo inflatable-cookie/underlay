@@ -153,7 +153,7 @@
         "default.toml": [
           "[services.postgres]",
           "pooling = \"transaction\"",
-          "statement_cache_capacity = 0"
+          "statement_cache_capacity = 1"
         ]
       },
       "env": {
@@ -163,6 +163,24 @@
       "expect": {
         "values": {
           "services.postgres.pooling": "transaction",
+          "services.postgres.statement_cache_capacity": 1
+        }
+      }
+    },
+    {
+      "name": "session pooling keeps a zero statement cache",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "statement_cache_capacity = 0"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "values": {
+          "services.postgres.pooling": "session",
           "services.postgres.statement_cache_capacity": 0
         }
       }
@@ -264,6 +282,24 @@
           "services.postgres.pooling": "transaction"
         },
         "unset": [
+          "services.postgres.statement_cache_capacity"
+        ]
+      }
+    },
+    {
+      "name": "transaction pooling rejects a zero statement cache",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\"",
+          "statement_cache_capacity = 0"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
           "services.postgres.statement_cache_capacity"
         ]
       }

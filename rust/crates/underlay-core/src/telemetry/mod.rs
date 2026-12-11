@@ -1,6 +1,8 @@
 //! Tracing subscriber setup for Underlay applications.
 
 pub use crate::{Environment, LogFormat};
+use tracing_subscriber::util::SubscriberInitExt;
+pub use tracing_subscriber::util::TryInitError;
 use tracing_subscriber::{fmt, EnvFilter};
 
 /// Configuration for observability (logging, tracing).
@@ -59,8 +61,8 @@ impl ObservabilityConfig {
 
     /// Create a config with environment-appropriate defaults.
     ///
-    /// - Local/Dev: Pretty format
-    /// - Staging/Prod/Test: JSON format
+    /// - Local/Effigy/Test: Pretty format
+    /// - Dev/Staging/Prod: JSON format
     pub fn for_environment(env: Environment) -> Self {
         Self {
             level: None,
@@ -107,43 +109,54 @@ impl ObservabilityConfig {
 /// Conventions:
 /// - Prefer `RUST_LOG` for runtime filtering.
 /// - Fall back to `config.level` if `RUST_LOG` is absent.
-/// - Use Pretty format for local/dev; JSON format for staging/prod.
+/// - Use the configured format. Environment-based defaults are Pretty for
+///   Local/Effigy/Test and JSON for Dev/Staging/Prod.
 ///
-/// # Pretty Format (Local/Dev)
+/// # Pretty Format
 ///
 /// Human-readable output with colors, suitable for terminal viewing.
 ///
-/// # JSON Format (Staging/Prod)
+/// # JSON Format
 ///
 /// Structured JSON output optimized for log aggregation systems:
 /// - Includes current span context
 /// - Emits span close events for timing
 /// - Flattens event fields for easier querying
+///
+/// # Panics
+///
+/// Panics if global initialization fails. Use [`try_init_tracing`] to handle
+/// this error, for example when another subscriber is already installed.
 pub fn init_tracing(config: ObservabilityConfig) {
+    try_init_tracing(config).expect("failed to initialize global tracing");
+}
+
+/// Try to initialize global `tracing` using the configured format and filter.
+///
+/// Returns an error if a global subscriber is already installed or if the
+/// global log bridge cannot be installed.
+pub fn try_init_tracing(config: ObservabilityConfig) -> Result<(), TryInitError> {
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
         let level = config.level().unwrap_or("info");
         EnvFilter::new(level)
     });
 
     match config.format() {
-        LogFormat::Pretty => {
-            fmt()
-                .pretty()
-                .with_env_filter(env_filter)
-                .with_target(true)
-                .init();
-        }
-        LogFormat::Json => {
-            // Enhanced JSON format for log aggregation systems
-            fmt()
-                .json()
-                .with_env_filter(env_filter)
-                .with_target(true)
-                .with_current_span(true)
-                .with_span_events(fmt::format::FmtSpan::CLOSE)
-                .flatten_event(true)
-                .init();
-        }
+        LogFormat::Pretty => fmt()
+            .pretty()
+            .with_env_filter(env_filter)
+            .with_target(true)
+            .finish()
+            .try_init(),
+        LogFormat::Json => fmt()
+            .json()
+            .with_env_filter(env_filter)
+            .with_target(true)
+            .with_current_span(true)
+            .with_span_events(fmt::format::FmtSpan::CLOSE)
+            .flatten_event(true)
+            .finish()
+            .try_init(),
     }
 }
 
@@ -151,8 +164,10 @@ pub fn init_tracing(config: ObservabilityConfig) {
 ///
 /// This is a convenience function that selects the appropriate log format
 /// based on the runtime environment:
-/// - Local/Dev: Pretty text format for readability
-/// - Staging/Prod/Test: JSON format for log aggregation
+/// - Local/Effigy/Test: Pretty text format for readability
+/// - Dev/Staging/Prod: JSON format for log aggregation
+///
+/// Panics if global initialization fails, like [`init_tracing`].
 ///
 /// # Example
 ///

@@ -176,6 +176,7 @@ The extra header applies to this layer. The helper satisfies `cors-canonical`.
 
 For transaction pooling, set `services.postgres.pooling = "transaction"` and
 provide the direct session connection as `MIGRATION_DATABASE_URL` when deployed.
-Use PgBouncer 1.21 or newer with `max_prepared_statements` greater than zero.
+Use PgBouncer 1.21 or newer with `max_prepared_statements` greater than zero,
+and leave `statement_cache_capacity` unset or above zero: zero fails config load.
 `DbConfig::from_section` carries both connection settings; use
 `underlay_db::create_migration_pool` for migrations.

@@ -54,6 +54,19 @@
 //!     age: i32,
 //! }
 //! ```
+//!
+//! Repeating a bound inside one validator is a compile error, because the
+//! later value would silently overwrite the earlier one:
+//!
+//! ```compile_fail
+//! use underlay_core::validation::Validate;
+//!
+//! #[derive(Validate)]
+//! struct CreateUserRequest {
+//!     #[validate(length(min = 8, min = 10))]
+//!     password: String,
+//! }
+//! ```
 
 mod error;
 pub mod validators;

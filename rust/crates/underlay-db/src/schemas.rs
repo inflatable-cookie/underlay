@@ -33,6 +33,9 @@ pub fn parse_schema_name(schema: &str) -> Result<SqlIdentifier, IdentifierError>
 
 /// Drop typed schema identifiers (CASCADE) in a safe, guarded way.
 ///
+/// The whole batch runs in one transaction: if any statement fails, no schema
+/// in the batch is dropped.
+///
 /// This helper is intended for local/dev reset tooling.
 pub async fn drop_schema_identifiers<S, I>(
     pool: &DbPool,
@@ -43,26 +46,43 @@ where
     I: IntoIterator<Item = S>,
     S: Borrow<SqlIdentifier>,
 {
-    if !guard.is_allowed() {
-        return Err(sqlx::Error::Protocol(
-            "destructive operations are not allowed".into(),
-        ));
-    }
-
-    for schema in schemas {
-        drop_schema_identifier(pool, schema.borrow()).await?;
-    }
-
-    Ok(())
+    ensure_allowed(guard)?;
+    let schemas: Vec<SqlIdentifier> = schemas
+        .into_iter()
+        .map(|schema| schema.borrow().clone())
+        .collect();
+    drop_schema_batch(pool, &schemas).await
 }
 
-async fn drop_schema_identifier(pool: &DbPool, schema: &SqlIdentifier) -> Result<(), sqlx::Error> {
-    let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", schema.quoted());
-    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
-    Ok(())
+fn ensure_allowed(guard: DestructiveGuard) -> Result<(), sqlx::Error> {
+    if guard.is_allowed() {
+        Ok(())
+    } else {
+        Err(sqlx::Error::Protocol(
+            "destructive operations are not allowed".into(),
+        ))
+    }
+}
+
+async fn drop_schema_batch(pool: &DbPool, schemas: &[SqlIdentifier]) -> Result<(), sqlx::Error> {
+    if schemas.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for schema in schemas {
+        let sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", schema.quoted());
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
 }
 
 /// Drop schemas (CASCADE) in a safe, guarded way.
+///
+/// Every name is validated before any DDL runs, and the batch runs in one
+/// transaction: an invalid name or a failing statement leaves all schemas in
+/// place.
 ///
 /// This helper is intended for local/dev reset tooling.
 pub async fn drop_schemas<S, I>(
@@ -74,20 +94,15 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    if !guard.is_allowed() {
-        return Err(sqlx::Error::Protocol(
-            "destructive operations are not allowed".into(),
-        ));
-    }
-
-    for schema in schemas {
-        let schema = schema.as_ref();
-        let schema = parse_schema_name(schema)
-            .map_err(|err| sqlx::Error::Protocol(format!("invalid schema name: {err}")))?;
-        drop_schema_identifier(pool, &schema).await?;
-    }
-
-    Ok(())
+    ensure_allowed(guard)?;
+    let schemas = schemas
+        .into_iter()
+        .map(|schema| {
+            parse_schema_name(schema.as_ref())
+                .map_err(|err| sqlx::Error::Protocol(format!("invalid schema name: {err}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    drop_schema_batch(pool, &schemas).await
 }
 
 #[cfg(test)]

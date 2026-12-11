@@ -95,10 +95,35 @@ Single-statement APIs such as audit append that already accept a `PgExecutor`
 use that executor for composition. See [Contract 122](122-rust-public-api-inventory.md)
 for the consumer-implemented soft-delete trait.
 
+`impl_soft_deletable!` classifies a missing, already-deleted, or newly deleted
+row within one statement. Existing rows, including already-deleted ones, are
+locked until the transaction ends.
+
 For app-owned repositories, construct a transaction-scoped repository that
 borrows the caller's `&mut PgConnection`. Its methods reborrow the same
 connection for each statement. Release the repository's borrow before the
 caller finishes the transaction.
+
+### Reorder scope coordination
+
+`reorder_scoped` and `reorder_scoped_in_tx` take a transaction advisory lock
+before reading the complete set of IDs, including for an empty collection.
+They also lock the selected rows through the weight update. Use `READ COMMITTED`
+so the membership read sees changes committed by the previous lock holder.
+
+Before an insert, delete, restore, or move changes membership, call
+`underlay_db::lock_reorder_scope_in_tx(&mut tx, &table, scope)` in the same
+SQLx transaction. Take the lock before reading membership or locking member
+rows and hold it through commit or rollback. Only writers that take this lock
+participate in the complete-set guarantee.
+
+The lock uses the resolved table and, for a parent scope, the parent column
+and ID. Active-only and all-row scopes for the same parent share a lock.
+A move takes both source and destination locks in a consistent order (for
+example, by UUID for the same parent column). Use the whole-table scope when a
+write cannot identify every affected parent scope. The whole-table lock also
+coordinates with parent locks, so acquire it first when a transaction needs
+both.
 
 ### Structural migration rule
 

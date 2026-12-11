@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Read unset paths from the ignored machine-local configuration.
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 read_local_path() (
   if [[ -f "$REPO_ROOT/.agents.local.env" ]]; then
@@ -11,141 +10,75 @@ read_local_path() (
   fi
 )
 
-SONGSPROUT_NURSERY_DIR="${SONGSPROUT_NURSERY_DIR:-$(read_local_path SONGSPROUT_NURSERY_DIR)}"
-: "${SONGSPROUT_NURSERY_DIR:?Set SONGSPROUT_NURSERY_DIR to the relevant checkout path}"
-SONGSPROUT_BLOOM_DIR="${SONGSPROUT_BLOOM_DIR:-$(read_local_path SONGSPROUT_BLOOM_DIR)}"
-: "${SONGSPROUT_BLOOM_DIR:?Set SONGSPROUT_BLOOM_DIR to the relevant checkout path}"
-ACOWTANCY_FARMYARD_DIR="${ACOWTANCY_FARMYARD_DIR:-$(read_local_path ACOWTANCY_FARMYARD_DIR)}"
-: "${ACOWTANCY_FARMYARD_DIR:?Set ACOWTANCY_FARMYARD_DIR to the relevant checkout path}"
-ACOWTANCY_DAIRY_DIR="${ACOWTANCY_DAIRY_DIR:-$(read_local_path ACOWTANCY_DAIRY_DIR)}"
-: "${ACOWTANCY_DAIRY_DIR:?Set ACOWTANCY_DAIRY_DIR to the relevant checkout path}"
+UNDERLAY_REFERENCE_DIR="${UNDERLAY_REFERENCE_DIR:-$(read_local_path UNDERLAY_REFERENCE_DIR)}"
+: "${UNDERLAY_REFERENCE_DIR:?Set UNDERLAY_REFERENCE_DIR to the consumer root}"
+ACOWTANCY_DIR="${ACOWTANCY_DIR:-$(read_local_path ACOWTANCY_DIR)}"
+: "${ACOWTANCY_DIR:?Set ACOWTANCY_DIR to the consumer root}"
 
-SONGSPROUT_API_BASE="${SONGSPROUT_API_BASE:-http://127.0.0.1:4100}"
-DAIRY_API_BASE="${DAIRY_API_BASE:-http://localhost:40001}"
+REFERENCE_API_ORIGIN="${REFERENCE_API_ORIGIN:-https://api.acme.test}"
+REFERENCE_ADMIN_ORIGIN="${REFERENCE_ADMIN_ORIGIN:-https://admin.acme.test}"
+REFERENCE_FRONT_ORIGIN="${REFERENCE_FRONT_ORIGIN:-https://acme.test}"
+FARMYARD_ORIGIN="${FARMYARD_ORIGIN:-https://farmyard.acowtancy.test}"
+DAIRY_ORIGIN="${DAIRY_ORIGIN:-https://dairy.acowtancy.test}"
+CREAM_ORIGIN="${CREAM_ORIGIN:-https://acowtancy.test}"
 SKIP_GOOGLE_OAUTH_CHECKS="${SKIP_GOOGLE_OAUTH_CHECKS:-0}"
-
 PASS=0
 FAIL=0
 
-ok() {
-  PASS=$((PASS + 1))
-  printf '[PASS] %s\n' "$1"
-}
+ok() { PASS=$((PASS + 1)); printf '[PASS] %s\n' "$1"; }
+warn() { FAIL=$((FAIL + 1)); printf '[BLOCKED] %s\n' "$1"; }
 
-warn() {
-  FAIL=$((FAIL + 1))
-  printf '[BLOCKED] %s\n' "$1"
-}
-
-file_has_nonempty_key() {
-  local file="$1"
-  local key="$2"
-  [[ -f "$file" ]] || return 1
-  # Matches KEY=value where value is non-empty and not commented
-  rg -q "^${key}=.+$" "$file"
-}
-
-check_key_group() {
-  local file="$1"
-  local label="$2"
-  shift 2
-  local missing=()
-
-  for key in "$@"; do
-    if ! file_has_nonempty_key "$file" "$key"; then
-      missing+=("$key")
-    fi
-  done
-
-  if [[ ${#missing[@]} -eq 0 ]]; then
-    ok "$label configured in $(basename "$file")"
+check_posture() {
+  local root="$1" label="$2" consumer="$3" authority="$1/node_modules/.bin/underlay-env-authority" probe
+  if bun "$REPO_ROOT/scripts/auth-readiness-config.mjs" "$root"; then
+    ok "$label typed config"
   else
-    warn "$label missing keys in $(basename "$file"): ${missing[*]}"
+    warn "$label typed config"
+  fi
+  if [[ ! -f "$root/config/env.toml" && -f "$root/config/required-secrets.txt" ]]; then
+    printf '[INFO] %s uses legacy secret authority; live process key presence is not checked\n' "$label"
+  elif [[ ! -f "$root/config/env.toml" ]]; then
+    warn "$label config/env.toml missing; cannot check process keys"
+  elif [[ ! -x "$authority" ]]; then
+    warn "$label env-authority executable missing; install consumer dependencies"
+  # A static-only checker can silently accept --live. Prove this consumer's
+  # live check rejects absent JWT keys before trusting a successful result.
+  elif probe="$(env -i PATH="$PATH" ENVIRONMENT=effigy "$authority" --live --consumer "$consumer" "$root" 2>&1)" || { [[ "$probe" != *AUTH_JWT_PRIVATE_KEY* || "$probe" != *AUTH_JWT_PUBLIC_KEY* ]]; }; then
+    warn "$label env-authority cannot verify missing JWT keys for $consumer"
+  elif "$authority" --live --consumer "$consumer" "$root"; then
+    ok "$label required process environment keys"
+  else
+    warn "$label required process environment keys"
   fi
 }
 
 http_check() {
-  local label="$1"
-  local url="$2"
-  local code
-  code="$(curl -sS -o /dev/null -w "%{http_code}" --max-time 3 "$url" || true)"
-  if [[ "$code" =~ ^(200|401|403|404|405|422)$ ]]; then
+  local label="$1" url="$2" expected="$3" code
+  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 "$url" || true)"
+  if [[ "$code" =~ $expected ]]; then
     ok "$label reachable ($code)"
   else
-    warn "$label unreachable (status=$code)"
+    warn "$label unreachable or unexpected (status=$code)"
   fi
 }
 
-printf 'Auth Live E2E Readiness\n'
-printf 'Date: %s\n\n' "$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" == "1" ]]; then
-  printf 'Mode: SKIP_GOOGLE_OAUTH_CHECKS=1 (OAuth credential checks skipped)\n\n'
-fi
+printf 'Auth Live E2E Readiness\n\n'
+printf 'Checks process environment, not the running services’ environment. Conditional OAuth credentials and actual browser round trips require separate verification.\n\n'
+printf '## Underlay Reference: acme-api, admin, front\n'
+check_posture "$UNDERLAY_REFERENCE_DIR" 'Underlay Reference' api
+http_check 'Acme API login' "$REFERENCE_API_ORIGIN/v1/auth/login" '^(400|401|403|405|415|422)$'
+http_check 'Acme API passkey login' "$REFERENCE_API_ORIGIN/v1/auth/passkeys/login/start" '^(400|401|403|405|415|422)$'
+http_check 'Acme admin login' "$REFERENCE_ADMIN_ORIGIN/login" '^(200|30[12378])$'
+http_check 'Acme front login' "$REFERENCE_FRONT_ORIGIN/login" '^(200|30[12378])$'
 
-printf '## Songsprout\n'
-check_key_group \
-  "$SONGSPROUT_NURSERY_DIR/.env" \
-  "JWT keys" \
-  AUTH_JWT_PRIVATE_KEY AUTH_JWT_PUBLIC_KEY
-check_key_group \
-  "$SONGSPROUT_NURSERY_DIR/.env" \
-  "WebAuthn RP config" \
-  WEBAUTHN_RP_ID WEBAUTHN_RP_ORIGIN WEBAUTHN_RP_NAME
-if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" == "1" ]]; then
-  ok "Google OAuth config check skipped for Songsprout"
-else
-  check_key_group \
-    "$SONGSPROUT_NURSERY_DIR/.env" \
-    "Google OAuth config" \
-    AUTH_GOOGLE_CLIENT_ID AUTH_GOOGLE_CLIENT_SECRET AUTH_GOOGLE_REDIRECT_URI
+printf '\n## Acowtancy: Farmyard, Dairy, Cream\n'
+check_posture "$ACOWTANCY_DIR" Acowtancy farmyard-api
+http_check 'Farmyard login' "$FARMYARD_ORIGIN/v1/auth/login" '^(400|401|403|405|415|422)$'
+http_check 'Farmyard passkey login' "$FARMYARD_ORIGIN/v1/auth/passkeys/login/start" '^(400|401|403|405|415|422)$'
+if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" != 1 ]]; then
+  http_check 'Farmyard Google OAuth start' "$FARMYARD_ORIGIN/v1/auth/oauth/google/start" '^(200|30[12378]|400|401|403|405|422)$'
 fi
-
-if [[ -f "$SONGSPROUT_BLOOM_DIR/src/routes/(auth)/+layout.svelte" ]]; then
-  ok "Auth route layout present in Songsprout bloom"
-else
-  warn "Auth route layout missing in Songsprout bloom"
-fi
-
-http_check "Songsprout API auth login route" "$SONGSPROUT_API_BASE/v1/auth/login"
-if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" == "1" ]]; then
-  ok "Songsprout API oauth route check skipped"
-else
-  http_check "Songsprout API oauth start route" "$SONGSPROUT_API_BASE/v1/auth/oauth/google/start"
-fi
-
-printf '\n## Acowtancy Dairy/Farmyard\n'
-check_key_group \
-  "$ACOWTANCY_FARMYARD_DIR/.env" \
-  "JWT keys" \
-  AUTH_JWT_PRIVATE_KEY AUTH_JWT_PUBLIC_KEY
-check_key_group \
-  "$ACOWTANCY_FARMYARD_DIR/.env" \
-  "WebAuthn RP config" \
-  WEBAUTHN_RP_ID WEBAUTHN_RP_ORIGIN WEBAUTHN_RP_NAME
-if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" == "1" ]]; then
-  ok "Google OAuth config check skipped for Acowtancy"
-else
-  check_key_group \
-    "$ACOWTANCY_FARMYARD_DIR/.env" \
-    "Google OAuth config" \
-    AUTH_GOOGLE_CLIENT_ID AUTH_GOOGLE_CLIENT_SECRET AUTH_GOOGLE_REDIRECT_URI
-fi
-
-if [[ -f "$ACOWTANCY_DAIRY_DIR/tests/auth-login-page.test.ts" ]]; then
-  ok "Dairy browser-path auth test present"
-else
-  warn "Dairy browser-path auth test missing"
-fi
-
-http_check "Dairy API auth login route" "$DAIRY_API_BASE/v1/auth/login"
-if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" == "1" ]]; then
-  ok "Dairy API oauth route check skipped"
-else
-  http_check "Dairy API oauth start route" "$DAIRY_API_BASE/v1/auth/oauth/google/start"
-fi
-
+http_check 'Dairy login' "$DAIRY_ORIGIN/login" '^(200|30[12378])$'
+http_check 'Cream login' "$CREAM_ORIGIN/login" '^(200|30[12378])$'
 printf '\nSummary: %s pass, %s blocked\n' "$PASS" "$FAIL"
-
-if [[ "$FAIL" -gt 0 ]]; then
-  exit 2
-fi
+[[ "$FAIL" -eq 0 ]] || exit 2

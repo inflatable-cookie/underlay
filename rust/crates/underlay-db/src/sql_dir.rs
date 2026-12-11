@@ -73,6 +73,12 @@ impl SqlDirOptions {
 /// sqlx's migration system (`sqlx::migrate!`) so the binary can embed migrations.
 /// For transaction-pooled applications, pass a session pool from
 /// [`crate::create_migration_pool`] for migrations or session-dependent SQL.
+///
+/// The whole run uses one connection checked out from `pool`, so session state
+/// set by one statement or file (`SET`, temporary tables, session advisory
+/// locks) is visible to the next. The run is not wrapped in a transaction. The
+/// connection is closed rather than returned to the pool afterwards, so session
+/// state never leaks to other users of the pool.
 pub async fn run_sql_dir(pool: &DbPool, dir: impl AsRef<Path>) -> Result<(), sqlx::Error> {
     run_sql_dir_with_options(pool, dir, SqlDirOptions::default()).await
 }
@@ -103,11 +109,26 @@ pub async fn run_sql_dir_with_options(
         sql_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     }
 
-    for path in sql_files {
-        let sql = tokio::fs::read_to_string(&path)
-            .await
-            .map_err(sqlx::Error::Io)?;
+    // Read every script before touching the database so an unreadable file
+    // fails the run before any statement executes.
+    let mut scripts = Vec::with_capacity(sql_files.len());
+    for path in &sql_files {
+        scripts.push(
+            tokio::fs::read_to_string(path)
+                .await
+                .map_err(sqlx::Error::Io)?,
+        );
+    }
 
+    if scripts.is_empty() {
+        return Ok(());
+    }
+
+    let mut conn = pool.acquire().await?;
+    // Scripts may change session state; do not hand that connection back.
+    conn.close_on_drop();
+
+    for sql in &scripts {
         if options.split_on_semicolon() {
             for stmt in sql.split(';') {
                 let trimmed = stmt.trim();
@@ -118,14 +139,14 @@ pub async fn run_sql_dir_with_options(
                 // SQL failures stay real `sqlx::Error` values so callers keep
                 // the database error kind instead of a wrapped IO error.
                 sqlx::query(sqlx::AssertSqlSafe(trimmed))
-                    .execute(pool)
+                    .execute(&mut *conn)
                     .await?;
             }
         } else {
             // Run the whole file as one script so procedural blocks containing
             // semicolons (`DO $$ ... $$`, function bodies) stay intact.
             sqlx::raw_sql(sqlx::AssertSqlSafe(sql.as_str()))
-                .execute(pool)
+                .execute(&mut *conn)
                 .await?;
         }
     }
@@ -166,6 +187,18 @@ mod tests {
         assert_eq!(options.extension(), "seed");
         assert!(!options.sort());
         assert!(!options.split_on_semicolon());
+    }
+
+    #[tokio::test]
+    async fn a_directory_without_scripts_runs_without_a_connection() {
+        let dir = unique_dir("empty");
+        std::fs::create_dir_all(&dir).expect("create fixture");
+        std::fs::write(dir.join("notes.txt"), "not sql").expect("write other file");
+        // The lazy pool cannot connect, so success proves nothing was checked out.
+        run_sql_dir_with_options(&lazy_pool(), &dir, SqlDirOptions::new())
+            .await
+            .expect("an empty script set is a no-op");
+        std::fs::remove_dir_all(&dir).expect("remove fixture");
     }
 
     #[tokio::test]

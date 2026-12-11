@@ -258,6 +258,11 @@ Rules:
   afterthought
 - the login miss paths (unknown email, no password credential) run one KDF
   pass so their timing matches a real verify - no account-existence oracle
+- lockout is an account-existence oracle too, so every attempt on a real
+  account runs the verify before lockout state is read. A wrong password
+  returns `WrongPassword` whether or not the account is locked, including the
+  attempt that trips the lockout. `AccountLocked` with retry-after is returned
+  only for the correct password, and it still blocks sign-in
 
 ### TOTP and recovery codes
 
@@ -292,6 +297,8 @@ Core contract:
 
 - verification-code generation
 - request throttling and attempt limiting
+- send slots reserved before a code is sent, so concurrent requests cannot
+  exceed the hourly cap and failed sends still count
 - verification-session creation/consumption
 - email-sender and repository seams
 - purpose-scoped flows such as login fallback, password reset, and sensitive

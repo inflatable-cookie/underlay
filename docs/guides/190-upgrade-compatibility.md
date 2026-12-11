@@ -57,7 +57,7 @@ conflict with the new dependency graph. Run `bun install` to refresh the Bun
 lockfile. From the consumer root, run:
 
 ```sh
-bun run underlay-workspace-shape --check-contracts
+bun run underlay-workspace-shape . --check-contracts
 ```
 
 Run the consumer's Rust check and test selectors. Exercise login and refresh,

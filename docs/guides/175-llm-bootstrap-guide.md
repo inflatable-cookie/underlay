@@ -185,6 +185,11 @@ Initialize local secret storage through Effigy:
 effigy secrets init
 ```
 
+This prompts for a vault passphrase, so run it at an interactive terminal.
+With no TTY, supply the passphrase for that one invocation with
+`EFFIGY_SECRET_PASSPHRASE`, Effigy's documented single-invocation passphrase
+source (nothing is sealed or written).
+
 Runtime packages must not depend on committed `.env` files. Environment
 injection is the highest-precedence override over committed defaults and local
 config.

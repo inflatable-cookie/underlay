@@ -38,6 +38,52 @@ function decodeToFixpoint(value: string, maxIterations = MAX_DECODE_ITERATIONS):
 	}
 }
 
+/**
+ * Mirror SvelteKit's `decode_pathname`: split on `%25`, `decodeURI` each
+ * piece once, and rejoin with `%25` preserved. Decoding repeatedly would
+ * turn `%256cogin` into `login`, a path the router never serves statically.
+ */
+function decodePathnameOnce(value: string): string | null {
+	try {
+		return value
+			.split("%25")
+			.map((piece) => decodeURI(piece))
+			.join("%25");
+	} catch {
+		return null;
+	}
+}
+
+// A preserved `%25` followed by two hex digits is a nested encoding: one
+// more decode would manufacture a new escape. Fail closed on it.
+const NESTED_PERCENT_ESCAPE = /%25[0-9a-f]{2}/i;
+
+// Encoded `/` or `\`. SvelteKit routing splits on literal `/` only and never
+// decodes `%2F`, so the gate must not decode it into a segment boundary.
+const ENCODED_SEPARATOR = /%(2f|5c)/i;
+// Encoded separator or encoded dot. An encoded dot segment (`%2E`, including
+// double-encoded forms) must never make a path public either.
+const ENCODED_SEPARATOR_OR_DOT = /%(2f|5c|2e)/i;
+
+function hasEncodedEscapeAtAnyLayer(value: string, pattern: RegExp): boolean {
+	let current = value;
+	for (let i = 0; i <= MAX_DECODE_ITERATIONS; i++) {
+		if (pattern.test(current)) {
+			return true;
+		}
+		try {
+			const next = decodeURIComponent(current);
+			if (next === current) {
+				return false;
+			}
+			current = next;
+		} catch {
+			return false;
+		}
+	}
+	return pattern.test(current);
+}
+
 function isSafeSuffix(suffix: string): boolean {
 	let decoded: string;
 	try {
@@ -62,10 +108,21 @@ function isSafeSuffix(suffix: string): boolean {
 /**
  * Percent-decode and collapse `.`/`..` segments so prefix matching cannot be
  * bypassed with encodings like `%2e%2e` or embedded traversal.
+ *
+ * Decoding matches the router exactly once (`decode_pathname` semantics):
+ * reserved escapes such as `%2F` stay encoded instead of becoming segment
+ * boundaries, and `%25` is preserved rather than decoded into a new escape.
+ * A path containing an encoded separator (`%2F`/`%5C`, including
+ * double-encoded forms) or a nested percent escape fails closed and
+ * normalizes to `""`, since no public-path match on such a path can agree
+ * with routing.
  */
 export function normalizePath(path: string): string {
-	const decoded = decodeToFixpoint(path);
-	if (decoded === null) {
+	if (hasEncodedEscapeAtAnyLayer(path, ENCODED_SEPARATOR)) {
+		return "";
+	}
+	const decoded = decodePathnameOnce(path);
+	if (decoded === null || NESTED_PERCENT_ESCAPE.test(decoded)) {
 		return "";
 	}
 	return normalizeDecodedPath(decoded);
@@ -139,6 +196,13 @@ export function resolveRedirectTo(target: string | null | undefined, fallback = 
 }
 
 export function isPublicPath(path: string, publicPaths: string[]): boolean {
+	// Fail closed: an encoded separator or dot segment (in any case, including
+	// double-encoded forms) is never public, whatever the public list says.
+	// The router never treats these as separators or dot segments, so letting
+	// them match a public path would disagree with routing.
+	if (path.includes("\\") || hasEncodedEscapeAtAnyLayer(path, ENCODED_SEPARATOR_OR_DOT)) {
+		return false;
+	}
 	const normalized = normalizePath(path);
 	if (!normalized) {
 		return false;

@@ -1,7 +1,7 @@
 # Allowed direct third-party normal dependencies.
 [features]
 no-default-features = ["serde", "uuid"]
-aws = ["aws-config", "aws-credential-types", "aws-types", "serde", "uuid"]
+aws = ["aws-config", "aws-credential-types", "aws-types", "serde", "url", "uuid"]
 client = ["reqwest", "serde", "thiserror", "tokio", "tracing", "url", "uuid"]
 default = ["serde", "uuid"]
 derive = ["regex", "serde", "thiserror", "url", "uuid"]

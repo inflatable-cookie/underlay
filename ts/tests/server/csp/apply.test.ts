@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	applyCspHeaders,
 	createCspConfig,
-	createSecurityHeadersConfig
+	createSecurityHeadersConfig,
 } from "../../../src/server/csp";
 
 describe("applyCspHeaders", () => {
@@ -32,6 +32,27 @@ describe("applyCspHeaders", () => {
 		expect(response.headers.has("Content-Security-Policy-Report-Only")).toBe(true);
 		expect(response.headers.has("Content-Security-Policy")).toBe(false);
 	});
+
+	it.each(["Content-Security-Policy", "Content-Security-Policy-Report-Only"])(
+		"preserves an existing %s header and applies only basic security headers",
+		(headerName) => {
+			const policy = "script-src 'self' 'nonce-kit-nonce'";
+			const response = new Response('<script nonce="kit-nonce"></script>', {
+				headers: { [headerName]: policy },
+			});
+
+			applyCspHeaders(response, createCspConfig(), "legacy-nonce");
+			applyCspHeaders(response, createCspConfig({ reportOnly: true }), "legacy-nonce");
+
+			expect(response.headers.get(headerName)).toBe(policy);
+			const otherHeader =
+				headerName === "Content-Security-Policy"
+					? "Content-Security-Policy-Report-Only"
+					: "Content-Security-Policy";
+			expect(response.headers.has(otherHeader)).toBe(false);
+			expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+		},
+	);
 
 	it("sets security headers", () => {
 		const response = new Response();

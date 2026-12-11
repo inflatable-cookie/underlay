@@ -84,7 +84,7 @@ pub trait EmailTotpCodeRepository: Send + Sync {
     /// 1. Record that an attempt was made (for rate limit tracking)
     /// 2. Return whether the user is currently rate limited
     ///
-    /// The actual code send count is incremented separately via `increment_send_count`.
+    /// The send count is recorded by `reserve_code_send`, before the email is sent.
     async fn check_rate_limit(
         &self,
         user_id: &str,
@@ -92,10 +92,36 @@ pub trait EmailTotpCodeRepository: Send + Sync {
         max_per_hour: i32,
     ) -> EmailTotpResult<RateLimitStatus>;
 
-    /// Increment the send count after successfully sending a code.
+    /// Record one code send in the current window.
     ///
-    /// Call this after the email has been sent successfully.
+    /// The service does not call this directly. `reserve_code_send` calls it
+    /// before the email goes out.
     async fn increment_send_count(&self, user_id: &str, purpose: &str) -> EmailTotpResult<()>;
+
+    /// Reserve one code-send slot before a code is sent.
+    ///
+    /// Returns `Ok(true)` when the slot is granted and `Ok(false)` when the user
+    /// has reached `max_per_hour`. The slot counts whether or not the email is
+    /// delivered, so a failed send still uses it.
+    ///
+    /// The default increments the send count, then reads it back through
+    /// `check_rate_limit`. It is correct only when `check_rate_limit` reports
+    /// the live `send_count` and `is_limited` after that increment. Concurrent
+    /// callers then cannot all pass the cap, but the default takes two round
+    /// trips. Implementations should override it with a single atomic statement,
+    /// such as an `UPDATE ... WHERE send_count < $max RETURNING`.
+    async fn reserve_code_send(
+        &self,
+        user_id: &str,
+        purpose: &str,
+        max_per_hour: i32,
+    ) -> EmailTotpResult<bool> {
+        self.increment_send_count(user_id, purpose).await?;
+        let status = self
+            .check_rate_limit(user_id, purpose, max_per_hour)
+            .await?;
+        Ok(!status.is_limited && status.send_count <= max_per_hour)
+    }
 
     /// Store a new verification code.
     ///

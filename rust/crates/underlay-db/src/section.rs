@@ -11,6 +11,14 @@ impl DbConfig {
             "services.postgres.url",
             "required; set DATABASE_URL",
         ))?;
+        if section.pooling == PostgresPooling::Transaction
+            && section.statement_cache_capacity == Some(0)
+        {
+            return Err(SectionError::new(
+                "services.postgres.statement_cache_capacity",
+                "must be greater than 0 with transaction pooling",
+            ));
+        }
         let mut config = Self::new(url.expose())
             .with_pooling(match section.pooling {
                 PostgresPooling::Session => PoolingMode::Session,
@@ -55,6 +63,24 @@ mod tests {
         assert_eq!(config.min_connections(), 2);
         assert_eq!(config.acquire_timeout_secs(), 5);
         assert_eq!(config.idle_timeout_secs(), 50);
+    }
+
+    #[test]
+    fn a_zero_cache_with_transaction_pooling_is_a_secret_free_error() {
+        let mut section = PostgresSection::default();
+        section.url = Some("postgres://user:hunter2@db/acme".into());
+        section.pooling = PostgresPooling::Transaction;
+        section.statement_cache_capacity = Some(0);
+
+        let error = DbConfig::from_section(&section).expect_err("zero cache");
+        assert_eq!(error.key(), "services.postgres.statement_cache_capacity");
+        assert!(!format!("{error:?} {error}").contains("hunter2"));
+
+        section.pooling = PostgresPooling::Session;
+        DbConfig::from_section(&section).expect("session pooling allows zero");
+        section.pooling = PostgresPooling::Transaction;
+        section.statement_cache_capacity = Some(1);
+        DbConfig::from_section(&section).expect("positive cache");
     }
 
     #[test]

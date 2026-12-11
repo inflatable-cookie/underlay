@@ -1,9 +1,44 @@
-use serde::{Deserialize, Deserializer};
+use axum::response::{IntoResponse, Response};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
-use underlay_core::query::{parse_sort_string, FilterField, FilterOperator, SortField};
+use underlay_core::query::field_mapping::is_safe_column_identifier;
+use underlay_core::query::{
+    parse_sort_string, parse_sort_string_strict, FilterField, FilterOperator, SortField,
+};
 
+use crate::errors::ApiError;
 use crate::pagination::PagePaginationParams;
+
+/// Validation errors from strict query parsing. Converts to the standard HTTP
+/// 400 error envelope or to [`ApiError`] for handlers using `ApiResult`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum QueryValidationError {
+    #[error("Invalid query parameters")]
+    InvalidQuery,
+    #[error("Unsupported sort direction")]
+    UnsupportedSortDirection,
+    #[error("Unsupported filter operator")]
+    UnsupportedFilterOperator,
+}
+
+impl From<QueryValidationError> for ApiError {
+    fn from(error: QueryValidationError) -> Self {
+        let code = match error {
+            QueryValidationError::InvalidQuery => "validation.invalid_query",
+            QueryValidationError::UnsupportedSortDirection => "validation.invalid_sort_direction",
+            QueryValidationError::UnsupportedFilterOperator => "validation.invalid_filter_operator",
+        };
+        Self::bad_request(code, error.to_string())
+    }
+}
+
+impl IntoResponse for QueryValidationError {
+    fn into_response(self) -> Response {
+        ApiError::from(self).into_response()
+    }
+}
 
 /// Unified query parameters for admin list endpoints: page/limit
 /// pagination, sort, filters, named variant, and free-text search.
@@ -40,6 +75,12 @@ pub struct ListQueryParams {
 }
 
 impl ListQueryParams {
+    /// Parse the raw query string, rejecting unsupported operators and directions.
+    /// See [`QueryParams::from_query_string_strict`].
+    pub fn from_query_string_strict(query: &str) -> Result<Self, QueryValidationError> {
+        parse_strict_query(query)
+    }
+
     /// Access the pagination params.
     pub fn params(&self) -> PagePaginationParams {
         self.pagination.clone()
@@ -75,9 +116,14 @@ impl ListQueryParams {
         self.query.filter_fields()
     }
 
-    /// SQL ORDER BY clause (no keyword) via a field allowlist.
+    /// SQL ORDER BY clause (no keyword) via a trusted SQL expression allowlist.
     pub fn sql_order_by(&self, field_map: &HashMap<&str, &str>) -> String {
         self.query.sql_order_by(field_map)
+    }
+
+    /// SQL ORDER BY clause limited to plain or qualified column identifiers.
+    pub fn sql_order_by_checked(&self, field_map: &HashMap<&str, &str>) -> String {
+        self.query.sql_order_by_checked(field_map)
     }
 
     /// SQL ORDER BY clause with a default fallback.
@@ -132,6 +178,15 @@ where
 }
 
 impl QueryParams {
+    /// Parse a raw URL query string without the leading `?`.
+    ///
+    /// Unsupported filter operators or sort directions return an HTTP 400
+    /// validation error. Omitted operators and directions still default to
+    /// equality and ascending. Ordinary deserialization remains lenient.
+    pub fn from_query_string_strict(query: &str) -> Result<Self, QueryValidationError> {
+        parse_strict_query(query)
+    }
+
     /// Get the sort fields
     pub fn sort_fields(&self) -> &[SortField] {
         &self.sort
@@ -148,26 +203,14 @@ impl QueryParams {
     /// - `filter[field]=value` -> equality filter
     /// - `filter[field][op]=value` -> filter with operator
     pub fn filter_fields(&self) -> Vec<FilterField> {
-        let mut filters = Vec::new();
-
-        for (key, value) in &self.filter_raw {
-            if let Some(rest) = key.strip_prefix("filter[") {
-                if let Some((field_part, remainder)) = rest.split_once(']') {
-                    let field = field_part.to_string();
-
-                    if remainder.is_empty() {
-                        filters.push(FilterField::new(field, FilterOperator::Eq, value.clone()));
-                    } else if let Some(op_part) = remainder.strip_prefix('[') {
-                        if let Some(op_str) = op_part.strip_suffix(']') {
-                            let operator = op_str.parse().unwrap_or(FilterOperator::Eq);
-                            filters.push(FilterField::new(field, operator, value.clone()));
-                        }
-                    }
-                }
-            }
-        }
-
-        filters
+        self.filter_raw
+            .iter()
+            .filter_map(|(key, value)| {
+                let (field, operator) = filter_parts(key)?;
+                let operator = operator.and_then(|op| op.parse().ok()).unwrap_or_default();
+                Some(FilterField::new(field, operator, value.clone()))
+            })
+            .collect()
     }
 
     /// Check if any filters are specified
@@ -186,7 +229,10 @@ impl QueryParams {
         self.get_filter(field).and_then(|s| s.parse().ok())
     }
 
-    /// Build SQL ORDER BY clause from sort fields
+    /// Build a SQL ORDER BY clause from an application-owned expression allowlist.
+    ///
+    /// Mapping values are interpolated as SQL. Supply only trusted expressions,
+    /// or use [`Self::sql_order_by_checked`] to allow only column identifiers.
     ///
     /// # Arguments
     /// * `field_map` - Maps API field names to database column names
@@ -210,18 +256,36 @@ impl QueryParams {
     /// assert_eq!(clause, "m.title ASC, m.created_at DESC");
     /// ```
     pub fn sql_order_by(&self, field_map: &HashMap<&str, &str>) -> String {
+        self.build_order_by(field_map, |_| true)
+    }
+
+    /// Build a SQL ORDER BY clause using only plain `column` or `alias.column` identifiers.
+    ///
+    /// Unmapped fields and mappings that fail the WHERE builder's identifier
+    /// check are skipped. The result omits the `ORDER BY` keyword.
+    pub fn sql_order_by_checked(&self, field_map: &HashMap<&str, &str>) -> String {
+        self.build_order_by(field_map, is_safe_column_identifier)
+    }
+
+    fn build_order_by(
+        &self,
+        field_map: &HashMap<&str, &str>,
+        allow: impl Fn(&str) -> bool,
+    ) -> String {
         self.sort
             .iter()
             .filter_map(|sf| {
                 field_map
                     .get(sf.field.as_str())
+                    .filter(|col| allow(col))
                     .map(|col| format!("{} {}", col, sf.direction.sql()))
             })
             .collect::<Vec<_>>()
             .join(", ")
     }
 
-    /// Build SQL ORDER BY clause with a default if no sorts specified
+    /// Build a SQL ORDER BY clause with a default if no mapped sorts were specified.
+    /// Mapping values and the default must be trusted SQL expressions.
     pub fn sql_order_by_or(&self, field_map: &HashMap<&str, &str>, default: &str) -> String {
         let clause = self.sql_order_by(field_map);
         if clause.is_empty() {
@@ -230,4 +294,30 @@ impl QueryParams {
             clause
         }
     }
+}
+
+fn filter_parts(key: &str) -> Option<(&str, Option<&str>)> {
+    let (field, remainder) = key.strip_prefix("filter[")?.split_once(']')?;
+    if remainder.is_empty() {
+        Some((field, None))
+    } else {
+        let operator = remainder.strip_prefix('[')?.strip_suffix(']')?;
+        Some((field, Some(operator)))
+    }
+}
+
+fn parse_strict_query<T: DeserializeOwned>(query: &str) -> Result<T, QueryValidationError> {
+    let invalid_query = |_| QueryValidationError::InvalidQuery;
+    let pairs: Vec<(String, String)> = serde_urlencoded::from_str(query).map_err(invalid_query)?;
+    for (key, value) in pairs {
+        if key == "sort" && parse_sort_string_strict(&value).is_err() {
+            return Err(QueryValidationError::UnsupportedSortDirection);
+        }
+        if let Some((_, Some(operator))) = filter_parts(&key) {
+            operator
+                .parse::<FilterOperator>()
+                .map_err(|_| QueryValidationError::UnsupportedFilterOperator)?;
+        }
+    }
+    serde_urlencoded::from_str(query).map_err(invalid_query)
 }

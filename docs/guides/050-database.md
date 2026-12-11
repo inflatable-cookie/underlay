@@ -1074,21 +1074,31 @@ Set `services.postgres.pooling = "transaction"` for a transaction pooler and
 set `MIGRATION_DATABASE_URL` to a direct or session-pooled connection. The
 application pool keeps SQLx's default named prepared statement cache. Use
 PgBouncer 1.21 or newer with `max_prepared_statements` greater than zero so
-named statements are tracked across backend connections. Do not set the SQLx
-statement cache capacity to zero: unnamed statements can be prepared and bound
-on different backends ([PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288),
-[SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). Deployed
+named statements are tracked across backend connections. A zero statement
+cache capacity is rejected with transaction pooling: unnamed statements can be
+prepared and bound on different backends ([PgBouncer #1288](https://github.com/pgbouncer/pgbouncer/issues/1288),
+[SQLx #67](https://github.com/transact-rs/sqlx/issues/67)). Config load fails on
+`statement_cache_capacity = 0`, and `create_pool` returns a secret-free
+`sqlx::Error::Configuration` before connecting when the effective capacity
+(explicit override, else the URL's `statement-cache-capacity`, else SQLx's
+default) is zero. Session pooling still accepts zero. Deployed
 configurations require the migration URL; locally it falls back to
 `DATABASE_URL`. Create a separate session pool with
 `underlay_db::create_migration_pool(&config)` and pass it to `run_migrations`,
 `run_sql_dir`, or other DDL and migration entry points. Existing helpers that
 accept a pool do not choose a URL themselves. SQLx migrations use session-level
 advisory locks, so their lock and unlock must reach the same backend.
+`run_sql_dir` holds one connection for the whole run, so `SET`, temporary
+tables and session locks set by one file are visible to the next; it closes that
+connection afterwards so the state never reaches other pool users.
 
 Session state, session-level `SET`, session advisory locks and `LISTEN` cannot
 be relied on through transaction pooling. `NOTIFY` and transaction-scoped
 advisory locks work within a transaction. The jobs scheduler and security-alert
-stores use transaction-scoped locks. `PgJobNotifier` and `OutboxNotifier` use
+stores use transaction-scoped locks. The security-alert cooldown lock is keyed on
+the resolved table, so `events` and `public.events` share one lock; the pool
+wrappers run it at Read Committed, and callers of the `_in_tx` variants must do
+the same. `PgJobNotifier` and `OutboxNotifier` use
 `LISTEN`: give them a session pool, or use the outbox polling mode. The
 migration core coordinates caller-provided stages and the jobs crate supplies
 migration SQL; callers must run their DDL against the session pool.

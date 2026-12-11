@@ -63,16 +63,6 @@ where
             }
         };
 
-        if let Some(retry_after_seconds) = self
-            .repository
-            .get_lockout_remaining_seconds(user.id)
-            .await?
-        {
-            return Err(PasswordAuthError::AccountLocked {
-                retry_after_seconds,
-            });
-        }
-
         let credential = match self.repository.find_password_credential(user.id).await? {
             Some(c) => c,
             None => {
@@ -90,9 +80,24 @@ where
             }
         };
 
+        // Every real-account attempt runs the verify before the lockout is
+        // consulted, so a locked account costs the same as any other attempt.
         let is_valid = self.verify_password(password, &password_hash).await?;
+        let lockout_remaining_seconds = self
+            .repository
+            .get_lockout_remaining_seconds(user.id)
+            .await?;
 
         if is_valid {
+            // Lockout blocks sign-in, but it is only reported to a caller who
+            // already holds the correct password. Otherwise a locked account
+            // would answer differently from an unknown email.
+            if let Some(retry_after_seconds) = lockout_remaining_seconds {
+                return Err(PasswordAuthError::AccountLocked {
+                    retry_after_seconds,
+                });
+            }
+
             // Check account status only AFTER verifying credentials so
             // unauthenticated callers cannot enumerate suspended/deleted
             // accounts via error codes or fast-path timing.
@@ -113,26 +118,19 @@ where
             self.repository.reset_failed_logins(user.id).await?;
             Ok(user)
         } else {
-            let attempt = self
-                .repository
-                .record_failed_login(
-                    user.id,
-                    self.config.max_failed_attempts(),
-                    self.config.lockout_duration_seconds(),
-                )
-                .await?;
-
-            if let Some(retry_after_seconds) = attempt.lockout_remaining_seconds {
-                Err(PasswordAuthError::AccountLocked {
-                    retry_after_seconds,
-                })
-            } else if attempt.count >= self.config.max_failed_attempts() {
-                Err(PasswordAuthError::AccountLocked {
-                    retry_after_seconds: self.config.lockout_duration_seconds(),
-                })
-            } else {
-                Err(PasswordAuthError::WrongPassword)
+            // A wrong password never reveals the lockout, including the attempt
+            // that trips it. Failures during an active lockout are not recorded
+            // again, so they cannot extend it.
+            if lockout_remaining_seconds.is_none() {
+                self.repository
+                    .record_failed_login(
+                        user.id,
+                        self.config.max_failed_attempts(),
+                        self.config.lockout_duration_seconds(),
+                    )
+                    .await?;
             }
+            Err(PasswordAuthError::WrongPassword)
         }
     }
 

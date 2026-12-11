@@ -1,6 +1,7 @@
 use super::*;
 use axum::{body::to_bytes, extract::FromRequest};
-use underlay_core::validation::FieldError;
+use serde::Deserialize;
+use underlay_core::validation::{FieldError, Validate, ValidationResult};
 
 fn response_json(response: Response) -> serde_json::Value {
     let body = tokio::runtime::Runtime::new()
@@ -84,6 +85,78 @@ fn validation_error_without_fields_omits_field_errors() {
     );
     assert!(error.get("fieldErrors").is_none());
     assert!(error.get("field_errors").is_none());
+}
+
+#[derive(Debug, Deserialize)]
+struct SignupRequest {
+    password: String,
+    confirm: String,
+}
+
+impl Validate for SignupRequest {
+    fn validate(&self) -> ValidationResult<()> {
+        if self.password != self.confirm {
+            return ValidationError::with_message("Passwords do not match").into_result();
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn validated_json_overall_only_failure_surfaces_in_envelope() {
+    let request = Request::builder()
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(
+            r#"{"password":"correct horse","confirm":"different"}"#,
+        ))
+        .expect("request");
+
+    let rejection = tokio::runtime::Runtime::new()
+        .expect("runtime")
+        .block_on(async move { ValidatedJson::<SignupRequest>::from_request(request, &()).await })
+        .expect_err("overall-only validation failure must reject the extractor");
+
+    let response = rejection.into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let json = response_json(response);
+    let error = json["error"].as_object().expect("error object");
+    assert_eq!(
+        error.get("code").and_then(serde_json::Value::as_str),
+        Some("validation.failed")
+    );
+    assert_eq!(
+        error.get("message").and_then(serde_json::Value::as_str),
+        Some("Passwords do not match")
+    );
+    assert!(error.get("fieldErrors").is_none());
+    assert!(error.get("field_errors").is_none());
+}
+
+#[test]
+fn code_only_overall_failure_keeps_code_in_envelope() {
+    let error = ValidationError {
+        message: None,
+        code: Some("password.mismatch".to_string()),
+        field_errors: Default::default(),
+    }
+    .into_result()
+    .expect_err("code-only overall failure must convert to Err");
+
+    let response = ValidatedJsonRejection::ValidationError(error).into_response();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let json = response_json(response);
+    let error = json["error"].as_object().expect("error object");
+    assert_eq!(
+        error.get("code").and_then(serde_json::Value::as_str),
+        Some("password.mismatch")
+    );
+    assert_eq!(
+        error.get("message").and_then(serde_json::Value::as_str),
+        Some("Validation failed")
+    );
+    assert!(error.get("fieldErrors").is_none());
 }
 
 #[test]

@@ -1936,7 +1936,8 @@ match result {
     Ok(user) => { /* success */ }
     Err(PasswordAuthError::WrongPassword) => { /* invalid credentials */ }
     Err(PasswordAuthError::AccountLocked { retry_after_seconds }) => {
-        // User is locked out, tell them to wait
+        // Only returned for the correct password on a locked account:
+        // tell them to wait
     }
     Err(PasswordAuthError::RateLimited { retry_after_seconds }) => {
         // Too many attempts, rate limited
@@ -2016,7 +2017,8 @@ impl EmailTotpCodeRepository for MyCodeRepository {
         // Return RateLimitStatus { send_count, attempt_count, is_limited }
     }
 
-    /// Record that a code was sent (for rate limiting)
+    /// Record one code send. The default `reserve_code_send` calls this
+    /// before the email goes out.
     async fn increment_send_count(
         &self,
         user_id: &str,
@@ -2024,6 +2026,10 @@ impl EmailTotpCodeRepository for MyCodeRepository {
     ) -> EmailTotpResult<()> {
         // Increment send counter in your database
     }
+
+    // Override `reserve_code_send` with one atomic statement, such as an
+    // `UPDATE ... WHERE send_count < $max RETURNING`. The default is two
+    // round trips and relies on `check_rate_limit` reporting the live count.
 
     /// Store a new code (hashed with Argon2id)
     async fn store_code(
@@ -2561,3 +2567,23 @@ If `AUTH_JWT_AUDIENCE` is set, `aud` is also required and validated.
 ## Next Steps
 
 With authentication configured, proceed to [070-api-handlers](./070-api-handlers.md) to implement HTTP handlers and routing.
+
+## Local fleet readiness
+
+Set `UNDERLAY_REFERENCE_DIR` and `ACOWTANCY_DIR` to the consumer roots in
+`.agents.local.env` (or export them), install each root's dependencies, and run
+`scripts/auth-live-e2e-readiness.sh`. It inspects the default, Effigy and
+optional local typed config layers. Where `config/env.toml` is present, it
+runs the consumer's `underlay-env-authority --live` against the current
+process environment after checking that the tool detects missing JWT keys.
+Reference checkouts using legacy `required-secrets.txt` report that live key
+presence was not checked. The checker reports key names, not values; it cannot
+inspect running containers or prove conditional OAuth credentials are present.
+
+The HTTP probes use the standard Effigy local origins. Override
+`REFERENCE_API_ORIGIN`, `REFERENCE_ADMIN_ORIGIN`, `REFERENCE_FRONT_ORIGIN`,
+`FARMYARD_ORIGIN`, `DAIRY_ORIGIN`, or `CREAM_ORIGIN` for worktree-specific
+hosts. `SKIP_GOOGLE_OAUTH_CHECKS=1` skips Farmyard's OAuth route probe.
+A successful readiness check is not a browser round trip: verify cookie scope,
+trusted proxy settings, passkey and OAuth flows in the running deployment.
+Use the consumer test selectors for automated WebAuthn regression coverage.
