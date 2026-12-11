@@ -4,6 +4,30 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- `lock_reorder_scopes_in_tx` coordinates a membership write that touches
+  several parent scopes, such as a batch or cascade writer, with scoped
+  reorders. It takes the shared table lock once, then locks each distinct
+  parent in sorted order, so overlapping batches cannot deadlock against
+  each other. Use it instead of the whole-table
+  (`ReorderScope::none()`) lock when a write knows every parent it touches;
+  the single-scope and whole-table paths are unchanged.
+- `underlay-testing` re-exports `TEST_POSTGRES_TAG` from its crate root, so
+  container-backed tests can pin their own Postgres containers to the same
+  `postgres:16-alpine` image `TestDb` starts instead of the testcontainers
+  default.
+
+### Fixed
+
+- `reorder_scoped` begins its transaction at Read Committed explicitly,
+  whatever the database default isolation level is, like the security-alert
+  pool wrappers. Under a Repeatable Read default it could read a stale
+  membership snapshot taken before it waited for the scope lock and rewrite
+  weights from that stale set instead of reporting a conflict. The `_in_tx`
+  variant still runs in the caller's transaction, which must be Read
+  Committed.
+
 ## [0.15.0] - 2026-12-11
 
 ### Breaking

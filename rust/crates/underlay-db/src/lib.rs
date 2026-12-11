@@ -31,8 +31,8 @@ pub use crate::pool::{
     DEFAULT_MIN_CONNECTIONS,
 };
 pub use crate::reorder::{
-    lock_reorder_scope_in_tx, reorder_scoped, reorder_scoped_in_tx, ReorderConflict,
-    ReorderConflictContext, ReorderError, ReorderScope,
+    lock_reorder_scope_in_tx, lock_reorder_scopes_in_tx, reorder_scoped, reorder_scoped_in_tx,
+    ReorderConflict, ReorderConflictContext, ReorderError, ReorderScope,
 };
 pub use crate::schemas::{
     drop_schema_identifiers, drop_schemas, parse_schema_name, validate_schema_name,
