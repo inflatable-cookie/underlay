@@ -20,7 +20,7 @@ export default defineConfig({
 				branches: 59,
 				functions: 70,
 				lines: 68,
-				"ts/src/{!(tools)/**/*.ts,*.ts}": {
+				"ts/src/!({tools,tools/**})": {
 					statements: 65,
 					branches: 68,
 					functions: 67,
