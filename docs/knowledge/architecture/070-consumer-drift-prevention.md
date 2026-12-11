@@ -18,12 +18,12 @@ independently. The reference app's own bugs were cloned with it:
 
 | Bug | Origin | Cloned to |
 |---|---|---|
-| `update_user` missing role-hierarchy check | acme | cp (compli had nothing at all) |
-| `validateQrSvg` regex blacklist | acme | cp, compli |
-| DB diagnostics in 5xx wire messages | acme `db_errors.rs` | cp, compli, composer (4 separate copies) |
+| `update_user` missing role-hierarchy check | acme | cp |
+| `validateQrSvg` regex blacklist | acme | cp |
+| DB diagnostics in 5xx wire messages | acme `db_errors.rs` | cp, composer |
 | App-owned `EncryptionService` | acme | cp (byte-different copies) |
-| `ENVIRONMENT` unset → local/dev | template convention | cp, compli, composer (3 different variable names) |
-| Refresh session logic | acme | cp, compli, farmyard, nursery — 5 reimplementations with 5 different security properties |
+| `ENVIRONMENT` unset → local/dev | template convention | cp, composer |
+| Refresh session logic | acme | cp, farmyard, nursery |
 
 ### 2. Underlay shipped primitives, not secured paths
 
@@ -80,17 +80,16 @@ the mechanism is the reference app and templates, not a new crate API.
 class~~ — **done.** `underlay_auth::session` owns the canonical rotation
 state machine (RFC 6819 reuse detection + family revocation, CAS
 rotation, absolute timeout, account status re-check, fresh roles per
-rotation, fingerprint advisory/strict). All six consumers adopted it via
+rotation, fingerprint advisory/strict). Consumers adopted it via
 thin `session_repo` adapters (`SessionRepository` + `AccountProvider`
-over their schema): acme, cp, compli, farmyard, nursery, composer. Each
-deleted 350–500 lines of local state machine.
+over their schema). Each deleted 350–500 lines of local state machine.
 
 **B2. Admin user-management route kit.** `RoleHierarchy` is shared, but
 every consumer still re-implements the guarded mutation handlers
 (create/update/role/suspend/unsuspend) and the extractor wiring. An
 `underlay-admin` route kit: app supplies its role ladder + repository;
 the kit supplies hierarchy-enforced handlers, ETag/freshness plumbing,
-and the `cannot_manage_self` semantics. acme/cp/compli collapse to
+and the `cannot_manage_self` semantics. acme/cp collapse to
 configuration.
 
 **B3. Environment + seed guard helpers.** ~~`resolve_environment()` (one
@@ -131,7 +130,7 @@ and refresh via the crate. Bounded reads and deliberate sequential loops carry
 rule-scoped, reasoned allowances; see
 [security conformance](../../guides/030-underlay-integration.md#security-conformance)
 for the marker form and its unused-marker failure.
-Contact Patch, Compli Me, Acowtancy, and Songsprout retain their existing
+Contact Patch, Acowtancy, and Songsprout retain their existing
 direct shell callers. Underlay Reference currently runs workspace-shape and
 env-authority checks only; those checks do not provide security coverage.
 Its released-package security selector belongs to a separate consumer

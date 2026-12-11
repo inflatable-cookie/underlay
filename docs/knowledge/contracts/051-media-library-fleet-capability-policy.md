@@ -11,7 +11,7 @@ Underlay consumer app family.
 
 This contract covers:
 
-- which admin media capabilities are required across the five consumer apps
+- which admin media capabilities are required across the consumer fleet
 - how apps are classified as full, partial, or absent
 - what counts as fleet drift versus an explicit exception
 - the route and shell posture expected when an app owns the media family
@@ -53,7 +53,7 @@ The goal is a fleet capability rule, not another local media-proof exercise.
 
 In scope:
 
-- admin media capability across the five consumer apps
+- admin media capability across the consumer fleet
 - API support required for that admin family
 - full versus partial versus absent classification
 - shared route/shell posture for required media capability
@@ -68,23 +68,20 @@ Out of scope:
 
 ### Fleet requirement rule
 
-The current five-app admin fleet is expected to own the full admin media family.
+Admin apps in the [current consumer-app sweep family](023-release-and-compatibility-rollout.md#sources-of-truth)
+must own the full admin media family.
 
 Affected apps:
 
 - `underlay-reference/apps/acme-admin`
 - `acowtancy/apps/dairy`
-- `compli-me/apps/admin`
-- `contact-patch/apps/cp-admin`
-- `songsprout/apps/greenhouse`
 
 Rules:
 
 - missing the media admin family is fleet drift, not just a local product gap
 - an app may stay outside this rule only if a later roadmap or contract opens a
   deliberate exception explicitly
-- until such an exception exists, the target posture is full capability in all
-  six admin apps
+- full capability is the target for every covered admin app
 
 ### Required admin route family
 
@@ -165,16 +162,7 @@ Rules:
 
 ## Current Policy Read
 
-Current full apps:
-
-- `underlay-reference`
-- `acowtancy`
-- `contact-patch`
-
-Current fleet status:
-
-- all five consumer admin apps are now `full`
-- `songsprout` and `compli-me` reached full status in `g05.020`
+The capability matrix records `full` coverage for both affected admin apps.
 
 ## What Good Looks Like
 

@@ -17,9 +17,8 @@ the `g04` roll-up in Git history.
 | 1 | acme-admin (reference) | Low | **Complete** | — |
 | 2 | Dairy | High | Blocked | Template gaps (see below) |
 | 3 | cp-admin | Medium | Ready | — |
-| 4 | compli-me | Medium | Ready | — |
-| 5 | songsprout | Medium | Ready | — |
-| 6 | loophole/composer | Unknown | Not evaluated | — |
+| 4 | songsprout | Medium | Ready | — |
+| 5 | loophole/composer | Unknown | Not evaluated | — |
 
 ## Per-App Scope
 
@@ -67,20 +66,7 @@ the `g04` roll-up in Git history.
 
 **Complexity:** Medium. Similar patterns to acme-admin. No cascading filters or stitched data.
 
-### 4. compli-me
-
-**Status:** Ready for migration
-
-**Suggested first pages:**
-- `/compliments/businesses` → EntityListPage
-- `/compliments/businesses/[businessId]` → EntityDetailPage
-- `/compliments/people` → EntityListPage
-- `/compliments/people/[personId]` → EntityDetailPage
-- `/compliments/messages` → EntityListPage
-
-**Complexity:** Medium. Standard CRUD patterns. Trash page (`/compliments/trash`) may need custom handling for soft-deleted items.
-
-### 5. songsprout
+### 4. songsprout
 
 **Status:** Ready for migration
 
@@ -93,7 +79,7 @@ the `g04` roll-up in Git history.
 
 **Complexity:** Medium. Mixed admin/public consumers. Greenhouse is admin-focused, bloom is mixed. Start with greenhouse admin pages.
 
-### 6. loophole/composer
+### 5. loophole/composer
 
 **Status:** Not evaluated
 
@@ -123,7 +109,7 @@ For each page:
 ## Dependencies
 
 - **Before Dairy:** Complete template enhancements for cascading filters, client-side filtering, batch nav links
-- **Before cp-admin/compli-me/songsprout:** No blockers. Can start immediately after acme-admin proof.
+- **Before cp-admin/songsprout:** No blockers. Can start immediately after acme-admin proof.
 - **Before loophole:** Complete audit of admin page inventory.
 
 ## Success Metrics
@@ -137,5 +123,4 @@ For each page:
 
 1. Complete g03.010a: template enhancements for Dairy blockers
 2. Migrate cp-admin `/users` and `/users/[userId]` as next proof
-3. Parallel: migrate compli-me `/compliments/businesses`
-4. Evaluate loophole/composer admin inventory
+3. Evaluate loophole/composer admin inventory

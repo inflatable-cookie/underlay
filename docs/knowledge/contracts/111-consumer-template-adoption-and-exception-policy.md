@@ -37,7 +37,7 @@ Primary shared contract and usage surfaces:
 
 Cross-app convergence evidence:
 
-- the `g05` roll-up in Git history (Dairy detail/tab, Compli Me/Contact Patch detail, Underlay Reference completion, cross-app media-library, system-index, and admin-dashboard convergence evidence)
+- the `g05` roll-up in Git history (Dairy detail/tab, Contact Patch detail, Underlay Reference completion, cross-app media-library, system-index, and admin-dashboard convergence evidence)
 
 If these diverge, the contract plus the clearest retained reference posture
 (`underlay-reference`, then the grouped `g05` proofs) win.

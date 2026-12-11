@@ -32,7 +32,6 @@ Reference consumer evidence:
 - `underlay-reference` — root tasks plus `apps/acme-api`, `apps/acme-admin`,
   and `apps/acme-front`
 - `acowtancy` — root tasks plus `apps/farmyard`, `apps/dairy`, and `apps/cream`
-- `compli-me` — root tasks plus `apps/api`, `apps/admin`, and `apps/front`
 - `contact-patch` — root tasks plus `apps/cp-api`, `apps/cp-admin`, and
   `apps/cp-front`
 - `songsprout` — root tasks plus `apps/nursery`, `apps/greenhouse`, and

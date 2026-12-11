@@ -34,7 +34,6 @@ Reference consumer evidence:
 
 - `acowtancy/apps/farmyard/crates/api/src/routes/front/router.rs`
 - `acowtancy/apps/farmyard/crates/api/src/routes/shared/router.rs`
-- `compli-me/apps/api/crates/api/src/routes/shared/compli.rs`
 - `underlay-reference/apps/acme-api/crates/api/src/routes/front/tasks.rs`
 - `underlay-reference/apps/acme-api/crates/api/src/routes/shared/account.rs`
 - `songsprout/apps/nursery/crates/api/src/routes/artist.rs`
