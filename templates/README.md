@@ -55,8 +55,8 @@ owns the workspace and bring-up rules.
    `EFFIGY_SECRET_PASSPHRASE` for each prompting command). Unlock once per
    vault on each machine: it lasts until `effigy secrets lock`. Then run `effigy dev` to start the reference
    services, `effigy state:local`, `effigy health`, and `effigy test --plan`.
-   Without a terminal, plain `effigy dev` prints its plan and starts nothing:
-   use `effigy dev --headless` (foreground) or `effigy dev --detach`
+   Without a terminal, plain `effigy dev` refuses with a non-zero exit and
+   starts nothing: use `effigy dev --headless` (foreground) or `effigy dev --detach`
    (background, then `effigy dev status` / `logs` / `stop`). The reference
    README describes its host prerequisites and `effigy dev:down`. Once your
    repository is published, teammates can use
