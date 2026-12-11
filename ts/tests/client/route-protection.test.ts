@@ -145,6 +145,50 @@ describe("client/route-protection", () => {
 		expect(shouldProtectRoute("/public/%2525252e%2525252e/admin", ["/public/*"])).toBe(true);
 	});
 
+	it("fails closed on encoded separators that SvelteKit routing never decodes", () => {
+		// SvelteKit never decodes %2F into a segment boundary, so a gate that
+		// decodes to a fixpoint and collapses `..` disagrees with the router:
+		// the router serves /admin/users/[id], never /login.
+		const loginPublic = ["/login"];
+		const bypasses = [
+			"/admin/users/..%2F..%2Flogin",
+			"/admin/users/..%2f..%2flogin",
+			"/admin/..%5C..%5Clogin",
+			"/admin/..%252F..%252Flogin",
+			"/admin/..%25252F..%25252Flogin",
+			"/admin%2Fusers",
+		];
+		for (const path of bypasses) {
+			expect(isPublicPath(path, loginPublic), path).toBe(false);
+			expect(shouldProtectRoute(path, loginPublic), path).toBe(true);
+			expect(normalizePath(path), path).toBe("");
+		}
+
+		// Encoded separators must not launder a protected path into a public
+		// wildcard either.
+		expect(isPublicPath("/admin/..%2Fpublic%2Fx", ["/public/*"])).toBe(false);
+		expect(shouldProtectRoute("/admin/..%2Fpublic%2Fx", ["/public/*"])).toBe(true);
+		expect(isPublicPath("/public/..%2Fadmin", ["/public/*"])).toBe(false);
+
+		// Ordinary public paths still match.
+		expect(isPublicPath("/login", loginPublic)).toBe(true);
+		expect(isPublicPath("/public/guide", ["/public/*"])).toBe(true);
+	});
+
+	it("does not let a nested %25 encoding reach a public path the router serves dynamically", () => {
+		// SvelteKit's decode_pathname splits on %25 and decodes once, so
+		// /%256cogin keeps %25 and routes as a dynamic segment (for example
+		// /[page]), never as the static /login route. Decoding to a fixpoint
+		// would turn %256c into %6c and then into `login`, skipping the
+		// login redirect for protected server loads.
+		const loginPublic = ["/login"];
+		expect(isPublicPath("/%256cogin", loginPublic)).toBe(false);
+		expect(shouldProtectRoute("/%256cogin", loginPublic)).toBe(true);
+		expect(normalizePath("/%256cogin")).toBe("");
+		expect(isPublicPath("/users/%256cogin", loginPublic)).toBe(false);
+		expect(isPublicPath("/public/%2520guide", ["/public/*"])).toBe(false);
+	});
+
 	it("does not write protocol-relative pathnames into the redirect param", () => {
 		const redirect = createLoginRedirect(new URL("https://example.com//evil.com"));
 		expect(redirect.headers.get("location")).toBe("https://example.com/login");
