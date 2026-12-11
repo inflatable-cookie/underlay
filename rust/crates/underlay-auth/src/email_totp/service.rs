@@ -126,17 +126,18 @@ where
         email: &str,
         purpose: &str,
     ) -> EmailTotpResult<chrono::DateTime<chrono::Utc>> {
-        // Check rate limit
-        let rate_limit = self
+        // Reserve the send slot before generating, storing or sending anything.
+        // Reserving first means concurrent requests cannot all pass the cap, a
+        // rate-limited request leaves the active code alone, and a failed send
+        // still counts.
+        if !self
             .code_repository
-            .check_rate_limit(user_id, purpose, self.config.max_codes_per_hour())
-            .await?;
-
-        if rate_limit.is_limited {
+            .reserve_code_send(user_id, purpose, self.config.max_codes_per_hour())
+            .await?
+        {
             warn!(
                 user_id = %user_id,
-                send_count = rate_limit.send_count,
-                attempt_count = rate_limit.attempt_count,
+                purpose = %purpose,
                 "Email TOTP rate limit exceeded"
             );
             return Err(EmailTotpError::RateLimited);
@@ -172,11 +173,6 @@ where
         // Send the email
         self.email_sender
             .send_code(email, &code, purpose, self.config.code_expiry_minutes())
-            .await?;
-
-        // Increment send count after successful send
-        self.code_repository
-            .increment_send_count(user_id, purpose)
             .await?;
 
         info!(

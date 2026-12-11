@@ -51,9 +51,11 @@ async fn reset_password_clears_failed_logins_and_lockout() {
         service.verify_login(&user.email, "wrong-1").await,
         Err(PasswordAuthError::WrongPassword)
     ));
+    // The attempt that trips the lockout answers like any other wrong password;
+    // the lockout itself is checked through the repository below.
     assert!(matches!(
         service.verify_login(&user.email, "wrong-2").await,
-        Err(PasswordAuthError::AccountLocked { .. })
+        Err(PasswordAuthError::WrongPassword)
     ));
     assert_eq!(repo.get_failed_login_count(user.id).await.unwrap(), 2);
     assert!(repo

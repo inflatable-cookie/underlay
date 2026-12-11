@@ -1936,7 +1936,8 @@ match result {
     Ok(user) => { /* success */ }
     Err(PasswordAuthError::WrongPassword) => { /* invalid credentials */ }
     Err(PasswordAuthError::AccountLocked { retry_after_seconds }) => {
-        // User is locked out, tell them to wait
+        // Only returned for the correct password on a locked account:
+        // tell them to wait
     }
     Err(PasswordAuthError::RateLimited { retry_after_seconds }) => {
         // Too many attempts, rate limited
@@ -2016,7 +2017,8 @@ impl EmailTotpCodeRepository for MyCodeRepository {
         // Return RateLimitStatus { send_count, attempt_count, is_limited }
     }
 
-    /// Record that a code was sent (for rate limiting)
+    /// Record one code send. The default `reserve_code_send` calls this
+    /// before the email goes out.
     async fn increment_send_count(
         &self,
         user_id: &str,
@@ -2024,6 +2026,10 @@ impl EmailTotpCodeRepository for MyCodeRepository {
     ) -> EmailTotpResult<()> {
         // Increment send counter in your database
     }
+
+    // Override `reserve_code_send` with one atomic statement, such as an
+    // `UPDATE ... WHERE send_count < $max RETURNING`. The default is two
+    // round trips and relies on `check_rate_limit` reporting the live count.
 
     /// Store a new code (hashed with Argon2id)
     async fn store_code(

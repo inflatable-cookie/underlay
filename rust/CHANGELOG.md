@@ -4,6 +4,23 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Security
+
+- Password login no longer reveals which emails have accounts through
+  lockout. A wrong password on a locked account gets the same
+  `WrongCredentials` answer as an unknown email, and so does the attempt that
+  trips the lockout. `PasswordAuthError::AccountLocked` with its retry-after
+  is returned only for the correct password, after the usual hash verify.
+  Lockout still blocks sign-in. Code that matched `AccountLocked` for any
+  failed password should expect `WrongPassword` instead.
+- Email TOTP code sends reserve their slot before the email goes out.
+  Concurrent `request_code` calls can no longer exceed
+  `max_codes_per_hour`, and a failed send still counts toward the cap.
+  `EmailTotpCodeRepository` gains `reserve_code_send` with a default
+  implementation, so existing implementations compile unchanged. The default
+  calls `increment_send_count` before sending, not after. Implementations
+  should override `reserve_code_send` with one atomic statement.
+
 ## [0.14.1] - 2026-12-11
 
 ### Security
