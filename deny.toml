@@ -6,8 +6,8 @@ features = ["underlay-storage/s3", "underlay-email/ses"]
 # jsonwebtoken uses the aws_lc_rs backend, so rsa (RUSTSEC-2023-0071) is no
 # longer in the graph and needs no ignore.
 ignore = [
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5.5 is transitively constrained by aws-sigv4 1.6.0 / elliptic-curve 0.13.8; revisit when upstream updates" },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.45 is unmaintained with no safe upgrade and transitively pinned by sqlx, aws-smithy-runtime, oauth2, and cron" },
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar is unmaintained; it comes only through testcontainers 0.27 in the underlay-testing harness, and no testcontainers-modules release supports testcontainers 0.28 yet" },
 ]
 
 [licenses]
