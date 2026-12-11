@@ -34,7 +34,7 @@ describe("applyCspHeaders", () => {
 	});
 
 	it.each(["Content-Security-Policy", "Content-Security-Policy-Report-Only"])(
-		"preserves SvelteKit's %s header and applies only basic security headers",
+		"preserves an existing %s header and applies only basic security headers",
 		(headerName) => {
 			const policy = "script-src 'self' 'nonce-kit-nonce'";
 			const response = new Response('<script nonce="kit-nonce"></script>', {

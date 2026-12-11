@@ -508,6 +508,41 @@ Import `Handle` from `@sveltejs/kit` on Kit 2.
 The [server boundary contract](../knowledge/contracts/020-http-transport-and-server-boundary.md#server-config-and-security-headers)
 owns the CSP integration rule.
 
+### Standalone CSP configuration
+
+For a server that owns its HTML and CSP header, `createCspConfig` merges a
+`CspConfig` with Underlay's defaults. Each source array adds to the default
+list and removes duplicates. Use `false` to omit a directive and use CSP
+syntax in source strings, including the quotes in `"'self'"`.
+
+| Options | Directives | Defaults |
+| --- | --- | --- |
+| `defaultSrc` | `default-src` | `'self'` |
+| `scriptSrc`, `fontSrc`, `connectSrc`, `frameSrc`, `mediaSrc` | `script-src`, `font-src`, `connect-src`, `frame-src`, `media-src` | `'self'` |
+| `styleSrc` | `style-src` | `'self' 'unsafe-inline'` |
+| `imgSrc` | `img-src` | `'self' data: https:` |
+| `objectSrc`, `frameAncestors` | `object-src`, `frame-ancestors` | `'none'` |
+| `formAction`, `baseUri` | `form-action`, `base-uri` | `'self'` |
+| `reportOnly` | Selects the report-only header when `true` | `false` |
+| `reportUri` | `report-uri` endpoint | Omitted |
+
+```typescript
+import { buildCspHeader, createCspConfig, getCspHeaderName } from "@inflatable-cookie/underlay/server";
+
+const policy = createCspConfig({
+  connectSrc: ["https://api.example.com"],
+  reportOnly: true,
+  reportUri: "/csp-report"
+});
+
+response.headers.set(getCspHeaderName(policy), buildCspHeader(policy));
+```
+
+`getCspHeaderName` selects the header and `buildCspHeader` serializes its value.
+The optional nonce argument to `buildCspHeader` adds a `script-src` nonce
+source. Supply it only when your renderer gives the same nonce to trusted
+scripts.
+
 ---
 
 ## Input Validation
@@ -742,8 +777,8 @@ function createSecurityHeadersConfig(config?: SecurityHeadersConfig): SecurityHe
 function applySecurityHeaders(response: Response, securityHeaders: SecurityHeadersConfig): void;
 ```
 
-For standalone CSP assembly, the server module also exports `createCspConfig`,
-`buildCspHeader`, and `getCspHeaderName`. The legacy `generateNonce`,
+See [standalone CSP configuration](#standalone-csp-configuration) for
+`createCspConfig`, `buildCspHeader`, and `getCspHeaderName`. The legacy `generateNonce`,
 `createCspResolveOptions`, and `applyCspHeaders` exports are deprecated.
 
 ### Rate-limit backends in Rust

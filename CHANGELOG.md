@@ -6,6 +6,13 @@ individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
 
 ## [Unreleased]
 
+### Breaking
+
+- **Consumer Upgrade Impact (breaking).** SvelteKit owns CSP for its rendered
+  pages under Contract 020. Apps using Underlay's nonce hooks must migrate
+  when upgrading to `ts-v0.15.0`. See the
+  [TypeScript migration note](ts/CHANGELOG.md#breaking).
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
