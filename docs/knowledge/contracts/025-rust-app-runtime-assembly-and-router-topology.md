@@ -43,8 +43,6 @@ Reference consumer evidence, repo-relative from each consumer root:
 
 Additional consumer evidence, repo-relative from each consumer root:
 
-- `compli-me`: `apps/api/crates/api/src/main.rs`,
-  `apps/api/crates/api/src/routes/mod.rs`
 - `contact-patch`: `apps/cp-api/crates/api/src/main.rs`,
   `apps/cp-api/crates/api/src/routes/mod.rs`
 - `songsprout`: `apps/nursery/crates/api/src/main.rs`,
@@ -68,7 +66,7 @@ A normal app should be able to follow one declared runtime shape for:
 - how metrics, health, OpenAPI, and shutdown are exposed
 
 The goal is not a macro framework. The goal is one stable assembly posture that
-all five apps can converge on and future apps can copy.
+consumer apps can converge on and future apps can copy.
 
 ## Scope Boundary
 
@@ -457,10 +455,9 @@ Original `g09.045` findings, now closed:
 - crate roles, `AppState`, one root builder, observability, and shutdown were
   sound across the fleet; lean and rich profiles are both valid
 - route-family source topology was flat or misplaced in Underlay Reference,
-  Contact Patch, Compli Me, and Composer
+  Contact Patch, and Composer
 - middleware context order drifted in Songsprout, Composer, and Acowtancy
-- direct-router test support was absent or unproved in Compli Me, Songsprout, and
-  Composer
+- direct-router test support was absent or unproved in Songsprout and Composer
 - Farmyard's binary retained a separable large OpenAPI registry
 
 Shared source links, runtime-family wording, and guide `070` were repaired in

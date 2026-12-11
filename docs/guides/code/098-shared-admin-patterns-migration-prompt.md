@@ -115,6 +115,5 @@ Paste the prompt above into each agent session, run from the project root.
 | Session | App Path                | Priority | Notes                                                        |
 | ------- | ----------------------- | -------- | ------------------------------------------------------------ |
 | 1       | `../acowtancy`          | Highest  | 14 action menus, 38+ detail pages, 18 lists, 14 empty states |
-| 2       | `../compli-me`          | High     | 3 action menus, 8+ detail pages, 9+ lists                    |
-| 3       | `../underlay-reference` | Medium   | Reference app, good for showcasing patterns                  |
-| 4       | `../songsprout`         | Low      | Minimal underlay integration currently                       |
+| 2       | `../underlay-reference` | Medium   | Reference app, good for showcasing patterns                  |
+| 3       | `../songsprout`         | Low      | Minimal underlay integration currently                       |

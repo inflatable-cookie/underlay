@@ -40,7 +40,6 @@ Reference consumer evidence, repo-relative from each consumer root:
 
 Additional consumer evidence, repo-relative from each consumer root:
 
-- `compli-me`: `apps/api/crates/api/src/routes/mod.rs`
 - `contact-patch`: `apps/cp-api/crates/api/src/routes/mod.rs`
 - `songsprout`: `apps/nursery/crates/api/src/routes/mod.rs`,
   `apps/nursery/crates/api/src/routes/auth.rs`,
@@ -60,7 +59,7 @@ A new app should not have to rediscover:
 - whether CSRF, versioning, or rate limiting should apply
 - whether a route is an operator/system surface or a normal product resource
 
-The point is one stable route-family grammar across the six APIs.
+The point is one stable route-family grammar across consumer APIs.
 
 ## Scope Boundary
 
@@ -438,14 +437,14 @@ repair wave and exact fleet closeout `g09.054`.
 Original `g09.045` findings, now closed:
 
 - Reference and Contact exempted authenticated passkey registration from CSRF;
-  Compli Me and Farmyard accepted cookie-backed refresh/logout mutations without
-  a proved CSRF seam
+  Farmyard accepted cookie-backed refresh/logout mutations without a proved
+  CSRF seam
 - Reference, Contact, and Composer used non-central or non-peer-aware client-IP
   paths for abuse/auth policy input
 - Contact Patch and Acowtancy advertised a version header from clients/config but
   did not give it a server posture
 - Composer retained admin-gated restore/purge actions outside `/v1/admin/*`
-- Compli Me and Songsprout retained handler-local elevated-role policy
+- Songsprout retained handler-local elevated-role policy
 - Songsprout's rate-limit backend failure posture needed an explicit security
   decision
 

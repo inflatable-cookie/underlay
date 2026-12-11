@@ -267,8 +267,6 @@ Verdict: `conforming` after the two bounded `g09.059` repairs.
 
 - `g09.057` found Underlay Reference mixing `:batch-delete` with nested
   `/tasks/batch-delete`.
-- `g09.057` found Compli Me mixing `/batch-delete` for its domain resources
-  with `:batch-delete` for media.
 - resource lifecycle, reorder, dedicated workflow, claim/release, and explicit
   transition routes conform across the fleet.
 - Acowtancy's consistent `batch-soft-delete` vocabulary preserves a narrower
@@ -276,10 +274,9 @@ Verdict: `conforming` after the two bounded `g09.059` repairs.
 
 The operator chose `:batch-delete` as the canonical suffix, declared the
 supported fleet caller set closed-world, and chose no compatibility window.
-Underlay Reference PR9 and Compli Me PR8 completed the atomic caller and route
-updates as merge commits `0109b906` and `a290d2a7`. `g09.059` is complete and
-the assessed collection-action drift is repaired. See the
-`g09.057` assessment.
+Underlay Reference PR9 completed the atomic caller and route update in merge
+commit `0109b906`. The `g09.057` assessment and `g09.059` repairs record the
+collection-action cutover.
 
 ## Next Task
 

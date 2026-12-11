@@ -32,7 +32,6 @@ Reference consumer evidence:
 
 - `underlay-reference/apps/acme-api/crates/api/src/main.rs`
 - `contact-patch/apps/cp-api/crates/api/src/main.rs`
-- `compli-me/apps/api/crates/api/src/main.rs`
 - `acowtancy/apps/farmyard/crates/api/src/main.rs`
 - `songsprout/apps/nursery/crates/api/src/main.rs`
 
@@ -165,7 +164,7 @@ Rules:
 
 ### Audit classification rule
 
-When scoring runtime posture in the six-site inventory:
+When scoring runtime posture in the site inventory:
 
 - do not mark richer runtime surfaces as drift merely because they are richer
 - do mark missing OpenAPI posture as lighter maturity when stronger reference
@@ -176,8 +175,6 @@ Examples:
 
 - `contact-patch`
   - strong runtime/OpenAPI posture
-- `compli-me`
-  - compatible runtime posture with lighter maturity
 - `farmyard`
   - advanced runtime profile
 
@@ -210,7 +207,7 @@ Assessed across all six consumer APIs by `g09.057` on 2026-08-27.
 
 Verdict: `conforming` with declared maturity profiles.
 
-- Underlay Reference, Contact Patch, and Compli Me are level B with health,
+- Underlay Reference and Contact Patch are level B with health,
   OpenAPI JSON, and Swagger UI.
 - Songsprout is an operator-extended level C profile with health, metrics, and
   OpenAPI JSON.

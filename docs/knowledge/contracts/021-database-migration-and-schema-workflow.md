@@ -27,8 +27,6 @@ Reference consumer evidence:
 
 - `underlay-reference` — `apps/acme-api/effigy.toml`,
   `apps/acme-api/migrations/`, and `apps/acme-api/migrations_dev/`
-- `compli-me` — `apps/api/effigy.toml`, `apps/api/migrations/`, and
-  `apps/api/migrations_dev/`
 - `contact-patch` — `apps/cp-api/effigy.toml`, `apps/cp-api/migrations/`, and
   `apps/cp-api/migrations_dev/`
 - `songsprout` — `apps/nursery/effigy.toml`, `apps/nursery/migrations/`, and
@@ -45,7 +43,7 @@ Supporting shared contracts:
 - [`Migration State Layout And Effigy`](../../usage/migration/000-state-layout-and-effigy.md)
 
 If these diverge, the contract plus the clearest modern posture
-(`underlay-reference`, `compli-me`, `contact-patch`) win. `farmyard` remains
+(`underlay-reference`, `contact-patch`) win. `farmyard` remains
 the richer proof for advanced state and replay work, not the baseline for every
 app.
 

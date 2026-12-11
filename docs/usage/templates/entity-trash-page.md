@@ -217,8 +217,6 @@ Current live admin coverage includes:
   - content trash
   - learning trash
   - media trash
-- `compli-me/admin`
-  - compliments trash
 - `contact-patch/cp-admin`
   - media trash
   - chapter trash

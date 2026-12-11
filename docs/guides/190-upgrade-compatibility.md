@@ -201,7 +201,6 @@ assuming the cache was the cause.
 - Current consumer proof:
   - Underlay Reference `854e5ad2f9d4a7c62277447b6686bacb166516e7`
   - Contact Patch `8d5b6f4c463eb4bcdef4e2c60fb16d4cc878c8df`
-  - Compli Me `12fa0d17cc8abe3c6a15cd7b3e2df352bb7e7f29`
   - Songsprout `e1fd46ef1230492dc2be0b5787768350823da5c4`
   - Composer `b7cafd9cb281f46ec4ade802eb49b01e1f9b58d8`
   - Acowtancy `df06ddef24e0e3d5cf8d69094be897ee9af39f29`
@@ -243,7 +242,7 @@ assuming the cache was the cause.
 - Current consumer proof:
   - Acowtancy is the live reference workspace
   - Underlay Reference is the bootstrap fixture
-  - Contact Patch, Compli Me, Songsprout, and Composer completed the same
+  - Contact Patch, Songsprout, and Composer completed the same
     migration in `g09.026`–`g09.030`
 - Changed guidance:
   - [contract 024](../knowledge/contracts/024-new-app-bootstrap-and-bring-up.md)
@@ -321,7 +320,6 @@ assuming the cache was the cause.
   - `underlay-reference`: no source migration needed
   - `contact-patch`: `cp-client` suggestion imports moved to
     `client/suggestions`
-  - `compli-me`: `admin/check` and `front/check` passed after config cleanup
   - `acowtancy`: no source migration needed
   - `songsprout`: `bloom/check` and `greenhouse/check` passed after config
     cleanup
@@ -402,7 +400,6 @@ assuming the cache was the cause.
 - Current consumer proof:
   - `underlay-reference`: `effigy health` passed
   - `contact-patch`: `effigy health` passed
-  - `compli-me`: `effigy health` passed
   - `acowtancy`: `effigy health` passed with the known non-failing
     `farmyard-migration` dead-code warning
   - `songsprout`: `effigy health` passed
@@ -449,7 +446,6 @@ For current job paths and features, use the
 - Current consumer proof:
   - `underlay-reference/apps/acme-api`: `cargo check -p acme-jobs -p acme-api`
   - `contact-patch/cp-api`: `cargo check -p cp-jobs -p cp-api`
-  - `compli-me/api`: `cargo check -p compli-me-jobs -p compli-me-api`
   - `songsprout/nursery`: `cargo check -p nursery-jobs -p nursery-api`
   - `acowtancy/farmyard`: `cargo check -p farmyard-jobs -p farmyard-api`
   - `loophole/composer/composer-api`: `cargo check -p composer-api`
@@ -503,7 +499,6 @@ For current job paths and features, use the
 - Current consumer proof:
   - `underlay-reference/apps/acme-api`: `cargo check -p acme-api` passed
   - `contact-patch/cp-api`: `cargo check -p cp-api` passed
-  - `compli-me/api`: `cargo check -p compli-me-api` passed
   - `acowtancy/farmyard`: `cargo check -p farmyard-api` passed
   - `songsprout/nursery`: `cargo check -p nursery-api` passed
   - `loophole/composer/composer-api`: `cargo check -p composer-api` passed

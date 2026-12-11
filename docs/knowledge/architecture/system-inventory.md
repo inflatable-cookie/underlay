@@ -20,9 +20,9 @@ coverage, interface review, and later implementation assessment.
 
 Remaining pressure:
 
-- migration and testing drift is repaired across the active three-consumer
-  family (`underlay-reference`, `compli-me`, `acowtancy`); fixed-schema
-  whole-app suites remain app-owned
+- migration and testing drift is repaired across the active consumer-app sweep
+  family defined in the [rollout contract](../contracts/023-release-and-compatibility-rollout.md#sources-of-truth).
+  Fixed-schema whole-app suites remain app-owned.
 - bootstrap/runtime/access drift was repaired and proved across the active
   consumer roots
 - collection route and hybrid-shell convergence (`116`, `117`, sweeps `029`/`030`)

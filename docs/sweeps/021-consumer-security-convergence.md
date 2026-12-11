@@ -1,6 +1,6 @@
 # 021 - Consumer Security Convergence Catalogue
 
-Catalogue of cross-cutting security implementations across the six Underlay
+Catalogue of cross-cutting security implementations across Underlay
 consumers, with the canonical ("ideal") shape for each concern and the drift
 that remains after the 2026-07 hardening batches.
 
@@ -10,7 +10,6 @@ Consumers and shorthand:
 |---|---|---|---|
 | acme | underlay-reference | acme-api | reference implementation; canonical shape should live here first |
 | cp | contact-patch | cp-api | |
-| compli | compli-me | compli-me-api | |
 | farmyard | acowtancy | farmyard (submodule) | oldest/largest; some shapes legitimately differ |
 | nursery | songsprout | nursery | billing/webhooks; flat staff roles |
 | composer | loophole-composer | composer-api | youngest; no user-mgmt surface |
@@ -32,7 +31,6 @@ The table below records historical consumer evidence, not the supported contract
 |---|---|---|---|
 | acme | `ENVIRONMENT` (+`ACME_ENV` legacy) | prod (fixed in 3 places) | ok |
 | cp | `ENVIRONMENT` (+`CP_ENV` legacy) | prod | ok |
-| compli | `ENVIRONMENT` (+`COMPLI_ENV` legacy) | prod | ok |
 | farmyard | `ENVIRONMENT_NAME` selects TOML overlay; value from TOML | prod when no config at all | var — two-layer model; documented variant |
 | nursery | `ENVIRONMENT_NAME`, `ENVIRONMENT` | prod | ok |
 | composer | `ENVIRONMENT` (+`COMPOSER_ENV` legacy) | prod | ok |
@@ -55,13 +53,12 @@ never reachable on a deployed instance by construction.
 |---|---|---|
 | acme | Local\|Test | var — no DB-host guard |
 | cp | Local\|Test | var — no DB-host guard |
-| compli | Local\|Test | var — no DB-host guard |
 | farmyard | dev envs **and** local DB host | ok (strongest) |
 | nursery | Local\|Dev **and** local DB host | ok |
 | composer | none (no credential seeds) | ok |
 
 Action: port the `is_local_database_url` host guard into an underlay
-devtools helper and adopt in acme/cp/compli.
+devtools helper and adopt in acme/cp.
 
 ## 3. TOTP secrets at rest
 
@@ -74,7 +71,6 @@ re-encrypted on next write.
 |---|---|---|---|---|
 | acme | SecretCipher | legacy `EncryptionService` (base64) | yes | ok |
 | cp | SecretCipher | legacy `EncryptionService` | yes (was warn-only) | ok |
-| compli | SecretCipher | plaintext passthrough | yes (staging/prod boot check) | ok |
 | farmyard | SecretCipher | plaintext passthrough | **no** — optional everywhere | gap |
 | nursery | SecretCipher | plaintext passthrough | **no** — `ENCRYPTION_KEY` not in infra yet | gap |
 | composer | n/a (no TOTP) | | | n/a |
@@ -93,13 +89,11 @@ peers/superiors, super role only assignable by super role.
 |---|---|---|---|---|
 | acme | user/tester/editor/support/admin/superadmin | standard | update/role/suspend/unsuspend; **create_user unguarded** | gap |
 | cp | same strings | standard | all five + create (can_assign) | ok |
-| compli | enum has Editor | standard | all five + create | ok |
 | farmyard | student/tester/tutor/editor/support/admin/superadmin | custom 7-rung | update/role/suspend/unsuspend/session-revoke; create is superadmin-only | ok |
 | nursery | artist/admin/super_admin | custom 3-rung | staff register only (only user-mgmt endpoint) | ok |
 | composer | no user-mgmt surface | n/a | | n/a |
 
-Action: acme — add `can_assign_role` to `create_user` (cp/compli have it;
-the original audit missed acme's create path).
+Action: acme — add `can_assign_role` to `create_user` (cp already has it).
 
 ## 5. DB error responses
 
@@ -111,7 +105,6 @@ thin local delegate).
 |---|---|---|
 | acme | delegate | ok |
 | cp | delegate | ok |
-| compli | delegate | ok |
 | farmyard | local `map_db_error` → static message + tracing (AppError, not ApiError) | var — safe but different; document as accepted variant |
 | nursery | mostly fixed; **admin/error_logs, platform/jobs, scheduled, activity, admin_catalogue still leak `e.to_string()`** | gap |
 | composer | delegate | ok |
@@ -128,13 +121,12 @@ roles re-issued from DB on rotation; absolute session cap.
 |---|---|---|---|---|
 | acme | yes | per-request session-activity check instead | no | var — suspension propagates via request path; document |
 | cp | yes | no | no | gap |
-| compli | yes | no | no | gap |
 | farmyard | yes | no | no | gap |
 | nursery | yes | no | no | gap |
 | composer | yes | **yes** (fixed) | **yes** | ok — canonical, port to others |
 
 Action: adopt composer's refresh re-check + fresh-roles pattern in the
-other five; candidate for an underlay session-service helper so this isn't
+other consumers; candidate for an underlay session-service helper so this isn't
 reimplemented per app.
 
 ## 7. Login-path status enforcement
@@ -158,7 +150,6 @@ fail closed on backend error.
 |---|---|---|---|
 | acme | DynamicRateLimiter | trusted-proxy config | ok |
 | cp | DynamicRateLimiter | trusted-proxy config (fixed) | ok |
-| compli | InMemoryBackend | trusted-proxy (fail-closed) | var — no multi-instance |
 | farmyard | InMemory + "unknown" bucket | trusted-proxy config | var — fallback bucket DoS vector |
 | nursery | InMemory | ConnectInfo/proxy config | var |
 | composer | InMemory + cleanup | ConnectInfo | var — proxy note |
@@ -177,14 +168,13 @@ allowlist, size cap, magic-byte verification, hash check at finalise).
 |---|---|---|---|---|
 | acme | S3 fail-closed | **noop fallback (open)** | strong | var |
 | cp | S3/noop | **noop in prod (open)** | good | var |
-| compli | fail-closed | n/a? | **no MIME allowlist, no size cap, hash unverified** | gap |
 | farmyard | fail-closed + flag | **noop fallback (open)** | strong | var |
 | nursery | noop default prod | n/a | **initiate lacks allowlist/cap** | gap |
 | composer | fail-closed + flag | n/a | sha256 unverified; sniff-skip on failure | var |
 
-Actions: workers mirror API fail-closed (acme/cp/farmyard); compli/nursery
-adopt `initiate_upload_validated` wholesale; composer verify sha256
-server-side.
+Actions: mirror API fail-closed behaviour in acme/cp/farmyard workers. Adopt
+`initiate_upload_validated` in nursery and verify SHA-256 server-side in
+composer.
 
 ## 10. OpenAPI / Swagger exposure
 
@@ -192,7 +182,7 @@ server-side.
 
 | App | Status |
 |---|---|
-| acme/cp/compli/nursery | ok (build_router_with_options) |
+| acme/cp/nursery | ok (build_router_with_options) |
 | farmyard | **gap — `/openapi.json` unauthenticated everywhere** |
 | composer | ok (nothing mounted) |
 
@@ -206,7 +196,6 @@ the repo. Server-rendered (adapter-node): hooks, enforced (not report-only).
 |---|---|---|---|
 | acme admin/front | static SPA | none | gap |
 | cp admin/front | static SPA | none | gap |
-| compli admin/front | static SPA | none | gap |
 | farmyard cream/dairy | static SPA | none (uat-gateway adds none either) | gap |
 | nursery bloom/greenhouse | **adapter-node** | live but **report-only** | var |
 | composer admin/front | static SPA | none | gap |
@@ -234,7 +223,7 @@ attribute (allowlist gap).
 injection in prod; `ENCRYPTION_KEY` + JWT keys required at boot outside
 local/dev.
 
-Status: ok everywhere after fixes (acme/compli local.toml untracked; cp
+Status: ok everywhere after fixes (acme local.toml untracked; cp
 was clean; acowtancy/nursery/composer clean; submodule .gitignores fixed).
 No real secrets found in any consumer's history.
 
@@ -246,7 +235,7 @@ when delivery errors.
 | App | Status |
 |---|---|
 | nursery | ok (fail-closed fixed) |
-| acme/cp/compli/farmyard | ok — verify send-failure behavior matches nursery's fix (unverified) |
+| acme/cp/farmyard | ok — verify send-failure behavior matches nursery's fix (unverified) |
 
 ## 15. Webhooks / callbacks
 
@@ -259,18 +248,18 @@ tiers). No other consumer has webhook surfaces today.
 ## Remaining cross-consumer work (priority order)
 
 Done: ~~1~~ seed host guard (`underlay_db::is_local_database_url`, adopted in
-all five seed consumers); ~~2~~ refresh re-check + fresh roles (cp/compli/
-farmyard/nursery; acme documented variant); ~~3~~ farmyard `/openapi.json`
+seed consumers); ~~2~~ refresh re-check + fresh roles (cp/farmyard/nursery;
+acme documented variant); ~~3~~ farmyard `/openapi.json`
 gate + ENCRYPTION_KEY boot requirement; ~~4~~ nursery ENCRYPTION_KEY
 requirement + admin `e.to_string()` sweep (`admin_op_error`); ~~5~~ acme
 `can_assign_role`; ~~6~~ upload validation via `BlobAdapterUploadExt`
-(compli/nursery); ~~7~~ worker blob fail-closed (acme/farmyard; cp already
+(nursery); ~~7~~ worker blob fail-closed (acme/farmyard; cp already
 correct); ~~8~~ static-host `_headers` template in `underlay/templates/
-static-host/` adopted by 8 SPAs, uat-gateway headers for acowtancy, nursery
+static-host/` adopted by SPAs, uat-gateway headers for acowtancy, nursery
 CSP enforced; ~~9~~ dedicated `AccountSuspended`/`AccountDeleted` variants
 in underlay-auth-password (composer/nursery adopted).
 
 1. underlay-ratelimit: Postgres backend standard for deployed instances
 2. composer (product work): real admin auth flow; catalog read gating decision; Dependabot ×12
 3. effigy-bundle upstream: 0.0.0.0 dev services + dbgate auth, pinned bun installer, pinned images
-4. Deferred per-consumer leftovers: farmyard rate-limit "unknown" bucket; compli TOTP-disable step-up + `/totp/verify` attempt limiting; email-2FA send-failure behavior parity check (acme/cp/compli/farmyard); underlay `navigateOnCancel` href guard; `sanitizeEmbedHtml` iframe sandbox attr
+4. Deferred per-consumer leftovers: farmyard rate-limit "unknown" bucket; email-2FA send-failure behavior parity check (acme/cp/farmyard); underlay `navigateOnCancel` href guard; `sanitizeEmbedHtml` iframe sandbox attr

@@ -17,7 +17,7 @@ Not `local` (ambiguous — host vs container), not per-app names.
   task-rendered process via its env schema (`env/dev.env.schema`), including
   managed dev-session apps and (since effigy `6d958589`) the shell tab.
 - `local` stays a legacy alias; app-specific vars (`ACME_ENV`, `CP_ENV`,
-  `COMPLI_ENV`, `COMPOSER_ENV`) are deprecated fallbacks. Config stacks also
+  `COMPOSER_ENV`) are deprecated fallbacks. Config stacks also
   accept `ENVIRONMENT_NAME` as a deprecated fallback, for removal in the next
   minor; they warn once when it is used.
 - `Environment` (`underlay_core::Environment`) has

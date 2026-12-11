@@ -37,7 +37,6 @@ Supporting contracts:
 Reference consumer evidence:
 
 - `underlay-reference/apps/acme-api`
-- `compli-me/apps/api`
 - `contact-patch/apps/cp-api`
 - `songsprout/apps/nursery`
 
@@ -187,7 +186,7 @@ Rules:
 
 ### Audit rule
 
-When scoring OpenAPI quality in the six-site inventory:
+When scoring OpenAPI quality in the site inventory:
 
 - separate runtime exposure from declaration quality
 - classify apps as:
