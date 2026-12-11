@@ -4,6 +4,22 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-11
+
+### Changed
+
+- Impact class: `additive`
+- Affected consumers: underlay-reference (acme-api) and Acowtancy Farmyard.
+- Train pins and contract versions: `rust-v0.15.1`, with wire 1.0 and
+  config 2.0 unchanged.
+- Required actions:
+  - None. Writers that take the whole-table reorder lock for batches or
+    cascades can switch to `lock_reorder_scopes_in_tx`.
+- Validation:
+  - The app's DB tests, including reorder races.
+- Deprecation/removal date: `n/a`
+- Rollback: pin `rust-v0.15.0`.
+
 ### Added
 
 - `lock_reorder_scopes_in_tx` coordinates a membership write that touches
