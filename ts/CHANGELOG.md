@@ -31,6 +31,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   when SvelteKit configuration is the only source. Verify the served policy
   directly if the check flags a migrated app.
 
+### Security
+
+- Route protection now fails closed on encoded separators and dot segments:
+  `isPublicPath` never treats a path containing `%2F`, `%5C` or `%2E` (any
+  case, including double-encoded forms) as public, and `normalizePath`
+  returns `""` for encoded separators and nested percent escapes. This
+  closes bypasses where `/admin/users/..%2F..%2Flogin` or `/%256cogin`
+  matched the public `/login` path while SvelteKit routing served a
+  protected dynamic route. Matching otherwise mirrors the router's single
+  `decode_pathname` pass (`%25` preserved, `decodeURI` per piece).
+
 ## [0.14.0] - 2026-12-11
 
 ### Security
