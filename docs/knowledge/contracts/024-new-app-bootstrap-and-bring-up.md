@@ -305,6 +305,10 @@ Rules:
 
 - bootstrap clones one repository and prepares the whole workspace;
 - bootstrap runs the frozen root dependency install;
+- after renaming, format the Rust workspace in write mode
+  (`oxide fmt --all --manifest-path apps/<api>/Cargo.toml`): renaming changes
+  identifier lengths and import order, and the API format check fails
+  otherwise;
 - bootstrap leaves the workspace ready for immediate health or dev commands;
 - `--start` is the explicit opt-in for launching the live dev stack.
 

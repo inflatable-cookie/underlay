@@ -104,29 +104,26 @@ Internal packages in the same workspace use `workspace:*` instead:
 ### Workspace-shape conformance
 
 Keep workspace topology drift separate from security conformance. Add a
-consumer-owned Effigy task that invokes the published bin entry, then compose
-it into `health` or `validate`:
+consumer-owned Effigy task that invokes the published bin entry for both the
+topology check and the installed-contract check, then compose it into `health`
+or `validate`. This one spelling is the workspace-shape gate
+(`qa:workspace-shape`):
 
 ```toml
 [tasks."qa:workspace-shape"]
-run = "underlay-workspace-shape ."
+run = [
+  { run = "underlay-workspace-shape ." },
+  { run = "underlay-workspace-shape . --check-contracts" },
+]
 ```
 
-When Underlay is installed as a released dependency, Bun resolves the bin from
-the installed package:
-
-```toml
-[tasks."qa:workspace-shape"]
-run = "bunx underlay-workspace-shape ."
-```
-
-A sibling `../underlay` checkout can use the same bin through Bun's local
-install during co-development:
-
-```toml
-[tasks."qa:workspace-shape"]
-run = "bun ../underlay/ts/bin/underlay-workspace-shape.ts ."
-```
+The first step checks the workspace topology; the second checks the installed
+Rust and TypeScript contract epochs. Use `--manifest-path apps/api/Cargo.toml`
+on the second step to select the Rust workspace when the consumer root holds
+more than one Cargo manifest. During co-development against a sibling
+`../underlay` checkout, invoke the same entry point with the same arguments
+via `bun ../underlay/ts/bin/underlay-workspace-shape.ts`; keep the
+`qa:workspace-shape` selector name either way.
 
 The checker enforces one Git root, root `private: true`, a pinned
 `packageManager`, explicit workspace paths contained by the Git root, complete

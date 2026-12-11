@@ -30,16 +30,19 @@ owns the workspace and bring-up rules.
    `@inflatable-cookie/underlay-config` package; the reference uses the root
    Underlay package's config export. Do not replace Nightfire or Poodle pins
    with Underlay tags.
-4. Rename and pin changes require refreshed locks. From the new root, resolve
-   them once, review `bun.lock` and `apps/myapp-api/Cargo.lock`, then verify
-   reproducible restoration:
+4. Rename and pin changes require refreshed locks. Renaming also changes
+   identifier lengths and import order, so format the Rust workspace in write
+   mode first; the API's `oxide fmt --all --check` step reports the drift
+   otherwise. From the new root, resolve the locks once, review `bun.lock`
+   and `apps/myapp-api/Cargo.lock`, then verify reproducible restoration:
 
    ```bash
+   oxide fmt --all --manifest-path apps/myapp-api/Cargo.toml
    bun install
    oxide generate-lockfile --manifest-path apps/myapp-api/Cargo.toml
    effigy workspace:js:prepare
    oxide check --manifest-path apps/myapp-api/Cargo.toml --workspace --locked
-   bun run underlay-workspace-shape --check-contracts
+   bun run underlay-workspace-shape . --check-contracts
    ```
 
    The Effigy task performs the frozen root Bun install; `--locked` checks the
@@ -86,6 +89,15 @@ Update these together:
   as `paseo.json`: replace reference-specific names, URLs and instructions
   with your app's actual setup. Review historical examples rather than blindly
   rewriting their meaning.
+
+Format the Rust workspace in write mode after renaming, before committing:
+
+```bash
+oxide fmt --all --manifest-path apps/myapp-api/Cargo.toml
+```
+
+Leave `changelog.d` historical entries alone on purpose: they record the
+reference's own past, so do not rewrite their names or meaning.
 
 Regenerate the locks after renaming; do not edit lockfiles by hand. Review the
 search results and the resulting diff for any remaining reference-specific
