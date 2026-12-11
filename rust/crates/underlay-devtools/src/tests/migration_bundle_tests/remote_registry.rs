@@ -29,13 +29,11 @@ fn migration_bundle_remote_registry_round_trip() {
         ])
         .output()
         .expect("docker should be available");
-    if !run.status.success() {
-        eprintln!(
-            "skipping remote registry test because registry container failed to start: {}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-        return;
-    }
+    assert!(
+        run.status.success(),
+        "registry container failed to start: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 
     let _guard = DockerRegistryGuard {
         name: registry_name.clone(),

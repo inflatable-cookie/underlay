@@ -126,6 +126,6 @@ compiled, and the illustrative ones are prose rather than runnable proof.
 
 - Install tarpaulin: `oxide install cargo-tarpaulin`
 - Run coverage check: `rust/scripts/check-coverage.sh`, which launches the tool
-  through `oxide exec -- cargo tarpaulin --workspace --out Xml`
+  through `oxide exec -- cargo tarpaulin --workspace --all-features --out Xml`
 - Prove the wrapper's dispatch, output and exit behaviour without running
   Tarpaulin: `effigy check:coverage-route`

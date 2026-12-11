@@ -122,7 +122,7 @@ assert_not_contains() {
 
 assert_dispatch() {
 	local dir="$1"
-	local expected=$'exec\n--\ncargo\ntarpaulin\n--workspace\n--out\nXml'
+	local expected=$'exec\n--\ncargo\ntarpaulin\n--workspace\n--all-features\n--out\nXml'
 	local actual
 	if [[ ! -f "$dir/argv" ]]; then
 		fail "oxide was not invoked" \
