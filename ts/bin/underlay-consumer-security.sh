@@ -211,10 +211,16 @@ if ! skip "csp-served"; then
     -g '!node_modules' -g '!target' -g '!*.md' -g '!_headers' 2>/dev/null; then
     found="server headers"
   fi
+  # SvelteKit-managed CSP: kit.csp in svelte.config (Kit 2) or the
+  # sveltekit({ csp }) plugin options in vite.config (Kit 3)
+  if rg -q "\bcsp\s*:" "$ROOT" -g 'svelte.config.*' -g 'vite.config.*' \
+    -g '!node_modules' 2>/dev/null; then
+    found="sveltekit csp config"
+  fi
   if [[ -n "$found" ]]; then
     pass "csp-served"
   else
-    fail "csp-served" "no CSP at any serving layer (static _headers, server headers, or hooks)"
+    fail "csp-served" "no CSP at any serving layer (static _headers, server headers, hooks, or SvelteKit csp config)"
   fi
 fi
 
