@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-11
+
 ### Security
 
 - The workspace lock moves to `p521` 0.14.1 and `ecdsa` 0.17.1 for
