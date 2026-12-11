@@ -31,6 +31,10 @@ Rules:
 - `removed_ids`: IDs submitted by client but no longer present on server.
 - Keep payload machine-readable and stable across endpoints.
 
+Rust handlers can serialize `ReorderConflict::into_recovery_context()` into
+the 409 `context`. Coordinate writes that change list membership with the
+[database reorder scope lock](../knowledge/contracts/021-database-migration-and-schema-workflow.md#reorder-scope-coordination).
+
 ## Underlay Helpers
 
 From `@inflatable-cookie/underlay/runtime/data`:

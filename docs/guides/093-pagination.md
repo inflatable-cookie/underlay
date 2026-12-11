@@ -77,7 +77,7 @@ Underlay provides a complete pagination solution that scales from small client-s
 
 | Layer | Component | Package | Purpose |
 |-------|-----------|---------|---------|
-| Rust Core | `PaginationParams` | `underlay-db` | Core pagination parameters |
+| Rust Core | `CursorPaginationParams` | `underlay-db` | Core pagination parameters |
 | Rust Core | `PaginatedResponse<T>` | `underlay-db` | Generic response wrapper |
 | Rust Core | `Cursor` | `underlay-db` | Encode/decode cursor values |
 | Rust Core | `PaginationBuilder` | `underlay-db` | Helper for building responses |
@@ -169,7 +169,7 @@ The core types are in `underlay_db::pagination`:
 
 ```rust
 use underlay_db::pagination::{
-    PaginationParams,
+    CursorPaginationParams,
     PaginatedResponse,
     PaginationBuilder,
     PaginationDirection,
@@ -181,26 +181,15 @@ use underlay_db::pagination::{
 };
 ```
 
-### PaginationParams
+### CursorPaginationParams
 
-```rust
-pub struct PaginationParams {
-    pub limit: i64,
-    pub cursor: Option<String>,
-    pub direction: PaginationDirection,
-    pub include_total: bool,
-}
+`CursorPaginationParams::limit()` clamps the requested page size to
+`1..=MAX_PAGE_SIZE`. Use it for direct SQL limit bindings. The public `limit`
+field preserves the original request value. If you build responses with
+`PaginationBuilder`, bind `builder.query_limit()` to fetch the extra row used
+to detect `has_more`.
 
-impl PaginationParams {
-    /// Get the effective limit (clamped to MAX_PAGE_SIZE)
-    pub fn effective_limit(&self) -> i64;
-}
-
-pub enum PaginationDirection {
-    Forward,
-    Backward,
-}
-```
+`PaginationDirection::Forward` is the default. `Backward` reverses traversal.
 
 ### Cursor Types
 
@@ -241,11 +230,11 @@ The builder helps construct paginated responses:
 
 ```rust
 pub struct PaginationBuilder {
-    params: PaginationParams,
+    params: CursorPaginationParams,
 }
 
 impl PaginationBuilder {
-    pub fn new(params: PaginationParams) -> Self;
+    pub fn new(params: CursorPaginationParams) -> Self;
 
     /// Returns limit + 1 to detect if there are more items
     pub fn query_limit(&self) -> i64;
@@ -269,52 +258,57 @@ impl PaginationBuilder {
 }
 ```
 
+For request-selected sorts, pass the API field through the same consumer
+`FieldMapping` for both SQL fragments. The helpers reject fields without a
+valid sort mapping. A mapped `alias.column` uses `alias.id` as the tie-breaker.
+
+```rust
+use underlay_db::field_mapping;
+
+let fields = field_mapping! { "lastUpdated" => "items.updated_at" };
+let order = builder.mapped_keyset_order_by(sort_field, &fields, true)?;
+let condition = builder.mapped_keyset_condition(sort_field, &fields, 1, true)?;
+```
+
 ### Example: Paginated Query
 
 ```rust
 use underlay_db::pagination::{
-    PaginationParams, PaginatedResponse, PaginationBuilder, Cursor,
+    Cursor, CursorPaginationParams, PaginatedResponse, PaginationBuilder,
 };
 
 pub async fn list_activities_paginated(
     pool: &DbPool,
     bundle_id: Uuid,
-    params: PaginationParams,
+    params: CursorPaginationParams,
 ) -> Result<PaginatedResponse<ActivityRow>, sqlx::Error> {
     let builder = PaginationBuilder::new(params.clone());
     let cursor = builder.decode_weight_cursor().ok().flatten();
 
-    // Build keyset pagination WHERE clause
-    let (where_clause, cursor_weight, cursor_id) = match &cursor {
-        Some(c) if params.direction == PaginationDirection::Forward => {
-            ("AND (ba.weight, ba.activity_id) > ($3, $4)", Some(c.weight), Some(c.id))
-        }
-        Some(c) => {
-            ("AND (ba.weight, ba.activity_id) < ($3, $4)", Some(c.weight), Some(c.id))
-        }
-        None => ("", None, None),
+    let condition = if cursor.is_some() {
+        format!("AND (ba.weight, ba.activity_id) {} ($3, $4)", builder.keyset_operator(false))
+    } else {
+        String::new()
     };
+    let order = builder.order_direction(false);
 
     // Query with limit + 1 for has_more detection
-    let items = sqlx::query_as::<_, ActivityRow>(&format!(r#"
+    let sql = format!(r#"
         SELECT a.id, a.name, a.slug, ba.weight
         FROM learning.activity a
         JOIN learning.bundle_activity ba ON ba.activity_id = a.id
         WHERE ba.bundle_id = $1 AND a.deleted_at IS NULL
-        {}
-        ORDER BY ba.weight {}, ba.activity_id {}
+        {condition}
+        ORDER BY ba.weight {order}, ba.activity_id {order}
         LIMIT $2
-    "#,
-        where_clause,
-        if params.direction == PaginationDirection::Forward { "ASC" } else { "DESC" },
-        if params.direction == PaginationDirection::Forward { "ASC" } else { "DESC" },
-    ))
-    .bind(bundle_id)
-    .bind(builder.query_limit())
-    .bind(cursor_weight)
-    .bind(cursor_id)
-    .fetch_all(pool)
-    .await?;
+    "#);
+    let mut query = sqlx::query_as::<_, ActivityRow>(sqlx::AssertSqlSafe(sql))
+        .bind(bundle_id)
+        .bind(builder.query_limit());
+    if let Some(cursor) = cursor {
+        query = query.bind(cursor.weight).bind(cursor.id);
+    }
+    let items = query.fetch_all(pool).await?;
 
     // Optional: Get total count
     let total = if params.include_total {
@@ -349,13 +343,13 @@ Create an extractor in your API crate:
 // api/src/pagination.rs
 use serde::Deserialize;
 use utoipa::IntoParams;
-use underlay_db::pagination::{PaginationParams, PaginationDirection, DEFAULT_PAGE_SIZE};
+use underlay_db::pagination::{CursorPaginationParams, PaginationDirection, DEFAULT_PAGE_SIZE};
 
 /// Query parameters for paginated endpoints
 #[derive(Debug, Clone, Default, Deserialize, IntoParams)]
 #[serde(rename_all = "camelCase")]
 pub struct PaginationQuery {
-    #[param(minimum = 1, maximum = 100, default = 50)]
+    #[param(minimum = 1, maximum = 100, default = 30)]
     pub limit: Option<i64>,
     pub cursor: Option<String>,
     pub direction: Option<String>,
@@ -364,17 +358,18 @@ pub struct PaginationQuery {
 }
 
 impl PaginationQuery {
-    pub fn into_params(self) -> PaginationParams {
+    pub fn into_params(self) -> CursorPaginationParams {
         let direction = match self.direction.as_deref() {
             Some("backward") => PaginationDirection::Backward,
             _ => PaginationDirection::Forward,
         };
 
-        PaginationParams {
+        CursorPaginationParams {
             limit: self.limit.unwrap_or(DEFAULT_PAGE_SIZE),
             cursor: self.cursor,
             direction,
             include_total: self.include_total.unwrap_or(true),
+            ..Default::default()
         }
     }
 }

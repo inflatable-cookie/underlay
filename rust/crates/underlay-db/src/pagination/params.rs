@@ -26,7 +26,7 @@ pub struct CursorPaginationParams {
     #[serde(default = "default_page")]
     pub page: i64,
 
-    /// Number of items per page (default: 30, max: 100).
+    /// Requested number of items per page. Use [`Self::limit()`] for queries.
     #[serde(default = "default_limit")]
     pub limit: i64,
 
@@ -103,9 +103,14 @@ impl CursorPaginationParams {
         self
     }
 
-    /// Get the effective limit, clamped to valid range.
-    pub fn effective_limit(&self) -> i64 {
+    /// Get the requested page size clamped to `1..=MAX_PAGE_SIZE`.
+    pub fn limit(&self) -> i64 {
         self.limit.clamp(1, MAX_PAGE_SIZE)
+    }
+
+    /// Get the clamped page size. Equivalent to [`Self::limit()`].
+    pub fn effective_limit(&self) -> i64 {
+        self.limit()
     }
 
     /// Get the effective 1-indexed page number.
@@ -115,7 +120,7 @@ impl CursorPaginationParams {
 
     /// Get the SQL OFFSET for page-based consumers.
     pub fn offset(&self) -> i64 {
-        (self.effective_page() - 1).saturating_mul(self.effective_limit())
+        (self.effective_page() - 1).saturating_mul(self.limit())
     }
 
     /// Decode the cursor if present.
