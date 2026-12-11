@@ -1391,8 +1391,8 @@ function hasCspOption(source: string, config: "svelte" | "vite"): boolean {
 			else if (masked[i] === "}") depth -= 1;
 			else if (
 				depth === 1 &&
-				/^csp\s*:/.test(masked.slice(i)) &&
-				(i === 0 || !/[\w$]/.test(masked[i - 1]!))
+				/^csp\s*(?=[:,}])/.test(masked.slice(i)) &&
+				/[{,]/.test(masked.slice(0, i).trimEnd().slice(-1))
 			)
 				return true;
 		}
@@ -1400,7 +1400,9 @@ function hasCspOption(source: string, config: "svelte" | "vite"): boolean {
 	return false;
 }
 
-// A config defines an app root. A static-host file belongs to its nearest
+// Only package-root configs define apps when enclosed by a package. A
+// config without an enclosing package defines an app at its own directory.
+// A static-host file belongs to its nearest
 // package or enclosing configured app; without either, static/public is the
 // conventional directory directly below the app root.
 function checkCspServed(rootArgument: string): boolean {
@@ -1422,7 +1424,6 @@ function checkCspServed(rootArgument: string): boolean {
 	const configs = files.filter((file) =>
 		/^(svelte|vite)\.config\.[^/]+$/.test(path.basename(file)),
 	);
-	const apps = new Set(configs.map(path.dirname));
 	const parent = (dir: string): string | undefined => (dir === "." ? undefined : path.dirname(dir));
 	const nearest = (dir: string, candidates: Set<string>): string | undefined => {
 		for (let current: string | undefined = dir; current !== undefined; current = parent(current)) {
@@ -1430,6 +1431,12 @@ function checkCspServed(rootArgument: string): boolean {
 		}
 		return undefined;
 	};
+	const apps = new Set(
+		configs.map(path.dirname).filter((dir) => {
+			const owner = nearest(dir, packages);
+			return owner === undefined || owner === dir;
+		}),
+	);
 	for (const file of files.filter((entry) => path.basename(entry) === "_headers")) {
 		const dir = path.dirname(file);
 		const owner = nearest(dir, new Set([...packages, ...apps]));
@@ -1484,6 +1491,7 @@ function checkCspServed(rootArgument: string): boolean {
 			const name = path.basename(file);
 			if (name === "_headers")
 				return /content-security-policy/i.test(readFileSync(path.join(root, file), "utf8"));
+			if (/^(svelte|vite)\.config\./.test(name) && path.dirname(file) !== app) return false;
 			if (/^svelte\.config\./.test(name))
 				return hasCspOption(readFileSync(path.join(root, file), "utf8"), "svelte");
 			if (/^vite\.config\./.test(name))
