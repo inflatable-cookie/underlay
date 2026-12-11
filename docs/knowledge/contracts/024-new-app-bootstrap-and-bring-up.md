@@ -368,8 +368,9 @@ The variable is a per-invocation passphrase source and is never stored;
 `unlock` run with it still seals the machine-local credential, so later
 commands and tasks need no passphrase until `secrets lock`.
 
-Headless services: without a terminal, plain `effigy dev` exits 0 after
-printing its managed-task plan and starts nothing. Bring the stack up
+Headless services: without a terminal, plain `effigy dev` refuses with a
+non-zero exit and a `--headless`/`--detach` hint before it starts or tears
+down anything (Effigy `main` at or after `312c75d`; `--plan` still exits 0). Bring the stack up
 headlessly with `effigy dev --headless` (follows the run as text in the
 foreground; also `EFFIGY_MANAGED_HEADLESS=1`) or `effigy dev --detach`
 (starts it in the background), then inspect it with the task-local
