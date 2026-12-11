@@ -22,7 +22,7 @@ tokio = { workspace = true, features = ["time"] }
 uuid = { workspace = true, features = ["serde", "v7"] }
 
 # SMTP adapter (optional)
-lettre = { version = "0.11", features = ["tokio1-native-tls", "builder"], optional = true }
+lettre = { version = "0.11.26", features = ["tokio1-native-tls", "builder"], optional = true }
 
 # AWS SES adapter (optional)
 aws-sdk-sesv2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "sigv4a"], optional = true }
