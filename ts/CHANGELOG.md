@@ -27,9 +27,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `nonce="%sveltekit.nonce%"` keeps the literal value and stays inert. See the
   [security guide](../docs/guides/068-security.md#content-security-policy-csp).
 
-  The `underlay-consumer-security` `csp-served` check can report missing CSP
-  when SvelteKit configuration is the only source. Verify the served policy
-  directly if the check flags a migrated app.
+  The `underlay-consumer-security` `csp-served` check now accepts a `csp`
+  option in `svelte.config.*` or `vite.config.*` as a serving-layer source.
 
 ### Security
 

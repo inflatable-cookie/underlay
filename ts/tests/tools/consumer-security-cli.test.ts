@@ -100,4 +100,36 @@ describe("tools CLI entrypoints and security script", () => {
 			expect(stderr).toContain("Unknown option: --unknown-flag");
 		}
 	});
+
+	it("accepts SvelteKit csp config as a serving-layer CSP source", async () => {
+		async function cspServed(files: Record<string, string>): Promise<string> {
+			const dir = await makeTempDir();
+			for (const [name, body] of Object.entries(files)) {
+				const file = path.join(dir, name);
+				await mkdir(path.dirname(file), { recursive: true });
+				await writeFile(file, body);
+			}
+			try {
+				const { stdout } = await execFileAsync("/bin/bash", [securityCli, dir]);
+				return stdout;
+			} catch (err) {
+				return (err as { stdout?: string }).stdout ?? "";
+			}
+		}
+
+		const kit2 = await cspServed({
+			"apps/front/svelte.config.js": "export default { kit: { csp: { mode: 'auto' } } };\n",
+		});
+		const kit3 = await cspServed({
+			"apps/front/vite.config.ts":
+				"export default { plugins: [sveltekit({ csp: { mode: 'hash' } })] };\n",
+		});
+		const none = await cspServed({
+			"apps/front/svelte.config.js": "export default { kit: {} };\n",
+		});
+
+		expect(kit2).toMatch(/PASS\s+csp-served/);
+		expect(kit3).toMatch(/PASS\s+csp-served/);
+		expect(none).toMatch(/FAIL\s+csp-served/);
+	});
 });
