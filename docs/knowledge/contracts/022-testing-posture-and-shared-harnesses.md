@@ -122,8 +122,8 @@ falls back to Docker-backed test databases.
 an external Postgres URL is set and Docker is unavailable, and print a
 `::warning` annotation naming each skipped test. Setting
 `UNDERLAY_REQUIRE_CONTAINER_TESTS=1` turns that skip into a failure. The hosted
-job has Docker, so it runs them; setting the variable there guarantees a
-missing runtime cannot pass silently.
+ignored-suite step sets it, so a missing container runtime fails the job
+rather than passing silently.
 
 Run `effigy rust:test:registry` locally with Docker to exercise the ignored
 migration bundle OCI registry round trip. The fixture starts and removes its
