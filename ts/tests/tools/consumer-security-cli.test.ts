@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,6 +11,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const securityCli = path.join(repoRoot, "ts/bin/underlay-consumer-security.sh");
 const workspaceShapeTool = path.join(repoRoot, "ts/src/tools/workspace-shape.ts");
 const envAuthorityTool = path.join(repoRoot, "ts/config/tools/env-authority.ts");
+
+const hasRg = spawnSync("rg", ["--version"]).status === 0;
 
 const tempDirs: string[] = [];
 
@@ -101,7 +103,7 @@ describe("tools CLI entrypoints and security script", () => {
 		}
 	});
 
-	it("accepts SvelteKit csp config as a serving-layer CSP source", async () => {
+	it.skipIf(!hasRg)("accepts SvelteKit csp config as a serving-layer CSP source", async () => {
 		async function cspServed(files: Record<string, string>): Promise<string> {
 			const dir = await makeTempDir();
 			for (const [name, body] of Object.entries(files)) {
