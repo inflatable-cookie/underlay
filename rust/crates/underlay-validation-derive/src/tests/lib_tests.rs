@@ -81,6 +81,84 @@ fn derive_rejects_unknown_validator() {
 }
 
 #[test]
+fn derive_rejects_duplicate_length_min_bound() {
+    let input: syn::DeriveInput = parse_quote! {
+        struct Example {
+            #[validate(length(min = 1, min = 2))]
+            value: String,
+        }
+    };
+
+    let err = impl_validate(&input).expect_err("duplicate length min should fail");
+    assert!(
+        err.to_string()
+            .contains("duplicate `min` bound in `length`"),
+        "unexpected diagnostic: {err}"
+    );
+}
+
+#[test]
+fn derive_rejects_duplicate_length_max_bound() {
+    let input: syn::DeriveInput = parse_quote! {
+        struct Example {
+            #[validate(length(max = 1, max = 2))]
+            value: String,
+        }
+    };
+
+    let err = impl_validate(&input).expect_err("duplicate length max should fail");
+    assert!(
+        err.to_string()
+            .contains("duplicate `max` bound in `length`"),
+        "unexpected diagnostic: {err}"
+    );
+}
+
+#[test]
+fn derive_rejects_duplicate_range_bounds() {
+    for attr in ["range(min = 1, min = 2)", "range(max = 1, max = 2)"] {
+        let bound = if attr.contains("min") { "min" } else { "max" };
+        let quoted_attr: proc_macro2::TokenStream = attr.parse().expect("attr should parse");
+        let input: syn::DeriveInput = syn::parse_quote! {
+            struct Example {
+                #[validate(#quoted_attr)]
+                value: i32,
+            }
+        };
+
+        let err = impl_validate(&input).expect_err("duplicate range bound should fail");
+        assert!(
+            err.to_string()
+                .contains(&format!("duplicate `{bound}` bound in `range`")),
+            "unexpected diagnostic for {attr}: {err}"
+        );
+    }
+}
+
+#[test]
+fn derive_rejects_duplicate_collection_length_bounds() {
+    for (attr, bound) in [
+        ("collection_length(min = 1, min = 2)", "min"),
+        ("collection_length(max = 1, max = 2)", "max"),
+    ] {
+        let quoted_attr: proc_macro2::TokenStream = attr.parse().expect("attr should parse");
+        let input: syn::DeriveInput = syn::parse_quote! {
+            struct Example {
+                #[validate(#quoted_attr)]
+                value: Vec<String>,
+            }
+        };
+
+        let err = impl_validate(&input).expect_err("duplicate collection_length bound should fail");
+        assert!(
+            err.to_string()
+                .contains(&format!("duplicate `{bound}` bound in `collection_length`")),
+            "unexpected diagnostic for {attr}: {err}"
+        );
+    }
+}
+
+#[test]
 fn derive_wraps_option_fields_in_if_let_some() {
     let input: syn::DeriveInput = parse_quote! {
         struct UpdateUser {

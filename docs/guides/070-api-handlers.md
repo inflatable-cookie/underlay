@@ -1366,6 +1366,16 @@ impl Validate for CreateOrderRequest {
 
 Results in field names like `address.city` and `items[0].quantity`.
 
+An overall failure from a nested validator — a `message` and/or `code`
+with no field errors, such as a cross-field rule on the nested value —
+is promoted to the parent's overall message and code by `merge_nested`
+(each component adopted independently; the parent's existing value wins).
+It does not become a prefixed field error, so the parent still fails
+validation and the HTTP envelope carries the nested failure as its
+top-level `error.code` and `error.message`. The same preservation applies
+to `merge` and `into_result`: a message-only error built with
+`ValidationError::with_message` is a failed validation, not a pass.
+
 ### Custom Validators
 
 Create reusable validators:

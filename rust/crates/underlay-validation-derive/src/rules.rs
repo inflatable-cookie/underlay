@@ -150,9 +150,15 @@ pub(crate) fn parse_validate_attr(
 
             meta.parse_nested_meta(|inner| {
                 if inner.path.is_ident("min") {
+                    if min_val.is_some() {
+                        return Err(inner.error("duplicate `min` bound in `length` validation"));
+                    }
                     let value: syn::LitInt = inner.value()?.parse()?;
                     min_val = Some(quote! { Some(#value) });
                 } else if inner.path.is_ident("max") {
+                    if max_val.is_some() {
+                        return Err(inner.error("duplicate `max` bound in `length` validation"));
+                    }
                     let value: syn::LitInt = inner.value()?.parse()?;
                     max_val = Some(quote! { Some(#value) });
                 } else {
@@ -178,9 +184,15 @@ pub(crate) fn parse_validate_attr(
 
             meta.parse_nested_meta(|inner| {
                 if inner.path.is_ident("min") {
+                    if min_val.is_some() {
+                        return Err(inner.error("duplicate `min` bound in `range` validation"));
+                    }
                     let value: Expr = inner.value()?.parse()?;
                     min_val = Some(quote! { Some(#value) });
                 } else if inner.path.is_ident("max") {
+                    if max_val.is_some() {
+                        return Err(inner.error("duplicate `max` bound in `range` validation"));
+                    }
                     let value: Expr = inner.value()?.parse()?;
                     max_val = Some(quote! { Some(#value) });
                 } else {
@@ -206,9 +218,19 @@ pub(crate) fn parse_validate_attr(
 
             meta.parse_nested_meta(|inner| {
                 if inner.path.is_ident("min") {
+                    if min_val.is_some() {
+                        return Err(
+                            inner.error("duplicate `min` bound in `collection_length` validation")
+                        );
+                    }
                     let value: syn::LitInt = inner.value()?.parse()?;
                     min_val = Some(quote! { Some(#value) });
                 } else if inner.path.is_ident("max") {
+                    if max_val.is_some() {
+                        return Err(
+                            inner.error("duplicate `max` bound in `collection_length` validation")
+                        );
+                    }
                     let value: syn::LitInt = inner.value()?.parse()?;
                     max_val = Some(quote! { Some(#value) });
                 } else {

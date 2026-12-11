@@ -33,6 +33,31 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `reorder_scoped_in_tx` on a connection from an open SQLx transaction.
   Verify insert, restore, and move races in the consumer's database tests.
   See [reorder scope coordination](../docs/knowledge/contracts/021-database-migration-and-schema-workflow.md#reorder-scope-coordination).
+- **Overall validation failures are preserved (F-004).** A message-only
+  (overall) `ValidationError` is no longer discarded. `into_result`,
+  `merge` and `merge_nested` previously dropped the overall `message`
+  and `code` when there were no field errors, so a cross-field rule, and
+  a nested validator reporting only an overall failure through a derived
+  parent, validated as `Ok`. Overall failures now fail validation,
+  merge into the parent's overall message and code (each component adopted
+  independently, first non-empty value wins), and surface through
+  `ValidatedJson` in the existing error envelope (`error.code` and
+  `error.message`, with no `fieldErrors`). `has_errors()` now also
+  reports overall-only failures, and finalisation defaults a missing
+  message and code independently without replacing a supplied code.
+  Input that was accepted before can now return a validation error.
+  Consumer action: review manual `Validate` implementations and clients
+  that relied on overall-only errors being ignored; expect such requests
+  to fail with 400 and update tests accordingly. Rollback: pin the
+  previous Rust train.
+- **Repeated derive bounds no longer compile (F-006).**
+  `#[validate(length(min = …, min = …))]`, and the same repetition in
+  `range` and `collection_length`, previously kept only the last bound
+  silently. A duplicated `min` or `max` bound inside one validator is
+  now a compile error naming the duplicated bound and validator.
+  Consumer action: remove the repeated bound so each bound is specified
+  once per validator; separate `length(…)`, `range(…)` or
+  `collection_length(…)` attributes on one field still accumulate.
 
 - A zero statement cache capacity is rejected with transaction pooling.
   `services.postgres.statement_cache_capacity = 0` with

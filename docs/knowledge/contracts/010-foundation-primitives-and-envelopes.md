@@ -158,6 +158,11 @@ Rules:
   transport authority
 - higher-level systems may preserve richer validation structure internally, but
   transport helpers must normalize before crossing the HTTP boundary
+- an overall validation failure (a `message` and/or `code` with no field
+  errors) is a failure: it survives `merge`, nested merge and
+  `into_result`, defaults a missing message and code independently without
+  replacing a supplied one, and reaches the wire as the envelope's top-level
+  `code` and `message` with no `fieldErrors`
 
 ## Invariants
 

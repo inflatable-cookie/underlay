@@ -132,9 +132,11 @@ impl IntoResponse for ValidatedJsonRejection {
                     error: ValidationErrorBody {
                         code: error
                             .code
+                            .filter(|code| !code.is_empty())
                             .unwrap_or_else(|| "validation.failed".to_string()),
                         message: error
                             .message
+                            .filter(|message| !message.is_empty())
                             .unwrap_or_else(|| "Validation failed".to_string()),
                         field_errors: (!field_errors.is_empty()).then_some(field_errors),
                         field_error_codes: (!field_error_codes.is_empty())
