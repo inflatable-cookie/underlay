@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 ### Breaking
 
 - Config contract 2.0 (was 1.2). `loadConfig` now fails with
@@ -12,6 +14,20 @@
   value (SQLx's default is 100) or set a positive one; session pooling still
   accepts zero. Rust, the root package and this package must be upgraded
   together, since a config epoch change needs all three on the same epoch.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: Acowtancy root and Cream, which pin the standalone
+  package.
+- Train pins and contract versions: `config-v0.15.0`, config contract 2.0.
+  Pair with `rust-v0.15.0` and `ts-v0.16.0`.
+- Required actions:
+  - Remove `statement_cache_capacity = 0` under transaction pooling, if set.
+- Validation:
+  - `underlay-workspace-shape . --check-contracts`
+- Deprecation/removal date: `n/a`
+- Rollback: pin `config-v0.14.0` with `ts-v0.15.0` and `rust-v0.14.2`.
 
 ## [0.14.0] - 2026-12-11
 

@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 ### Breaking
 
 - `Environment::default()` now returns `Prod`. Set `Environment::Local`,
@@ -87,6 +89,27 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   file now fails the run before any SQL executes rather than after earlier
   files ran. Nothing to change unless a script relied on landing on different
   connections.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference (acme-api) and Acowtancy Farmyard.
+- Train pins and contract versions: `rust-v0.15.0`, config contract 2.0,
+  wire contract 1.0 unchanged. Pair with `ts-v0.16.0`, plus `config-v0.15.0`
+  where the standalone package is used.
+- Required actions:
+  - Review the Breaking items above: overall validation failures, duplicate
+    derive bounds, the `Environment::default()` change, the transaction-pool
+    cache rule, the reorder scope lock for membership writers, and the
+    security-alert lock keys during a rolling deploy.
+  - Membership writers for reordered collections call
+    `lock_reorder_scope_in_tx` in a Read Committed transaction.
+- Validation:
+  - `cargo check --all-features`, the app's test suite, and its DB tests,
+    including reorder races and validation rejection cases.
+  - `underlay-workspace-shape . --check-contracts`
+- Deprecation/removal date: `n/a`
+- Rollback: pin `rust-v0.14.2` with `ts-v0.15.0` and `config-v0.14.0`.
 
 ### Fixed
 

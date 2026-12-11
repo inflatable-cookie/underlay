@@ -4,6 +4,38 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-11
+
+### Breaking
+
+- The embedded config contract moves to 2.0 (was 1.2). The TypeScript config
+  loader now fails with `services.postgres.statement_cache_capacity` when
+  `services.postgres.pooling = "transaction"` and the capacity is `0`,
+  matching the Rust loader. Unset the value or set a positive one. Session
+  pooling still accepts zero. Upgrade together with `rust-v0.15.0` (and
+  `config-v0.15.0` where the standalone package is used), since every train
+  in a consumer must share the config epoch.
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference and Acowtancy (Dairy, Cream and the
+  root, wherever the config contract is checked).
+- Train pins and contract versions: `ts-v0.16.0`, config contract 2.0, wire
+  contract 1.0 unchanged. Requires `rust-v0.15.0`, plus `config-v0.15.0`
+  for standalone config users.
+- Required actions:
+  - Remove `statement_cache_capacity = 0` under transaction pooling, if set.
+  - Bump all three trains together.
+- Validation:
+  - `underlay-workspace-shape . --check-contracts` reports config 2.0 on
+    every train.
+  - `underlay-consumer-security .` passes for each web app (CSP is now
+    checked per app).
+- Deprecation/removal date: `n/a`
+- Rollback: pin `ts-v0.15.0` together with `rust-v0.14.2` and
+  `config-v0.14.0`.
+
 ### Changed
 
 - **Behaviour change:** `underlay-consumer-security` checks CSP per web app;
