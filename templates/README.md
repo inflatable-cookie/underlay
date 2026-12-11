@@ -50,10 +50,10 @@ owns the workspace and bring-up rules.
    the reference names, substitute `acme-api` for `myapp-api` above.
 5. Follow the reference README's local prerequisites and
    [contract 024's bring-up](../docs/knowledge/contracts/024-new-app-bootstrap-and-bring-up.md#bring-up-rule):
-   create and unlock the local secrets vault (`effigy secrets init`, then
-   `effigy secrets unlock`; with no TTY, supply `EFFIGY_SECRET_PASSPHRASE`
-   for that one invocation). Unlock once per vault on each machine: it lasts
-   until `effigy secrets lock`. Then run `effigy dev` to start the reference
+   create the local secrets vault on first bring-up (`effigy secrets init`)
+   and unlock it (`effigy secrets unlock`; with no TTY, supply
+   `EFFIGY_SECRET_PASSPHRASE` for each prompting command). Unlock once per
+   vault on each machine: it lasts until `effigy secrets lock`. Then run `effigy dev` to start the reference
    services, `effigy state:local`, `effigy health`, and `effigy test --plan`.
    Without a terminal, plain `effigy dev` prints its plan and starts nothing:
    use `effigy dev --headless` (foreground) or `effigy dev --detach`
