@@ -91,17 +91,15 @@ impl SuggestionParams {
     ///
     /// These are IDs of items the user has recently selected, and should
     /// be prioritized in the suggestion results (if they still exist/are valid).
+    /// Empty entries are skipped and duplicate IDs keep their first position
+    /// before the [`MAX_RECENT_HINTS`] cap is applied.
     pub fn recent_hints(&self) -> Vec<&str> {
-        if self.recent_hints_raw.is_empty() {
-            return Vec::new();
-        }
-
-        self.recent_hints_raw
-            .split(',')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .take(MAX_RECENT_HINTS)
-            .collect()
+        super::unique_hints(
+            self.recent_hints_raw
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        )
     }
 
     /// Get hint IDs as owned strings.

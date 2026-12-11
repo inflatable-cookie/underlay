@@ -82,8 +82,8 @@ pub use crate::page_list::PageList;
 pub use crate::pagination::{PagePaginationParams, Paginated, PaginationMeta};
 pub use crate::path::{parse_uuid_path, parse_uuid_path_raw};
 pub use crate::query::{
-    parse_sort_string, FieldMapping, FilterField, FilterOperator, ListQueryParams, QueryParams,
-    SortDirection, SortField, WhereBuilder,
+    parse_sort_string, parse_sort_string_strict, FieldMapping, FilterField, FilterOperator,
+    ListQueryParams, QueryParams, QueryValidationError, SortDirection, SortField, WhereBuilder,
 };
 pub use crate::responses::{created, list_ok, no_content, ok};
 pub use underlay_core::field_mapping;

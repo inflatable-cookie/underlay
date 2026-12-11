@@ -270,108 +270,66 @@ underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", t
 
 ### Parsing Query Parameters
 
+Axum can deserialize `SuggestionParams` directly. The parser trims hint IDs,
+keeps their first occurrence, and caps the distinct hints at `MAX_RECENT_HINTS`.
+
 ```rust
+use axum::{extract::Query, Json};
 use underlay_core::query::suggestions::SuggestionParams;
 
-// In an Axum handler
-pub async fn list_levels(
-    Query(query): Query<LevelListQuery>,
-) -> Result<Json<ListResponse<Level>>, ApiError> {
-    // Parse suggestion params from the query
-    let suggestion_params = SuggestionParams::from_query(&query);
-
-    if suggestion_params.wants_suggestions() {
-        let hint_ids = suggestion_params.recent_hints();
-        // hint_ids: Vec<&str> = ["id1", "id2", "id3"]
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct LevelListQuery {
-    #[serde(default)]
-    pub suggestions: bool,
-    #[serde(default, rename = "recentHints")]
-    pub recent_hints: String,
+async fn suggestion_hints(Query(params): Query<SuggestionParams>) -> Json<Option<Vec<String>>> {
+    Json(params.wants_suggestions().then(|| params.recent_hints_owned()))
 }
 ```
 
 ### Building Prioritized Queries
 
-Use `SuggestionQuery` to build SQL that prioritizes hint IDs:
+Use `SuggestionQuery` to set the hints, result limit, and ordering strategy.
+The repository supplies the SQL and applies the same access rules as its list endpoint.
 
 ```rust
-use underlay_core::query::suggestions::{SuggestionQuery, SuggestionOrder};
+use sqlx::{types::Uuid, PgPool};
+use underlay_core::query::suggestions::{SuggestionOrder, SuggestionParams, SuggestionQuery};
 
 pub async fn list_levels_with_suggestions(
-    pool: &DbPool,
+    pool: &PgPool,
     pathway_id: Uuid,
-    hint_ids: &[Uuid],
-) -> Result<Vec<Level>, sqlx::Error> {
-    let suggestion_query = SuggestionQuery::new(hint_ids, 15)
-        .with_order(SuggestionOrder::HintsFirst);
+    params: &SuggestionParams,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    let query = SuggestionQuery::new()
+        .with_hints(params.recent_hints())
+        .with_limit(15)
+        .with_order(SuggestionOrder::HintsThenAlphabetical);
+    let hint_ids: Vec<Uuid> = query.hint_ids().iter()
+        .filter_map(|hint| Uuid::parse_str(hint).ok())
+        .collect();
 
-    // Get SQL fragments
-    let order_sql = suggestion_query.hint_order_sql("l.id");
-    // "CASE WHEN l.id = ANY($N) THEN 0 ELSE 1 END, array_position($N, l.id) NULLS LAST"
-
-    sqlx::query_as::<_, LevelRow>(&format!(r#"
-        SELECT l.id, l.title, l.description, l.weight
+    sqlx::query_as(r#"
+        SELECT l.id, l.title
         FROM learning.level l
         WHERE l.pathway_id = $1 AND l.deleted_at IS NULL
-        ORDER BY {}, l.weight, l.title
-        LIMIT $2
-    "#, order_sql))
+        ORDER BY array_position($2, l.id) NULLS LAST, lower(l.title), l.id
+        LIMIT $3
+    "#)
     .bind(pathway_id)
     .bind(hint_ids)
-    .bind(suggestion_query.limit() as i64)
+    .bind(query.limit() as i64)
     .fetch_all(pool)
     .await
 }
 ```
 
-### SuggestionQuery API
-
-```rust
-impl SuggestionQuery {
-    /// Create a new query with hint IDs and result limit
-    pub fn new<S: AsRef<str>>(hints: &[S], limit: usize) -> Self;
-
-    /// Set the ordering strategy
-    pub fn with_order(self, order: SuggestionOrder) -> Self;
-
-    /// Get SQL for ORDER BY clause that prioritizes hints
-    /// Returns: "CASE WHEN {id_column} = ANY($N) THEN 0 ELSE 1 END, array_position($N, {id_column}) NULLS LAST"
-    pub fn hint_order_sql(&self, id_column: &str) -> String;
-
-    /// Get the configured limit
-    pub fn limit(&self) -> usize;
-
-    /// Calculate fill limit (how many non-hint items to fetch)
-    pub fn fill_limit(&self, valid_hint_count: usize) -> usize;
-}
-
-pub enum SuggestionOrder {
-    /// Hints first, then by default order
-    HintsFirst,
-    /// Hints first, preserving hint order
-    HintsFirstPreserveOrder,
-}
-```
-
 ### PostgreSQL Query Pattern
 
-The generated SQL prioritizes hint IDs while falling back to normal ordering:
+Use `array_position` to rank eligible rows in hint order, then apply the
+repository's usual ordering to fill the remaining slots.
 
 ```sql
 SELECT l.id, l.title, l.description
 FROM learning.level l
 WHERE l.pathway_id = $1 AND l.deleted_at IS NULL
 ORDER BY
-    -- Hint items come first (0), others come second (1)
-    CASE WHEN l.id = ANY($2) THEN 0 ELSE 1 END,
-    -- Within hints, preserve the order they were provided
     array_position($2, l.id) NULLS LAST,
-    -- Fallback ordering for non-hints
     l.weight,
     l.title
 LIMIT 15
@@ -477,16 +435,15 @@ export async function getLevelsForPathway(
 
 ```rust
 // farmyard/crates/api/src/routes/admin/learning.rs
-use axum::{extract::{Path, Query}, Json};
+use axum::{extract::{Path, Query, State}, Json};
+use serde::Deserialize;
 use underlay_core::query::suggestions::SuggestionParams;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
 pub struct LevelListQuery {
-    #[serde(default)]
-    pub suggestions: bool,
-    #[serde(default, rename = "recentHints")]
-    pub recent_hints: String,
+    #[serde(flatten)]
+    pub suggestion: SuggestionParams,
 }
 
 pub async fn list_levels_for_pathway(
@@ -497,11 +454,8 @@ pub async fn list_levels_for_pathway(
 ) -> Result<Json<ListResponse<LevelDto>>, ApiError> {
     let repo = state.learning_repo();
 
-    let levels = if query.suggestions {
-        // Parse hint IDs
-        let hint_ids: Vec<Uuid> = query.recent_hints
-            .split(',')
-            .filter(|s| !s.is_empty())
+    let levels = if query.suggestion.wants_suggestions() {
+        let hint_ids: Vec<Uuid> = query.suggestion.recent_hints().into_iter()
             .filter_map(|s| Uuid::parse_str(s).ok())
             .collect();
 

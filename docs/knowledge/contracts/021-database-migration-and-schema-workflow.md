@@ -97,6 +97,10 @@ Single-statement APIs such as audit append that already accept a `PgExecutor`
 use that executor for composition. See [Contract 122](122-rust-public-api-inventory.md)
 for the consumer-implemented soft-delete trait.
 
+`impl_soft_deletable!` classifies a missing, already-deleted, or newly deleted
+row within one statement. Existing rows, including already-deleted ones, are
+locked until the transaction ends.
+
 For app-owned repositories, construct a transaction-scoped repository that
 borrows the caller's `&mut PgConnection`. Its methods reborrow the same
 connection for each statement. Release the repository's borrow before the

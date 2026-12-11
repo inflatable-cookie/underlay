@@ -33,3 +33,49 @@ fn for_environment_uses_env_default_format() {
     assert_eq!(local.format(), LogFormat::Pretty);
     assert_eq!(local.environment(), Some(Environment::Local));
 }
+
+#[test]
+fn fallible_init_uses_environment_format_and_filter() {
+    // Each invocation gets its own global subscriber and RUST_LOG setting.
+    const TEST: &str = "telemetry::tests::fallible_init_uses_environment_format_and_filter";
+    const CHILD_ENV: &str = "UNDERLAY_TEST_TELEMETRY_ENV";
+
+    if let Ok(env) = std::env::var(CHILD_ENV) {
+        let config =
+            ObservabilityConfig::for_environment(Environment::parse(&env)).with_level("warn");
+        try_init_tracing(config).unwrap();
+        tracing::info!("underlay-test-info-event");
+        tracing::warn!("underlay-test-warn-event");
+        for format in [LogFormat::Json, LogFormat::Pretty] {
+            assert!(try_init_tracing(ObservabilityConfig::new().with_format(format)).is_err());
+        }
+        return;
+    }
+
+    for (env, rust_log, expect_info) in [
+        ("dev", Some("info"), true),
+        ("test", None, false),
+        ("test", Some("["), false),
+    ] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", TEST, "--nocapture"]);
+        command.env(CHILD_ENV, env).env_remove("RUST_LOG");
+        if let Some(rust_log) = rust_log {
+            command.env("RUST_LOG", rust_log);
+        }
+        let result = command.output().unwrap();
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(result.status.success(), "{stdout}\n{:?}", result.stderr);
+        assert_eq!(stdout.contains("underlay-test-info-event"), expect_info);
+        let line = stdout
+            .lines()
+            .find(|line| line.contains("underlay-test-warn-event"))
+            .unwrap();
+        let event = serde_json::from_str::<serde_json::Value>(line);
+        if env == "dev" {
+            assert_eq!(event.unwrap()["message"], "underlay-test-warn-event");
+        } else {
+            assert!(event.is_err());
+        }
+    }
+}

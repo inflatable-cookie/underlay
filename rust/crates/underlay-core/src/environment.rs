@@ -10,7 +10,6 @@
 pub enum Environment {
     /// Local development environment (legacy alias; prefer `Effigy` for the
     /// shared container dev stack).
-    #[default]
     Local,
     /// The shared effigy container dev stack — the single canonical dev
     /// environment across Underlay consumers. Behaves like `Local` at every
@@ -21,13 +20,14 @@ pub enum Environment {
     /// Staging/pre-production environment.
     Staging,
     /// Production environment.
+    #[default]
     Prod,
     /// Test environment (unit/integration tests).
     Test,
 }
 
 impl Environment {
-    /// Parse an environment string (case-insensitive).
+    /// Parse an environment string (case-insensitive, with surrounding whitespace trimmed).
     ///
     /// Recognized values:
     /// - "local" -> Local
@@ -41,7 +41,7 @@ impl Environment {
     /// development behavior such as permissive CORS, optional encryption
     /// keys, or dev seeds because of a typo).
     pub fn parse(value: &str) -> Self {
-        match value.to_ascii_lowercase().as_str() {
+        match value.trim().to_ascii_lowercase().as_str() {
             "local" => Environment::Local,
             "effigy" => Environment::Effigy,
             "dev" | "development" => Environment::Dev,
@@ -63,48 +63,26 @@ impl Environment {
     /// printed to stderr once per process (resolve can run before tracing
     /// is initialised).
     pub fn resolve(primary_var: &str, legacy_var: Option<&str>) -> Self {
-        let primary = std::env::var(primary_var)
-            .ok()
-            .filter(|v| !v.trim().is_empty());
-        match primary {
-            Some(value) => Self::parse(&value),
-            None => {
-                let legacy = legacy_var
-                    .and_then(|var| std::env::var(var).ok().filter(|v| !v.trim().is_empty()));
-                match legacy {
-                    Some(value) => {
-                        if let Some(legacy_name) = legacy_var {
-                            warn_legacy_env_var_once(primary_var, legacy_name);
-                        }
-                        Self::parse(&value)
-                    }
-                    None => Environment::Prod,
-                }
-            }
+        if let Some(value) = read_env_name(primary_var) {
+            return Self::parse(&value);
         }
+        if let Some((name, value)) = legacy_var.and_then(|name| Some((name, read_env_name(name)?)))
+        {
+            warn_legacy_env_var_once(primary_var, name);
+            return Self::parse(&value);
+        }
+        Self::default()
     }
 
     /// Raw environment name from process env, for config overlay selection
     /// (`config/<name>.toml`).
     ///
     /// Reads `primary_var` first, then the deprecated `legacy_var`, and
-    /// returns the first non-empty trimmed value, or `None`. Unlike
-    /// [`Environment::resolve`] this does NOT normalize through the enum:
-    /// overlay names are arbitrary strings (`uat`, `production`, …) that do
-    /// not map 1:1 to variants. Pair the two — both read the same vars in
-    /// the same order, so the overlay name and the behavior env cannot
-    /// diverge.
+    /// returns the first non-empty trimmed value, or `None`. It preserves
+    /// the spelling and case of the overlay name. [`Environment::resolve`]
+    /// uses the same value to select runtime behavior.
     pub fn resolve_name(primary_var: &str, legacy_var: Option<&str>) -> Option<String> {
-        std::env::var(primary_var)
-            .ok()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                legacy_var
-                    .and_then(|var| std::env::var(var).ok())
-                    .map(|value| value.trim().to_owned())
-                    .filter(|value| !value.is_empty())
-            })
+        read_env_name(primary_var).or_else(|| legacy_var.and_then(read_env_name))
     }
 
     /// Returns true if this is a local or dev environment.
@@ -143,6 +121,12 @@ impl Environment {
             LogFormat::Pretty
         }
     }
+}
+
+fn read_env_name(var: &str) -> Option<String> {
+    let value = std::env::var(var).ok()?;
+    let name = value.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 impl std::str::FromStr for Environment {

@@ -11,6 +11,7 @@ http = { workspace = true }
 pin-project-lite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_urlencoded = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
@@ -47,7 +48,6 @@ validation = ["underlay-core/validation"]
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tracing-subscriber = { workspace = true }
-serde_urlencoded = "0.7"
 tower = { workspace = true, features = ["util"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 

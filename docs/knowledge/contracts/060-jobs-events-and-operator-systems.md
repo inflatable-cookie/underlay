@@ -261,6 +261,9 @@ Rules:
 - audit entries capture actor, action, resource identity, details, correlation
   id, and IP address
 - shared audit actions provide a common baseline but allow custom extensions
+- append success confirms the INSERT statement finished. For required audit
+  evidence, append through the mutation's transaction executor and commit
+  both together. The fire-and-forget helper is for optional events.
 - audit is retained operator evidence, not just debug logging
 
 ### Email infrastructure

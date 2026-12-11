@@ -38,3 +38,11 @@ mod query;
 
 pub use params::{SuggestionParams, MAX_RECENT_HINTS};
 pub use query::{SuggestionOrder, SuggestionQuery};
+
+fn unique_hints<T: Clone + Eq + std::hash::Hash>(hints: impl Iterator<Item = T>) -> Vec<T> {
+    let mut seen = std::collections::HashSet::new();
+    hints
+        .filter(|hint| seen.insert(hint.clone()))
+        .take(MAX_RECENT_HINTS)
+        .collect()
+}

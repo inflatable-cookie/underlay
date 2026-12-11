@@ -67,9 +67,15 @@ impl std::fmt::Debug for AwsStaticCredentials {
 
 impl std::fmt::Debug for AwsConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let endpoint_origin = self.endpoint_url.as_ref().map(|endpoint| {
+            match url::Url::parse(endpoint).map(|url| url.origin()) {
+                Ok(origin @ url::Origin::Tuple(..)) => origin.ascii_serialization(),
+                _ => "[REDACTED]".to_owned(),
+            }
+        });
         f.debug_struct("AwsConfig")
             .field("region", &self.region)
-            .field("endpoint_url", &self.endpoint_url)
+            .field("endpoint_origin", &endpoint_origin)
             .field("static_credentials", &self.static_credentials)
             .finish()
     }
@@ -109,7 +115,7 @@ impl AwsConfig {
         self
     }
 
-    /// Set explicit static credentials.
+    /// Set explicit static credentials, replacing the SDK's ambient provider chain.
     pub fn with_static_credentials(
         mut self,
         access_key_id: impl Into<String>,
@@ -140,8 +146,10 @@ impl AwsConfig {
 
     /// Load the AWS SDK configuration.
     ///
-    /// Uses the default credential chain (environment variables, IAM role,
-    /// shared credentials file, etc.).
+    /// An explicit credential pair (and optional session token from the config
+    /// section) replaces the SDK's ambient provider chain. Without a pair,
+    /// the SDK consults its standard providers, including environment variables,
+    /// the shared credentials file, and IAM roles.
     pub async fn load(&self) -> SdkConfig {
         let mut builder = aws_config::defaults(aws_config::BehaviorVersion::latest())
             .region(Region::new(self.region.clone()));

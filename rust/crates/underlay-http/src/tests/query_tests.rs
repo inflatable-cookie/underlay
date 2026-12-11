@@ -2,6 +2,71 @@ use super::*;
 use std::collections::HashMap;
 
 #[test]
+fn strict_http_query_rejects_unsupported_directions_and_operators() {
+    for (raw, code) in [
+        ("sort=title:sideways", "validation.invalid_sort_direction"),
+        (
+            "filter[weight][regex]=10",
+            "validation.invalid_filter_operator",
+        ),
+    ] {
+        for error in [
+            QueryParams::from_query_string_strict(raw).unwrap_err(),
+            ListQueryParams::from_query_string_strict(raw).unwrap_err(),
+        ] {
+            let error = crate::ApiError::from(error);
+            assert_eq!(error.status, http::StatusCode::BAD_REQUEST);
+            assert_eq!(error.err.code, code);
+        }
+    }
+
+    let lenient: QueryParams =
+        serde_urlencoded::from_str("sort=title:sideways&filter[weight][regex]=10").unwrap();
+    assert_eq!(lenient.sort_fields(), &[SortField::asc("title")]);
+    assert_eq!(
+        lenient.filter_fields(),
+        vec![FilterField::eq("weight", "10")]
+    );
+
+    let strict = ListQueryParams::from_query_string_strict("sort=title,weight:DESC&filter%5Bweight%5D%5B%3E%3D%5D=10&filter[status]=live&page=3&limit=5&variant=active&search=alpha").unwrap();
+    assert_eq!(
+        strict.sort_fields(),
+        &[SortField::asc("title"), SortField::desc("weight")]
+    );
+    assert_eq!(
+        strict.filter_fields(),
+        vec![
+            FilterField::eq("status", "live"),
+            FilterField::new("weight", FilterOperator::Gte, "10")
+        ]
+    );
+    assert_eq!(strict.offset_i64(), 10);
+    assert_eq!(strict.variant.as_deref(), Some("active"));
+    assert_eq!(strict.search_term(), Some("alpha"));
+}
+
+#[test]
+fn checked_http_sort_uses_the_where_builders_identifier_rules() {
+    let query =
+        ListQueryParams::from_query_string_strict("sort=title,weight:desc,computed,quoted,missing")
+            .unwrap();
+    let mapping = HashMap::from([
+        ("title", "m.title"),
+        ("weight", "weight"),
+        ("computed", "lower(m.title)"),
+        ("quoted", "\"title\""),
+    ]);
+    assert_eq!(
+        query.sql_order_by_checked(&mapping),
+        "m.title ASC, weight DESC"
+    );
+    assert_eq!(
+        query.sql_order_by(&mapping),
+        "m.title ASC, weight DESC, lower(m.title) ASC, \"title\" ASC"
+    );
+}
+
+#[test]
 fn test_sort_direction_sql() {
     assert_eq!(SortDirection::Asc.sql(), "ASC");
     assert_eq!(SortDirection::Desc.sql(), "DESC");

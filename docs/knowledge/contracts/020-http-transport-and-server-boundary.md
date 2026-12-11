@@ -113,6 +113,18 @@ Rules:
 This transport contract covers structure only. It does not define which fields
 each resource allows for sorting or filtering.
 
+`QueryParams::from_query_string_strict` and
+`ListQueryParams::from_query_string_strict` return a 400 validation error for an
+unsupported filter operator or sort direction. Omission still means equality
+or ascending. Ordinary Rust query deserialization also uses those defaults
+for unknown operators or directions.
+
+`sql_order_by_checked` follows `WhereBuilder`'s identifier rules. It uses
+mapped `column` and `alias.column` identifiers and skips invalid mappings.
+`sql_order_by` and `sql_order_by_or` interpolate expressions verbatim. Supply
+only application-owned SQL for mapping values and fallback expressions. Request
+values can select allowlist keys and supported directions.
+
 ### Pagination boundary
 
 Underlay owns three distinct list-response shapes:
@@ -253,7 +265,10 @@ The Rust `underlay_core::client` contract is narrower:
   `HttpClient::external` (untrusted/user-influenced targets), the latter
   SSRF-guarded - `validate_external_url` and the redirect policy reject
   private, loopback, link-local, and unspecified hosts (incl. the cloud
-  metadata endpoint) and constrain redirect hops
+  metadata endpoint) and allow up to three redirects, checking every hop
+- `redacted_error_for_status` and `read_bounded_body` let callers handle
+  responses from `send` and `execute` with URL-redacted errors and an explicit
+  body size limit
 - server-side proxies over this client that interpolate caller input into an
   upstream URL must validate that input first (the embed proxy restricts `id`
   to `[A-Za-z0-9_-]+`)
@@ -364,11 +379,6 @@ defaults, UUID path parsing, trusted-proxy resolution, cookies, browser HTTP
 behavior, CORS, in-process cache helpers, server config, and CSP helpers.
 
 No confirmed foundation or transport repair hooks remain from `g09.031`.
-
-Material ambiguity remains for invalid filter operators. Rust accepts symbolic
-aliases and falls back unknown operators to equality; TypeScript casts
-word-like operators into the closed type. Set reject/ignore/normalize policy
-before changing either parser.
 
 ## Assessment Questions
 

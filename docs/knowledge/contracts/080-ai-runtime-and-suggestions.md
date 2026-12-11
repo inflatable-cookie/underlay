@@ -165,9 +165,10 @@ Rules:
 - `suggestions=true` signals a suggestion request instead of a full search/list
 - `recentHints` is a comma-separated ordered hint list from the client
 - server-side parsing trims whitespace and drops empty hint entries
-- hint order is preserved as signal, not treated as an unordered set
-- shared suggestion utilities build query inputs and ordering fragments; they
-  do not generate full repository SQL or enforce app filtering rules
+- request parsing and the builder keep the first occurrence of each hint and
+  apply `MAX_RECENT_HINTS` to the resulting list
+- shared suggestion utilities build query inputs. Repositories supply SQL and
+  enforce app filtering rules.
 
 ### TS suggestion helper shell
 
