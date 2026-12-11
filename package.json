@@ -4,7 +4,7 @@
 	"underlay": {
 		"contracts": {
 			"wire": { "epoch": 1, "requires": 0 },
-			"config": { "epoch": 1, "revision": 2 }
+			"config": { "epoch": 2, "revision": 0 }
 		}
 	},
 	"private": true,

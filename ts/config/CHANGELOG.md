@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Breaking
+
+- Config contract 2.0 (was 1.2). `loadConfig` now fails with
+  `services.postgres.statement_cache_capacity` when
+  `services.postgres.pooling = "transaction"` and
+  `statement_cache_capacity = 0`, matching the Rust loader. A zero cache uses
+  unnamed statements, which are unsafe behind a transaction pooler. Unset the
+  value (SQLx's default is 100) or set a positive one; session pooling still
+  accepts zero. Rust, the root package and this package must be upgraded
+  together, since a config epoch change needs all three on the same epoch.
+
 ## [0.14.0] - 2026-12-11
 
 ### Fixed

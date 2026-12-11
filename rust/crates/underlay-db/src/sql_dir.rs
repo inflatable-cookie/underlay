@@ -120,6 +120,10 @@ pub async fn run_sql_dir_with_options(
         );
     }
 
+    if scripts.is_empty() {
+        return Ok(());
+    }
+
     let mut conn = pool.acquire().await?;
     // Scripts may change session state; do not hand that connection back.
     conn.close_on_drop();
@@ -183,6 +187,18 @@ mod tests {
         assert_eq!(options.extension(), "seed");
         assert!(!options.sort());
         assert!(!options.split_on_semicolon());
+    }
+
+    #[tokio::test]
+    async fn a_directory_without_scripts_runs_without_a_connection() {
+        let dir = unique_dir("empty");
+        std::fs::create_dir_all(&dir).expect("create fixture");
+        std::fs::write(dir.join("notes.txt"), "not sql").expect("write other file");
+        // The lazy pool cannot connect, so success proves nothing was checked out.
+        run_sql_dir_with_options(&lazy_pool(), &dir, SqlDirOptions::new())
+            .await
+            .expect("an empty script set is a no-op");
+        std::fs::remove_dir_all(&dir).expect("remove fixture");
     }
 
     #[tokio::test]

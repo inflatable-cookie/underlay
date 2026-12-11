@@ -287,6 +287,24 @@
       }
     },
     {
+      "name": "transaction pooling rejects a zero statement cache",
+      "files": {
+        "default.toml": [
+          "[services.postgres]",
+          "pooling = \"transaction\"",
+          "statement_cache_capacity = 0"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
+          "services.postgres.statement_cache_capacity"
+        ]
+      }
+    },
+    {
       "name": "statement cache capacity must be non-negative",
       "files": {
         "default.toml": [

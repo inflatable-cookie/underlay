@@ -24,7 +24,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `statement-cache-capacity=0`; an explicit override still wins over the URL.
   Zero used unnamed statements, which are unsafe behind PgBouncer. A consumer
   that set zero should unset it (SQLx's default of 100) or pick a positive
-  value; session pooling is unchanged.
+  value; session pooling is unchanged. This is config contract 2.0 (was 1.2):
+  upgrade Rust, the root TypeScript package and `@inflatable-cookie/underlay-config`
+  together.
 - Security-alert cooldown locks use new keys. The advisory lock now names the
   table by its resolved relation instead of its spelling, so `events` and
   `public.events` serialise together. During a rolling deploy, instances on
