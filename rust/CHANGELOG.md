@@ -4,6 +4,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- `underlay-testing::TestDbServer` clones one migrated Postgres template into
+  separate databases for tests that use fixed schemas. This additive Rust
+  change keeps the wire and config contracts at 1.0 and 2.0. After upgrading
+  to a Rust tag that includes it, suites can share a server, call
+  `create_database(&MIGRATOR)` per test and run their DB tests in parallel.
+  External Postgres users call `cleanup` per test and can clear old templates
+  between runs. See the [testing contract](../docs/knowledge/contracts/022-testing-posture-and-shared-harnesses.md#per-test-databases-for-fixed-schemas).
+
 ## [0.15.1] - 2026-12-11
 
 ### Changed

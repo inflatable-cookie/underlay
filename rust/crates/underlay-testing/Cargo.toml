@@ -13,6 +13,8 @@ tokio = { workspace = true, features = ["rt", "sync"] }
 async-trait = { workspace = true }
 
 # Database testing (optional)
+hex = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 underlay-db = { path = "../underlay-db", optional = true }
 testcontainers = { version = "0.27", features = ["blocking"], optional = true }
@@ -31,7 +33,7 @@ chrono = { workspace = true }
 [features]
 default = []
 # Database testing with testcontainers
-db = ["dep:sqlx", "dep:underlay-db", "dep:testcontainers", "dep:testcontainers-modules", "tokio/fs"]
+db = ["dep:hex", "dep:sha2", "dep:sqlx", "dep:underlay-db", "dep:testcontainers", "dep:testcontainers-modules", "tokio/fs"]
 # HTTP/API testing
 server = ["dep:axum", "dep:tower", "dep:http", "dep:serde", "dep:serde_json"]
 # All features

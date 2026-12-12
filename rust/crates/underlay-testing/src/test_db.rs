@@ -81,7 +81,7 @@ impl Drop for TeardownJoiner {
 /// the worker join to the Tokio blocking pool only for teardown. Callers that
 /// need to await teardown completion can use
 /// [`BlockingHandle::wait_for_shutdown`].
-struct BlockingHandle {
+pub(crate) struct BlockingHandle {
     shutdown_tx: Option<std::sync::mpsc::Sender<()>>,
     joiner: Option<TeardownJoiner>,
     done_rx: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -217,21 +217,7 @@ impl TestDb {
         let (database_url, container) = match std::env::var(TEST_DATABASE_URL_ENV) {
             Ok(url) if !url.trim().is_empty() => (url, None),
             _ => {
-                let (url, handle) = BlockingHandle::spawn(|| {
-                    assert_docker_available();
-                    let container = Postgres::default()
-                        .with_tag(TEST_POSTGRES_TAG)
-                        .start()
-                        .expect("failed to start postgres test container");
-                    let url = format!(
-                        "postgres://postgres:postgres@127.0.0.1:{}/postgres",
-                        container
-                            .get_host_port_ipv4(5432)
-                            .expect("postgres port 5432 should be mapped")
-                    );
-                    (url, container)
-                })
-                .await;
+                let (url, handle) = start_postgres().await;
                 (url, Some(handle))
             }
         };
@@ -412,6 +398,24 @@ impl Drop for TestDb {
 fn unique_test_schema() -> SqlIdentifier {
     let schema_name = format!("test_{}", Uuid::now_v7().to_string().replace('-', ""));
     SqlIdentifier::parse(schema_name).expect("generated test schema name should be valid")
+}
+
+pub(crate) async fn start_postgres() -> (String, BlockingHandle) {
+    BlockingHandle::spawn(|| {
+        assert_docker_available();
+        let container = Postgres::default()
+            .with_tag(TEST_POSTGRES_TAG)
+            .start()
+            .expect("failed to start postgres test container");
+        let url = format!(
+            "postgres://postgres:postgres@127.0.0.1:{}/postgres",
+            container
+                .get_host_port_ipv4(5432)
+                .expect("postgres port 5432 should be mapped")
+        );
+        (url, container)
+    })
+    .await
 }
 
 /// Check for Docker availability.
