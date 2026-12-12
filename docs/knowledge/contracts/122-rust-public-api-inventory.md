@@ -32,7 +32,7 @@ The tables identify previous crates by their Cargo package names.
 | `underlay-email` | Email manager, configuration and sending contracts, with SMTP and SES adapters and optional templates. |
 | `underlay-ai-runtime` | Provider-agnostic AI contracts, OpenAI-compatible adapter, routing, retry, and circuit breaker configuration. See [Contract 080](080-ai-runtime-and-suggestions.md). |
 | `underlay-devtools` | Tooling for database reset and migration sync. The `migration` feature includes pipeline/plugin/run-store contracts, bundle and seed workflows, verification, and governance reporting. |
-| `underlay-testing` | Test support. `db` provides `TestDb` and exposes the same Postgres pool type used by `underlay-db`; `server` provides Axum test helpers. |
+| `underlay-testing` | Test support. `db` provides stable Postgres fixtures `TestDb` (per-test schemas), `TestDbServer` and `TestDatabase` (per-test database clones), all using the same pool type as `underlay-db`. `server` provides Axum test helpers. |
 | `underlay-validation-derive` | Validation derive macro, re-exported by core's `derive` feature. |
 
 ## Stable entry points

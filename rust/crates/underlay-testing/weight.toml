@@ -1,15 +1,17 @@
 # Allowed direct third-party normal dependencies.
 [features]
 no-default-features = ["async-trait", "chrono", "tokio", "uuid"]
-db = ["async-trait", "chrono", "sqlx", "testcontainers", "testcontainers-modules", "tokio", "uuid"]
+db = ["async-trait", "chrono", "hex", "sha2", "sqlx", "testcontainers", "testcontainers-modules", "tokio", "uuid"]
 default = ["async-trait", "chrono", "tokio", "uuid"]
 full = [
   "async-trait",
   "axum",
   "chrono",
+  "hex",
   "http",
   "serde",
   "serde_json",
+  "sha2",
   "sqlx",
   "testcontainers",
   "testcontainers-modules",

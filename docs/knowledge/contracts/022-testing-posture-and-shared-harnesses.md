@@ -117,7 +117,7 @@ features, library and integration-test targets, and serial execution. Locally,
 that selector uses `UNDERLAY_TEST_DATABASE_URL` when supplied and otherwise
 falls back to Docker-backed test databases.
 
-`underlay-db`'s container-only tests (the PgBouncer proof among them) skip when
+Container-only tests (including the PgBouncer and database clone proofs) skip when
 an external Postgres URL is set and Docker is unavailable, and print a
 `::warning` annotation naming each skipped test. Setting
 `UNDERLAY_REQUIRE_CONTAINER_TESTS=1` turns that skip into a failure. The hosted
@@ -178,6 +178,8 @@ Shared harness rule:
 
 - use `underlay-testing::TestDb` for single-schema DB-backed integration tests
   where the shared harness owns the schema lifecycle
+- use `underlay-testing::TestDbServer` for suites that migrate fixed schemas
+  and need a separate database for each test
 - use `underlay-testing::TestServer` for in-memory HTTP/router tests where the
   route surface is being exercised
 
@@ -187,10 +189,27 @@ Rules:
   harness fits
 - app-local fixtures are allowed, but the base DB and server mechanics should
   prefer the shared seam
-- whole-app suites that replay fixed named multi-schema migrations remain
-  app-owned; `TestDb` does not own their lifecycle
-- do not force those suites through `TestDb` unless a separately designed
-  shared lifecycle can create, isolate, and tear down their full schema set
+
+### Per-test databases for fixed schemas
+
+Share one `TestDbServer` in the suite and call
+`create_database(&MIGRATOR)` for each test. The server applies the SQLx
+migrations once per fingerprint and role, then clones the migrated database
+with its schemas, seed data and migration history. PostgreSQL locks coordinate
+template creation across test binaries. Changed migrations build a new
+template.
+
+With Docker, retain the server for the suite so all tests on it reuse the
+container. When the last server or database handle drops, the container and
+its databases are removed. With `UNDERLAY_TEST_DATABASE_URL`, use a disposable
+Postgres server, a direct connection to the `postgres` maintenance database
+and a role with `CREATEDB` and the privileges needed for the migrations.
+Call `TestDatabase::cleanup` to close the pool and drop each test database.
+Call `TestDbServer::clear_templates` after suites finish to remove cached
+templates owned by that role, including those from old migration sets.
+
+See the [crate docs](../../../rust/crates/underlay-testing/src/lib.rs) for
+an example.
 
 ### Rich-state API rule
 
