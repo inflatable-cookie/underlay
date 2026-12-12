@@ -39,14 +39,20 @@ owns the workspace and bring-up rules.
    ```bash
    oxide fmt --all --manifest-path apps/myapp-api/Cargo.toml
    bun install
-   oxide generate-lockfile --manifest-path apps/myapp-api/Cargo.toml
+   oxide update --workspace --offline --manifest-path apps/myapp-api/Cargo.toml
    effigy workspace:js:prepare
    oxide check --manifest-path apps/myapp-api/Cargo.toml --workspace --locked
    bun run underlay-workspace-shape . --check-contracts
    ```
 
-   The Effigy task performs the frozen root Bun install; `--locked` checks the
-   Cargo lock without changing it. Do not install per package. If you retain
+   `oxide update --workspace` rewrites only the renamed workspace entries.
+   Every dependency keeps the version the reference tested;
+   `generate-lockfile` would re-resolve them all to the latest versions.
+   `--offline` keeps the step off the network and the shared Cargo package
+   cache. If you changed a pin, or the machine has no cached registry index
+   yet, it fails with a missing-package error: run the same command without
+   `--offline`. The Effigy task performs the frozen root Bun install;
+   `--locked` checks the Cargo lock without changing it. Do not install per package. If you retain
    the reference names, substitute `acme-api` for `myapp-api` above.
 5. Follow the reference README's local prerequisites and
    [contract 024's bring-up](../docs/knowledge/contracts/024-new-app-bootstrap-and-bring-up.md#bring-up-rule):
