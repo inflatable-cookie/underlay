@@ -102,6 +102,27 @@ pub async fn sync_manifest_rows(rows: &[ManifestRow], pool: &PgPool) -> Result<(
     Ok(())
 }
 EOF
+	cat > "$root/src/rows_borrowed.rs" <<'EOF'
+pub async fn append_borrowed_rows(mut rows: Vec<Row>, pool: &PgPool) -> Result<()> {
+    // conformance: allow row-enrichment-loop: borrowed slice keeps arrival order.
+    for row in &rows {
+        append_row(pool, row).await?;
+    }
+    // conformance: allow row-enrichment-loop: mutable borrow keeps arrival order.
+    for row in &mut rows {
+        append_row(pool, row).await?;
+    }
+    // conformance: allow row-enrichment-loop: iterator keeps arrival order.
+    for row in rows.iter() {
+        append_row(pool, row).await?;
+    }
+    // conformance: allow row-enrichment-loop: mutable iterator keeps arrival order.
+    for row in rows.iter_mut() {
+        append_row(pool, row).await?;
+    }
+    Ok(())
+}
+EOF
 }
 
 write_unsafe_fixture() {
@@ -269,6 +290,23 @@ pub async fn sync_ledger_then_enrich(rows: &[Row], pool: &PgPool) -> Result<()> 
     Ok(())
 }
 EOF
+	cat > "$root/src/rows_borrowed.rs" <<'EOF'
+pub async fn enrich_borrowed_rows(mut rows: Vec<Row>, pool: &PgPool) -> Result<()> {
+    for row in &rows {
+        enrich_row(pool, row).await?;
+    }
+    for row in &mut rows {
+        enrich_row(pool, row).await?;
+    }
+    for row in rows.iter() {
+        enrich_row(pool, row).await?;
+    }
+    for row in rows.iter_mut() {
+        enrich_row(pool, row).await?;
+    }
+    Ok(())
+}
+EOF
 	cat > "$root/src/rows_inline.rs" <<'EOF'
 pub async fn enrich_pairs(pairs: &[Pair], rows: &[Row], pool: &PgPool) -> Result<()> {
     // conformance: allow row-enrichment-loop: the first loop on this line stays ordered.
@@ -384,6 +422,16 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$SAFE_OUTPUT" >&2
 		exit 1
 	fi
+	if [[ "$(grep -Ec 'ALLOW  row-enrichment-loop src/rows_borrowed\.rs:[0-9]+:' <<<"$SAFE_OUTPUT")" -ne 4 ]]; then
+		echo "borrowed and iterator row loops were not all accepted with their allowances under $bash_path" >&2
+		printf '%s\n' "$SAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if [[ "$(grep -Ec 'src/rows_borrowed\.rs:[0-9]+: await inside a row loop' <<<"$SAFE_OUTPUT")" -ne 0 ]]; then
+		echo "an allowed borrowed row loop remained a finding under $bash_path" >&2
+		printf '%s\n' "$SAFE_OUTPUT" >&2
+		exit 1
+	fi
 
 	UNSAFE_OUTPUT="$(run_both_entry_points "$UNSAFE_ROOT" 1 "$bash_path")"
 	if ! grep -Eq 'FAIL +refresh-recheck.*underlay_auth::session::SessionService' <<<"$UNSAFE_OUTPUT"; then
@@ -410,8 +458,13 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if ! grep -Eq 'src/rows\.rs:[0-9]+: row-enrichment-loop allowance does not annotate the next line' <<<"$UNSAFE_OUTPUT"; then
-		echo "a marker above a loop that would not be flagged was not a conformance failure under $bash_path" >&2
+	if ! grep -Eq 'src/rows\.rs:([0-9]+): row-enrichment-loop allowance on line \1: no row-enrichment loop was found on the following statement' <<<"$UNSAFE_OUTPUT"; then
+		echo "an orphaned row-enrichment allowance did not explain its missing following loop under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if [[ "$(grep -Ec 'src/rows_borrowed\.rs:[0-9]+: await inside a row loop' <<<"$UNSAFE_OUTPUT")" -ne 4 ]]; then
+		echo "borrowed and iterator row loops were not all detected without allowances under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi

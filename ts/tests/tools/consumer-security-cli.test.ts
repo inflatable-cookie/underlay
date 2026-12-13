@@ -18,6 +18,12 @@ const cspOnlyEnv = {
 	CONFORMANCE_SKIP:
 		"env-fail-closed,db-errors,openapi-gated,seeds-gated,html-sanitized,svg-blacklist,tracked-secrets,totp-cipher,canonical-sessions,role-hierarchy,refresh-recheck,per-row-reorder,row-enrichment-loop,bounded-queries,detail-fanout,cors-canonical,build-env-read",
 };
+const rowEnrichmentOnlyEnv = {
+	...process.env,
+	CONFORMANCE_SKIP: cspOnlyEnv.CONFORMANCE_SKIP.split(",")
+		.filter((check) => check !== "row-enrichment-loop")
+		.join(","),
+};
 
 const tempDirs: string[] = [];
 
@@ -27,11 +33,62 @@ async function makeTempDir(): Promise<string> {
 	return dir;
 }
 
+async function runRowEnrichment(source: string): Promise<string> {
+	const dir = await makeTempDir();
+	await mkdir(path.join(dir, "src"), { recursive: true });
+	await writeFile(path.join(dir, "src/rows.rs"), source);
+	try {
+		return (await execFileAsync("/bin/bash", [securityCli, dir], { env: rowEnrichmentOnlyEnv }))
+			.stdout;
+	} catch (error) {
+		return (error as { stdout?: string }).stdout ?? "";
+	}
+}
+
 afterEach(async () => {
 	await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 describe("tools CLI entrypoints and security script", () => {
+	it.skipIf(!hasRg)("detects and allows borrowed row loop iterables", async () => {
+		const iterables = ["&changes", "&mut changes", "changes.iter()", "changes.iter_mut()"];
+		for (let index = 0; index < iterables.length; index += 1) {
+			const iterable = iterables[index]!;
+			const detected = await runRowEnrichment(
+				`pub async fn enrich(mut changes: Vec<Change>, pool: &PgPool) -> Result<()> {\n` +
+					`    for change in ${iterable} {\n` +
+					"        enrich_one(pool, change).await?;\n" +
+					"    }\n    Ok(())\n}\n",
+			);
+			expect(detected).toMatch(/rows\.rs:2: await inside a row loop/);
+
+			const reason = `borrowed iterable ${index}`;
+			const allowed = await runRowEnrichment(
+				`pub async fn enrich(mut changes: Vec<Change>, pool: &PgPool) -> Result<()> {\n` +
+					`    // conformance: allow row-enrichment-loop: ${reason}\n` +
+					`    for change in ${iterable} {\n` +
+					"        enrich_one(pool, change).await?;\n" +
+					"    }\n    Ok(())\n}\n",
+			);
+			expect(allowed).toContain(`ALLOW  row-enrichment-loop src/rows.rs:3: ${reason}`);
+			expect(allowed).not.toMatch(/FAIL\s+row-enrichment-loop/);
+		}
+	});
+
+	it.skipIf(!hasRg)(
+		"explains when an allowance has no row loop on the following statement",
+		async () => {
+			const output = await runRowEnrichment(
+				"pub fn count_rows(rows: &[Row]) -> usize {\n" +
+					"    // conformance: allow row-enrichment-loop: stale marker\n" +
+					"    let count = rows.len();\n    count\n}\n",
+			);
+			expect(output).toContain(
+				"rows.rs:2: row-enrichment-loop allowance on line 2: no row-enrichment loop was found on the following statement",
+			);
+		},
+	);
+
 	it("fails explicitly when rg is missing from PATH in underlay-consumer-security.sh", async () => {
 		const dir = await makeTempDir();
 		let exitCode: number | undefined;

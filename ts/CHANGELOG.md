@@ -4,6 +4,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The `row-enrichment-loop` consumer check recognizes borrowed iterables and
+  iterator methods, and explains when an allowance has no matching loop on the
+  following statement.
+
 ## [0.17.0] - 2026-12-13
 
 ### Changed
