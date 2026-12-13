@@ -4,6 +4,46 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-13
+
+### Breaking
+
+- The standalone `@inflatable-cookie/underlay-config` package is retired.
+  The config loader, env-authority tooling and bin ship in
+  `@inflatable-cookie/underlay`. All eight Svelte-layer peers are optional
+  at install time. Consumers declare the peers their imports use.
+
+### Changed
+
+- Impact class: `breaking` (consumer rollout).
+- Affected consumers: underlay-reference and Acowtancy.
+- Train pins and contract versions: `rust-v0.18.0` and `ts-v0.18.0`, wire 1.0
+  and config 3.0.
+- Required actions:
+  - Pin both release tags where both trains are used.
+  - Replace standalone config pins with `@inflatable-cookie/underlay` and
+    import config helpers from `@inflatable-cookie/underlay/config`.
+  - Declare any missing Svelte peers listed in the upgrade note.
+- Validation:
+  - Run the consumer's normal validation, including config checks where used.
+  - In mixed workspaces, run `bun run underlay-workspace-shape . --check-contracts`.
+- Removal date: 2026-12-13.
+- Rollback: pin `rust-v0.16.0`, `ts-v0.17.1`, and `config-v0.16.0` where used.
+- Reference docs:
+  - [Upgrading to 0.18.0](../docs/guides/190-upgrade-compatibility.md#upgrading-to-0180).
+
+- Standalone config release history:
+  - `config-v0.16.0` (2026-12-13) shipped config 3.0 and removed the deprecated
+    `PUBLIC_HOST`, `PUBLIC_PORT` and `PUBLIC_SCHEME` bridge. Use
+    `app.urls.api_base_url` or Effigy's `EFFIGY_PROFILE_API_PUBLIC_URL`.
+  - `config-v0.15.0` (2026-12-11) shipped config 2.0. The loader rejects
+    `statement_cache_capacity = 0` for PostgreSQL transaction pooling.
+    Omit the value or set a positive one.
+  - `config-v0.14.0` (2026-12-11) declared config 1.2, supported service
+    requirements in deployed checks, and resolved Rust string constants in
+    env-authority scans. Effigy profile config gained
+    `EFFIGY_PROFILE_BUCKET` support for the S3 bucket and its public URL.
+
 ### Fixed
 
 - Consumer security exclusions now match repo-relative paths. Consumers checked

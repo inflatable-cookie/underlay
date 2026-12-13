@@ -258,8 +258,7 @@ Rules:
   mechanically and stays separate from workspace-shape
 - it must not read `.env` files or secret values; `--live --consumer <name>`
   checks process-env presence and prints missing key names only
-- consumers invoke `@inflatable-cookie/underlay-config/tools/env-authority`
-  (or the `@inflatable-cookie/underlay/tools/env-authority` re-export) through
+- consumers invoke `@inflatable-cookie/underlay/tools/env-authority` through
   the published `underlay-env-authority` bin entry from an Effigy-owned task
   such as `qa:env-authority`
 - Underlay wires fixture self-tests through `check:env-authority` and does not

@@ -53,13 +53,16 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           python3 - <<'PYTHON'
+          import json
           import os
           import tomllib
           with open("Cargo.toml", "rb") as f:
               version = tomllib.load(f)["workspace"]["package"]["version"]
           tag = os.environ["GITHUB_REF_NAME"]
-          if tag != f"rust-v{version}":
-              raise SystemExit(f"{tag} does not match Cargo workspace version {version}")
+          with open("package.json", "rb") as f:
+              ts_version = json.load(f)["version"]
+          if tag != f"rust-v{version}" or ts_version != version:
+              raise SystemExit(f"{tag} must match both manifests (Rust {version}, TypeScript {ts_version})")
           PYTHON
 
       - name: Read rust-toolchain.toml

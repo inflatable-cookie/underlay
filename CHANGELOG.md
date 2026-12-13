@@ -1,8 +1,8 @@
 # Underlay changelog
 
 This log tracks shared contract changes and cross-cutting notes. See the
-individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
-[config](ts/config/CHANGELOG.md) changelogs for release notes after 0.13.x.
+[Rust](rust/CHANGELOG.md) and [TypeScript](ts/CHANGELOG.md) changelogs for
+release notes after 0.13.x.
 
 ## [Unreleased]
 
@@ -19,7 +19,17 @@ individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
 - **Config contract 2.0 (breaking).** `statement_cache_capacity = 0` with
   `pooling = "transaction"` is now a config error in the Rust and TypeScript
   loaders. See the [Rust](rust/CHANGELOG.md#breaking) and
-  [config](ts/config/CHANGELOG.md#breaking) notes.
+  [historical config notes](ts/CHANGELOG.md#0180---2026-12-13).
+
+## [0.18.0] - 2026-12-13
+
+### Changed
+
+- Rust and TypeScript now release in lockstep as `rust-v0.18.0` and
+  `ts-v0.18.0`. The single TypeScript package includes framework-free
+  config and optional Svelte peers. See the
+  [0.18.0 upgrade note](docs/guides/190-upgrade-compatibility.md#upgrading-to-0180)
+  for dependency changes and rollback pins.
 
 ## [0.14.0] - 2026-12-11
 
@@ -79,8 +89,7 @@ individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
   `is_production()` identifies Prod alone.
 - The root `@inflatable-cookie/underlay` package exports `./config`
   (`ts/config/index.ts`) for UI apps, and the Bun-only
-  `@inflatable-cookie/underlay-config` package gets its own `config-vX.Y.Z` tag
-  for UI-free consumers. Both provide `loadConfig`, `generatePublicConfig`, and
+  `@inflatable-cookie/underlay-config` package shipped under separate tags for UI-free consumers before 0.18.0. Both provide `loadConfig`, `generatePublicConfig`, and
   `resolveServerApiBaseUrl`; the split package also ships the env-authority bin
   without UI dependencies.
 - Declarative `config/env.toml` env authority (`underlay-env-authority`):

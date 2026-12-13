@@ -1,13 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "smol-toml";
 import { field } from "../src/tools/contract-versions.js";
-import {
-	isTrain,
-	parseReleaseTag,
-	readReleaseVersion,
-	trainNames,
-	type Train,
-} from "./release-trains.js";
+import { parseReleaseTag, readReleaseVersion } from "./release-trains.js";
 
 function parseToml(file: string) {
 	return parse(readFileSync(file, "utf8"));
@@ -47,35 +41,29 @@ function checkRustWorkspace(version: string): void {
 	}
 }
 
-function checkVersion(train: Train): string {
-	const version = readReleaseVersion(train);
-	if (train === "rust") checkRustWorkspace(version);
-	return version;
-}
-
 function main(): void {
 	const args = process.argv.slice(2);
+	const rust = readReleaseVersion("rust");
+	const ts = readReleaseVersion("ts");
+	const versions = `Rust ${rust}, TypeScript ${ts}`;
+
 	if (args[0] === "--tag" && args.length <= 2) {
 		const tag =
 			args[1] ?? (process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined);
 		if (!tag) throw new Error("Supply a release tag after --tag, or run on a GitHub tag ref.");
-		const { train, version } = parseReleaseTag(tag);
-		const declared = checkVersion(train);
-		if (version !== declared)
-			throw new Error(`${tag} does not match the ${train} manifest version ${declared}.`);
-		console.log(`Release tag ${tag} matches the ${train} version.`);
+		const { version } = parseReleaseTag(tag);
+		if (version !== rust || version !== ts) {
+			throw new Error(`Release tag ${tag} must match both manifests (${versions}).`);
+		}
+		checkRustWorkspace(rust);
+		console.log(`Release tag ${tag} matches both manifests (${versions}).`);
 		return;
 	}
 
-	if (args.length > 1 || (args.length === 1 && !isTrain(args[0]))) {
-		throw new Error("Usage: effigy check:release-version-sync -- [rust|ts|config]");
-	}
-	const selected = args.filter(isTrain);
-	console.log(
-		`Underlay release versions: ${(selected.length ? selected : trainNames)
-			.map((train) => `${train} ${checkVersion(train)}`)
-			.join(", ")}.`,
-	);
+	if (args.length) throw new Error("Usage: effigy check:release-version-sync");
+	if (rust !== ts) throw new Error(`Underlay release versions must match (${versions}).`);
+	checkRustWorkspace(rust);
+	console.log(`Underlay release versions: ${versions}.`);
 }
 
 try {

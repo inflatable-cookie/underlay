@@ -62,7 +62,6 @@ function contractFixture() {
 		"rust/crates/underlay-core/src",
 		"rust/crates/underlay-http/src",
 		"ts/config/fixtures",
-		"ts/config/package.json",
 		"ts/config/standard-env-keys.json",
 		"ts/src/client",
 	]) {
@@ -104,14 +103,12 @@ it("requires the changed artifact's contract version and a refreshed lock", () =
 		`config = { epoch = ${epoch}, revision = ${revision} }`,
 		`config = { epoch = ${epoch}, revision = ${revision + 1} }`,
 	);
-	for (const file of ["package.json", "ts/config/package.json"]) {
-		edit(
-			cwd,
-			file,
-			`"config": { "epoch": ${epoch}, "revision": ${revision} }`,
-			`"config": { "epoch": ${epoch}, "revision": ${revision + 1} }`,
-		);
-	}
+	edit(
+		cwd,
+		"package.json",
+		`"config": { "epoch": ${epoch}, "revision": ${revision} }`,
+		`"config": { "epoch": ${epoch}, "revision": ${revision + 1} }`,
+	);
 	edit(
 		cwd,
 		"rust/crates/underlay-core/src/contracts.rs",
@@ -146,34 +143,120 @@ it("rejects a change to the default wire cookie prefix without a wire bump", () 
 	expect(unbumped.stderr).toContain("wire artifacts changed at");
 }, 30_000);
 
-it.each([
-	["### Changed\n\n- **Breaking:** Change the client API.", "0.15.0"],
-	["### Changed\n\n- **Breaking.** Change the client API.", "0.15.0"],
-	["### Breaking\n\n- Change the client API.", "0.15.0"],
-	["### Fixed\n\n- Fix a client error.", "0.14.1"],
-])(
-	"plans a TypeScript release for the unreleased notes %j",
-	(notes, next) => {
-		const cwd = mkdtempSync(path.join(tmpdir(), "underlay-release-plan-"));
-		fixture = cwd;
-		mkdirSync(path.join(cwd, "ts"));
-		writeFileSync(path.join(cwd, "package.json"), '{"version":"0.14.0"}\n');
+function releaseFixture(rust: string, ts: string, rustNotes = "", tsNotes = ""): string {
+	const cwd = mkdtempSync(path.join(tmpdir(), "underlay-release-"));
+	fixture = cwd;
+	mkdirSync(path.join(cwd, "ts"));
+	mkdirSync(path.join(cwd, "rust"));
+	writeFileSync(
+		path.join(cwd, "Cargo.toml"),
+		`[workspace]\nmembers = []\n[workspace.package]\nversion = "${rust}"\n`,
+	);
+	writeFileSync(path.join(cwd, "Cargo.lock"), "package = []\n");
+	writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ version: ts }));
+	for (const [train, version, notes] of [
+		["rust", rust, rustNotes],
+		["ts", ts, tsNotes],
+	]) {
 		writeFileSync(
-			path.join(cwd, "ts/CHANGELOG.md"),
-			`# Changelog\n\n## [Unreleased]\n\n${notes}\n\n## [0.14.0] - 2026-12-09\n\n### Changed\n\n- **Breaking:** An older change.\n`,
+			path.join(cwd, train, "CHANGELOG.md"),
+			`# Changelog\n\n## [Unreleased]\n\n${notes ? `${notes}\n\n` : ""}## [${version}] - 2026-12-09\n\n### Changed\n\n- **Breaking:** An older change.\n`,
 		);
+	}
+	return cwd;
+}
 
-		const result = spawnSync(
-			"bun",
-			[path.join(repo, "ts/scripts/plan-release-train.ts"), "ts", "--plan"],
-			{
-				cwd,
-				encoding: "utf8",
-			},
-		);
-		if (result.error) throw result.error;
+function releaseCommand(cwd: string, script: string, ...args: string[]) {
+	const result = spawnSync("bun", [path.join(repo, "ts/scripts", script), ...args], {
+		cwd,
+		encoding: "utf8",
+	});
+	if (result.error) throw result.error;
+	return result;
+}
+
+it.each([{ args: [] }, { args: ["--tag", "rust-v0.16.0"] }, { args: ["--tag", "ts-v0.17.1"] }])(
+	"rejects mismatched versions even if a tag matches one manifest ($args)",
+	({ args }) => {
+		const cwd = releaseFixture("0.16.0", "0.17.1");
+		const result = releaseCommand(cwd, "check-release-version-sync.ts", ...args);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("Rust 0.16.0, TypeScript 0.17.1");
+	},
+);
+
+const fix = "### Fixed\n\n- Fix an error.";
+it.each([
+	{
+		rust: "0.18.0",
+		ts: "0.18.0",
+		rustNotes: fix,
+		tsNotes: "### Changed\n\n- **Breaking:** Change the client API.",
+		next: "0.19.0",
+	},
+	{
+		rust: "0.18.0",
+		ts: "0.18.0",
+		rustNotes: fix,
+		tsNotes: "### Changed\n\n- **Breaking.** Change the client API.",
+		next: "0.19.0",
+	},
+	{
+		rust: "0.18.0",
+		ts: "0.18.0",
+		rustNotes: "### Breaking\n\n- Change the Rust API.",
+		tsNotes: fix,
+		next: "0.19.0",
+	},
+	{ rust: "0.18.0", ts: "0.18.0", rustNotes: fix, tsNotes: fix, next: "0.18.1" },
+	{ rust: "0.18.0", ts: "0.18.0", rustNotes: "", tsNotes: fix, next: "0.18.1" },
+	{ rust: "0.16.0", ts: "0.17.1", rustNotes: "", tsNotes: fix, next: "0.18.0" },
+])(
+	"plans both tags at $next from $rust / $ts with notes $rustNotes and $tsNotes",
+	({ rust, ts, rustNotes, tsNotes, next }) => {
+		const cwd = releaseFixture(rust, ts, rustNotes, tsNotes);
+		const result = releaseCommand(cwd, "plan-release-train.ts", "--plan");
 		expect(result.status, result.stderr).toBe(0);
-		expect(result.stdout).toContain(`Next: ts-v${next}.`);
+		expect(result.stdout).toContain(`Next: ${next} (rust-v${next}, ts-v${next}).`);
+		expect(result.stdout).toContain(
+			"Prepare: Cargo.toml, Cargo.lock, package.json, rust/CHANGELOG.md, ts/CHANGELOG.md.",
+		);
+		const marker = `No changes in this train; released in lockstep at ${next}.`;
+		if (rustNotes) expect(result.stdout).not.toContain(marker);
+		else expect(result.stdout).toContain(`rust/CHANGELOG.md (### Changed): ${marker}`);
 	},
 	30_000,
 );
+
+it("rejects Svelte peers and internal Svelte imports in core files", () => {
+	const cwd = mkdtempSync(path.join(tmpdir(), "underlay-package-layers-"));
+	fixture = cwd;
+	copy(cwd, "package.json");
+	mkdirSync(path.join(cwd, "ts/src/client"), { recursive: true });
+	writeFileSync(
+		path.join(cwd, "ts/src/client/http.ts"),
+		[
+			'// import "vite";',
+			'import type { Readable } from "svelte/store";',
+			'export * from "../runtime/navigation";',
+			'const editor = import("@inflatable-cookie/underlay/nightfire/editor");',
+			'type Schema = import("zod").ZodType;',
+			'import { goto } from "$app/navigation";',
+			'import { query } from "./query";',
+		].join("\n"),
+	);
+	const result = releaseCommand(cwd, "check-package-layers.ts");
+	expect(result.status).toBe(1);
+	expect(result.stderr.trim().split("\n")).toEqual(
+		[
+			"svelte/store",
+			"../runtime/navigation",
+			"@inflatable-cookie/underlay/nightfire/editor",
+			"zod",
+			"$app/navigation",
+		].map(
+			(specifier, index) =>
+				`ts/src/client/http.ts:${index + 2} core source imports Svelte-layer module ${specifier}.`,
+		),
+	);
+});
