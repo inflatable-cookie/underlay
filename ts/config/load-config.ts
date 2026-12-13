@@ -167,9 +167,7 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
 	}
 	const config = decodeConfig(merged, error);
 
-	const skipPublicUrlParts =
-		tier === "effigy" && Boolean(env.EFFIGY_PROFILE_API_PUBLIC_URL?.trim());
-	applyEnvBindings(config, env, deployed, error, warn, skipPublicUrlParts);
+	applyEnvBindings(config, env, deployed, error, warn);
 	const namespaces = readDottedValue(config, "app.namespaces");
 	for (const [path, value] of Object.entries(options.envOverrides ?? {})) {
 		if (value === undefined) continue;

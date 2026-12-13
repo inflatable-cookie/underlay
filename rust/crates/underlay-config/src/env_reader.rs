@@ -49,20 +49,6 @@ impl<'a> EnvReader<'a> {
         }
     }
 
-    /// True when `canonical` is set to a non-empty value, without recording
-    /// diagnostics. Used for presence checks before the owning step reads it.
-    pub(crate) fn is_set(&self, canonical: &str) -> bool {
-        if let Some(value) = self.overrides.get(canonical) {
-            return !value.trim().is_empty();
-        }
-        match self.source {
-            EnvSource::Map(map) => map.get(canonical).is_some_and(|v| !v.trim().is_empty()),
-            EnvSource::Process => std::env::var_os(canonical)
-                .and_then(|v| v.into_string().ok())
-                .is_some_and(|v| !v.trim().is_empty()),
-        }
-    }
-
     /// `canonical`, else its first set alias with a deprecation warning. An
     /// empty variable is unset.
     pub(crate) fn lookup(&self, canonical: &str, report: &mut Report) -> Option<Found> {

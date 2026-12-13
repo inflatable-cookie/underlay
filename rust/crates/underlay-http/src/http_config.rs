@@ -96,8 +96,9 @@ impl HttpServerConfig {
     ///   is explicitly set for container/proxy compatibility)
     /// - `PORT` - Port number (default: `3000`; when set with `HOST` unset, also
     ///   defaults the bind address to `"0.0.0.0"`)
-    /// - `PUBLIC_HOST` - Public hostname for URLs (default: `"localhost"` in
-    ///   local/dev/test when `HOST` is unset, otherwise the resolved bind address)
+    ///
+    /// The public host defaults to `"localhost"` in local/dev/test when `HOST`
+    /// is unset, otherwise to the resolved bind address.
     ///
     /// # Arguments
     ///
@@ -121,13 +122,11 @@ impl HttpServerConfig {
             }
         });
 
-        let public_host = env::var("PUBLIC_HOST").unwrap_or_else(|_| {
-            if env.is_local_dev() && host_env.is_none() {
-                "localhost".to_string()
-            } else {
-                bind_addr.clone()
-            }
-        });
+        let public_host = if env.is_local_dev() && host_env.is_none() {
+            "localhost".to_string()
+        } else {
+            bind_addr.clone()
+        };
 
         Self {
             bind_addr,
@@ -138,7 +137,7 @@ impl HttpServerConfig {
 
     /// Load and validate configuration from environment variables.
     ///
-    /// Uses the same `HOST`, `PORT`, and `PUBLIC_HOST` defaults as
+    /// Uses the same `HOST` and `PORT` defaults as
     /// [`HttpServerConfig::from_env`] (including binding `"0.0.0.0"` when `PORT`
     /// is set and `HOST` is unset), but returns an error on invalid values.
     pub fn try_from_env(env: Environment) -> Result<Self, HttpServerConfigError> {
@@ -160,13 +159,11 @@ impl HttpServerConfig {
             }
         });
 
-        let public_host = env::var("PUBLIC_HOST").unwrap_or_else(|_| {
-            if env.is_local_dev() && host_env.is_none() {
-                "localhost".to_string()
-            } else {
-                bind_addr.clone()
-            }
-        });
+        let public_host = if env.is_local_dev() && host_env.is_none() {
+            "localhost".to_string()
+        } else {
+            bind_addr.clone()
+        };
 
         Self::try_new(bind_addr, port, public_host)
     }

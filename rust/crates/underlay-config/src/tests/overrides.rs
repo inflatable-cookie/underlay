@@ -303,8 +303,6 @@ fn bridged_names_apply_with_a_deprecation_warning() {
             ("SMTP_TLS", "none"),
             ("SES_REGION", "eu-west-1"),
             ("SES_CONFIGURATION_SET", "set"),
-            ("PUBLIC_HOST", "api.acme.test"),
-            ("PUBLIC_PORT", "8443"),
             ("LOG_LEVEL", "debug"),
             ("ACME_DATABASE_URL", "postgres://alias/db"),
             ("ACME_ALLOW_NOOP_BLOB", "1"),
@@ -326,10 +324,6 @@ fn bridged_names_apply_with_a_deprecation_warning() {
         shared.services.email.ses_configuration_set.as_deref(),
         Some("set")
     );
-    assert_eq!(
-        shared.app.urls.api_base_url.as_deref(),
-        Some("https://api.acme.test:8443")
-    );
     assert_eq!(shared.logging.level, "debug");
     assert_eq!(
         expose(&shared.services.postgres.url),
@@ -346,7 +340,6 @@ fn bridged_names_apply_with_a_deprecation_warning() {
         "SMTP_TLS",
         "SES_REGION",
         "SES_CONFIGURATION_SET",
-        "PUBLIC_HOST",
         "LOG_LEVEL",
         "ACME_DATABASE_URL",
         "ACME_ALLOW_NOOP_BLOB",
@@ -355,6 +348,26 @@ fn bridged_names_apply_with_a_deprecation_warning() {
         assert!(warnings.contains(name), "no warning for {name}");
     }
     assert!(!warnings.contains("postgres://"));
+}
+
+#[test]
+fn retired_public_url_parts_do_not_override_config() {
+    let host = ["PUBLIC", "HOST"].join("_");
+    let port = ["PUBLIC", "PORT"].join("_");
+    let scheme = ["PUBLIC", "SCHEME"].join("_");
+    let loaded = local("[app.urls]\napi_base_url = \"https://configured.test/path\"\n")
+        .load(&[
+            ("ENVIRONMENT", "test"),
+            (host.as_str(), "ignored.test"),
+            (port.as_str(), "invalid"),
+            (scheme.as_str(), "invalid"),
+        ])
+        .expect("retired variables are ignored");
+    assert_eq!(
+        loaded.shared.app.urls.api_base_url.as_deref(),
+        Some("https://configured.test/path")
+    );
+    assert!(loaded.warnings().is_empty());
 }
 
 #[test]
@@ -401,14 +414,11 @@ fn precedence_runs_defaults_files_environment_profile() {
 
     assert_eq!(load(&[("PORT", "4")]).server.port, 4);
     assert_eq!(
-        load(&[
-            ("PUBLIC_HOST", "ignored.test"),
-            ("EFFIGY_PROFILE_API_PUBLIC_URL", "https://profile-api.test"),
-        ])
-        .app
-        .urls
-        .api_base_url
-        .as_deref(),
+        load(&[("EFFIGY_PROFILE_API_PUBLIC_URL", "https://profile-api.test"),])
+            .app
+            .urls
+            .api_base_url
+            .as_deref(),
         Some("https://profile-api.test")
     );
 }

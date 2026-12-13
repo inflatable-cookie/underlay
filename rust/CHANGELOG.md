@@ -4,6 +4,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Breaking
+
+- The deprecated `PUBLIC_HOST`, `PUBLIC_PORT` and `PUBLIC_SCHEME` URL bridge
+  has been removed. Delete `PUBLIC_*` declarations from `config/env.toml` and
+  set `app.urls.api_base_url`. Effigy profiles already provide
+  `EFFIGY_PROFILE_API_PUBLIC_URL`.
+
 ## [0.15.2] - 2026-12-12
 
 ### Changed
