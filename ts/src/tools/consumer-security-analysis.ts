@@ -1260,14 +1260,18 @@ function analyzeBoundedQueriesFile(root: string, file: string): Finding[] {
 	return findings;
 }
 
-// The row-enrichment-loop rule keeps the original unannotated-Rust ripgrep
-// heuristic: `for <ident> in <ident> {` with `.await` within 400 characters and
-// before the next `}`, where the identifiers keep ripgrep's Unicode `\w`
-// coverage. Every loop header is its own site so two headers on one line stay
-// separately visible, and a deliberate sequential loop can carry one
-// rule-scoped, reasoned allowance on the line immediately above it.
+// The row-enrichment-loop rule keeps a raw-source Rust heuristic for `for`
+// headers over owned or borrowed identifiers, including `.iter()` and
+// `.iter_mut()`, with `.await` within 400 characters and before the next `}`.
+// Identifiers keep ripgrep's Unicode `\w` coverage. Every loop header is its
+// own site so two headers on one line stay separately visible, and a deliberate
+// sequential loop can carry one rule-scoped, reasoned allowance immediately
+// above it.
 const ROW_IDENTIFIER = String.raw`[\p{L}\p{M}\p{N}\p{Pc}]+`;
-const ROW_LOOP_START = new RegExp(String.raw`for ${ROW_IDENTIFIER} in ${ROW_IDENTIFIER} \{`, "gu");
+const ROW_LOOP_START = new RegExp(
+	String.raw`for\s+${ROW_IDENTIFIER}\s+in\s+(?:&\s*(?:mut\s+)?${ROW_IDENTIFIER}|${ROW_IDENTIFIER}(?:\s*\.\s*(?:iter|iter_mut)\s*\(\s*\))?)\s*\{`,
+	"gu",
+);
 // `[^}]` with the `u` flag counts code points, matching ripgrep's character
 // repeats; 812 code units is more than 400 code points plus `.await`.
 const ROW_LOOP_AWAIT = /^[^}]{0,400}\.await/u;
@@ -1278,8 +1282,9 @@ const ROW_ENRICHMENT_FINDING =
 	"await inside a row loop — possible N+1 (batch with ANY($1) or ?include=, or annotate a deliberate sequential loop with a reasoned row-enrichment-loop allowance)";
 const ROW_ENRICHMENT_MISSING_REASON =
 	"row-enrichment-loop allowance needs a same-line reason after `conformance: allow row-enrichment-loop:`";
-const ROW_ENRICHMENT_UNUSED =
-	"row-enrichment-loop allowance does not annotate the next line's detected row loop; one marker covers one site";
+function rowEnrichmentUnused(markerLine: number): string {
+	return `row-enrichment-loop allowance on line ${markerLine}: no row-enrichment loop was found on the following statement`;
+}
 
 function rowEnrichmentExcluded(relative: string): boolean {
 	return /\/underlay\/|\/tests\/|_tests\.rs/.test(`/${relative}`);
@@ -1325,7 +1330,7 @@ function analyzeRowEnrichmentLoopFile(
 			}
 		}
 		if (siteIndex === -1) {
-			findings.push({ path: relative, line: markerLine, message: ROW_ENRICHMENT_UNUSED });
+			findings.push({ path: relative, line: markerLine, message: rowEnrichmentUnused(markerLine) });
 			continue;
 		}
 		covered.add(siteIndex);
