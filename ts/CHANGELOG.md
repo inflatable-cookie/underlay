@@ -4,11 +4,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-13
+
 ### Fixed
 
 - The `row-enrichment-loop` consumer check recognizes borrowed iterables and
   iterator methods, and explains when an allowance has no matching loop on the
   following statement.
+  Loops over `&xs`, `&mut xs`, `xs.iter()` or `xs.iter_mut()` that contain an
+  `.await` are now detected, so consumers may see new findings where the check
+  used to miss them. An existing allowance above such a loop now matches it.
+  Rollback: pin `ts-v0.17.0`.
 
 ## [0.17.0] - 2026-12-13
 
