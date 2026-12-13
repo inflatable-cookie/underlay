@@ -4,6 +4,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Consumer security exclusions now match repo-relative paths. Consumers checked
+  out under directories named `underlay`, `test` or `bin` may see findings that
+  were hidden before.
+
 ## [0.17.1] - 2026-12-13
 
 ### Fixed
