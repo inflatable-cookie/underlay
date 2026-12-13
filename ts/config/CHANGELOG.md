@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-13
+
+### Changed
+
+- Impact class: `breaking`
+- Affected consumers: underlay-reference and Acowtancy.
+- Train pins and contract versions: `rust-v0.16.0`, `ts-v0.17.0` and `config-v0.16.0`, with wire 1.0 unchanged and
+  config 3.0.
+- Required actions:
+  - Delete `PUBLIC_HOST`, `PUBLIC_PORT` and `PUBLIC_SCHEME` declarations from
+    `config/env.toml` and any docs that list them.
+  - Set `app.urls.api_base_url` in config. Effigy profiles already set
+    `EFFIGY_PROFILE_API_PUBLIC_URL`.
+  - Upgrade `rust-v0.16.0`, `ts-v0.17.0` and `config-v0.16.0` together.
+- Validation:
+  - The app's config checks (`qa:env-authority` or equivalent) and a normal
+    API start with no `PUBLIC_*` variables set.
+- Deprecation/removal date: deprecated in 0.13; removed 2026-12-13.
+- Rollback: pin `rust-v0.15.2`, `ts-v0.16.1` and `config-v0.15.0` together.
+
 ### Breaking
 
 - The deprecated `PUBLIC_HOST`, `PUBLIC_PORT` and `PUBLIC_SCHEME` URL bridge
