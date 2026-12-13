@@ -54,12 +54,12 @@ function assertSafeConfigName(name: string, kind: string): void {
 	}
 }
 
-/** @deprecated Use loadConfig from @inflatable-cookie/underlay-config. */
+/** @deprecated Use loadConfig from @inflatable-cookie/underlay/config. */
 export function loadConfigStack(options: LoadConfigStackOptions = {}): ConfigTable {
 	if (!warnedLegacyStack) {
 		warnedLegacyStack = true;
 		console.warn(
-			"loadConfigStack is deprecated; use loadConfig from @inflatable-cookie/underlay-config",
+			"loadConfigStack is deprecated; use loadConfig from @inflatable-cookie/underlay/config",
 		);
 	}
 	const configDir =

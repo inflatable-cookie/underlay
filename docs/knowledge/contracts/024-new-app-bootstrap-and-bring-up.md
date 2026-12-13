@@ -171,8 +171,9 @@ Underlay and Poodle are consumed as released dependencies.
 Rules:
 
 - pin Underlay per surface using the [released install forms](023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin);
-- use the standalone config package for Bun workspaces that need `loadConfig`,
-  build-time public config, or the env-authority bin without the UI package;
+- use `@inflatable-cookie/underlay/config` for Bun workspaces that need
+  `loadConfig` or build-time public config. The same package ships the
+  `underlay-env-authority` bin;
 - depend on Poodle through released package versions;
 - use `workspace:*` for internal JavaScript dependencies between `apps/*` and
   `packages/*`;
@@ -289,8 +290,7 @@ Rules:
 A new consumer starts from the complete `underlay-reference` workspace,
 including its root Effigy config, API, web apps, packages and lockfiles. Copy
 it into a new repository without its Git history, rename the app identities,
-and select compatible released Rust and TypeScript train pins (and a config
-train pin only when using the standalone config package). Refresh and review
+and select paired released Rust and TypeScript train pins. Refresh and review
 the locks after changes, then restore with frozen locks. The
 [template quick start](../../../templates/README.md) explains the steps;
 [contract 023](023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin)

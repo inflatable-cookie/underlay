@@ -270,9 +270,9 @@ publishes the TypeScript package `@inflatable-cookie/nightfire` to npm and
 exposes the Rust crate `nightfire` from immutable Git tags; neither remains an
 Underlay implementation.
 
-The [release procedure](release.md) defines the Rust, TypeScript, and config
-trains. Pin each surface to a released tag from its train. Existing pins on
-the combined 0.13.x releases remain usable.
+The [release procedure](release.md) defines the Rust and TypeScript trains.
+From 0.18.0 onward, pin both trains to the same released version where both
+are used. Existing pins on the combined 0.13.x releases remain usable.
 
 Use the TypeScript train tag for the root package:
 
@@ -301,18 +301,10 @@ can fetch `nightfire` without SSH deploy keys.
 Consumers with a local package also named `nightfire` use an explicit key such
 as `nightfire-core` plus `package = "nightfire"`.
 
-Two install routes exist for the TypeScript config loader (`loadConfig`,
-`generatePublicConfig`, `resolveServerApiBaseUrl`):
-
-- UI workspaces that already depend on `@inflatable-cookie/underlay` import
-  directly from the root `./config` export (`@inflatable-cookie/underlay/config`)
-  without a second install.
-- UI-free workspaces that need the Bun config tools without the UI package pin
-  the split tag at the workspace root:
-
-```json
-"@inflatable-cookie/underlay-config": "git+ssh://git@github.com/inflatable-cookie/underlay.git#config-vX.Y.Z"
-```
+Bun workspaces import `loadConfig`, `generatePublicConfig` and
+`resolveServerApiBaseUrl` from `@inflatable-cookie/underlay/config`.
+See the [TypeScript package layers](090-ts-runtime-and-client-orchestration.md#typescript-package-layers)
+for peer declarations.
 
 Use one Rust train tag across the Underlay crates in the Cargo workspace:
 
@@ -322,16 +314,15 @@ underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", t
 
 Rules:
 
-- choose each Underlay train pin independently within the contract ranges
-  below, and use one released Nightfire npm version and one released
-  Nightfire Cargo tag in the consumer
+- use the paired Underlay tags, and use one released Nightfire npm version
+  and one released Nightfire Cargo tag in the consumer
 - consume the Nightfire TypeScript package from its released npm version, not
   from a `git+ssh` tag: Bun does not resolve the Nightfire repository's
   annotated tags, so a `...nightfire.git#vX.Y.Z` dependency fails lock
   regeneration
 - a consumer cannot pin an unreleased shared commit, branch, or local checkout
 - holding a consumer back means retaining its previous proven tag
-- when upgrading, update the affected train pins and their lockfiles, then
+- when upgrading, update both train pins where used and refresh their lockfiles, then
   validate from the consumer root
 - when Bun cannot find a newly published tag, verify the exact upstream tag
   before using the isolated-cache install procedure in
@@ -363,7 +354,8 @@ are additive within the same epoch.
 In a mixed workspace, install the pinned JS dependencies and resolve the Cargo
 lockfile. Run `bun run underlay-workspace-shape . --check-contracts` from the
 consumer root. The command reads Cargo metadata and the installed
-`@inflatable-cookie/underlay` and `@inflatable-cookie/underlay-config` manifests.
+`@inflatable-cookie/underlay` manifest. It also recognizes historical
+standalone config installs during migration.
 It discovers a root Cargo manifest or a single Cargo workspace under `apps/`.
 Use `--manifest-path apps/api/Cargo.toml` to select the Rust workspace when
 needed. Contract declarations first ship with the train tags. Move legacy

@@ -75,6 +75,28 @@ orchestration layer between transport and workflows.
 
 ## Shared Boundary
 
+### TypeScript package layers
+
+Operator ruling, 2026-12-13. `@inflatable-cookie/underlay` is the sole
+TypeScript package. Config lives in its core layer and the standalone
+config package is retired at 0.18.0. Every peer in
+[`package.json`](../../../package.json) is optional at install time. A
+consumer package declares the peers required by the Svelte subpaths it uses.
+
+- **Core** covers `config`, `server`, `utils/*`, `tools/*`, `testing`,
+  the CLIs and the framework-free client subpaths, including `client/query`.
+- **Svelte** covers `runtime` and `runtime/*`, `patterns`, `templates`,
+  `nightfire/*`, `styles`, and the client subpaths `client/navigation`,
+  `client/sveltekit` and `client/useAuth`. The `client` barrel also belongs
+  to this layer because it re-exports Svelte-dependent modules.
+
+The [file classification](../../../ts/scripts/check-package-layers.ts) is
+enforced by `effigy check:guardrails`. Core files may import only core modules
+within Underlay and must stay free of Svelte-layer peers, including type-only
+imports and re-exports. Framework-free implementations under `patterns` that
+back core subpaths are classified as core by file. Svelte files may import
+either layer.
+
 ### Runtime subpath model
 
 The `runtime/*` surface is retained, but mostly as curated subpath barrels over

@@ -159,12 +159,6 @@ function currentContracts() {
 	const openApi: unknown = Bun.YAML.parse(read(openApiPath));
 	const rust = field(parse(read("Cargo.toml")), "workspace", "metadata", "underlay", "contracts");
 	const ts = field(JSON.parse(read("package.json")), "underlay", "contracts");
-	const splitConfig = field(
-		JSON.parse(read("ts/config/package.json")),
-		"underlay",
-		"contracts",
-		"config",
-	);
 	const wire = contractVersion(field(rust, "wire"), "Cargo wire");
 	const config = contractVersion(field(rust, "config"), "Cargo config");
 
@@ -173,11 +167,6 @@ function currentContracts() {
 		config,
 		showContract(contractVersion(field(ts, "config"), "TS config")),
 		"Embedded TS config",
-	);
-	requireVersion(
-		config,
-		showContract(contractVersion(splitConfig, "Split config")),
-		"Split config",
 	);
 
 	const requirement = wireRequirement(field(ts, "wire"), "TS wire");

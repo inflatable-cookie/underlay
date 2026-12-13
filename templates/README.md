@@ -26,10 +26,8 @@ owns the workspace and bring-up rules.
    [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md#release-posture-and-consumer-pin).
    Set the same `rust-v*` tag for all Underlay crates in
    `apps/myapp-api/Cargo.toml`, and the `ts-v*` tag in the root and web app
-   `package.json` files. Set `config-v*` only if adding the standalone
-   `@inflatable-cookie/underlay-config` package; the reference uses the root
-   Underlay package's config export. Do not replace Nightfire or Poodle pins
-   with Underlay tags.
+   `package.json` files, using the same version for Rust and TypeScript.
+   Keep Nightfire and Poodle on their own released versions.
 4. Rename and pin changes require refreshed locks. Renaming also changes
    identifier lengths and import order, so format the Rust workspace in write
    mode first; the API's `oxide fmt --all --check` step reports the drift

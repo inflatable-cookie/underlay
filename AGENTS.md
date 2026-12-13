@@ -24,8 +24,7 @@ apps, and design for the general case rather than the caller in front of you.
   before changing a signature, and follow
   `docs/knowledge/contracts/023-release-and-compatibility-rollout.md` when a change is
   consumer-visible.
-- The Rust workspace, root TypeScript package, and standalone config have
-  independent pre-1.0 versions. See
+- The Rust workspace and TypeScript package share one release version. See
   [release](docs/knowledge/contracts/release.md) for train tags and contract
   versions. Breaking train changes take the minor version. Rust MSRV is
   1.97.1. Do not raise MSRV, change edition, or drop a supported toolchain

@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { field } from "../src/tools/contract-versions.js";
-import { isTrain, plannedVersion, readReleaseVersion, trains } from "./release-trains.js";
+import {
+	plannedVersion,
+	readReleaseVersion,
+	trainNames,
+	trains,
+	type Train,
+} from "./release-trains.js";
 
-function main(): void {
-	const [train, option, ...rest] = process.argv.slice(2);
-	if (!train || !isTrain(train) || (option !== undefined && option !== "--plan") || rest.length) {
-		throw new Error("Usage: effigy release:<rust|ts|config> -- --plan");
-	}
-
+function analyzeTrain(train: Train) {
 	const { manifest, changelog } = trains[train];
 	const version = readReleaseVersion(train);
 	execFileSync("effigy", ["changelog", "validate", changelog], { stdio: "inherit" });
@@ -25,23 +26,37 @@ function main(): void {
 		);
 	}
 
-	console.log(`${train}: ${version} (${manifest}), notes in ${changelog}.`);
-	if (empty) {
-		console.log("No unreleased entries.");
-		return;
-	}
 	const breaking =
-		Boolean(field(result, "unreleased", "breaking")) ||
-		/^- \*\*Breaking[:.]\*\*/m.test(
-			execFileSync("effigy", ["changelog", "extract", changelog, "--version", "Unreleased"], {
-				encoding: "utf8",
-			}),
-		);
-	const next = plannedVersion(version, breaking);
-	console.log(`Next: ${train}-v${next}.`);
-	console.log(`Prepare: ${manifest}, ${changelog}${train === "rust" ? ", Cargo.lock" : ""}.`);
-	if (train === "config")
-		console.log("Publish the tag from a standalone commit of the ts/config tree.");
+		!empty &&
+		(Boolean(field(result, "unreleased", "breaking")) ||
+			/^- \*\*Breaking[:.]\*\*/m.test(
+				execFileSync("effigy", ["changelog", "extract", changelog, "--version", "Unreleased"], {
+					encoding: "utf8",
+				}),
+			));
+	return { manifest, changelog, version, empty, breaking };
+}
+
+function main(): void {
+	const args = process.argv.slice(2);
+	if (args.length !== 1 || args[0] !== "--plan") {
+		throw new Error("Usage: effigy release:plan -- --plan");
+	}
+
+	const [rust, ts] = trainNames.map(analyzeTrain);
+	console.log(`Current: Rust ${rust.version}, TypeScript ${ts.version}.`);
+	const next = plannedVersion(rust.version, ts.version, rust.breaking || ts.breaking);
+	console.log(`Next: ${next} (rust-v${next}, ts-v${next}).`);
+	console.log(
+		`Prepare: ${rust.manifest}, Cargo.lock, ${ts.manifest}, ${rust.changelog}, ${ts.changelog}.`,
+	);
+	for (const { changelog, empty } of [rust, ts]) {
+		if (empty) {
+			console.log(
+				`${changelog} (### Changed): No changes in this train; released in lockstep at ${next}.`,
+			);
+		}
+	}
 }
 
 try {

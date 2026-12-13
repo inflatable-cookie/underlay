@@ -5,7 +5,7 @@ alias = "underlay"
 js = "bun"
 
 # Effigy 0.17 applies a single changelog to every semver identity. The
-# release:<train> tasks own planning. The built-in release config supplies gates.
+# release:plan owns lockstep planning. The built-in release config supplies gates.
 [release.identities.contracts]
 kind = "source"
 
@@ -39,12 +39,10 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "check:component-test-hygiene" = { visibility = "public", group = "checks", description = "Check component test conventions", run = "cd {repo} && bun ts/scripts/check-component-test-hygiene.ts" }
 "check:poodle-prop-names" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-poodle-prop-names.ts" }
 "check:release-version-sync" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts {args}" }
-"check:release-tag" = { visibility = "public", group = "checks", description = "Check a release tag prefix and train version", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts --tag {args}" }
+"check:release-tag" = { visibility = "public", group = "checks", description = "Check a release tag against both manifest versions", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts --tag {args}" }
 "check:contracts" = { visibility = "public", group = "checks", description = "Check contract declarations, versions and artifact digests", run = "cd {repo} && bun ts/scripts/check-contracts.ts {args}" }
-"release:rust" = { visibility = "public", group = "release", description = "Plan the Rust train from its changelog", run = "cd {repo} && bun ts/scripts/plan-release-train.ts rust {args}" }
-"release:ts" = { visibility = "public", group = "release", description = "Plan the TypeScript train from its changelog", run = "cd {repo} && bun ts/scripts/plan-release-train.ts ts {args}" }
-"release:config" = { visibility = "public", group = "release", description = "Plan the standalone config train from its changelog", run = "cd {repo} && bun ts/scripts/plan-release-train.ts config {args}" }
-"check:guardrails" = { visibility = "public", group = "checks", description = "Check workspace guardrails", run = "cd {repo} && bun ts/src/tools/guardrails.ts" }
+"release:plan" = { visibility = "public", group = "release", description = "Plan the next lockstep Rust and TypeScript release", run = "cd {repo} && bun ts/scripts/plan-release-train.ts {args}" }
+"check:guardrails" = { visibility = "public", group = "checks", description = "Check workspace guardrails", run = ["cd {repo} && bun ts/src/tools/guardrails.ts", "cd {repo} && bun ts/scripts/check-package-layers.ts"] }
 "check:workspace-shape" = { visibility = "internal", run = "cd {repo} && bun x vitest run ts/tests/tools/workspace-shape.test.ts ts/tests/tools/merge-pr-closeout-cleanup.test.ts" }
 "check:env-authority" = { visibility = "internal", run = "cd {repo} && bun x vitest run ts/tests/tools/env-authority.test.ts" }
 "check:consumer-conformance-fixtures" = { visibility = "public", group = "checks", description = "Verify consumer conformance fixtures", run = "cd {repo} && bash scripts/test-consumer-conformance-fixtures.sh" }
@@ -78,7 +76,7 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "test:ui" = { visibility = "public", group = "tests", description = "Open the unit test UI", run = "cd {repo} && bun x vitest --ui {args}" }
 "test:components" = { visibility = "public", group = "tests", description = "Run component tests", run = "cd {repo} && bun x vitest run -c vitest.component.config.ts {args}" }
 
-"qa:docs:links" = { visibility = "internal", run = "cd {repo} && effigy docs check links README.md CHANGELOG.md rust/CHANGELOG.md ts/CHANGELOG.md ts/config/CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md" }
+"qa:docs:links" = { visibility = "internal", run = "cd {repo} && effigy docs check links README.md CHANGELOG.md rust/CHANGELOG.md ts/CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md" }
 "qa:docs:agent-defaults" = { visibility = "public", group = "documentation", description = "Check agent documentation defaults", run = "cd {repo} && effigy docs check forbidden AGENTS.md README.md package.json docs/README.md docs/guides/README.md --forbid '--repo .'" }
 "qa:docs:contracts:local-paths" = { visibility = "internal", run = "cd {repo} && effigy docs check forbidden docs/knowledge/contracts/*.md --forbid '/U''sers/' --forbid '/home/'" }
 "qa:docs" = { visibility = "public", group = "documentation", description = "Run documentation checks", run = [{ task = "qa:docs:links" }, { task = "qa:docs:agent-defaults" }, { task = "qa:docs:contracts:local-paths" },] }

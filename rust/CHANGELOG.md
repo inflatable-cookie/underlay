@@ -4,6 +4,29 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-13
+
+### Changed
+
+- No changes in this train; released in lockstep at 0.18.0.
+
+- Impact class: `breaking` (consumer rollout).
+- Affected consumers: underlay-reference and Acowtancy.
+- Train pins and contract versions: `rust-v0.18.0` and `ts-v0.18.0`, wire 1.0
+  and config 3.0.
+- Required actions:
+  - Pin both release tags where both trains are used.
+  - Replace standalone config pins with `@inflatable-cookie/underlay` and
+    import config helpers from `@inflatable-cookie/underlay/config`.
+  - Declare any missing Svelte peers listed in the upgrade note.
+- Validation:
+  - Run the consumer's normal validation, including config checks where used.
+  - In mixed workspaces, run `bun run underlay-workspace-shape . --check-contracts`.
+- Removal date: 2026-12-13.
+- Rollback: pin `rust-v0.16.0`, `ts-v0.17.1`, and `config-v0.16.0` where used.
+- Reference docs:
+  - [Upgrading to 0.18.0](../docs/guides/190-upgrade-compatibility.md#upgrading-to-0180).
+
 ## [0.16.0] - 2026-12-13
 
 ### Changed

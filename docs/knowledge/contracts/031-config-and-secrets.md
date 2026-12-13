@@ -16,7 +16,7 @@ Live consumers: `underlay-reference` (`apps/acme-api`) and `acowtancy`
 
 `ConfigLoader` and the section types ship in 0.13.0 beside the older
 `ConfigStack`, which stays as the low-level file merger. The TypeScript package
-`@inflatable-cookie/underlay-config` uses the same stack rules in `loadConfig`.
+`@inflatable-cookie/underlay/config` uses the same stack rules in `loadConfig`.
 The Rust service validators run at Rust startup.
 
 ## Config classes

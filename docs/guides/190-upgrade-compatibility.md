@@ -19,6 +19,40 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.18.0
+
+Pin `rust-v0.18.0` and `ts-v0.18.0` together where both are used. Wire 1.0
+and config 3.0 remain in effect.
+
+- Replace each standalone `@inflatable-cookie/underlay-config` dependency
+  with `@inflatable-cookie/underlay` at `ts-v0.18.0`. Import config helpers
+  from `@inflatable-cookie/underlay/config` and env-authority APIs from
+  `@inflatable-cookie/underlay/tools/env-authority`. The
+  `underlay-env-authority` bin comes from the same package.
+- In Acowtancy, migrate the root QA dependency and Cream's public-config
+  script, server hook and package reference in the Vite config. Update any
+  tooling entries that still name the old package.
+- Declare the [Svelte peers](../knowledge/contracts/090-ts-runtime-and-client-orchestration.md#typescript-package-layers)
+  each package uses. The audit below covers the named consumers' imports and
+  their dependency declarations, including tests.
+
+| Consumer package | Missing Underlay peers |
+| --- | --- |
+| underlay-reference root | None |
+| underlay-reference `apps/acme-admin` | None |
+| underlay-reference `apps/acme-front` | None |
+| underlay-reference `packages/acme-client` | `svelte` (the reorder-conflict test imports `/runtime/reorder`) |
+| underlay-reference `packages/acme-ui` | None |
+| Acowtancy root | None |
+| Acowtancy `apps/cream` | None |
+| Acowtancy `apps/dairy` | None |
+
+Refresh the Bun and Cargo locks. Run the consumer's normal validation
+including the config build or env-authority check where used. For a mixed
+workspace, run `bun run underlay-workspace-shape . --check-contracts`.
+Roll back to `rust-v0.16.0`, `ts-v0.17.1`, and `config-v0.16.0` where
+the standalone config package was used.
+
 ## Upgrading to 0.14
 
 The Rust crate consolidation is a breaking change. Run the codemod from the
@@ -32,7 +66,7 @@ bun /path/to/underlay/ts/bin/underlay-migrate-0.14.ts .
 ```
 
 With the TypeScript package installed, use `bun run underlay-migrate-0.14 .`.
-Use `--check` to detect remaining edits without writing files. The released
+Use `--check` to detect remaining edits without writing files. For this historical migration, the original
 pins are `tag = "rust-v0.14.0"` in Cargo, `#ts-v0.14.0` for
 `@inflatable-cookie/underlay` and `#config-v0.14.0` for
 `@inflatable-cookie/underlay-config`. Override them with `--rust-tag`,
