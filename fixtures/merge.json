@@ -1,0 +1,160 @@
+{
+  "cases": [
+    {
+      "name": "tables merge by key and arrays and scalars are replaced",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acme\"",
+          "namespaces = [\"demo\"]",
+          "",
+          "[server]",
+          "host = \"127.0.0.1\"",
+          "port = 3000",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"https://a.test\", \"https://b.test\"]",
+          "",
+          "[demo.limits]",
+          "seats = 1",
+          "tags = [\"base\"]"
+        ],
+        "effigy.toml": [
+          "[server]",
+          "port = 4000",
+          "",
+          "[web.cors]",
+          "allowed_origins = [\"https://c.test\"]",
+          "",
+          "[demo.limits]",
+          "tags = [\"overlay\"]"
+        ],
+        "local.toml": [
+          "[demo]",
+          "nickname = \"mine\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "effigy"
+      },
+      "expect": {
+        "values": {
+          "app.name": "Acme",
+          "server.host": "127.0.0.1",
+          "server.port": 4000,
+          "web.cors.allowed_origins": [
+            "https://c.test"
+          ],
+          "demo.limits.seats": 1,
+          "demo.limits.tags": [
+            "overlay"
+          ],
+          "demo.nickname": "mine"
+        }
+      }
+    },
+    {
+      "name": "an empty string in an overlay unsets a shared value",
+      "files": {
+        "default.toml": [
+          "[server]",
+          "host = \"10.0.0.1\"",
+          "",
+          "[web.cookies]",
+          "domain = \".a.test\""
+        ],
+        "test.toml": [
+          "[server]",
+          "host = \"\"",
+          "",
+          "[web.cookies]",
+          "domain = \"\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "values": {
+          "server.host": "127.0.0.1"
+        },
+        "unset": [
+          "web.cookies.domain"
+        ]
+      }
+    },
+    {
+      "name": "derived values follow the merged result",
+      "files": {
+        "default.toml": [
+          "[app]",
+          "name = \"Acme\"",
+          "",
+          "[app.urls]",
+          "api_version = \"2025-01-01\""
+        ],
+        "test.toml": [
+          "[app.urls]",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
+          "",
+          "[auth]",
+          "webauthn_rp_id = \"acme.test\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "values": {
+          "app.urls.supported_versions": [
+            "2025-01-01"
+          ],
+          "services.email.app_name": "Acme",
+          "services.email.app_url": "https://acme.test",
+          "auth.webauthn_rp_name": "Acme",
+          "auth.totp_issuer": "Acme",
+          "auth.webauthn_rp_origins": [
+            "https://acme.test",
+            "https://admin.acme.test"
+          ]
+        }
+      }
+    },
+    {
+      "name": "undeclared top-level tables are errors",
+      "files": {
+        "default.toml": [
+          "[integrations.vimeo]",
+          "user_id = \"1\""
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
+          "integrations"
+        ]
+      }
+    },
+    {
+      "name": "api_version must be listed in supported_versions",
+      "files": {
+        "default.toml": [
+          "[app.urls]",
+          "api_version = \"2026-02-01\"",
+          "supported_versions = [\"2026-01-01\"]"
+        ]
+      },
+      "env": {
+        "ENVIRONMENT": "test"
+      },
+      "expect": {
+        "errors": [
+          "app.urls.api_version"
+        ]
+      }
+    }
+  ]
+}
