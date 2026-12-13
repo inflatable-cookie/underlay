@@ -5,8 +5,8 @@
 		"sha256": "883adfd454d047f6a59adce1a0ceb9be2e88046cb5e226c60dcb47d5bf7d90b6"
 	},
 	"config": {
-		"epoch": 2,
+		"epoch": 3,
 		"revision": 0,
-		"sha256": "40b75113d6c3406348737322dbf85ae1bf908153ed33a8cc28354e7218113050"
+		"sha256": "d0f3f0e6165255f39604b34a7bf8cea0849fc4ab099f498cc1294446d5681ed0"
 	}
 }

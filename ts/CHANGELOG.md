@@ -9,7 +9,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - The deprecated `PUBLIC_HOST`, `PUBLIC_PORT` and `PUBLIC_SCHEME` URL bridge
   has been removed. Delete `PUBLIC_*` declarations from `config/env.toml` and
   set `app.urls.api_base_url`. Effigy profiles already provide
-  `EFFIGY_PROFILE_API_PUBLIC_URL`.
+  `EFFIGY_PROFILE_API_PUBLIC_URL`. The config contract moves from 2.0 to 3.0;
+  upgrade Rust, embedded TypeScript config and standalone config together.
 
 ## [0.16.1] - 2026-12-11
 

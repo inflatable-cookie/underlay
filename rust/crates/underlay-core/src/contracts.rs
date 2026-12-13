@@ -23,7 +23,7 @@ pub const WIRE: ContractVersion = ContractVersion {
 
 /// Config contract provided by the Rust workspace.
 pub const CONFIG: ContractVersion = ContractVersion {
-    epoch: 2,
+    epoch: 3,
     revision: 0,
 };
 
