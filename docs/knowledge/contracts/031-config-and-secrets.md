@@ -292,7 +292,6 @@ Each warns when used and is removed in 0.14.0.
 | `TRUSTED_PROXY_MODE` | `TRUSTED_PROXY` |
 | `EMAIL_ADAPTER`, `SMTP_TLS`, `SES_REGION`, `SES_CONFIGURATION_SET` | `services.email.*` |
 | `LOG_LEVEL` | `logging.level` |
-| `PUBLIC_HOST`, `PUBLIC_PORT`, `PUBLIC_SCHEME` | `app.urls.api_base_url` (skipped when `ENVIRONMENT=effigy` and `EFFIGY_PROFILE_API_PUBLIC_URL` is set) |
 | app aliases such as `ACME_DATABASE_URL` | the canonical key |
 
 ### Dev-profile values and the origin rewrite

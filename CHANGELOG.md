@@ -8,6 +8,10 @@ individual [Rust](rust/CHANGELOG.md), [TypeScript](ts/CHANGELOG.md), and
 
 ### Breaking
 
+- **Config contract 3.0 (breaking).** The deprecated public URL environment
+  bridge is removed. Upgrade Rust, TypeScript and standalone config together;
+  see the [Rust upgrade note](rust/CHANGELOG.md#breaking).
+
 - **Consumer Upgrade Impact (breaking).** SvelteKit owns CSP for its rendered
   pages under Contract 020. Apps using Underlay's nonce hooks must migrate
   when upgrading to `ts-v0.15.0`. See the

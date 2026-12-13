@@ -98,7 +98,6 @@ fn test_local_defaults() {
     // Clear env vars to test defaults
     env::remove_var("HOST");
     env::remove_var("PORT");
-    env::remove_var("PUBLIC_HOST");
 
     let config = HttpServerConfig::from_env(Environment::Local);
     assert_eq!(config.bind_addr(), "127.0.0.1");
@@ -110,7 +109,6 @@ fn test_local_defaults() {
 fn test_local_with_port_and_unset_host_defaults_public_host_to_localhost() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     env::remove_var("HOST");
-    env::remove_var("PUBLIC_HOST");
     env::set_var("PORT", "8080");
 
     let from_env = HttpServerConfig::from_env(Environment::Local);
@@ -132,11 +130,35 @@ fn test_try_from_env_rejects_invalid_port() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     env::set_var("PORT", "not-a-port");
     env::remove_var("HOST");
-    env::remove_var("PUBLIC_HOST");
 
     let error =
         HttpServerConfig::try_from_env(Environment::Local).expect_err("invalid port should fail");
 
     assert!(matches!(error, HttpServerConfigError::InvalidPort { .. }));
     env::remove_var("PORT");
+}
+
+#[test]
+fn retired_public_host_does_not_override_derived_host() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let key = ["PUBLIC", "HOST"].join("_");
+    let previous = env::var_os(&key);
+    env::set_var(&key, "ignored.example");
+    env::set_var("HOST", "127.0.0.2");
+    env::remove_var("PORT");
+    assert_eq!(
+        HttpServerConfig::from_env(Environment::Local).public_host(),
+        "127.0.0.2"
+    );
+    assert_eq!(
+        HttpServerConfig::try_from_env(Environment::Local)
+            .unwrap()
+            .public_host(),
+        "127.0.0.2"
+    );
+    env::remove_var("HOST");
+    match previous {
+        Some(value) => env::set_var(key, value),
+        None => env::remove_var(key),
+    }
 }

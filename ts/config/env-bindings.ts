@@ -1,4 +1,3 @@
-import { parseWebUrl } from "./profile.js";
 import { ENV_SECRET_BINDINGS, type AddIssue } from "./schema.js";
 import { readDottedValue, setDottedValue, type ConfigTable, type ConfigValue } from "./tables.js";
 
@@ -46,7 +45,6 @@ export function applyEnvBindings(
 	deployed: boolean,
 	error: AddIssue,
 	warn: (message: string) => void,
-	skipPublicUrlParts = false,
 ): void {
 	const set = (path: string, value: ConfigValue) => setDottedValue(config, path, value);
 	for (const [key, path] of Object.entries(textBindings)) {
@@ -138,51 +136,4 @@ export function applyEnvBindings(
 			}
 		}
 	}
-
-	if (!skipPublicUrlParts) {
-		applyPublicUrlParts(config, env, error, warn);
-	}
-}
-
-function applyPublicUrlParts(
-	config: ConfigTable,
-	env: NodeJS.ProcessEnv,
-	error: AddIssue,
-	warn: (message: string) => void,
-): void {
-	const host = env.PUBLIC_HOST?.trim();
-	const port = env.PUBLIC_PORT?.trim();
-	const scheme = env.PUBLIC_SCHEME?.trim();
-	if (!host && !port && !scheme) return;
-	warn("PUBLIC_HOST, PUBLIC_PORT and PUBLIC_SCHEME are deprecated; set app.urls.api_base_url");
-
-	const current = parseWebUrl(readDottedValue(config, "app.urls.api_base_url"));
-	const hostname = host || current?.host;
-	if (!hostname) {
-		warn("PUBLIC_PORT and PUBLIC_SCHEME are ignored without PUBLIC_HOST");
-		return;
-	}
-	if (scheme && scheme !== "http" && scheme !== "https") {
-		error("PUBLIC_SCHEME", "expected http or https");
-		return;
-	}
-	if (port && integer(port, 0, 65535) === undefined) {
-		error("PUBLIC_PORT", "expected a port number from 0 to 65535");
-		return;
-	}
-	const protocol = scheme
-		? scheme + ":"
-		: (!host && current?.scheme) ||
-			(["localhost", "127.0.0.1", "0.0.0.0"].includes(hostname) ? "http:" : "https:");
-	const selectedPort = port || (!host && current?.port);
-	const suffix = current?.rest ?? "";
-	const url = parseWebUrl(
-		`${protocol}//${hostname}${selectedPort ? ":" + selectedPort : ""}${suffix}`,
-	);
-	if (url) setDottedValue(config, "app.urls.api_base_url", url.origin + url.rest);
-	else
-		error(
-			"app.urls.api_base_url",
-			"PUBLIC_HOST, PUBLIC_PORT and PUBLIC_SCHEME must form an absolute http(s) URL",
-		);
 }

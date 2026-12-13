@@ -5,7 +5,6 @@ use underlay_core::Environment;
 use crate::env_reader::{parse_bool, parse_list, EnvReader, Found};
 use crate::report::Report;
 use crate::sections::{EmailAdapterKind, SharedConfig, SmtpTlsMode, TrustedProxyMode};
-use crate::url_shape::WebUrl;
 use crate::Secret;
 
 /// Built-in aliases bridged for one minor.
@@ -15,7 +14,7 @@ pub(crate) const BRIDGED_ALIASES: [(&str, &str); 2] = [
 ];
 
 /// Names with a shared meaning. Apps cannot redeclare them.
-pub(crate) const SHARED_KEYS: [&str; 47] = [
+pub(crate) const SHARED_KEYS: [&str; 44] = [
     "ENVIRONMENT",
     "CONFIG_DIR",
     "HOST",
@@ -60,9 +59,6 @@ pub(crate) const SHARED_KEYS: [&str; 47] = [
     "EFFIGY_PROFILE_BUCKET",
     "EFFIGY_PROFILE_S3_ENDPOINT",
     "EFFIGY_PROFILE_S3_PUBLIC_URL",
-    "PUBLIC_HOST",
-    "PUBLIC_PORT",
-    "PUBLIC_SCHEME",
 ];
 
 /// Shared keys whose canonical env-authority class is `secret`.
@@ -320,9 +316,6 @@ pub(crate) fn apply_shared(
 
     apply_trusted_proxy(config, env, report);
     apply_aws_credentials(config, env, report);
-    if !(environment == Environment::Effigy && env.is_set("EFFIGY_PROFILE_API_PUBLIC_URL")) {
-        apply_public_url_parts(config, env, report);
-    }
 }
 
 fn apply_trusted_proxy(config: &mut SharedConfig, env: &EnvReader<'_>, report: &mut Report) {
@@ -358,70 +351,4 @@ fn apply_aws_credentials(config: &mut SharedConfig, env: &EnvReader<'_>, report:
     s3.access_key_id = id.as_ref().and_then(secret);
     s3.secret_access_key = key.as_ref().and_then(secret);
     s3.session_token = token.as_ref().and_then(secret);
-}
-
-/// Bridge `PUBLIC_HOST`, `PUBLIC_PORT` and `PUBLIC_SCHEME` into
-/// `app.urls.api_base_url`.
-fn apply_public_url_parts(config: &mut SharedConfig, env: &EnvReader<'_>, report: &mut Report) {
-    let host = env.lookup("PUBLIC_HOST", report);
-    let port = env.lookup("PUBLIC_PORT", report);
-    let scheme = env.lookup("PUBLIC_SCHEME", report);
-    if host.is_none() && port.is_none() && scheme.is_none() {
-        return;
-    }
-    report.warn(
-        "PUBLIC_HOST, PUBLIC_PORT and PUBLIC_SCHEME are deprecated and will be removed in the next minor; set app.urls.api_base_url",
-    );
-
-    let current = config
-        .app
-        .urls
-        .api_base_url
-        .as_deref()
-        .and_then(WebUrl::parse);
-    let new_host = host.as_ref().map(|found| found.text().to_owned());
-    let Some(host_name) = new_host
-        .clone()
-        .or_else(|| current.as_ref().map(|url| url.host.clone()))
-    else {
-        report.warn("PUBLIC_PORT and PUBLIC_SCHEME are ignored without PUBLIC_HOST");
-        return;
-    };
-
-    let scheme = match &scheme {
-        Some(found) => match found.text() {
-            "http" => "http",
-            "https" => "https",
-            _ => {
-                report.error(found.name.clone(), "expected http or https");
-                return;
-            }
-        },
-        None => match (&new_host, &current) {
-            (None, Some(url)) => url.scheme,
-            _ if matches!(host_name.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0") => "http",
-            _ => "https",
-        },
-    };
-    let port = match &port {
-        Some(found) => match found.text().parse::<u16>() {
-            Ok(port) => Some(port),
-            Err(_) => {
-                report.error(found.name.clone(), "expected a port number from 0 to 65535");
-                return;
-            }
-        },
-        None if new_host.is_none() => current.as_ref().and_then(|url| url.port),
-        None => None,
-    };
-
-    let path = current.map(|url| url.rest).unwrap_or_default();
-    let built = match port {
-        Some(port) => format!("{scheme}://{host_name}:{port}{path}"),
-        None => format!("{scheme}://{host_name}{path}"),
-    };
-    match WebUrl::parse(&built) {
-        Some(url) => config.app.urls.api_base_url = Some(format!("{}{}", url.origin(), url.rest)),
-        None => report.error("PUBLIC_HOST", "expected a host name"),
-    }
 }
