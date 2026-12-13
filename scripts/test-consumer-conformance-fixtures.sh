@@ -139,6 +139,8 @@ EOF
 fn configure_cors() {
     admin_cors_layer();
 }
+
+fn build_cors_layer() {}
 EOF
 	mkdir -p "$root/src/routes"
 	cat > "$root/src/routes/safe.rs" <<'EOF'
@@ -174,6 +176,8 @@ pub fn non_dev_non_local_docs(environment: Environment) -> Router {
     }
     router
 }
+
+pub async fn update_user() {}
 EOF
 	cat > "$root/src/main.rs" <<'EOF'
 fn main_router(environment: Environment) {
@@ -322,6 +326,41 @@ pub async fn enrich_unicode_rows(übers: &[Row], pool: &PgPool) -> Result<()> {
     Ok(())
 }
 EOF
+	cat > "$root/src/config.rs" <<'EOF'
+fn environment() -> String {
+    std::env::var("APP_ENVIRONMENT").unwrap_or("dev".to_owned())
+}
+EOF
+	cat > "$root/src/errors.rs" <<'EOF'
+fn map_database_error(error: DbError) {
+    describe_db_error(error);
+}
+EOF
+	cat > "$root/src/seeds.rs" <<'EOF'
+fn seed_database() {
+    run_dev_seeds();
+}
+EOF
+	cat > "$root/src/totp.rs" <<'EOF'
+fn read_totp_secret() -> String {
+    secret_base32()
+}
+EOF
+	cat > "$root/src/session_rotation.rs" <<'EOF'
+fn rotate_session_if_current() {}
+EOF
+	cat > "$root/src/reorder.rs" <<'EOF'
+async fn reorder(items: &[Item], pool: &PgPool) -> Result<()> {
+    for (index, item) in items.iter().enumerate() {
+        sqlx::query("UPDATE items SET position = $1 WHERE id = $2")
+            .bind(index)
+            .bind(item.id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+EOF
 	cat > "$root/vite.config.ts" <<'EOF'
 const scoped = process.env.ENVIRONMENT; // conformance: allow ROW-ENRICHMENT-LOOP: the conformance: allow phrase here is prose, not a waiver.
 export const broad = process.env.ENVIRONMENT; // conformance: allow this build config reads the deployment environment deliberately.
@@ -393,7 +432,7 @@ done
 SAFE_ROOT="$TMP_ROOT/safe-consumer"
 write_safe_fixture "$SAFE_ROOT"
 
-UNSAFE_ROOT="$TMP_ROOT/unsafe-consumer"
+UNSAFE_ROOT="$TMP_ROOT/underlay/test/bin/consumer"
 write_unsafe_fixture "$UNSAFE_ROOT"
 
 SKIP_ONLY_ROOT="$TMP_ROOT/skip-only-consumer"
@@ -434,6 +473,13 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 	fi
 
 	UNSAFE_OUTPUT="$(run_both_entry_points "$UNSAFE_ROOT" 1 "$bash_path")"
+	for rule in env-fail-closed db-errors seeds-gated totp-cipher canonical-sessions role-hierarchy refresh-recheck per-row-reorder cors-canonical; do
+		if ! grep -Eq "FAIL +$rule" <<<"$UNSAFE_OUTPUT"; then
+			echo "$rule finding was hidden under a root containing /underlay/test/bin/ under $bash_path" >&2
+			printf '%s\n' "$UNSAFE_OUTPUT" >&2
+			exit 1
+		fi
+	done
 	if ! grep -Eq 'FAIL +refresh-recheck.*underlay_auth::session::SessionService' <<<"$UNSAFE_OUTPUT"; then
 		echo "JWT-only refresh handling was not reported under $bash_path" >&2
 		exit 1

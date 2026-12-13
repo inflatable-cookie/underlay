@@ -35,6 +35,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "$SOURCE")" && pwd)"
 ANALYZER="$SCRIPT_DIR/../src/tools/consumer-security-analysis.ts"
 
 ROOT="${1:-.}"
+ROOT="$(cd -- "$ROOT" && pwd)"
+cd -- "$ROOT"
+SCAN_ROOT="."
 FAILURES=()
 PASSES=()
 ALLOWANCES=()
@@ -112,7 +115,7 @@ file_has_broad_allowance() {
 if ! skip "env-fail-closed"; then
   hits=$(rg -U --type rust \
     'env::var\([^)]*\)[^;]{0,300}unwrap_or(_else)?\([^)]*"(local|dev|development)"' \
-    "$ROOT" -g '!target' -g '!*.md' 2>/dev/null \
+    "$SCAN_ROOT" -g '!target' -g '!*.md' 2>/dev/null \
     | rg -v "test|example|//" || true)
   if [[ -z "$hits" ]]; then
     pass "env-fail-closed"
@@ -125,7 +128,7 @@ fi
 # check-db-errors: describe_db_error only inside the canonical helper
 # --------------------------------------------------------------------------
 if ! skip "db-errors"; then
-  hits=$(rg -l "describe_db_error" "$ROOT" --type rust -g '!target' 2>/dev/null \
+  hits=$(rg -l "describe_db_error" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
     | rg -v "db_errors\.rs|/underlay/" | while read -r f; do rg -L "fn db_op_message|fn internal_db_error" "$f" >/dev/null 2>&1 || echo "$f"; done || true)
   if [[ -z "$hits" ]]; then
     pass "db-errors"
@@ -161,7 +164,7 @@ if ! skip "seeds-gated"; then
         seeds_failed=1
       fi
     fi
-  done < <(rg -l "run_dev_seeds|run_bootstrap_seed" "$ROOT" --type rust -g '!target' 2>/dev/null \
+  done < <(rg -l "run_dev_seeds|run_bootstrap_seed" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
     | rg -v "/underlay/|test|/db/src/lib.rs|/bin/|/crates/migration/" | tr '\n' '\0')
   if [[ "$seeds_failed" -eq 0 ]]; then
     pass "seeds-gated"
@@ -177,7 +180,7 @@ if ! skip "html-sanitized"; then
     if ! rg -q "sanitizeHtml|sanitizeSvgHtml|sanitizeEmbedHtml|DOMPurify|renderSafeMarkdownPreview|renderMarkdown\(" "$file"; then
       bad="$bad$file\n"
     fi
-  done < <(rg -l "\{@html" "$ROOT" -g '*.svelte' -g '!node_modules' 2>/dev/null | tr '\n' '\0')
+  done < <(rg -l "\{@html" "$SCAN_ROOT" -g '*.svelte' -g '!node_modules' 2>/dev/null | tr '\n' '\0')
   if [[ -z "$bad" ]]; then
     pass "html-sanitized"
   else
@@ -189,7 +192,7 @@ fi
 # check-no-svg-blacklist: no regex-blacklist SVG "validation"
 # --------------------------------------------------------------------------
 if ! skip "svg-blacklist"; then
-  hits=$(rg "validateQrSvg|dangerous = /<script|dangerous = /\\\\bon" "$ROOT" --type-add 'appsource:*.{ts,tsx,js,jsx,mts,cts,mjs,cjs,svelte}' --type appsource -g '**/{src,apps,packages}/**' -g '!node_modules' -g '!target' -g '!**/scripts/**' -g '!**/test/**' -g '!**/tests/**' -g '!**/*.test.*' -g '!**/*.spec.*' 2>/dev/null || true)
+  hits=$(rg "validateQrSvg|dangerous = /<script|dangerous = /\\\\bon" "$SCAN_ROOT" --type-add 'appsource:*.{ts,tsx,js,jsx,mts,cts,mjs,cjs,svelte}' --type appsource -g '**/{src,apps,packages}/**' -g '!node_modules' -g '!target' -g '!**/scripts/**' -g '!**/test/**' -g '!**/tests/**' -g '!**/*.test.*' -g '!**/*.spec.*' 2>/dev/null || true)
   if [[ -z "$hits" ]]; then
     pass "svg-blacklist"
   else
@@ -239,12 +242,12 @@ fi
 # check-totp-cipher: TOTP secrets must go through SecretCipher
 # --------------------------------------------------------------------------
 if ! skip "totp-cipher"; then
-  totp_files=$(rg -l "secret_base32" "$ROOT" --type rust -g '!target' 2>/dev/null \
+  totp_files=$(rg -l "secret_base32" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
     | rg -v "/underlay/" || true)
   if [[ -z "$totp_files" ]]; then
     pass "totp-cipher (no TOTP)"
   else
-    if rg -l "SecretCipher|totp_cipher" "$ROOT" --type rust -g '!target' 2>/dev/null | rg -q "."; then
+    if rg -l "SecretCipher|totp_cipher" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null | rg -q "."; then
       pass "totp-cipher"
     else
       fail "totp-cipher" "TOTP secrets present but no SecretCipher usage:\n$totp_files"
@@ -256,7 +259,7 @@ fi
 # check-canonical-sessions: session rotation via underlay_auth::session only
 # --------------------------------------------------------------------------
 if ! skip "canonical-sessions"; then
-  hits=$(rg -l "fn rotate_session_if_current|\.rotate_session_if_current\(" "$ROOT" --type rust -g '!target' 2>/dev/null \
+  hits=$(rg -l "fn rotate_session_if_current|\.rotate_session_if_current\(" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
     | rg -v "session_repo\.rs|/underlay/" || true)
   if [[ -z "$hits" ]]; then
     pass "canonical-sessions"
@@ -269,12 +272,12 @@ fi
 # check-role-hierarchy: admin user mutations require the hierarchy guard
 # --------------------------------------------------------------------------
 if ! skip "role-hierarchy"; then
-  mutation_files=$(rg -l "pub async fn (update_user|create_user|suspend_user|update_user_role)" "$ROOT" \
+  mutation_files=$(rg -l "pub async fn (update_user|create_user|suspend_user|update_user_role)" "$SCAN_ROOT" \
     --type rust -g '!target' 2>/dev/null | rg "routes/" | rg -v "/underlay/" || true)
   if [[ -z "$mutation_files" ]]; then
     pass "role-hierarchy (no admin user mutations)"
   else
-    if rg -l "RoleHierarchy|can_manage_user|guard_can_manage|can_assign_role" "$ROOT" \
+    if rg -l "RoleHierarchy|can_manage_user|guard_can_manage|can_assign_role" "$SCAN_ROOT" \
       --type rust -g '!target' 2>/dev/null | rg -q "."; then
       pass "role-hierarchy"
     else
@@ -288,11 +291,11 @@ fi
 # (implied by canonical-sessions when using the shared session service)
 # --------------------------------------------------------------------------
 if ! skip "refresh-recheck"; then
-  if rg -lU 'underlay_auth\s*::\s*(\{[^;]*\b)?session\b' "$ROOT" --type rust -g '!target' 2>/dev/null \
+  if rg -lU 'underlay_auth\s*::\s*(\{[^;]*\b)?session\b' "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
        | rg -qv '/underlay/'; then
     pass "refresh-recheck"
   else
-    refresh_files=$(rg -l "verify_refresh_token" "$ROOT" --type rust -g '!target' 2>/dev/null \
+    refresh_files=$(rg -l "verify_refresh_token" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
       | rg -v "/underlay/" || true)
     if [[ -z "$refresh_files" ]]; then
       pass "refresh-recheck (no refresh path)"
@@ -306,7 +309,7 @@ fi
 # check-no-per-row-reorder: no per-row write loops in reorder paths
 # --------------------------------------------------------------------------
 if ! skip "per-row-reorder"; then
-  hits=$(rg -lU "for [^\n]*enumerate\(\)[^\n]*\n(\s|\S){0,400}?\.execute\(" "$ROOT" \
+  hits=$(rg -lU "for [^\n]*enumerate\(\)[^\n]*\n(\s|\S){0,400}?\.execute\(" "$SCAN_ROOT" \
     --type rust -g '!target' 2>/dev/null \
     | while read -r f; do
         rg -q "pool\.begin\(\)" "$f" 2>/dev/null || echo "$f"
@@ -370,7 +373,7 @@ fi
 # check-no-detail-fanout: no Promise.all per-item fetch fan-outs in detail pages
 # --------------------------------------------------------------------------
 if ! skip "detail-fanout"; then
-  hits=$(rg -l "Promise\.all\([^)]*map\(async" "$ROOT" -g '*.svelte' -g '*.ts' -g '!node_modules' 2>/dev/null || true)
+  hits=$(rg -l "Promise\.all\([^)]*map\(async" "$SCAN_ROOT" -g '*.svelte' -g '*.ts' -g '!node_modules' 2>/dev/null || true)
   if [[ -z "$hits" ]]; then
     pass "detail-fanout"
   else
@@ -383,9 +386,9 @@ fi
 # CorsConfig::admin_from_section, no clones
 # --------------------------------------------------------------------------
 if ! skip "cors-canonical"; then
-  clones=$(rg -n "fn (underlay_env|build_cors_layer|cors_config_from_app)" "$ROOT" --type rust -g '!target' 2>/dev/null \
+  clones=$(rg -n "fn (underlay_env|build_cors_layer|cors_config_from_app)" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null \
     | rg -v "/underlay/" || true)
-  missing=$(rg -l "admin_cors_layer|admin_from_section" "$ROOT" --type rust -g '!target' 2>/dev/null | head -1)
+  missing=$(rg -l "admin_cors_layer|admin_from_section" "$SCAN_ROOT" --type rust -g '!target' 2>/dev/null | head -1)
   if [[ -z "$clones" && -n "$missing" ]]; then
     pass "cors-canonical"
   elif [[ -n "$clones" ]]; then
@@ -401,7 +404,7 @@ fi
 # identifier would ship it to prod; public config comes from the config stack)
 # --------------------------------------------------------------------------
 if ! skip "build-env-read"; then
-  hits=$(rg -n "ENVIRONMENT" "$ROOT" \
+  hits=$(rg -n "ENVIRONMENT" "$SCAN_ROOT" \
     -g 'vite.config.*' -g 'svelte.config.*' -g '*generate-public-config*' \
     -g '!node_modules' 2>/dev/null | keep_unwaived_lines || true)
   if [[ -z "$hits" ]]; then
