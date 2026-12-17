@@ -4,14 +4,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-17
+
 ### Changed
 
 - Impact class: `additive`; the filter default and filtered empty-state copy
   change existing visible behavior, but consumers do not have to change code.
 - Affected consumers: underlay-reference and Acowtancy, where they use these
   admin list templates.
-- Train pins and contracts: the next paired `rust-vX.Y.Z` and `ts-vX.Y.Z`
-  tags; wire 1.0 and config 3.0 are unchanged. The release version is pending.
+- Train pins and contracts: `rust-v0.18.1` and `ts-v0.18.1`; wire 1.0 and
+  config 3.0 are unchanged.
 - Consumer actions:
   - Set `filterToolbarCollapsed={true}` on `EntityListPage` or `MediaListPage`
     to retain collapsed filters; otherwise filters now open by default.
