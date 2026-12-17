@@ -7,19 +7,21 @@
     currentSection?: string | null;
     currentPath?: string;
     onNavigate?: () => void;
+    variant?: "desktop" | "mobile";
+    withLabels?: boolean;
   }
 
-  let { currentSection = null, currentPath = "", onNavigate = undefined }: Props = $props();
+  let { currentSection = null, currentPath = "", onNavigate = undefined, variant = "desktop", withLabels = false }: Props = $props();
 
-  const items: AdminNavItem[] = [
-    { type: "link", href: "/", label: "Overview", icon: TestIcon },
+  const items: AdminNavItem[] = $derived([
+    { type: "link", href: "/", label: "Overview", icon: TestIcon, endLabel: withLabels ? 0 : undefined },
     {
       type: "section",
       id: "content",
       label: "Content",
       icon: TestIcon,
       children: [
-        { href: "/content/pages", label: "Pages" },
+        { href: "/content/pages", label: "Pages", endLabel: withLabels ? "12" : undefined },
         { href: "/content/trash", label: "Trash", danger: true },
         {
           href: "/content/archived",
@@ -35,7 +37,7 @@
       icon: TestIcon,
       children: [{ href: "/system/jobs", label: "Jobs" }]
     }
-  ];
+  ]);
 </script>
 
-<AdminNavList {items} {currentSection} {currentPath} {onNavigate} />
+<AdminNavList {items} {currentSection} {currentPath} {onNavigate} {variant} />

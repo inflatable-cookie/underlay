@@ -163,6 +163,11 @@
     /** Optional custom reorder surface for non-flat reorder workflows */
     customReorderContent?: TemplateSurface;
     
+    /** Empty-state content, used for both filtered and unfiltered results. */
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
+
     /** Add button handler */
     onAdd?: () => void;
     
@@ -241,6 +246,9 @@
     batchActions = [],
     reorder,
     customReorderContent,
+    emptyTitle,
+    emptyMessage,
+    emptyActions,
     onAdd,
     addLabel = "Add",
     onDataChange,
@@ -250,7 +258,7 @@
     beforeList,
     query,
     onQueryChange,
-    filterToolbarCollapsed = true,
+    filterToolbarCollapsed = false,
     onReorderError
   }: Props = $props();
 
@@ -506,6 +514,9 @@
     {batchActions}
     {reorder}
     {customReorderContent}
+    {emptyTitle}
+    {emptyMessage}
+    {emptyActions}
     {onAdd}
     {addLabel}
     {onDataChange}
