@@ -6,11 +6,31 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Changed
 
-- `EntityListPage` and `MediaListPage` now show filters by default. Set `filterToolbarCollapsed` to `true` to retain the previous behavior. This consumer-visible change affects the next TypeScript train; wire and config contracts are unchanged. Validate affected consumer list pages after upgrading.
+- Impact class: `additive`; the filter default and filtered empty-state copy
+  change existing visible behavior, but consumers do not have to change code.
+- Affected consumers: underlay-reference and Acowtancy, where they use these
+  admin list templates.
+- Train pins and contracts: the next paired `rust-vX.Y.Z` and `ts-vX.Y.Z`
+  tags; wire 1.0 and config 3.0 are unchanged. The release version is pending.
+- Consumer actions:
+  - Set `filterToolbarCollapsed={true}` on `EntityListPage` or `MediaListPage`
+    to retain collapsed filters; otherwise filters now open by default.
+  - Review filtered empty states: their default message now reads “Try adjusting
+    your filters or add a new item.” instead of “Try adjusting your filters or
+    create a new item.”
+  - After the paired tags are published, update the consumer's Underlay pins
+    and lockfiles, then validate its affected list pages.
+- Validation: run `effigy test:components` in Underlay and the consumer's normal
+  checks after upgrading; in mixed workspaces also run
+  `bun run underlay-workspace-shape . --check-contracts`.
+- Release and rollout guidance: [release procedure](../docs/knowledge/contracts/release.md)
+  and [compatibility rollout](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
 
 ### Added
 
-- `EntityList` and `EntityListPage` accept `emptyTitle`, `emptyMessage`, and `emptyActions` for empty results, including filtered results. Admin navigation links and children accept `endLabel`.
+- `EntityList` and `EntityListPage` accept `emptyTitle`, `emptyMessage`, and
+  `emptyActions` for empty results, including filtered results. Admin
+  navigation links and children accept `endLabel`.
 
 ## [0.18.0] - 2026-12-13
 
