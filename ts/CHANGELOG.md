@@ -4,6 +4,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `EntityListPage` and `MediaListPage` now show filters by default. Set `filterToolbarCollapsed` to `true` to retain the previous behavior. This consumer-visible change affects the next TypeScript train; wire and config contracts are unchanged. Validate affected consumer list pages after upgrading.
+
+### Added
+
+- `EntityList` and `EntityListPage` accept `emptyTitle`, `emptyMessage`, and `emptyActions` for empty results, including filtered results. Admin navigation links and children accept `endLabel`.
+
 ## [0.18.0] - 2026-12-13
 
 ### Breaking

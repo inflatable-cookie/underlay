@@ -68,7 +68,7 @@
     listHref = "/media",
     detailHref,
     contextLabel = "Media",
-    filterToolbarCollapsed = true
+    filterToolbarCollapsed = false
   }: Props = $props();
 
   const toastStore = useToasts();

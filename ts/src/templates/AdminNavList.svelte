@@ -74,6 +74,7 @@
             <item.icon class="admin-nav__badge-icon" />
           </span>
           <span class:admin-nav__label={!isMobile}>{item.label}</span>
+          {#if item.endLabel != null}<span class="admin-nav__end-label">{item.endLabel}</span>{/if}
         </a>
       {:else}
         {@const controlsId = sectionListId(item.id)}
@@ -117,6 +118,7 @@
                     <child.icon class="admin-nav__child-icon" aria-hidden="true" />
                   {/if}
                   {child.label}
+                  {#if child.endLabel != null}<span class="admin-nav__end-label">{child.endLabel}</span>{/if}
                 </a>
               </li>
             {/each}
@@ -366,6 +368,13 @@
   .admin-mobile-overlay__link :global(.admin-nav__chevron) {
     width: 1.25rem;
     height: 1.25rem;
+  }
+
+  .admin-nav__end-label {
+    margin-left: auto;
+    font-size: var(--underlay-font-size-sm, 0.8rem);
+    opacity: 0.7;
+    flex-shrink: 0;
   }
 
   .admin-nav__label {

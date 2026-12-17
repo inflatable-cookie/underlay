@@ -8,6 +8,8 @@ import { clearNavigationContext, pushNavigationContext } from "../../src/pattern
 import AdminDashboardPage from "../../src/templates/AdminDashboardPage.svelte";
 import AdminUserMenu from "../../src/templates/AdminUserMenu.svelte";
 import UserForm from "../../src/templates/UserForm.svelte";
+import { configureAuth } from "../../src/patterns/auth";
+import AdminListEmptyHarness from "../fixtures/AdminListEmptyHarness.svelte";
 import AdminNavListHarness from "../fixtures/AdminNavListHarness.svelte";
 import EntityTrashPageHarness from "../fixtures/EntityTrashPageHarness.svelte";
 import EntityActionsMenuHarness from "../fixtures/EntityActionsMenuHarness.svelte";
@@ -92,6 +94,30 @@ describe("templates/AdminNavList", () => {
 		expect(archivedLink.className).not.toContain("admin-nav__link--active");
 	});
 
+	it.each(["desktop", "mobile"] as const)(
+		"renders optional end labels in %s navigation",
+		async (variant) => {
+			const view = render(AdminNavListHarness, {
+				variant,
+				currentSection: "content",
+				withLabels: true,
+			});
+			expect(screen.getByRole("link", { name: "Overview 0" })).toBeTruthy();
+			expect(await screen.findByRole("link", { name: "Pages 12" })).toBeTruthy();
+			expect(
+				screen.getByRole("link", { name: "Trash" }).querySelector(".admin-nav__end-label"),
+			).toBeNull();
+			view.unmount();
+			render(AdminNavListHarness, { variant, currentSection: "content" });
+			expect(
+				screen.getByRole("link", { name: "Overview" }).querySelector(".admin-nav__end-label"),
+			).toBeNull();
+			expect(
+				(await screen.findByRole("link", { name: "Pages" })).querySelector(".admin-nav__end-label"),
+			).toBeNull();
+		},
+	);
+
 	it("calls onNavigate when a nav link is clicked", async () => {
 		const onNavigate = vi.fn();
 		render(AdminNavListHarness, { currentSection: "content", onNavigate });
@@ -100,6 +126,81 @@ describe("templates/AdminNavList", () => {
 		pagesLink.addEventListener("click", (event) => event.preventDefault(), { once: true });
 		await fireEvent.click(pagesLink);
 		expect(onNavigate).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("admin list defaults and empty states", () => {
+	beforeEach(() => {
+		configureAuth({
+			getToken: () => "token",
+			onRefresh: async () => "token",
+			getAuthLoading: () => false,
+			getCurrentUser: () => ({ id: "1" }),
+		});
+	});
+
+	it.each(["page", "media"] as const)(
+		"opens %s filters by default and honors explicit collapse",
+		async (mode) => {
+			const view = render(AdminListEmptyHarness, { mode });
+			expect(await screen.findByRole("button", { name: "Hide filters" })).toBeTruthy();
+			view.unmount();
+			render(AdminListEmptyHarness, { mode, filterToolbarCollapsed: true });
+			expect(await screen.findByRole("button", { name: /^Show filters/ })).toBeTruthy();
+		},
+	);
+
+	it.each(["standalone", "embedded", "page"] as const)(
+		"preserves %s empty fallbacks",
+		async (mode) => {
+			render(AdminListEmptyHarness, { mode });
+			expect(
+				await screen.findByText(mode === "standalone" ? "No widgets found" : "No items found"),
+			).toBeTruthy();
+			expect(screen.getByText("Try adjusting your filters or create a new item.")).toBeTruthy();
+			expect(screen.queryByRole("button", { name: "Custom action" })).toBeNull();
+			if (mode === "standalone")
+				expect(
+					within(screen.getByRole("region", { name: "No widgets found" })).getByRole("button", {
+						name: "Add",
+					}),
+				).toBeTruthy();
+		},
+	);
+
+	it.each(["standalone", "embedded", "page"] as const)(
+		"uses the filtered fallback for %s empty results",
+		async (mode) => {
+			render(AdminListEmptyHarness, { mode, filtered: true });
+			expect(await screen.findByText("Try adjusting your filters or add a new item.")).toBeTruthy();
+		},
+	);
+
+	it.each(["standalone", "embedded", "page"] as const)(
+		"renders %s overrides for filtered empty results",
+		async (mode) => {
+			render(AdminListEmptyHarness, {
+				mode,
+				filtered: true,
+				emptyTitle: "No widgets",
+				emptyMessage: "Change the search",
+				withActions: true,
+			});
+			expect(await screen.findByText("No widgets")).toBeTruthy();
+			expect(screen.getByText("Change the search")).toBeTruthy();
+			expect(screen.getByRole("button", { name: "Custom action" })).toBeTruthy();
+			expect(
+				within(screen.getByRole("region", { name: "No widgets" })).queryByRole("button", {
+					name: "Add",
+				}),
+			).toBeNull();
+		},
+	);
+
+	it("falls back independently when only one empty prop is supplied", async () => {
+		render(AdminListEmptyHarness, { emptyTitle: "Custom title" });
+		expect(await screen.findByText("Custom title")).toBeTruthy();
+		expect(screen.getByText("Try adjusting your filters or create a new item.")).toBeTruthy();
 	});
 });
 

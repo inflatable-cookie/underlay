@@ -157,6 +157,11 @@
     /** Optional custom reorder surface for non-flat reorder workflows */
     customReorderContent?: TemplateSurface;
 
+    /** Empty-state content, used for both filtered and unfiltered results. */
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
+
     /** Optional add button */
     onAdd?: () => void;
     addLabel?: string;
@@ -246,6 +251,9 @@
     batchActions = [],
     reorder,
     customReorderContent,
+    emptyTitle,
+    emptyMessage,
+    emptyActions,
     onAdd,
     addLabel = "Add",
     onDataChange,
@@ -888,11 +896,13 @@
     {/snippet}
     {#snippet empty()}
       <EmptyState
-        title={`No ${title.toLowerCase()} found`}
-        message="Try adjusting your filters or create a new item."
+        title={emptyTitle ?? `No ${title.toLowerCase()} found`}
+        message={emptyMessage ?? (activeAdHocFilterCount > 0 ? "Try adjusting your filters or add a new item." : "Try adjusting your filters or create a new item.")}
       >
         {#snippet actions()}
-          {#if onAdd}
+          {#if emptyActions}
+            {@render emptyActions()}
+          {:else if onAdd}
             <Button variant="primary" onClick={onAdd}>{addLabel}</Button>
           {/if}
         {/snippet}
@@ -913,8 +923,9 @@
     {@render retryCallout(pageData.error, () => pageData.refetch())}
   {:else if items.length === 0}
     <EmptyState
-      title="No items found"
-      message="Try adjusting your filters or create a new item."
+      title={emptyTitle ?? "No items found"}
+      message={emptyMessage ?? (activeAdHocFilterCount > 0 ? "Try adjusting your filters or add a new item." : "Try adjusting your filters or create a new item.")}
+      actions={emptyActions}
     />
   {:else}
     {@render listBody("No items found")}
