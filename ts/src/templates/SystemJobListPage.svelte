@@ -11,7 +11,8 @@
     SystemJobListItem,
     SystemJobListLoader,
     SystemJobStatsLoader,
-    SystemJobStatus
+    SystemJobStatus,
+    TemplateSurface
   } from "./template.types";
   import type {
     TableCellValue,
@@ -35,6 +36,9 @@
     navigate?: (href: string) => unknown;
     query: QueryParams;
     onQueryChange: (query: QueryParams) => void;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
   }
 
   let {
@@ -51,7 +55,10 @@
     statusTone = getStatusTone,
     navigate = defaultNavigate,
     query,
-    onQueryChange
+    onQueryChange,
+    emptyTitle,
+    emptyMessage,
+    emptyActions
   }: Props = $props();
 
   const toastStore = useToasts();
@@ -285,6 +292,9 @@
     defaultVariantId="pending"
     {query}
     {onQueryChange}
+    {emptyTitle}
+    {emptyMessage}
+    {emptyActions}
   />
 {/key}
 

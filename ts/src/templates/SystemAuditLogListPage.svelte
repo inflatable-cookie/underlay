@@ -4,7 +4,8 @@
   import type {
     FilterConfig,
     SystemAuditLogEntry,
-    SystemAuditLogListLoader
+    SystemAuditLogListLoader,
+    TemplateSurface
   } from "./template.types";
   import type { LogActor, LogEntry } from "@inflatable-cookie/poodle-svelte";
   import type { LogActorHrefResolver } from "./template.types";
@@ -24,6 +25,9 @@
     getResourceHref?: (resourceType: string, resourceId: string, action: string) => string | null;
     formatAction?: (action: string) => string;
     formatResourceType?: (resourceType: string) => string;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
   }
 
   const defaultActionOptions = [
@@ -48,7 +52,10 @@
     getActorHref,
     getResourceHref,
     formatAction = defaultFormatLabel,
-    formatResourceType = defaultFormatLabel
+    formatResourceType = defaultFormatLabel,
+    emptyTitle,
+    emptyMessage,
+    emptyActions
   }: Props = $props();
 
   const filters = $derived.by((): FilterConfig[] => [
@@ -144,4 +151,7 @@
   {getResourceHref}
   {formatAction}
   {formatResourceType}
+  {emptyTitle}
+  {emptyMessage}
+  {emptyActions}
 />

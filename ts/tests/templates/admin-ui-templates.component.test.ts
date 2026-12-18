@@ -7,6 +7,7 @@ import type { ToastStore } from "../../src/patterns/toasts";
 import { clearNavigationContext, pushNavigationContext } from "../../src/patterns/navigation";
 import AdminDashboardPage from "../../src/templates/AdminDashboardPage.svelte";
 import AdminUserMenu from "../../src/templates/AdminUserMenu.svelte";
+import UsersListPage from "../../src/templates/UsersListPage.svelte";
 import UserForm from "../../src/templates/UserForm.svelte";
 import { configureAuth } from "../../src/patterns/auth";
 import AdminListEmptyHarness from "../fixtures/AdminListEmptyHarness.svelte";
@@ -202,6 +203,42 @@ describe("admin list defaults and empty states", () => {
 		expect(await screen.findByText("Custom title")).toBeTruthy();
 		expect(screen.getByText("Try adjusting your filters or create a new item.")).toBeTruthy();
 	});
+
+	it("forwards empty-state props through UsersListPage", async () => {
+		const emptyActions = createRawSnippet(() => ({
+			render: () => '<button type="button">Custom empty action</button>',
+		}));
+		render(UsersListPage, {
+			query: { page: 1, limit: 30 },
+			onQueryChange: vi.fn(),
+			dataLoader: async () => ({ data: [], total: 0 }),
+			emptyTitle: "No team members",
+			emptyMessage: "Invite someone to get started.",
+			emptyActions,
+		});
+
+		expect(await screen.findByText("No team members")).toBeTruthy();
+		expect(screen.getByText("Invite someone to get started.")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Custom empty action" })).toBeTruthy();
+	});
+
+	it.each([
+		{ canAdd: true, expectedCount: 2 },
+		{ canAdd: false, expectedCount: 0 },
+	])(
+		"shows UsersListPage add actions according to canAdd=$canAdd",
+		async ({ canAdd, expectedCount }) => {
+			render(UsersListPage, {
+				query: { page: 1, limit: 30 },
+				onQueryChange: vi.fn(),
+				dataLoader: async () => ({ data: [], total: 0 }),
+				canAdd,
+			});
+
+			await screen.findByText("No items found");
+			expect(screen.queryAllByRole("button", { name: "Add user" })).toHaveLength(expectedCount);
+		},
+	);
 });
 
 describe("templates/AdminDashboardPage", () => {

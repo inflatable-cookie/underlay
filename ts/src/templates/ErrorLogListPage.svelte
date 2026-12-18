@@ -38,6 +38,9 @@
     loadList: ErrorLogListLoader;
     loadDetail: ErrorLogDetailLoader;
     loadStats?: ErrorLogStatsLoader;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
   }
 
   let {
@@ -48,7 +51,10 @@
     onQueryChange,
     loadList,
     loadDetail,
-    loadStats
+    loadStats,
+    emptyTitle,
+    emptyMessage,
+    emptyActions
   }: Props = $props();
 
   const toastStore = useToasts();
@@ -324,6 +330,9 @@
   beforeList={beforeList as TemplateSurface}
   renderCell={renderCell as TemplateSurface}
   renderExpandedRow={renderExpandedRow as TemplateSurface}
+  {emptyTitle}
+  {emptyMessage}
+  {emptyActions}
 />
 
 <style>

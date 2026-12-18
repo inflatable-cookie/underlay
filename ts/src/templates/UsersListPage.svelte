@@ -3,6 +3,7 @@
   import type { QueryParams } from "../client/query";
   import { copyToClipboard, useToasts } from "../runtime/feedback";
   import EntityListPage from "./EntityListPage.svelte";
+  import type { TemplateSurface } from "./template.types";
   import {
     DEFAULT_USER_ROLE_OPTIONS,
     DEFAULT_USER_STATUS_OPTIONS,
@@ -13,6 +14,7 @@
   } from "./users-list.types";
   import {
     Pill as PoodlePill,
+    Button,
     TimeAgo,
     type TableColumn,
     type TableRow,
@@ -38,7 +40,11 @@
     statusTone?: (status: string) => PillTone;
     usersBaseHref?: string;
     addLabel?: string;
+    canAdd?: boolean;
     onAdd?: () => void;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
     searchFilterId?: string;
     showSortFilter?: boolean;
     extraRowActions?: (row: TableRow<T>) => TableRowAction[];
@@ -63,7 +69,11 @@
     statusTone = getUserStatusTone,
     usersBaseHref = "/users",
     addLabel = "Add user",
+    canAdd = true,
     onAdd,
+    emptyTitle,
+    emptyMessage,
+    emptyActions,
     searchFilterId = "query",
     showSortFilter = true,
     extraRowActions,
@@ -178,6 +188,10 @@
   {/if}
 {/snippet}
 
+{#snippet addEmptyAction()}
+  <Button variant="primary" onClick={handleAddUser}>{addLabel}</Button>
+{/snippet}
+
 <EntityListPage
   {title}
   {hideTitle}
@@ -196,7 +210,10 @@
   onRowActionSelect={handleRowActionSelect}
   {query}
   {onQueryChange}
-  onAdd={handleAddUser}
+  {emptyTitle}
+  {emptyMessage}
+  emptyActions={emptyActions ?? (canAdd ? addEmptyAction : undefined)}
+  onAdd={canAdd ? handleAddUser : undefined}
   {addLabel}
 />
 

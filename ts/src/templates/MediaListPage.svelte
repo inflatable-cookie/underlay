@@ -9,7 +9,8 @@
     BatchActionConfig,
     EntityListDataLoader,
     FilterConfig,
-    MediaListPageItem
+    MediaListPageItem,
+    TemplateSurface
   } from "./template.types";
 
   interface Props<TMedia extends MediaListPageItem = MediaListPageItem> {
@@ -36,6 +37,9 @@
     detailHref?: (media: TMedia) => string;
     contextLabel?: string;
     filterToolbarCollapsed?: boolean;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
   }
 
   let {
@@ -68,7 +72,10 @@
     listHref = "/media",
     detailHref,
     contextLabel = "Media",
-    filterToolbarCollapsed = false
+    filterToolbarCollapsed = false,
+    emptyTitle,
+    emptyMessage,
+    emptyActions
   }: Props = $props();
 
   const toastStore = useToasts();
@@ -219,4 +226,7 @@
   addLabel="Upload media"
   headerLeadingActions={headerLeadingActions as never}
   {filterToolbarCollapsed}
+  {emptyTitle}
+  {emptyMessage}
+  {emptyActions}
 />

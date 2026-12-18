@@ -7,7 +7,8 @@
   import type {
     SystemScheduledTaskAction,
     SystemScheduledTaskListItem,
-    SystemScheduledTaskListLoader
+    SystemScheduledTaskListLoader,
+    TemplateSurface
   } from "./template.types";
   import type { MenuItem } from "@inflatable-cookie/poodle-svelte";
 
@@ -24,6 +25,9 @@
     navigate?: (href: string) => unknown;
     query: QueryParams;
     onQueryChange: (query: QueryParams) => void;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
   }
 
   let {
@@ -38,7 +42,10 @@
     toggleAction,
     navigate = defaultNavigate,
     query,
-    onQueryChange
+    onQueryChange,
+    emptyTitle,
+    emptyMessage,
+    emptyActions
   }: Props = $props();
 
   const toastStore = useToasts();
@@ -175,5 +182,8 @@
     {filters}
     {query}
     {onQueryChange}
+    {emptyTitle}
+    {emptyMessage}
+    {emptyActions}
   />
 {/key}
