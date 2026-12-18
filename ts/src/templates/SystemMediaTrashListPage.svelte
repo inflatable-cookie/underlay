@@ -8,7 +8,8 @@
     FilterConfig,
     SystemMediaTrashAction,
     SystemMediaTrashItem,
-    SystemMediaTrashListLoader
+    SystemMediaTrashListLoader,
+    TemplateSurface
   } from "./template.types";
   import { default as SystemMediaTrashListCard } from "./SystemMediaTrashListCard.svelte";
 
@@ -27,6 +28,9 @@
     query?: QueryParams;
     onQueryChange?: (query: QueryParams) => void;
     searchFilterId?: string;
+    emptyTitle?: string;
+    emptyMessage?: string;
+    emptyActions?: TemplateSurface;
   }
 
   let {
@@ -43,7 +47,10 @@
     enableFilters = false,
     query = undefined,
     onQueryChange = undefined,
-    searchFilterId = "search"
+    searchFilterId = "search",
+    emptyTitle,
+    emptyMessage,
+    emptyActions
   }: Props = $props();
 
   const toastStore = useToasts();
@@ -142,4 +149,7 @@
   query={resolvedQuery}
   onQueryChange={handleQueryChange}
   filters={filters.length > 0 ? filters : undefined}
+  {emptyTitle}
+  {emptyMessage}
+  {emptyActions}
 />

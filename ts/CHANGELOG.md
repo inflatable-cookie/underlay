@@ -4,6 +4,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- Shared list wrappers forward `emptyTitle`, `emptyMessage`, and `emptyActions`.
+  `UsersListPage` also accepts `canAdd` to hide its add action in the header and
+  empty state; it defaults to `true`.
+
 ## [0.18.1] - 2026-12-17
 
 ### Changed

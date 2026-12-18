@@ -46,6 +46,8 @@
     item: TemplateSurface;
     actions?: TemplateSurface;
     emptyMessage?: string | null;
+    emptyTitle?: string;
+    emptyActions?: TemplateSurface;
     span?: "half" | "full";
     listGridVariant?: "default" | "compact";
     listGridGap?: number | string | null;
@@ -71,7 +73,7 @@
     items = [],
     item,
     actions,
-    emptyMessage = "No items yet.",
+    emptyMessage,
     span = "half",
     listGridVariant = "compact",
     listGridGap = "0.5rem",
@@ -81,6 +83,8 @@
     pageSize = 5,
     onDataChange,
     onAdd,
+    emptyTitle,
+    emptyActions,
     addLabel = "Add",
     addDialog,
     idField = "id",
@@ -453,6 +457,9 @@
         {renderReorderItem}
         {batchActions}
         {reorder}
+        {emptyTitle}
+        emptyMessage={emptyMessage ?? undefined}
+        {emptyActions}
         query={effectiveQuery}
         onQueryChange={setQuery}
         {onReorderError}
@@ -485,8 +492,8 @@
     {:else if loadedData?.error}
       <Callout tone="danger" message={loadedData.error} announceMode="polite" />
     {:else if visibleItems.length === 0}
-      {#if emptyMessage}
-        <p class="underlay-inline-list-module__empty">{emptyMessage}</p>
+      {#if emptyMessage === undefined || emptyMessage}
+        <p class="underlay-inline-list-module__empty">{emptyMessage ?? "No items yet."}</p>
       {/if}
     {:else}
       <ListGrid minItemWidth="var(--underlay-list-grid-min, 20rem)" variant={listGridVariant} gap={listGridGap}>
