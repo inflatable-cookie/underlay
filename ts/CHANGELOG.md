@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-18
+
 ### Added
 
 - Shared list wrappers forward `emptyTitle`, `emptyMessage`, and `emptyActions`.
