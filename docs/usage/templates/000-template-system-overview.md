@@ -99,10 +99,13 @@ fallback receives the same state.
 ### Focus after list removals
 
 `EntityList`, `EntityTrashPage`, `EntityInlineListModule`, `UserSessionsList`
-and the media upload queue keep keyboard focus when the focused item is removed.
-Focus moves to the next item, else the previous one, else the empty state or
-heading. Focus the user has moved is left alone. This works for grid cards and
-table rows without app code; mark custom item wrappers
+and the media upload queue keep keyboard focus when the focused item or control
+is removed. Focus moves to the next item, else the previous one, else the empty
+state or heading; when the focused control is removed while its item stays,
+focus moves to that item's first tabbable control (or the item itself). A
+control that is only disabled while every item stays does not move focus. Focus
+the user or a closing dialog has moved is left alone. This works for grid cards
+and table rows without app code; mark custom item wrappers
 `data-underlay-list-item`.
 
 `AdminUserMenu` calls `onNavigate` for the Account link and after a confirmed

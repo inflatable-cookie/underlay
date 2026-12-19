@@ -1,11 +1,14 @@
 /**
- * Keeps keyboard focus in a list that removes the focused item.
+ * Keeps keyboard focus in a list that removes the focused item or control.
  *
  * Attach with `use:keepListFocus` to an element that stays mounted while the
  * list renders its items, loading state and empty state. When the focused item
  * goes (trash, restore, purge, revoke or a batch action) and focus has fallen
  * to `body`, focus moves to the next item, else the previous one, else the
- * empty state or the list's heading. Focus the user has moved is left alone.
+ * empty state or the list's heading. When the focused control is removed while
+ * its item stays, focus moves to that item's first tabbable control (or the
+ * item itself). A control that is only disabled while every item stays does
+ * not move focus. Focus the user or a closing dialog has moved is left alone.
  *
  * Items are cards in a Poodle `ListGrid`, Poodle `DataTable` body rows, or
  * anything marked `data-underlay-list-item`.
@@ -131,11 +134,12 @@ export function keepListFocus(root: HTMLElement): { destroy(): void } {
 
 	function recover(): void {
 		if (!anchor || !focusLost(anchor.target)) return;
-		if (anchor.items.every((item) => item.isConnected)) return;
+		const { items: before, item } = anchor;
+		const allItemsConnected = before.every((entry) => entry.isConnected);
+		if (allItemsConnected && (anchor.target.isConnected || !item?.isConnected)) return;
 		// A modal still holds the page: wait for it to close.
 		if (Array.from(doc.querySelectorAll(MODAL_SELECTOR)).some(isBlocking)) return;
 
-		const { items: before, item } = anchor;
 		const now = listItems();
 
 		if (now.length > 0) {

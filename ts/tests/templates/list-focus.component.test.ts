@@ -249,6 +249,65 @@ describe("shared lists keep focus when the focused item is removed", () => {
 		expect(next.contains(document.activeElement)).toBe(true);
 	});
 
+	it("focuses the replacement control when a revoked session stays in the list", async () => {
+		let sessions = ["session-1", "session-2"].map((id) => ({
+			id,
+			status: "active",
+			ipAddress: id,
+			userAgent: null,
+			createdAt: "2026-01-01T00:00:00Z",
+			lastUsedAt: "2026-01-01T00:00:00Z",
+		}));
+		render(UserSessionsList, {
+			props: {
+				userId: "user-1",
+				dataLoader: async () => ({ data: sessions, total: sessions.length }),
+				revokeAction: async (session: { id: string }) => {
+					sessions = sessions.map((entry) =>
+						entry.id === session.id ? { ...entry, status: "revoked" } : entry,
+					);
+				},
+			},
+			context: toastContext(),
+		});
+
+		const trigger = (await screen.findAllByRole("button", { name: /^Actions for/ }))[0]!;
+		trigger.focus();
+		await fireEvent.click(trigger);
+		await fireEvent.click(await screen.findByRole("menuitem", { name: "Revoke" }));
+		const dialog = await screen.findByRole("alertdialog");
+		const confirm = within(dialog).getByRole("button", { name: "Revoke" });
+		confirm.focus();
+		await fireEvent.click(confirm);
+		await waitFor(() => expect(screen.queryByText("revoked")).not.toBeNull());
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+		await settle();
+
+		const row = screen.getByText("session-1").closest("tr")!;
+		const copyButton = within(row).getByRole("button", { name: /^Copy Session ID/ });
+		expect(document.activeElement).toBe(copyButton);
+	});
+
+	it("keeps focus in the row when any list replaces the focused control", async () => {
+		render(ListFocusHarness);
+		const removeOne = screen.getByRole("button", { name: "Remove one" });
+		removeOne.focus();
+		await fireEvent.click(screen.getByTestId("replace-one"));
+		await settle();
+
+		expect(document.activeElement).toBe(screen.getByRole("button", { name: "View one" }));
+	});
+
+	it("does not move focus when a control is only disabled and every item stays", async () => {
+		render(ListFocusHarness);
+		const removeOne = screen.getByRole("button", { name: "Remove one" });
+		removeOne.focus();
+		await fireEvent.click(screen.getByTestId("disable-one"));
+		await settle();
+		expect(removeOne.hasAttribute("disabled")).toBe(true);
+		expect(document.activeElement).toBe(document.body);
+	});
+
 	it("covers lists that bring their own items, empty state and heading", async () => {
 		render(ListFocusHarness);
 		const remove = async (name: string) => {
