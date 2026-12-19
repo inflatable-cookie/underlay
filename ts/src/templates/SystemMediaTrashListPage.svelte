@@ -20,6 +20,9 @@
     dataLoader: SystemMediaTrashListLoader;
     restoreAction: SystemMediaTrashAction;
     purgeAction: SystemMediaTrashAction;
+    // Cards do not link by default: the media detail API returns 404 for
+    // trashed media. Pass `getMediaHref` only when the app's detail page can
+    // load trashed items.
     getMediaHref?: (media: SystemMediaTrashItem) => string | null;
     onMediaClick?: (media: SystemMediaTrashItem) => void;
     restoreSuccessMessage?: string;
@@ -40,7 +43,7 @@
     dataLoader,
     restoreAction,
     purgeAction,
-    getMediaHref = defaultMediaHref,
+    getMediaHref = undefined,
     onMediaClick,
     restoreSuccessMessage = "Media restored",
     purgeSuccessMessage = "Media permanently deleted",
@@ -117,16 +120,12 @@
       throw error;
     }
   }
-
-  function defaultMediaHref(media: SystemMediaTrashItem): string {
-    return `/media/${media.id}`;
-  }
 </script>
 
 {#snippet renderItem(item: SystemMediaTrashItem, ctx: EntityListItemContext)}
   <SystemMediaTrashListCard
     media={item}
-    href={onMediaClick ? null : getMediaHref(item)}
+    href={onMediaClick ? null : (getMediaHref?.(item) ?? null)}
     onClick={onMediaClick ? () => onMediaClick(item) : undefined}
     onRestore={async (media) => {
       await runAction(media, restoreAction, restoreSuccessMessage, "Failed to restore media");
