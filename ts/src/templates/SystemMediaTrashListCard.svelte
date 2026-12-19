@@ -161,17 +161,19 @@
   {onClick}
 />
 
-<AlertDialog
-  open={purgeDialog.open}
-  title="Permanently delete media"
-  description={`Are you sure you want to permanently delete "${purgeDialog.payload?.title ?? media.title ?? media.originalFilename ?? "this media"}"? This action cannot be undone.`}
-  confirmLabel="Delete forever"
-  onConfirm={() => {
-    purgeConfirmed = true;
-  }}
-  onOpenChange={purgeDialog.handleOpenChange}
-  tone="danger"
-/>
+{#if purgeDialog.mounted}
+  <AlertDialog
+    open={purgeDialog.open}
+    title="Permanently delete media"
+    description={`Are you sure you want to permanently delete "${purgeDialog.payload?.title ?? media.title ?? media.originalFilename ?? "this media"}"? This action cannot be undone.`}
+    confirmLabel="Delete forever"
+    onConfirm={() => {
+      purgeConfirmed = true;
+    }}
+    onOpenChange={purgeDialog.handleOpenChange}
+    tone="danger"
+  />
+{/if}
 
 <style>
   .underlay-system-media-trash-card__thumbnail {

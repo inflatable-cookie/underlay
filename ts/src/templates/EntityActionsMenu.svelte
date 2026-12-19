@@ -252,13 +252,15 @@
   </Menu>
 {/if}
 
-<AlertDialog
-  open={deleteDialog.open}
-  title={deleteDialog.payload?.title ?? "Delete?"}
-  description={deleteDialog.payload?.description ?? ""}
-  itemLabel={deleteDialog.payload?.entityLabel ? "Item" : null}
-  itemValue={deleteDialog.payload?.entityLabel ?? null}
-  confirmLabel={deleteBusy ? "Working..." : (deleteDialog.payload?.confirmLabel ?? "Delete")}
-  onConfirm={handleDeleteConfirm}
-  onOpenChange={deleteDialog.handleOpenChange}
-/>
+{#if deleteDialog.mounted}
+  <AlertDialog
+    open={deleteDialog.open}
+    title={deleteDialog.payload?.title ?? "Delete?"}
+    description={deleteDialog.payload?.description ?? ""}
+    itemLabel={deleteDialog.payload?.entityLabel ? "Item" : null}
+    itemValue={deleteDialog.payload?.entityLabel ?? null}
+    confirmLabel={deleteBusy ? "Working..." : (deleteDialog.payload?.confirmLabel ?? "Delete")}
+    onConfirm={handleDeleteConfirm}
+    onOpenChange={deleteDialog.handleOpenChange}
+  />
+{/if}

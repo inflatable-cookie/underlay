@@ -233,17 +233,19 @@
 />
 </div>
 
-<AlertDialog
-  open={deleteDialog.open}
-  title="Move media to trash"
-  description={`Are you sure you want to move "${deleteDialog.payload?.title ?? media.title ?? media.originalFilename ?? "this media"}" to trash? You can restore it later.`}
-  confirmLabel="Move to trash"
-  onConfirm={() => {
-    deleteConfirmed = true;
-  }}
-  onOpenChange={deleteDialog.handleOpenChange}
-  tone="danger"
-/>
+{#if deleteDialog.mounted}
+  <AlertDialog
+    open={deleteDialog.open}
+    title="Move media to trash"
+    description={`Are you sure you want to move "${deleteDialog.payload?.title ?? media.title ?? media.originalFilename ?? "this media"}" to trash? You can restore it later.`}
+    confirmLabel="Move to trash"
+    onConfirm={() => {
+      deleteConfirmed = true;
+    }}
+    onOpenChange={deleteDialog.handleOpenChange}
+    tone="danger"
+  />
+{/if}
 
 <style>
   .underlay-media-list-card {

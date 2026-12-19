@@ -176,15 +176,17 @@
   {trigger}
 />
 
-<AlertDialog
-  open={restoreDialog.open}
-  title="Restore media?"
-  description="This returns the media to the active library."
-  confirmLabel="Restore"
-  cancelLabel="Cancel"
-  onConfirm={confirmRestore}
-  onOpenChange={restoreDialog.handleOpenChange}
-  tone="warning"
->
-  <p>Media: <strong>{mediaDisplayName}</strong></p>
-</AlertDialog>
+{#if restoreDialog.mounted}
+  <AlertDialog
+    open={restoreDialog.open}
+    title="Restore media?"
+    description="This returns the media to the active library."
+    confirmLabel="Restore"
+    cancelLabel="Cancel"
+    onConfirm={confirmRestore}
+    onOpenChange={restoreDialog.handleOpenChange}
+    tone="warning"
+  >
+    <p>Media: <strong>{mediaDisplayName}</strong></p>
+  </AlertDialog>
+{/if}

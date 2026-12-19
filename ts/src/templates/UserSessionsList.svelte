@@ -210,15 +210,17 @@
   {/if}
 {/if}
 
-<AlertDialog
-  open={revokeDialog.open}
-  title="Revoke session"
-  description="This signs the session out immediately. This action cannot be undone."
-  itemLabel="Session"
-  itemValue={pendingRevokeSession?.id ?? null}
-  tone="danger"
-  confirmLabel="Revoke"
-  cancelLabel="Cancel"
-  onConfirm={handleRevokeConfirm}
-  onOpenChange={revokeDialog.handleOpenChange}
-/>
+{#if revokeDialog.mounted}
+  <AlertDialog
+    open={revokeDialog.open}
+    title="Revoke session"
+    description="This signs the session out immediately. This action cannot be undone."
+    itemLabel="Session"
+    itemValue={pendingRevokeSession?.id ?? null}
+    tone="danger"
+    confirmLabel="Revoke"
+    cancelLabel="Cancel"
+    onConfirm={handleRevokeConfirm}
+    onOpenChange={revokeDialog.handleOpenChange}
+  />
+{/if}

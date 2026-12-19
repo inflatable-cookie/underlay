@@ -12,11 +12,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   allow-list and lack the interactive menu trigger state; Nightfire 0.7.0
   does not support Poodle 0.6 and lacks its embed host fix. Update both peer
   pins and run one root install; a clean install of the packed Underlay at both
-  floors needs no overrides. Reparse stored Poodle embed results from their
-  original input and apply your allow-list again before rendering them,
-  because results parsed before Poodle 0.6.2 can carry an incorrect provider
-  label; `originalEmbed` is still raw, untrusted input and generic embeds need
-  sanitizing before display. Validation: `effigy validate` and
+  floors needs no overrides. Underlay develops against Nightfire `0.7.2` and
+  the Rust `nightfire` `v0.7.2` tag, which keeps start times and unlisted Vimeo
+  hashes on videos pasted as page links; consumers with a direct Rust
+  `nightfire` dependency move it to `v0.7.2` too. Reparse stored Poodle embed
+  results from their original input and apply your allow-list again before
+  rendering them, because results parsed before Poodle 0.6.2 can carry an
+  incorrect provider label; `originalEmbed` is still raw, untrusted input and
+  generic embeds need sanitizing before display. Custom action-menu trigger
+  snippets must render a focusable button and now receive
+  `{ expanded, hasPopup }`. Validation: `effigy validate` and
   `effigy qa:docs`. See the [Nightfire guide](../docs/guides/076-nightfire.md)
   and [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
 
@@ -26,9 +31,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   Poodle's `triggerIsInteractive` Menu trigger mode, so the real button is the
   one tab stop and carries `aria-expanded` and `aria-haspopup`. Custom `trigger`
   snippets now receive `{ expanded, hasPopup }`; zero-argument snippets still
-  work.
-- Develop against Poodle `0.6.2`; `check:poodle-floor` skips the duplicate
-  floor run when the floor equals the development version.
+  work. A custom snippet must render a focusable button because the wrapper no
+  longer supplies the tab stop.
+- Develop against Poodle `0.6.2` and Nightfire `0.7.2` (keeping the Nightfire
+  peer floor at `0.7.1`); `check:poodle-floor` skips the duplicate floor run
+  when the floor equals the development version.
 
 ### Fixed
 

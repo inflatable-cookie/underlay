@@ -560,16 +560,18 @@
 {/if}
 
 <!-- Action confirmation dialog stays mounted through close so focus returns. -->
-<AlertDialog
-  open={confirmDialog.open}
-  title={confirmTitle}
-  description={confirmDescription}
-  confirmLabel={confirmLabel}
-  cancelLabel={confirmCancelLabel}
-  tone={pendingAction?.tone === "danger" ? "danger" : "warning"}
-  onConfirm={handleConfirm}
-  onOpenChange={confirmDialog.handleOpenChange}
-/>
+{#if confirmDialog.mounted}
+  <AlertDialog
+    open={confirmDialog.open}
+    title={confirmTitle}
+    description={confirmDescription}
+    confirmLabel={confirmLabel}
+    cancelLabel={confirmCancelLabel}
+    tone={pendingAction?.tone === "danger" ? "danger" : "warning"}
+    onConfirm={handleConfirm}
+    onOpenChange={confirmDialog.handleOpenChange}
+  />
+{/if}
 
 <style>
   .underlay-entity-detail-page {

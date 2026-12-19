@@ -88,16 +88,18 @@
 {/if}
 
 <!-- Batch action confirmation dialog stays mounted through close so focus returns. -->
-<AlertDialog
-  open={confirmDialog.open}
-  title={confirmDialog.payload?.action.confirm?.title ?? "Confirm"}
-  description={confirmDialog.payload?.description ?? ""}
-  confirmLabel={confirmDialog.payload?.action.confirm?.confirmLabel ?? "Confirm"}
-  cancelLabel={confirmDialog.payload?.action.confirm?.cancelLabel ?? "Cancel"}
-  tone={confirmDialog.payload?.action.variant === "danger" ? "danger" : "warning"}
-  onConfirm={handleConfirm}
-  onOpenChange={handleConfirmOpenChange}
-/>
+{#if confirmDialog.mounted}
+  <AlertDialog
+    open={confirmDialog.open}
+    title={confirmDialog.payload?.action.confirm?.title ?? "Confirm"}
+    description={confirmDialog.payload?.description ?? ""}
+    confirmLabel={confirmDialog.payload?.action.confirm?.confirmLabel ?? "Confirm"}
+    cancelLabel={confirmDialog.payload?.action.confirm?.cancelLabel ?? "Cancel"}
+    tone={confirmDialog.payload?.action.variant === "danger" ? "danger" : "warning"}
+    onConfirm={handleConfirm}
+    onOpenChange={handleConfirmOpenChange}
+  />
+{/if}
 
 <!-- Batch action custom dialog -->
 {#if pendingDialogAction?.dialog}

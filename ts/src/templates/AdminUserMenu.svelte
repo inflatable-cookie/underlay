@@ -143,16 +143,18 @@
     </nav>
   </PoodlePopover>
 
-  <PoodleAlertDialog
-    open={logoutDialog.open}
-    title="Log out?"
-    description={logoutError ?? `You'll be signed out of ${appName}.`}
-    confirmLabel={loggingOut ? "Logging out..." : "Log out"}
-    cancelLabel="Cancel"
-    onConfirm={confirmLogout}
-    onOpenChange={logoutDialog.handleOpenChange}
-    tone="danger"
-  />
+  {#if logoutDialog.mounted}
+    <PoodleAlertDialog
+      open={logoutDialog.open}
+      title="Log out?"
+      description={logoutError ?? `You'll be signed out of ${appName}.`}
+      confirmLabel={loggingOut ? "Logging out..." : "Log out"}
+      cancelLabel="Cancel"
+      onConfirm={confirmLogout}
+      onOpenChange={logoutDialog.handleOpenChange}
+      tone="danger"
+    />
+  {/if}
 </div>
 
 <style>

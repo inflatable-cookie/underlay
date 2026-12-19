@@ -90,9 +90,11 @@ and should apply them to its real button:
 </MediaActionsMenu>
 ```
 
-Zero-argument trigger snippets still work and keep opening the menu. The
-default trigger is a single Poodle `IconButton` that already receives both
-attributes, and the `children` fallback receives the same state.
+Zero-argument trigger snippets still work and keep opening the menu. Because
+the trigger is interactive, a custom snippet must render a focusable button;
+the wrapper no longer supplies a tab stop. The default trigger is a single
+Poodle `IconButton` that already receives both attributes, and the `children`
+fallback receives the same state.
 
 There is no separate shared `EntityTabList` wrapper. Real child-collection
 tabs should normally reuse the same app-local wrapper over `EntityListPage`
