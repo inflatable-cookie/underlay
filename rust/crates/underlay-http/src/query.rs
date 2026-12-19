@@ -14,8 +14,8 @@ mod params;
 pub use params::{ListQueryParams, QueryParams, QueryValidationError};
 
 pub use underlay_core::query::{
-    field_mapping, parse_sort_string, parse_sort_string_strict, FieldMapping, FilterField,
-    FilterOperator, SortDirection, SortField, WhereBuilder,
+    field_mapping, parse_sort_string, parse_sort_string_strict, FieldMapping, FilterDiagnostic,
+    FilterField, FilterOperator, ResolvedField, SortDirection, SortField, WhereBuilder,
 };
 
 #[cfg(test)]

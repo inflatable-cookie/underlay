@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 use underlay_core::query::field_mapping::is_safe_column_identifier;
 use underlay_core::query::{
-    parse_sort_string, parse_sort_string_strict, FilterField, FilterOperator, SortField,
+    parse_sort_string, parse_sort_string_strict, FieldMapping, FilterField, FilterOperator,
+    ResolvedField, SortField,
 };
 
 use crate::errors::ApiError;
@@ -124,6 +125,31 @@ impl ListQueryParams {
     /// SQL ORDER BY clause limited to plain or qualified column identifiers.
     pub fn sql_order_by_checked(&self, field_map: &HashMap<&str, &str>) -> String {
         self.query.sql_order_by_checked(field_map)
+    }
+
+    /// SQL ORDER BY clause limited to plain or qualified column identifiers,
+    /// falling back to `default` when no valid sort field was applied.
+    pub fn sql_order_by_checked_or(
+        &self,
+        field_map: &HashMap<&str, &str>,
+        default: &str,
+    ) -> String {
+        self.query.sql_order_by_checked_or(field_map, default)
+    }
+
+    /// SQL ORDER BY clause resolved through a [`FieldMapping`].
+    ///
+    /// Supports plain column identifiers and parenthesised trusted static SQL
+    /// expressions. Invalid declared sort columns are skipped with a warning
+    /// diagnostic.
+    pub fn sql_order_by_mapped(&self, mapping: &FieldMapping) -> String {
+        self.query.sql_order_by_mapped(mapping)
+    }
+
+    /// SQL ORDER BY clause resolved through a [`FieldMapping`], falling back to
+    /// `default` when no valid sort field was applied.
+    pub fn sql_order_by_mapped_or(&self, mapping: &FieldMapping, default: &str) -> String {
+        self.query.sql_order_by_mapped_or(mapping, default)
     }
 
     /// SQL ORDER BY clause with a default fallback.
@@ -261,10 +287,82 @@ impl QueryParams {
 
     /// Build a SQL ORDER BY clause using only plain `column` or `alias.column` identifiers.
     ///
-    /// Unmapped fields and mappings that fail the WHERE builder's identifier
-    /// check are skipped. The result omits the `ORDER BY` keyword.
+    /// Unmapped fields are ignored. Declared mappings that fail the WHERE
+    /// builder's identifier check are skipped and emit a warning diagnostic
+    /// (via `tracing::warn!` when the `tracing` feature is enabled, or `stderr`
+    /// in default builds). The result omits the `ORDER BY` keyword.
     pub fn sql_order_by_checked(&self, field_map: &HashMap<&str, &str>) -> String {
-        self.build_order_by(field_map, is_safe_column_identifier)
+        self.sort
+            .iter()
+            .filter_map(|sf| {
+                let &col = field_map.get(sf.field.as_str())?;
+                if is_safe_column_identifier(col) {
+                    Some(format!("{} {}", col, sf.direction.sql()))
+                } else {
+                    emit_invalid_sort_warning(
+                        &sf.field,
+                        col,
+                        "column is not a plain SQL identifier",
+                    );
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Build a SQL ORDER BY clause using only plain `column` or `alias.column`
+    /// identifiers, falling back to `default` when no valid sort was applied.
+    pub fn sql_order_by_checked_or(
+        &self,
+        field_map: &HashMap<&str, &str>,
+        default: &str,
+    ) -> String {
+        let clause = self.sql_order_by_checked(field_map);
+        if clause.is_empty() {
+            default.to_string()
+        } else {
+            clause
+        }
+    }
+
+    /// Build a SQL ORDER BY clause from a [`FieldMapping`].
+    ///
+    /// Supports plain column identifiers and parenthesised trusted static SQL
+    /// expressions declared via `map_expr` / `sort_expr`. Undeclared client
+    /// fields are ignored. Declared fields whose target is invalid are skipped
+    /// and emit a warning diagnostic (via `tracing::warn!` when the `tracing`
+    /// feature is enabled, or `stderr` in default builds).
+    pub fn sql_order_by_mapped(&self, mapping: &FieldMapping) -> String {
+        self.sort
+            .iter()
+            .filter_map(|sf| match mapping.resolve_sort(sf.field.as_str()) {
+                None => None,
+                Some(ResolvedField::Identifier(col)) => {
+                    Some(format!("{} {}", col, sf.direction.sql()))
+                }
+                Some(ResolvedField::Expression(expr)) => {
+                    Some(format!("({}) {}", expr.trim(), sf.direction.sql()))
+                }
+                Some(ResolvedField::Invalid { raw, reason }) => {
+                    emit_invalid_sort_warning(&sf.field, raw, reason);
+                    None
+                }
+                Some(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Build a SQL ORDER BY clause from a [`FieldMapping`], falling back to
+    /// `default` when no valid sort was applied.
+    pub fn sql_order_by_mapped_or(&self, mapping: &FieldMapping, default: &str) -> String {
+        let clause = self.sql_order_by_mapped(mapping);
+        if clause.is_empty() {
+            default.to_string()
+        } else {
+            clause
+        }
     }
 
     fn build_order_by(
@@ -293,6 +391,38 @@ impl QueryParams {
         } else {
             clause
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "tracing")))]
+pub(crate) mod test_sort_warnings {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn record(message: &str) {
+        MESSAGES.with(|messages| messages.borrow_mut().push(message.to_string()));
+    }
+
+    pub(crate) fn take() -> Vec<String> {
+        MESSAGES.with(|messages| std::mem::take(&mut *messages.borrow_mut()))
+    }
+}
+
+fn emit_invalid_sort_warning(field: &str, target: &str, reason: &str) {
+    let message = format!(
+        "invalid declared sort mapping for field '{field}': {target:?} ({reason}); ignoring sort field"
+    );
+    #[cfg(feature = "tracing")]
+    tracing::warn!(field = %field, target = %target, reason = %reason, "{message}");
+
+    #[cfg(not(feature = "tracing"))]
+    {
+        eprintln!("WARN [underlay-http::query]: {message}");
+        #[cfg(test)]
+        test_sort_warnings::record(&message);
     }
 }
 

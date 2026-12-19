@@ -39,8 +39,23 @@ The tables identify previous crates by their Cargo package names.
 
 - Core owns the shared envelope and query contracts. HTTP retains both its
   query module and crate-root re-exports. Preserve SQL builder semantics,
-  field mapping and macro exports. `Environment` is non-exhaustive. Staging
-  accepts the `uat` alias and shares the deployed predicates with production.
+  field mapping and macro exports. `FieldMapping` validates plain columns with
+  `is_safe_column_identifier` and accepts compile-time static SQL expressions
+  via `map_expr`, `filter_expr`, and `sort_expr` (parenthesised when rendered,
+  with filter values kept as bound parameters). `WhereBuilder::add_mapped_filter`
+  and `WhereBuilder::add_filter` fail closed with `FALSE` and record a
+  `FilterDiagnostic` when a declared field target is unusable, while undeclared
+  client fields remain ignored. `QueryParams` and `ListQueryParams` expose
+  `sql_order_by_mapped`, `sql_order_by_mapped_or`, and `sql_order_by_checked_or`,
+  skipping invalid declared sort columns with a diagnostic and falling back to
+  a safe default order. `Environment` is non-exhaustive. Staging accepts the
+  `uat` alias and shares the deployed predicates with production.
+- `underlay_http::caching` (and the HTTP crate root) exposes
+  `weak_etag_for_bytes` for cached read revalidation (`If-None-Match`) and
+  `strong_etag_for_version` for length-prefixed strong version tags used in
+  `If-Match` write preconditions. `if_match_matches` keeps RFC 9110 strong
+  comparison strict and emits a warning diagnostic (via `tracing::warn!` when
+  tracing is enabled, or `stderr` in default builds) when `current_etag` is weak.
 - Use checked constructors, typed values, builders, and accessors for HTTP
   cookie and CORS configuration, DB config and identifiers, and provider
   configuration. Request contexts, the error logging middleware and error

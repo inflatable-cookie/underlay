@@ -229,12 +229,45 @@ fn is_weak_etag(etag: &str) -> bool {
     etag.starts_with("W/")
 }
 
+fn update_len_prefixed(hasher: &mut Sha256, part: &[u8]) {
+    hasher.update((part.len() as u64).to_be_bytes());
+    hasher.update(part);
+}
+
 /// Builds a weak ETag from raw payload bytes.
+///
+/// Use weak ETags for cached `GET` revalidation (`If-None-Match` -> `304`).
+/// For optimistic concurrency preconditions on writes (`If-Match` -> `412`),
+/// use [`strong_etag_for_version`].
 pub fn weak_etag_for_bytes(payload: &[u8]) -> String {
     let digest = Sha256::digest(payload);
     // Truncate for compact header values; still stable enough for validators.
     let short = &digest[..16];
     format!("W/\"{}\"", hex::encode(short))
+}
+
+/// Builds a strong ETag for a versioned resource (for `If-Match` write
+/// preconditions and optimistic concurrency).
+///
+/// Each part (`resource_type`, `id`, `version`) is length-prefixed before
+/// hashing so distinct tuples cannot produce the same payload even when values
+/// contain delimiters.
+pub fn strong_etag_for_version(
+    resource_type: &str,
+    id: impl std::fmt::Display,
+    version: impl std::fmt::Display,
+) -> String {
+    let id = id.to_string();
+    let version = version.to_string();
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"underlay-strong-etag-v1\0");
+    update_len_prefixed(&mut hasher, resource_type.as_bytes());
+    update_len_prefixed(&mut hasher, id.as_bytes());
+    update_len_prefixed(&mut hasher, version.as_bytes());
+    let digest = hasher.finalize();
+    let short = &digest[..16];
+    format!("\"{}\"", hex::encode(short))
 }
 
 /// Matches `If-None-Match` header values against a current ETag using RFC 9110
@@ -251,10 +284,51 @@ pub fn if_none_match_matches(headers: &HeaderMap, current_etag: &str) -> bool {
         .any(|candidate| candidate == "*" || strip_weak_prefix(candidate) == current_opaque)
 }
 
+#[cfg(all(test, not(feature = "tracing")))]
+pub(crate) mod test_weak_etag_warnings {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn record(message: &str) {
+        MESSAGES.with(|messages| messages.borrow_mut().push(message.to_string()));
+    }
+
+    pub(crate) fn take() -> Vec<String> {
+        MESSAGES.with(|messages| std::mem::take(&mut *messages.borrow_mut()))
+    }
+}
+
+fn emit_weak_current_etag_warning(current: &str) {
+    let message = format!(
+        "if_match_matches called with a weak current ETag {current:?}; RFC 9110 strong comparison can never match a non-wildcard If-Match header — use strong_etag_for_version for write preconditions"
+    );
+    #[cfg(feature = "tracing")]
+    tracing::warn!(current_etag = current, "{message}");
+
+    #[cfg(not(feature = "tracing"))]
+    {
+        eprintln!("WARN [underlay-http::caching]: {message}");
+        #[cfg(test)]
+        test_weak_etag_warnings::record(&message);
+    }
+}
+
 /// Matches `If-Match` header values against a current ETag using RFC 9110
 /// strong comparison (weak ETags never match).
+///
+/// Emits a warning diagnostic (via `tracing::warn!` when the `tracing` feature
+/// is enabled, or `stderr` in default builds) if `current_etag` itself is weak,
+/// because a non-wildcard `If-Match` check can never pass against a weak server
+/// tag.
 pub fn if_match_matches(headers: &HeaderMap, current_etag: &str) -> bool {
     let current = current_etag.trim();
+
+    if is_weak_etag(current) {
+        emit_weak_current_etag_warning(current);
+    }
 
     headers
         .get_all(axum::http::header::IF_MATCH)

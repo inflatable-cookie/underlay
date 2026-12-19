@@ -4,6 +4,52 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- `FieldMapping::map_expr`, `filter_expr`, `sort_expr`, `resolve_filter`, and
+  `resolve_sort` (with `ResolvedField`) in `underlay-core` (re-exported from
+  `underlay-http`) to declare compile-time static (`&'static str`) SQL
+  expressions such as `COALESCE(...)` searches and `::text` casts. Expressions
+  are parenthesised when interpolated and filter values stay bound.
+- `WhereBuilder::add_mapped_filter`, `add_mapped_filters`, `diagnostics`, and
+  `has_invalid_filters` (with `FilterDiagnostic`) so callers can pass
+  `&FieldMapping` directly and inspect fail-closed diagnostics.
+- `QueryParams` and `ListQueryParams` `sql_order_by_mapped`,
+  `sql_order_by_mapped_or`, and `sql_order_by_checked_or` helpers that support
+  static sort expressions, log a diagnostic on invalid declared sort columns,
+  and fall back to a safe default order.
+- `underlay_http::strong_etag_for_version(resource_type, id, version)` for
+  collision-free, length-prefixed strong ETags suitable for `If-Match`
+  optimistic concurrency checks.
+
+### Changed
+
+- Impact class: `additive` (fail-closed behavior fix for invalid declared
+  filters; existing valid plain-column mappings and undeclared client fields
+  keep their previous behavior).
+- Affected consumers: `underlay-reference` and `acowtancy`.
+- `WhereBuilder::add_filter` and `WhereBuilder::add_mapped_filter` now fail
+  closed with `FALSE` and a diagnostic when a declared filter column fails
+  identifier validation (including via `FieldMapping::filter_map()`), instead
+  of silently dropping the filter and returning unfiltered rows.
+- `if_match_matches` keeps RFC 9110 strong comparison strict and emits a
+  warning diagnostic (via `tracing::warn!` when tracing is enabled, or `stderr`
+  in default builds without tracing) when the server's `current_etag` is weak.
+  Invalid declared filter and sort mappings follow the same diagnostic routing.
+- Consumer action — find and migrate affected mappings and edit ETags:
+  - Search Rust handlers (including multiline declarations) for `FieldMapping`
+    calls whose target is not a plain `column` or `alias.column` identifier
+    (for example `COALESCE(`, `::`, `||`, spaces, or parentheses):
+    ```sh
+    rg -nU '\.(map|filter_only|sort_only)\s*\(\s*"[^"]+"\s*,\s*"[^"]*[^A-Za-z0-9_."][^"]*"'
+    ```
+    Replace those declarations with `filter_expr`, `sort_expr`, or `map_expr`,
+    and switch filter/sort application to `WhereBuilder::add_mapped_filter` and
+    `sql_order_by_mapped_or`.
+  - Search edit/detail handlers that pair `weak_etag_for_bytes` with
+    `if_match_matches` (`rg -n 'weak_etag_for_bytes|if_match_matches'`) and
+    switch editable detail `ETag` generation to `strong_etag_for_version`.
+
 ## [0.18.2] - 2026-12-18
 
 ### Changed

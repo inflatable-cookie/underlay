@@ -12,7 +12,8 @@ use axum::http::{
 };
 
 use crate::caching::{
-    if_match_matches, if_none_match_matches, weak_etag_for_bytes, MicroCache, SingleFlight,
+    etag_header_value, if_match_matches, if_none_match_matches, strong_etag_for_version,
+    weak_etag_for_bytes, MicroCache, SingleFlight,
 };
 
 #[test]
@@ -25,6 +26,131 @@ fn weak_etag_is_stable_for_same_bytes() {
     assert_ne!(a, c);
     assert!(a.starts_with("W/\""));
     assert!(a.ends_with('"'));
+}
+
+#[test]
+fn strong_etag_for_version_is_strong_stable_and_collision_free() {
+    let a = strong_etag_for_version("project", "proj-1", 1);
+    let b = strong_etag_for_version("project", "proj-1", 1);
+    let c = strong_etag_for_version("project", "proj-1", 2);
+
+    assert_eq!(a, b);
+    assert_ne!(a, c);
+    assert!(a.starts_with('"'));
+    assert!(a.ends_with('"'));
+    assert!(!a.starts_with("W/"));
+    assert!(etag_header_value(&a).is_some());
+
+    // Distinct tuples with delimiter collisions must produce distinct tags.
+    assert_ne!(
+        strong_etag_for_version("a:b", "c", "1"),
+        strong_etag_for_version("a", "b:c", "1")
+    );
+    assert_ne!(
+        strong_etag_for_version("a", "b:c", "1"),
+        strong_etag_for_version("a", "b", "c:1")
+    );
+    assert_ne!(
+        strong_etag_for_version("a\0b", "c", "1"),
+        strong_etag_for_version("a", "b\0c", "1")
+    );
+    assert_ne!(
+        strong_etag_for_version("", "ab", "c"),
+        strong_etag_for_version("a", "b", "c")
+    );
+}
+
+#[test]
+fn get_strong_etag_round_trips_through_if_match_and_fails_after_version_change() {
+    let resource_id = uuid::Uuid::now_v7();
+    let etag_v1 = strong_etag_for_version("project", resource_id, "2026-12-19T12:00:00Z");
+
+    // Client caches ETag from GET and sends it back on PUT/PATCH via If-Match.
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        IF_MATCH,
+        etag_header_value(&etag_v1).expect("strong etag is a valid header value"),
+    );
+
+    // Matches while resource is still at version 1.
+    assert!(if_match_matches(&headers, &etag_v1));
+
+    // Also works for conditional GET revalidation with If-None-Match.
+    let mut get_headers = HeaderMap::new();
+    get_headers.insert(
+        IF_NONE_MATCH,
+        etag_header_value(&etag_v1).expect("strong etag is a valid header value"),
+    );
+    assert!(if_none_match_matches(&get_headers, &etag_v1));
+
+    // After another write bumps the version, the stale If-Match precondition fails (412).
+    let etag_v2 = strong_etag_for_version("project", resource_id, "2026-12-19T12:05:00Z");
+    assert_ne!(etag_v1, etag_v2);
+    assert!(!if_match_matches(&headers, &etag_v2));
+}
+
+#[cfg(feature = "tracing")]
+#[test]
+fn if_match_matches_logs_diagnostic_when_server_current_etag_is_weak() {
+    use std::io;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let buf = SharedBuf::default();
+    let writer_buf = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer_buf.clone())
+        .finish();
+
+    let weak_current = weak_etag_for_bytes(br#"{"id":1}"#);
+    let mut headers = HeaderMap::new();
+    headers.insert(IF_MATCH, etag_header_value(&weak_current).unwrap());
+
+    let matched =
+        tracing::subscriber::with_default(subscriber, || if_match_matches(&headers, &weak_current));
+    assert!(!matched, "RFC 9110 strong comparison must remain strict");
+
+    let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("weak current ETag") && logs.contains("strong_etag_for_version"),
+        "expected weak-tag diagnostic in logs, got: {logs}"
+    );
+}
+
+#[cfg(not(feature = "tracing"))]
+#[test]
+fn default_build_if_match_matches_emits_diagnostic_when_server_current_etag_is_weak() {
+    let _ = crate::caching::test_weak_etag_warnings::take();
+
+    let weak_current = weak_etag_for_bytes(br#"{"id":1}"#);
+    let mut headers = HeaderMap::new();
+    headers.insert(IF_MATCH, etag_header_value(&weak_current).unwrap());
+
+    assert!(
+        !if_match_matches(&headers, &weak_current),
+        "RFC 9110 strong comparison must remain strict"
+    );
+
+    let warnings = crate::caching::test_weak_etag_warnings::take();
+    assert!(
+        warnings
+            .iter()
+            .any(|msg| msg.contains("weak current ETag") && msg.contains("strong_etag_for_version")),
+        "expected default-build weak-tag diagnostic, got: {warnings:?}"
+    );
 }
 
 #[test]
