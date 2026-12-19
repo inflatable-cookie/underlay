@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { defaultNavigate } from "./navigation";
   import {
     ALLOWED_MEDIA_TYPES,
     REJECTED_VIDEO_TYPES,
@@ -92,9 +93,7 @@
     createUpload,
     replaceUpload,
     checkDuplicate,
-    navigate = (href) => {
-      globalThis.location.assign(href);
-    },
+    navigate = defaultNavigate,
     onToast
   }: Props = $props();
 
