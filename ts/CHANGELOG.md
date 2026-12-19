@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.6] - 2026-12-19
+
 ### Changed
 
 - Develop against Nightfire 0.7.1, which supports Poodle 0.6 and fixes embed
@@ -12,6 +14,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   longer retain width, height, allow, referrerpolicy or title; size frames in
   CSS and give the block a title. Bun below 1.5.0 needs jsdom 31.0.1 for
   Nightfire rendering.
+- Adopt `rust-v0.18.6` and `ts-v0.18.6` together, and move any direct Rust
+  `nightfire` dependency to `v0.7.1` in the same change. Wire 1.0 and config
+  3.0 are unchanged. To roll back, pin `rust-v0.18.5` and `ts-v0.18.5`.
 
 ### Fixed
 
