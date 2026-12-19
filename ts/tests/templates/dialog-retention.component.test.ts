@@ -35,7 +35,8 @@ describe("retained dialogs", () => {
 		await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 		await waitFor(() => expect(listCard.container.childElementCount).toBe(1));
-		expect(document.activeElement).toBe(cardTrigger);
+		// Poodle 0.6.5 returns focus just after the dialog closes, not during close.
+		await waitFor(() => expect(document.activeElement).toBe(cardTrigger));
 		listCard.unmount();
 
 		const trashCard = render(SystemMediaTrashListCard, {

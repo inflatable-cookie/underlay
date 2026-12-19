@@ -208,10 +208,12 @@ Rules:
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
   develops against Nightfire 0.7.2, which also keeps start times and unlisted
   Vimeo hashes on page-link embeds; consumers with a direct Rust `nightfire`
-  dependency move it to `v0.7.2` too. Underlay develops against Poodle 0.6.4,
-  which returns focus when an open dialog is removed or a `ListCard` menu
-  closes (in addition to 0.6.3's custom-accent pill contrast, per-theme
-  `color-scheme`, and `derived_inert` fixes). `createRetainedDialog` stays
+  dependency move it to `v0.7.2` too. Underlay develops against Poodle 0.6.5,
+  which makes muted text meet contrast at full opacity in every built-in theme
+  and returns focus from menus, popovers and pickers just after they close
+  (on top of 0.6.4's focus returns for removed dialogs and `ListCard` menus).
+  Underlay does not dim Poodle text with its own opacity, and tests that expect
+  focus back after an overlay closes wait for it. `createRetainedDialog` stays
   because Poodle 0.6.2 and 0.6.3 still need it. The Poodle peer floor stays at
   0.6.2, so `check:poodle-floor` runs against 0.6.2.
 - consumers upgrading must reparse stored Poodle embed results from their

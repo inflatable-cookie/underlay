@@ -255,18 +255,9 @@
     font-style: italic;
   }
 
+  /* No opacity dim here: it would fade the text of the Poodle controls inside. */
   .underlay-entity-list__filter-control {
     min-width: 0;
-    opacity: 0.68;
-    transition:
-      opacity 120ms ease,
-      filter 120ms ease;
-  }
-
-  .underlay-entity-list__filter-control[data-active="true"],
-  .underlay-entity-list__filter-control:focus-within,
-  .underlay-entity-list__filter-control:hover {
-    opacity: 1;
   }
 
   .underlay-entity-list__filter-control[data-active="false"] :global(.poodle-select__value[data-placeholder="true"]),
