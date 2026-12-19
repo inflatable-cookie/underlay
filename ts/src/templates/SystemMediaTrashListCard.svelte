@@ -34,6 +34,7 @@
   }: Props = $props();
 
   let confirmPurgeOpen = $state(false);
+  let purgeConfirmed = false;
   let failedThumbnailUrl = $state<string | null>(null);
 
   const title = $derived(media.title ?? media.originalFilename ?? "Untitled");
@@ -67,6 +68,16 @@
   );
   const thumbnailKind = $derived(toPoodleMediaKind(normalizedKind));
   const leadingIcon = $derived(getLeadingIcon(normalizedKind));
+
+  // Unmount the dialog only once it has closed; unmounting from `onConfirm`
+  // leaves AlertDialog reading destroyed state.
+  function handlePurgeDialogOpenChange(open: boolean): void {
+    if (open) return;
+    confirmPurgeOpen = false;
+    if (!purgeConfirmed) return;
+    purgeConfirmed = false;
+    onPurge?.(media);
+  }
 
   function normalizeMediaKind(kind: string): MediaKindType {
     if (kind === MediaKind.Image) return MediaKind.Image;
@@ -157,12 +168,9 @@
     description={`Are you sure you want to permanently delete "${title}"? This action cannot be undone.`}
     confirmLabel="Delete forever"
     onConfirm={() => {
-      onPurge?.(media);
-      confirmPurgeOpen = false;
+      purgeConfirmed = true;
     }}
-    onCancel={() => {
-      confirmPurgeOpen = false;
-    }}
+    onOpenChange={handlePurgeDialogOpenChange}
     tone="danger"
   />
 {/if}

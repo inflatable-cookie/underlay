@@ -39,12 +39,18 @@
   }: Props = $props();
 
   let reloadKey = $state(0);
-  let errorLog = $state<ErrorLogDetailItem | null>(null);
+  // Derived so that an unchanged id from a replaced props object is a no-op.
+  const currentId = $derived(id);
+  let loaded = $state<{ id: string; errorLog: ErrorLogDetailItem } | null>(null);
+  const errorLog = $derived(loaded?.id === currentId ? loaded.errorLog : null);
+  let loadSequence = 0;
 
   async function loadErrorLog(fetch: typeof globalThis.fetch, token: string | null) {
     if (!token) throw new Error("Not authenticated");
-    const result = await dataLoader(id, fetch, token);
-    errorLog = result;
+    const requestedId = currentId;
+    const sequence = ++loadSequence;
+    const result = await dataLoader(requestedId, fetch, token);
+    if (sequence === loadSequence) loaded = { id: requestedId, errorLog: result };
     return result;
   }
 
@@ -77,17 +83,20 @@
   ]);
 </script>
 
-<EntityDetailPage
-  title={errorLog ? formatRequestTitle(errorLog) : title}
-  {section}
-  {backHref}
-  {backLabel}
-  dataLoader={loadErrorLog}
-  {reloadKey}
-  {meta}
-  {headerActions}
-  {content}
-/>
+<!-- A new id remounts the page, which discards any response still in flight. -->
+{#key currentId}
+  <EntityDetailPage
+    title={errorLog ? formatRequestTitle(errorLog) : title}
+    {section}
+    {backHref}
+    {backLabel}
+    dataLoader={loadErrorLog}
+    {reloadKey}
+    {meta}
+    {headerActions}
+    {content}
+  />
+{/key}
 
 {#snippet idMeta()}
   {#if errorLog}

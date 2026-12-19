@@ -20,7 +20,7 @@
     TableRow,
     TableRowAction
   } from "@inflatable-cookie/poodle-svelte";
-  import { handleRowLinkClick } from "./row-link";
+  import RowLink from "./RowLink.svelte";
 
   interface Props {
     title?: string;
@@ -243,14 +243,10 @@
     —
   {:else if column.id === "jobType"}
     <div class="underlay-system-job-list-page__job-cell">
-      <a
-        href={detailHref(job)}
-        class="underlay-system-job-list-page__job-link"
-        onclick={(event) => handleRowLinkClick(event, detailHref(job), navigate)}
-      >
+      <RowLink href={detailHref(job)} {navigate} class="underlay-system-job-list-page__job-link">
         <span class="underlay-system-job-list-page__job-title">{formatJobType(job.jobType)}</span>
         <span class="underlay-system-job-list-page__job-action">View details</span>
-      </a>
+      </RowLink>
       {#if job.errorMessage}
         <span class="underlay-system-job-list-page__job-error">{job.errorMessage}</span>
       {/if}
@@ -301,24 +297,20 @@
     gap: 0.25rem;
   }
 
-  .underlay-system-job-list-page__job-link {
+  .underlay-system-job-list-page__job-cell :global(.underlay-system-job-list-page__job-link) {
     display: inline-flex;
     align-items: baseline;
     gap: 0.5rem;
     width: fit-content;
-    border-radius: 0.25rem;
-    color: inherit;
     text-decoration: none;
   }
 
-  .underlay-system-job-list-page__job-link:hover .underlay-system-job-list-page__job-title,
-  .underlay-system-job-list-page__job-link:focus-visible .underlay-system-job-list-page__job-title {
+  .underlay-system-job-list-page__job-cell
+    :global(
+      .underlay-system-job-list-page__job-link:is(:hover, :focus-visible)
+        .underlay-system-job-list-page__job-title
+    ) {
     text-decoration: underline;
-  }
-
-  .underlay-system-job-list-page__job-link:focus-visible {
-    outline: 2px solid var(--poodle-color-accent-focusRing, var(--underlay-color-accent, #14b8a6));
-    outline-offset: 2px;
   }
 
   .underlay-system-job-list-page__job-title {
@@ -330,8 +322,11 @@
     font-size: 0.8125rem;
   }
 
-  .underlay-system-job-list-page__job-link:hover .underlay-system-job-list-page__job-action,
-  .underlay-system-job-list-page__job-link:focus-visible .underlay-system-job-list-page__job-action {
+  .underlay-system-job-list-page__job-cell
+    :global(
+      .underlay-system-job-list-page__job-link:is(:hover, :focus-visible)
+        .underlay-system-job-list-page__job-action
+    ) {
     color: var(--poodle-color-text-primary, inherit);
     text-decoration: underline;
   }

@@ -67,21 +67,37 @@
   });
 
   async function loadSessions(fetch: typeof globalThis.fetch, token: string) {
-    return await dataLoader(userId, fetch, token, {
+    const requestedUserId = userId;
+    const result = await dataLoader(requestedUserId, fetch, token, {
       page: 1,
       limit: USER_TAB_LIST_FIXED_LIMIT
     });
+    return { ...result, userId: requestedUserId };
   }
 
   const listData = useAuthenticatedData(loadSessions, {
-    defaultValue: { data: [], total: 0 },
+    defaultValue: { data: [], total: 0, userId: "" },
     // Resolve auth getters lazily (configureAuth may run after setup) and hold
     // the auto-fetch until the tab first activates.
     getAuthLoading: () => !hasActivated || (getAuthConfig()?.getAuthLoading?.() ?? false),
-    getCurrentUser: () => getAuthConfig()?.getCurrentUser?.() ?? null
+    getCurrentUser: () => getAuthConfig()?.getCurrentUser?.() ?? null,
+    queryKey: () => userId
   });
 
-  const sessions = $derived(listData.data?.data ?? []);
+  // Derived so that an unchanged id from a replaced props object is a no-op.
+  const currentUserId = $derived(userId);
+  $effect.pre(() => {
+    void currentUserId;
+    pendingRevokeSession = null;
+  });
+
+  // Data carries the user it was loaded for, so a late response for the
+  // previous one is never shown.
+  const current = $derived(listData.data?.userId === userId ? listData.data : undefined);
+  const stale = $derived(
+    Boolean(listData.data?.userId) && listData.data?.userId !== userId && !listData.error
+  );
+  const sessions = $derived(current?.data ?? []);
   const rows = $derived(
     buildUserTabRows(sessions, (session) => ({
       status: session.status,
@@ -91,7 +107,7 @@
       lastUsedAt: session.lastUsedAt
     }))
   );
-  const totalCount = $derived(resolveUserTabCount(listData.data, sessions.length));
+  const totalCount = $derived(resolveUserTabCount(current, sessions.length));
 
   $effect(() => {
     if (lastNotifiedCount !== totalCount) {
@@ -147,8 +163,7 @@
     try {
       await revokeAction(session, fetch, token);
       toastStore.push({ variant: "success", message: "Session revoked" });
-      pendingRevokeSession = null;
-      await listData.refetch();
+      void listData.refetch();
     } catch (error) {
       toastStore.push({
         variant: "error",
@@ -159,13 +174,14 @@
     }
   }
 
-  function handleRevokeCancel() {
-    pendingRevokeSession = null;
+  // The dialog stays mounted until it reports closed, after confirm or cancel.
+  function handleRevokeOpenChange(open: boolean) {
+    if (!open) pendingRevokeSession = null;
   }
 </script>
 
 {#if hasActivated}
-  {#if listData.loading && sessions.length === 0}
+  {#if stale || (listData.loading && sessions.length === 0)}
     <PageLoading presentation="inline" message="Loading sessions..." />
   {:else if listData.error}
     <Callout tone="danger" message={listData.error} announceMode="polite" />
@@ -207,6 +223,6 @@
     confirmLabel="Revoke"
     cancelLabel="Cancel"
     onConfirm={handleRevokeConfirm}
-    onCancel={handleRevokeCancel}
+    onOpenChange={handleRevokeOpenChange}
   />
 {/if}

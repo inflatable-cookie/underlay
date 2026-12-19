@@ -69,22 +69,37 @@
   const currentLimit = $derived(paginated ? USER_TAB_LIST_PAGED_LIMIT : USER_TAB_LIST_FIXED_LIMIT);
 
   async function loadActivity(fetch: typeof globalThis.fetch, token: string) {
-    return await dataLoader(userId, fetch, token, {
+    const requestedUserId = userId;
+    const result = await dataLoader(requestedUserId, fetch, token, {
       page: paginated ? currentPage : 1,
       limit: currentLimit
     });
+    return { ...result, userId: requestedUserId };
   }
 
   const listData = useAuthenticatedData(loadActivity, {
-    defaultValue: { data: [], total: 0 },
+    defaultValue: { data: [], total: 0, userId: "" },
     // Resolve auth getters lazily (configureAuth may run after setup) and hold
     // the auto-fetch until the tab first activates.
     getAuthLoading: () => !hasActivated || (getAuthConfig()?.getAuthLoading?.() ?? false),
     getCurrentUser: () => getAuthConfig()?.getCurrentUser?.() ?? null,
-    queryKey: () => JSON.stringify({ page: paginated ? currentPage : 1, limit: currentLimit })
+    queryKey: () => JSON.stringify({ userId, page: paginated ? currentPage : 1, limit: currentLimit })
   });
 
-  const entries = $derived(listData.data?.data ?? []);
+  // Derived so that an unchanged id from a replaced props object is a no-op.
+  const currentUserId = $derived(userId);
+  $effect.pre(() => {
+    void currentUserId;
+    currentPage = 1;
+  });
+
+  // Data carries the user it was loaded for, so a late response for the
+  // previous one is never shown.
+  const current = $derived(listData.data?.userId === userId ? listData.data : undefined);
+  const stale = $derived(
+    Boolean(listData.data?.userId) && listData.data?.userId !== userId && !listData.error
+  );
+  const entries = $derived(current?.data ?? []);
   const rows = $derived(
     buildUserTabRows(entries, (entry) => ({
       occurredAt: entry.occurredAt,
@@ -94,7 +109,7 @@
       actorEmail: entry.actor?.email ?? ""
     }))
   );
-  const totalCount = $derived(resolveUserTabCount(listData.data, entries.length));
+  const totalCount = $derived(resolveUserTabCount(current, entries.length));
   const totalPages = $derived(Math.max(1, Math.ceil(totalCount / currentLimit)));
   const showPagination = $derived(paginated && totalPages > 1);
 
@@ -148,7 +163,7 @@
 </script>
 
 {#if hasActivated}
-  {#if listData.loading && entries.length === 0}
+  {#if stale || (listData.loading && entries.length === 0)}
     <PageLoading presentation="inline" message="Loading activity..." />
   {:else if listData.error}
     <Callout tone="danger" message={listData.error} announceMode="polite" />

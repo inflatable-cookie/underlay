@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { defaultNavigate } from "./navigation";
   import { getAuthConfig } from "../runtime/auth";
   import { useToasts } from "../runtime/feedback";
@@ -59,7 +60,12 @@
   const toastStore = useToasts();
   const authConfig = getAuthConfig();
 
-  let task = $state<SystemScheduledTaskDetailItem | null>(null);
+  // Derived so that an unchanged id from a replaced props object is a no-op.
+  const currentId = $derived(id);
+  let loaded = $state<{ id: string; task: SystemScheduledTaskDetailItem } | null>(null);
+  const task = $derived(loaded?.id === currentId ? loaded.task : null);
+  let loadSequence = 0;
+  let jobsSequence = 0;
   let activeTab = $state("details");
   let reloadKey = $state(0);
   let jobs = $state<SystemJobListItem[]>([]);
@@ -69,9 +75,13 @@
 
   async function loadTask(fetch: typeof globalThis.fetch, token: string | null) {
     if (!token) throw new Error("Not authenticated");
-    const result = await dataLoader(id, fetch, token);
-    task = result;
-    jobsLoaded = false;
+    const requestedId = currentId;
+    const sequence = ++loadSequence;
+    const result = await dataLoader(requestedId, fetch, token);
+    if (sequence === loadSequence) {
+      loaded = { id: requestedId, task: result };
+      jobsLoaded = false;
+    }
     return result;
   }
 
@@ -81,18 +91,34 @@
     const token = authConfig?.getToken?.() ?? null;
     if (!token) return;
 
+    const sequence = ++jobsSequence;
     jobsLoading = true;
     jobsError = null;
     try {
       const result = await jobRunsLoader(task, fetch, token);
+      if (sequence !== jobsSequence) return;
       jobs = Array.isArray(result) ? result : result.data;
       jobsLoaded = true;
     } catch (error) {
+      if (sequence !== jobsSequence) return;
       jobsError = error instanceof Error ? error.message : "Failed to load job runs";
     } finally {
-      jobsLoading = false;
+      if (sequence === jobsSequence) jobsLoading = false;
     }
   }
+
+  // Job runs belong to one task, so drop them and any request in flight.
+  $effect.pre(() => {
+    void currentId;
+    untrack(() => {
+      jobsSequence += 1;
+      jobs = [];
+      jobsLoaded = false;
+      jobsLoading = false;
+      jobsError = null;
+      activeTab = "details";
+    });
+  });
 
   $effect(() => {
     if (activeTab === "job-runs") {
@@ -251,22 +277,25 @@
 
 </script>
 
-<EntityDetailPage
-  title={task ? formatTitle(task) : title}
-  {section}
-  {backHref}
-  {backLabel}
-  dataLoader={loadTask}
-  {reloadKey}
-  meta={meta}
-  tabs={tabs}
-  tabsSize="sm"
-  keepMountedTabs
-  onTabChange={(tabId) => {
-    activeTab = tabId;
-  }}
-  {headerActions}
-/>
+<!-- A new id remounts the page, which discards any response still in flight. -->
+{#key currentId}
+  <EntityDetailPage
+    title={task ? formatTitle(task) : title}
+    {section}
+    {backHref}
+    {backLabel}
+    dataLoader={loadTask}
+    {reloadKey}
+    meta={meta}
+    tabs={tabs}
+    tabsSize="sm"
+    keepMountedTabs
+    onTabChange={(tabId) => {
+      activeTab = tabId;
+    }}
+    {headerActions}
+  />
+{/key}
 
 {#snippet idMeta()}
   {#if task}

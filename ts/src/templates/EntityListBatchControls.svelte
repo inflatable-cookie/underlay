@@ -41,6 +41,33 @@
     onDialogSubmit,
     onDialogCancel
   }: Props = $props();
+
+  // The batch controller clears `pendingAction` while `onConfirm` is still
+  // running. Hold the action until the dialog reports that it has closed.
+  let dialogAction = $state<typeof pendingAction>(null);
+  let dialogDescription = $state("");
+  let confirming = false;
+
+  $effect.pre(() => {
+    if (pendingAction) {
+      dialogAction = pendingAction;
+      dialogDescription = confirmDescription;
+    } else if (!confirming) {
+      dialogAction = null;
+    }
+  });
+
+  async function handleConfirm(): Promise<void> {
+    confirming = true;
+    await onConfirmPendingAction();
+  }
+
+  function handleConfirmOpenChange(open: boolean): void {
+    if (open) return;
+    confirming = false;
+    dialogAction = null;
+    if (pendingAction) onCancelPendingAction();
+  }
 </script>
 
 <!-- Batch action bar -->
@@ -59,16 +86,16 @@
 {/if}
 
 <!-- Batch action confirmation dialog -->
-{#if pendingAction}
+{#if dialogAction}
   <AlertDialog
     open={true}
-    title={pendingAction.confirm?.title ?? "Confirm"}
-    description={confirmDescription}
-    confirmLabel={pendingAction.confirm?.confirmLabel ?? "Confirm"}
-    cancelLabel={pendingAction.confirm?.cancelLabel ?? "Cancel"}
-    tone={pendingAction.variant === "danger" ? "danger" : "warning"}
-    onConfirm={onConfirmPendingAction}
-    onCancel={onCancelPendingAction}
+    title={dialogAction.confirm?.title ?? "Confirm"}
+    description={dialogDescription}
+    confirmLabel={dialogAction.confirm?.confirmLabel ?? "Confirm"}
+    cancelLabel={dialogAction.confirm?.cancelLabel ?? "Cancel"}
+    tone={dialogAction.variant === "danger" ? "danger" : "warning"}
+    onConfirm={handleConfirm}
+    onOpenChange={handleConfirmOpenChange}
   />
 {/if}
 

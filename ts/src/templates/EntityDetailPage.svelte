@@ -223,14 +223,14 @@
     confirmInFlight = true;
     try {
       await invokeActionHandler(action);
-      pendingAction = null;
     } finally {
       confirmInFlight = false;
     }
   }
 
-  function handleCancel() {
-    pendingAction = null;
+  // The dialog stays mounted until it reports closed, after confirm or cancel.
+  function handleConfirmOpenChange(open: boolean) {
+    if (!open) pendingAction = null;
   }
 
   // Decided once at init: only fetch when a loader is supplied; pages with a
@@ -550,7 +550,7 @@
       : "Cancel"}
     tone={pendingAction.tone === "danger" ? "danger" : "warning"}
     onConfirm={handleConfirm}
-    onCancel={handleCancel}
+    onOpenChange={handleConfirmOpenChange}
   />
 {/if}
 

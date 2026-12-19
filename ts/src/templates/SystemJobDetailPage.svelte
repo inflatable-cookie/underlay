@@ -56,13 +56,19 @@
   const toastStore = useToasts();
   const authConfig = getAuthConfig();
 
-  let job = $state<SystemJobDetailItem | null>(null);
+  // Derived so that an unchanged id from a replaced props object is a no-op.
+  const currentId = $derived(id);
+  let loaded = $state<{ id: string; job: SystemJobDetailItem } | null>(null);
+  const job = $derived(loaded?.id === currentId ? loaded.job : null);
+  let loadSequence = 0;
   let reloadKey = $state(0);
 
   async function loadJob(fetch: typeof globalThis.fetch, token: string | null) {
     if (!token) throw new Error("Not authenticated");
-    const result = await dataLoader(id, fetch, token);
-    job = result;
+    const requestedId = currentId;
+    const sequence = ++loadSequence;
+    const result = await dataLoader(requestedId, fetch, token);
+    if (sequence === loadSequence) loaded = { id: requestedId, job: result };
     return result;
   }
 
@@ -152,17 +158,20 @@
   );
 </script>
 
-<EntityDetailPage
-  title={job ? formatTitle(job) : title}
-  {section}
-  {backHref}
-  {backLabel}
-  dataLoader={loadJob}
-  {reloadKey}
-  meta={meta}
-  {headerActions}
-  {content}
-/>
+<!-- A new id remounts the page, which discards any response still in flight. -->
+{#key currentId}
+  <EntityDetailPage
+    title={job ? formatTitle(job) : title}
+    {section}
+    {backHref}
+    {backLabel}
+    dataLoader={loadJob}
+    {reloadKey}
+    meta={meta}
+    {headerActions}
+    {content}
+  />
+{/key}
 
 {#snippet idMeta()}
   {#if job}

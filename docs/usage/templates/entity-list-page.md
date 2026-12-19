@@ -167,7 +167,7 @@ into `src/lib/cards/*` over `EntityListCard`.
 | `presentation` | `"cards" \| "table" \| "log"` | Yes | List presentation mode |
 | `renderItem` | `Snippet<[item, context]>` | For cards | Card renderer |
 | `columns` | `TableColumn[]` | For table | Table column config |
-| `rowHref` | `(row) => string \| null` | No | Optional real link target for each table row |
+| `rowHref` | `(row) => string \| null` | No | Optional link target for each table row, wrapped around the first row-header cell (`isRowHeader` not `false`); a cell with its own controls gets a separate `View` link |
 | `rowLinkLabel` | `(row) => string \| null` | No | Accessible label for each row link |
 | `rowNavigate` | `(href) => unknown` | No | Custom navigator for ordinary row-link clicks; modified clicks stay with the browser |
 

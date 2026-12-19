@@ -238,12 +238,6 @@
 
 <style>
   .underlay-users-list__email-link {
-    color: inherit;
-    text-decoration: none;
     font-weight: 500;
-  }
-
-  .underlay-users-list__email-link:hover {
-    text-decoration: underline;
   }
 </style>
