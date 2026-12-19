@@ -10,6 +10,7 @@ import {
 } from "../patterns/navigation";
 
 // Re-export types and state functions for convenience
+export { withoutUnsavedChangesPrompt } from "../patterns/unsaved-changes-navigation";
 export type { NavigationContext } from "../patterns/navigation";
 export { storePageState, retrievePageState, consumePageState } from "../patterns/navigation";
 
@@ -54,6 +55,10 @@ export function navigateBack(fallbackHref?: string): string {
 	return target;
 }
 
+export function defaultNavigate(href: string): Promise<void> {
+	return goto(href);
+}
+
 /**
  * Legacy cancel-button navigation helper.
  *
@@ -63,7 +68,12 @@ export function navigateOnCancel(cancelHref: string | undefined): void {
 	if (!browser) return;
 
 	if (cancelHref) {
-		window.location.href = cancelHref;
+		const target = new URL(cancelHref, window.location.href);
+		if (target.origin === window.location.origin) {
+			void defaultNavigate(target.href);
+		} else {
+			window.location.href = target.href;
+		}
 		return;
 	}
 
@@ -71,14 +81,14 @@ export function navigateOnCancel(cancelHref: string | undefined): void {
 	if (parentPath !== "/") {
 		const url = new URL(window.location.href);
 		url.pathname = parentPath;
-		window.location.href = url.toString();
+		void defaultNavigate(url.href);
 		return;
 	}
 
 	if (window.history.length > 1) {
 		window.history.back();
 	} else {
-		window.location.href = "/";
+		void defaultNavigate("/");
 	}
 }
 

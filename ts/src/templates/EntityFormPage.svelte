@@ -16,11 +16,17 @@
     SpaSubmitHandler,
     SpaNavigateFn
   } from "../patterns/spa-form-types";
+  import { defaultNavigate } from "../client/navigation";
+  import { createUnsavedChangesGuard } from "../patterns/unsaved-changes.svelte";
+  import UnsavedChangesDialog from "../patterns/UnsavedChangesDialog.svelte";
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type SnippetLike = Snippet | ((...args: any[]) => any);
 
   interface Props {
+    warnOnUnsavedChanges?: boolean;
+    /** Unsaved state for edits outside the form DOM. Use a revision to track concurrent edits. */
+    dirty?: boolean | number;
     title?: string;
     section?: string;
     subtitle?: string;
@@ -77,6 +83,8 @@
     onSubmit,
     onResult,
     navigate,
+    warnOnUnsavedChanges = true,
+    dirty = false,
     children
   }: Props = $props();
 
@@ -106,9 +114,12 @@
   }));
   const resolvedBackInfo = $derived(getResolvedBackInfo());
 
-  const defaultNavigate: SpaNavigateFn = (url: string) => {
-    window.location.href = url;
-  };
+  let form = $state<HTMLFormElement>();
+  const guard = createUnsavedChangesGuard({
+    form: () => form,
+    enabled: () => warnOnUnsavedChanges,
+    dirty: () => dirty
+  });
 
   function handleFormData(event: FormDataEvent) {
     if (onSubmit) return;
@@ -138,6 +149,7 @@
       success = null;
 
       try {
+        const submitted = guard.captureSubmission();
         const formData = new FormData(node);
         prepare?.(formData);
 
@@ -146,6 +158,7 @@
           return;
         }
 
+        if (result.success) guard.markSaved(submitted);
         success = result.success;
         error = result.error ?? null;
         fieldErrors = result.fieldErrors ?? null;
@@ -176,6 +189,8 @@
     };
   };
 </script>
+
+<UnsavedChangesDialog {guard} />
 
 <div class="underlay-entity-form-page">
   <div class="underlay-entity-form-page__header">
@@ -250,6 +265,7 @@
     <div class={`underlay-entity-form-page__content underlay-entity-form-page__content--${contentLayout}`}>
       <Card>
         <form
+          bind:this={form}
           {method}
           onformdata={handleFormData}
           use:spaEnhance

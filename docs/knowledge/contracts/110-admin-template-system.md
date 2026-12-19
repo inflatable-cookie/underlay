@@ -731,6 +731,38 @@ Disallowed posture:
   create/edit route on raw `PageHeader` plus local shell composition just
   because it existed first
 
+### Unsaved changes
+
+`EntityFormPage` and `SpaFormShell` warn by default. Set
+`warnOnUnsavedChanges={false}` to opt out. For a dirty form, SvelteKit
+navigation opens the Poodle discard dialog. Staying retains the current entry
+and values. Discarding continues to the requested destination and replays
+history traversal in its original direction. Leaving the document uses the
+browser's confirmation.
+
+The guard compares live form values, including hidden fields, rich text and
+files, with the baseline. Initial values populated before a user edits the
+form establish the baseline. Action metadata can use
+`data-underlay-ignore-dirty`. Use `dirty` for state outside the form.
+When that state can change during a request, pass a new numeric revision on
+each edit so the guard can distinguish it from the saved revision.
+
+A successful SPA submission acknowledges the submitted values before result
+callbacks and redirect navigation. Failed submissions leave the baseline
+intact. Changes made during a save remain protected. Redirects after a
+successful save use the shared SvelteKit navigator unless the caller supplies
+`navigate`.
+
+Programmatic navigation to the default `/login` route bypasses the guard.
+Use `withoutUnsavedChangesPrompt` for forced sign-out or session-expiry
+navigation to other routes. Return the navigation promise from the callback.
+
+Custom SvelteKit forms can install `createUnsavedChangesGuard` during
+component initialization and render `UnsavedChangesDialog` alongside the
+form. This pattern belongs to the Svelte layer. SvelteKit remains an optional
+package peer.
+
+
 ## Ownership Split
 
 Templates own:

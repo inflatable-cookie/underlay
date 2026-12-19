@@ -772,7 +772,26 @@ as a footer under stacked fields, set `showTopBorder`.
 
 ### Create/Edit Page Pattern
 
-Both create and edit pages use `SpaFormShell`:
+This example uses `SpaFormShell` for both create and edit pages.
+
+`SpaFormShell` and `EntityFormPage` prompt before leaving with unsaved
+changes. Use ordinary SvelteKit links or `navigateOnCancel` for Cancel
+actions. Set `warnOnUnsavedChanges={false}` on forms that can be abandoned
+freely. Pass `dirty={hasUnsavedEditorState}` for edits that the form cannot
+observe, or pass an incrementing revision if that state can change during a
+save. For forced navigation to a custom sign-in route, use
+`withoutUnsavedChangesPrompt(() => goto(signInHref))` from
+`@inflatable-cookie/underlay/client/navigation`.
+
+For a custom form, import `createUnsavedChangesGuard` and
+`UnsavedChangesDialog` from `@inflatable-cookie/underlay/patterns`.
+Initialize the guard with `{ form: () => formElement }`, bind
+`formElement` to the form, and render `<UnsavedChangesDialog {guard} />`.
+Capture the baseline with `guard.captureSubmission()` when saving and call
+`guard.markSaved(submitted)` after success, before redirecting. Call
+`guard.reset()` after replacing form values with newly loaded data.
+
+See the [admin template contract](../knowledge/contracts/110-admin-template-system.md#unsaved-changes).
 
 ```svelte
 <script lang="ts">

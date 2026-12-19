@@ -294,10 +294,10 @@
 
 <FormActions align="end" showTopBorder>
   <div class="underlay-user-form__actions" bind:this={actionBarElement}>
-    <input type="hidden" name="intent" value={intent} />
+    <input type="hidden" data-underlay-ignore-dirty name="intent" value={intent} />
 
     {#if returnTo}
-      <input type="hidden" name="returnTo" value={returnTo} />
+      <input type="hidden" data-underlay-ignore-dirty name="returnTo" value={returnTo} />
     {/if}
 
     <Button type="button" variant="ghost" onClick={handleCancel}>
