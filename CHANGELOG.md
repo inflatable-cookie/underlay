@@ -6,21 +6,6 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
-### Breaking
-
-- **Config contract 3.0 (breaking).** The deprecated public URL environment
-  bridge is removed. Upgrade Rust, TypeScript and standalone config together;
-  see the [Rust upgrade note](rust/CHANGELOG.md#breaking).
-
-- **Consumer Upgrade Impact (breaking).** SvelteKit owns CSP for its rendered
-  pages under Contract 020. Apps using Underlay's nonce hooks must migrate
-  when upgrading to `ts-v0.15.0`. See the
-  [TypeScript migration note](ts/CHANGELOG.md#breaking).
-- **Config contract 2.0 (breaking).** `statement_cache_capacity = 0` with
-  `pooling = "transaction"` is now a config error in the Rust and TypeScript
-  loaders. See the [Rust](rust/CHANGELOG.md#breaking) and
-  [historical config notes](ts/CHANGELOG.md#0180---2026-12-13).
-
 ## [0.18.0] - 2026-12-13
 
 ### Changed
@@ -30,6 +15,29 @@ release notes after 0.13.x.
   config and optional Svelte peers. See the
   [0.18.0 upgrade note](docs/guides/190-upgrade-compatibility.md#upgrading-to-0180)
   for dependency changes and rollback pins.
+
+## [0.16.0] - 2026-12-13
+
+### Breaking
+
+- **Config contract 3.0 (breaking).** Released in `rust-v0.16.0`,
+  `ts-v0.17.0` and `config-v0.16.0`. The deprecated public URL environment
+  bridge is removed. Upgrade Rust, TypeScript and standalone config together;
+  see the [Rust upgrade note](rust/CHANGELOG.md#0160---2026-12-13).
+
+## [0.15.0] - 2026-12-11
+
+### Breaking
+
+- **Config contract 2.0 (breaking).** Released in `rust-v0.15.0`,
+  `ts-v0.16.0` and `config-v0.15.0`. `statement_cache_capacity = 0` with
+  `pooling = "transaction"` is now a config error in the Rust and TypeScript
+  loaders. See the [Rust](rust/CHANGELOG.md#0150---2026-12-11) and
+  [historical config notes](ts/CHANGELOG.md#0180---2026-12-13).
+- **Consumer Upgrade Impact (breaking).** Released in `ts-v0.15.0`. SvelteKit
+  owns CSP for its rendered pages under Contract 020. Apps using Underlay's
+  nonce hooks must migrate. See the
+  [TypeScript migration note](ts/CHANGELOG.md#0150---2026-12-11).
 
 ## [0.14.0] - 2026-12-11
 
