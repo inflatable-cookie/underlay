@@ -12,6 +12,7 @@ It owns the repeated error-log posture:
 - compact request/error table layout
 - optional stats cards
 - expandable detail rows with message and context
+- real row links to the error detail page, preserving modified clicks
 
 Use it when an app is rendering the standard platform error-log surface and the
 main variation is just which client command family supplies list, detail, and
@@ -75,6 +76,8 @@ stats data.
 | `title` | `string` | No | Page title, defaults to `Error Log` |
 | `backHref` | `string` | No | Back-link target, defaults to `/system` |
 | `backLabel` | `string` | No | Back-link label, defaults to `Back to system` |
+| `detailHref` | `(log) => string` | No | Row detail link target, defaults to `/system/errors/:id` |
+| `navigate` | `(href) => unknown` | No | Custom navigator for ordinary row-link clicks |
 
 ## Query Variants
 

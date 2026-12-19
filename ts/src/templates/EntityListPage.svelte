@@ -112,6 +112,15 @@
     /** For table: externally controlled expanded rows */
     expandedRowIds?: string[];
 
+    /** For table: optional row link resolver rendering a real link per row */
+    rowHref?: EntityListSharedProps<T>["rowHref"];
+
+    /** For table: accessible label for the row link */
+    rowLinkLabel?: EntityListSharedProps<T>["rowLinkLabel"];
+
+    /** For table: optional client-side navigator for ordinary row-link clicks */
+    rowNavigate?: EntityListSharedProps<T>["rowNavigate"];
+
     /** For table: row action selection handler */
     onRowActionSelect?: (row: TableRow<T>, action: TableRowAction) => void;
 
@@ -229,6 +238,9 @@
     renderCell,
     renderExpandedRow,
     expandedRowIds,
+    rowHref,
+    rowLinkLabel,
+    rowNavigate,
     onRowActionSelect,
     toLogEntries,
     actionIcon,
@@ -497,6 +509,9 @@
     {renderCell}
     {renderExpandedRow}
     {expandedRowIds}
+    {rowHref}
+    {rowLinkLabel}
+    {rowNavigate}
     {onRowActionSelect}
     {toLogEntries}
     {actionIcon}

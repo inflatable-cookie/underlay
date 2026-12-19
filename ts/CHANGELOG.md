@@ -12,6 +12,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   [migration guide](https://github.com/inflatable-cookie/poodle/blob/v0.6.1/docs/release-notes/0.6.0.md)
   for their own imports. Nightfire `0.7.0` still declares Poodle below `0.6`,
   so npm refuses that pair and Bun installs it outside Nightfire's range.
+- Shared table lists accept optional `rowHref`, `rowLinkLabel`, and `rowNavigate`
+  props for real row links. `SystemJobListPage` exposes each job row's visible
+  `View details` link, and `UsersListPage` plus `ErrorLogListPage` link rows to
+  their detail pages. Links preserve modified clicks and custom navigators while
+  leaving row actions and selection intact.
+
+### Fixed
+
+- Moving media to trash no longer logs a Svelte `derived_inert` warning from
+  the shared actions menu.
 
 ## [0.18.4] - 2026-12-19
 

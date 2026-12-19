@@ -39,6 +39,8 @@
     roleTone?: (role: string) => PillTone;
     statusTone?: (status: string) => PillTone;
     usersBaseHref?: string;
+    detailHref?: (user: T) => string;
+    navigate?: (href: string) => unknown;
     addLabel?: string;
     canAdd?: boolean;
     onAdd?: () => void;
@@ -68,6 +70,8 @@
     roleTone = getUserRoleTone,
     statusTone = getUserStatusTone,
     usersBaseHref = "/users",
+    detailHref,
+    navigate,
     addLabel = "Add user",
     canAdd = true,
     onAdd,
@@ -127,6 +131,18 @@
       : [])
   ]);
 
+  function getUserDetailHref(user: T): string {
+    return detailHref ? detailHref(user) : `${usersBaseHref}/${user.id}`;
+  }
+
+  function rowHref(row: TableRow<T>): string | null {
+    return row.data ? getUserDetailHref(row.data) : null;
+  }
+
+  function rowLinkLabel(row: TableRow<T>): string {
+    return row.data?.email ?? "";
+  }
+
   function getRowActions(row: TableRow<T>): TableRowAction[] {
     return [
       { value: "edit", label: "Edit" },
@@ -176,7 +192,7 @@
 {#snippet renderCell(column: TableColumn, row: TableRow<T>, value: string)}
   {@const user = row.data}
   {#if column.id === "email" && user}
-    <a href={`${usersBaseHref}/${user.id}`} class="underlay-users-list__email-link">{value}</a>
+    <span class="underlay-users-list__email-link">{value}</span>
   {:else if column.id === "role" && user}
     <PoodlePill tone={roleTone(user.role)} appearance="badge" size="sm">{user.role}</PoodlePill>
   {:else if column.id === "status" && user}
@@ -207,6 +223,9 @@
   {filters}
   rowActions={getRowActions}
   renderCell={renderCell}
+  {rowHref}
+  {rowLinkLabel}
+  rowNavigate={navigate}
   onRowActionSelect={handleRowActionSelect}
   {query}
   {onQueryChange}

@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 
 import MediaActionsMenu from "../../src/templates/MediaActionsMenu.svelte";
 import MediaActionsMenuCustomTriggerHarness from "../fixtures/MediaActionsMenuCustomTriggerHarness.svelte";
+import MediaActionsMenuTrashHarness from "../fixtures/MediaActionsMenuTrashHarness.svelte";
 
 const media = {
 	id: "media-1",
@@ -37,5 +38,30 @@ describe("templates/MediaActionsMenu", () => {
 
 		expect(await screen.findByRole("menuitem", { name: "Replace file" })).toBeTruthy();
 		expect(screen.getAllByText("Custom media actions")).toHaveLength(1);
+	});
+
+	it("moves media to trash without logging a derived_inert warning", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			render(MediaActionsMenuTrashHarness);
+
+			const trigger = document.querySelector<HTMLElement>(
+				'.poodle-menu__trigger[aria-label="Media actions"]',
+			);
+			if (!trigger) throw new Error("Media actions menu trigger is missing");
+			await fireEvent.click(trigger);
+			await fireEvent.click(await screen.findByRole("menuitem", { name: "Move to trash" }));
+
+			const dialog = await screen.findByRole("alertdialog");
+			await fireEvent.click(within(dialog).getByRole("button", { name: "Move to trash" }));
+
+			await waitFor(() => {
+				expect(screen.queryByText("Example image")).toBeNull();
+			});
+			const warnings = warn.mock.calls.map((args) => args.join(" "));
+			expect(warnings.some((message) => message.includes("derived_inert"))).toBe(false);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 });

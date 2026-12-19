@@ -45,6 +45,7 @@
   const replaceContext = $derived(sourceContext ?? defaultContext);
 
   let restoreOpen = $state(false);
+  let completedDeleteWasPermanent = false;
 
   const copies = $derived(
     media.originalFilename
@@ -106,6 +107,7 @@
           "This hides the media from the main library. You can restore it later from trash.",
         confirmLabel: "Move to trash",
         execute: async () => {
+          completedDeleteWasPermanent = false;
           try {
             await softDeleteAction(media);
           } catch (error) {
@@ -122,6 +124,7 @@
         description: "This removes the media and all versions permanently. This cannot be undone.",
         confirmLabel: "Permanently delete",
         execute: async () => {
+          completedDeleteWasPermanent = true;
           try {
             await purgeAction(media);
           } catch (error) {
@@ -135,7 +138,7 @@
   });
 
   function handleDeleteSuccess() {
-    if (isDeleted) {
+    if (completedDeleteWasPermanent) {
       toastStore.push({ variant: "success", message: "Media permanently deleted" });
       onPurgeSuccess?.();
     } else {
