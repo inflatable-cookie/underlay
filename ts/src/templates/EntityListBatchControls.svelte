@@ -2,6 +2,7 @@
   import { AlertDialog, BulkActionBar, Dialog } from "@inflatable-cookie/poodle-svelte";
   import type { BulkAction } from "@inflatable-cookie/poodle-svelte";
   import type { BatchAction } from "../patterns/batch-actions.svelte";
+  import { createRetainedDialog } from "./dialog-state.svelte";
   import type { BatchActionConfig } from "./template.types";
 
   interface Props {
@@ -44,16 +45,17 @@
 
   // The batch controller clears `pendingAction` while `onConfirm` is still
   // running. Hold the action until the dialog reports that it has closed.
-  let dialogAction = $state<typeof pendingAction>(null);
-  let dialogDescription = $state("");
+  const confirmDialog = createRetainedDialog<{
+    action: BatchAction<string>;
+    description: string;
+  }>();
   let confirming = false;
 
   $effect.pre(() => {
-    if (pendingAction) {
-      dialogAction = pendingAction;
-      dialogDescription = confirmDescription;
-    } else if (!confirming) {
-      dialogAction = null;
+    if (pendingAction && (!confirmDialog.open || confirmDialog.payload?.action !== pendingAction)) {
+      confirmDialog.request({ action: pendingAction, description: confirmDescription });
+    } else if (!pendingAction && !confirming && confirmDialog.open) {
+      confirmDialog.reset();
     }
   });
 
@@ -65,7 +67,7 @@
   function handleConfirmOpenChange(open: boolean): void {
     if (open) return;
     confirming = false;
-    dialogAction = null;
+    confirmDialog.handleOpenChange(false);
     if (pendingAction) onCancelPendingAction();
   }
 </script>
@@ -85,15 +87,15 @@
   />
 {/if}
 
-<!-- Batch action confirmation dialog -->
-{#if dialogAction}
+<!-- Batch action confirmation dialog stays mounted through close so focus returns. -->
+{#if confirmDialog.mounted}
   <AlertDialog
-    open={true}
-    title={dialogAction.confirm?.title ?? "Confirm"}
-    description={dialogDescription}
-    confirmLabel={dialogAction.confirm?.confirmLabel ?? "Confirm"}
-    cancelLabel={dialogAction.confirm?.cancelLabel ?? "Cancel"}
-    tone={dialogAction.variant === "danger" ? "danger" : "warning"}
+    open={confirmDialog.open}
+    title={confirmDialog.payload?.action.confirm?.title ?? "Confirm"}
+    description={confirmDialog.payload?.description ?? ""}
+    confirmLabel={confirmDialog.payload?.action.confirm?.confirmLabel ?? "Confirm"}
+    cancelLabel={confirmDialog.payload?.action.confirm?.cancelLabel ?? "Cancel"}
+    tone={confirmDialog.payload?.action.variant === "danger" ? "danger" : "warning"}
     onConfirm={handleConfirm}
     onOpenChange={handleConfirmOpenChange}
   />

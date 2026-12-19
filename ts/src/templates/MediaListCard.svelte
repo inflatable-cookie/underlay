@@ -11,6 +11,7 @@
     type MediaVisibility as MediaVisibilityType
   } from "../runtime/media";
   import { default as EntityListCard } from "./EntityListCard.svelte";
+  import { createRetainedDialog } from "./dialog-state.svelte";
   import type { EntityListCardBadge } from "./entity-list-card.types";
   import { listChecks, lock } from "../icons.generated";
 
@@ -56,8 +57,15 @@
     onCopyId
   }: Props = $props();
 
-  let confirmDeleteOpen = $state(false);
   let deleteConfirmed = false;
+  let cardRoot = $state<HTMLElement | null>(null);
+  const deleteDialog = createRetainedDialog<MediaListCardItem>((closedMedia) => {
+    const shouldDelete = deleteConfirmed;
+    deleteConfirmed = false;
+    if (shouldDelete) {
+      onDelete?.(closedMedia.id);
+    }
+  });
   let failedThumbnailUrl = $state<string | null>(null);
 
   const normalizedKind = $derived(normalizeMediaKind(media.kind));
@@ -151,16 +159,6 @@
     });
   }
 
-  // AlertDialog is still running while `onConfirm` returns, so unmount it and
-  // delete only once it reports that it has closed.
-  function handleDeleteDialogOpenChange(open: boolean): void {
-    if (open) return;
-    confirmDeleteOpen = false;
-    if (!deleteConfirmed) return;
-    deleteConfirmed = false;
-    onDelete?.(media.id);
-  }
-
   function handleContextAction(value: string): void {
     if (value === "copy-id") {
       void onCopyId?.(media.id);
@@ -168,7 +166,8 @@
     }
 
     if (value === "delete") {
-      confirmDeleteOpen = true;
+      const trigger = cardRoot?.querySelector<HTMLElement>('button[aria-label="Media actions"]');
+      deleteDialog.request(media, trigger ?? null);
     }
   }
 </script>
@@ -211,6 +210,7 @@
   </span>
 {/snippet}
 
+<div class="underlay-media-list-card" bind:this={cardRoot}>
 <EntityListCard
   title={title}
   {subtitle}
@@ -231,22 +231,27 @@
   onContextAction={handleContextAction}
   onClick={selectionMode || reorderMode ? undefined : handleOpen}
 />
+</div>
 
-{#if confirmDeleteOpen}
+{#if deleteDialog.mounted}
   <AlertDialog
-    open={confirmDeleteOpen}
+    open={deleteDialog.open}
     title="Move media to trash"
-    description={`Are you sure you want to move "${title}" to trash? You can restore it later.`}
+    description={`Are you sure you want to move "${deleteDialog.payload?.title ?? media.title ?? media.originalFilename ?? "this media"}" to trash? You can restore it later.`}
     confirmLabel="Move to trash"
     onConfirm={() => {
       deleteConfirmed = true;
     }}
-    onOpenChange={handleDeleteDialogOpenChange}
+    onOpenChange={deleteDialog.handleOpenChange}
     tone="danger"
   />
 {/if}
 
 <style>
+  .underlay-media-list-card {
+    display: contents;
+  }
+
   .underlay-media-list-card__thumbnail {
     display: block;
     width: 100%;

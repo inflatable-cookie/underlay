@@ -18,6 +18,7 @@
   } from "@inflatable-cookie/poodle-svelte";
   import type { ControlDensity, ControlSize } from "@inflatable-cookie/poodle-svelte";
   import { default as EntityMetaItem } from "./EntityMetaItem.svelte";
+  import { createRetainedDialog } from "./dialog-state.svelte";
   import DetailDataTab from "./DetailDataTab.svelte";
   import type {
     DetailActionConfig,
@@ -176,7 +177,8 @@
   const mountedTabsSet = new Set<string>();
   let mountedTabsVersion = $state(0);
   let actionError = $state<string | null>(null);
-  let pendingAction: DetailActionConfig | null = $state(null);
+  const confirmDialog = createRetainedDialog<DetailActionConfig>();
+  const pendingAction = $derived(confirmDialog.payload);
   let isNarrowViewport = $state(false);
   const pageActionItems = $derived(
     pageActions.map((action, index) => ({
@@ -200,7 +202,7 @@
 
   function handleAction(action: DetailActionConfig) {
     if (action.confirm) {
-      pendingAction = action;
+      confirmDialog.request(action);
     } else {
       void invokeActionHandler(action);
     }
@@ -218,7 +220,7 @@
   let confirmInFlight = false;
 
   async function handleConfirm() {
-    const action = pendingAction;
+    const action = confirmDialog.payload;
     if (!action || confirmInFlight) return;
     confirmInFlight = true;
     try {
@@ -228,10 +230,32 @@
     }
   }
 
-  // The dialog stays mounted until it reports closed, after confirm or cancel.
-  function handleConfirmOpenChange(open: boolean) {
-    if (!open) pendingAction = null;
-  }
+  const confirmTitle = $derived(
+    pendingAction
+      ? typeof pendingAction.confirm === "object"
+        ? pendingAction.confirm.title
+        : `${pendingAction.label}?`
+      : "Confirm"
+  );
+  const confirmDescription = $derived(
+    pendingAction
+      ? typeof pendingAction.confirm === "object"
+        ? pendingAction.confirm.description
+        : `Are you sure you want to ${pendingAction.label.toLowerCase()}?`
+      : ""
+  );
+  const confirmLabel = $derived(
+    pendingAction
+      ? typeof pendingAction.confirm === "object"
+        ? (pendingAction.confirm.confirmLabel ?? pendingAction.label)
+        : pendingAction.label
+      : "Confirm"
+  );
+  const confirmCancelLabel = $derived(
+    pendingAction && typeof pendingAction.confirm === "object"
+      ? (pendingAction.confirm.cancelLabel ?? "Cancel")
+      : "Cancel"
+  );
 
   // Decided once at init: only fetch when a loader is supplied; pages with a
   // preloaded `item` skip the authenticated-data machinery entirely.
@@ -462,8 +486,9 @@
             ariaLabel={`${section ?? title} actions`}
             triggerAriaLabel={`${section ?? title} actions`}
             onAction={handlePageActionSelect}
+            triggerIsInteractive
           >
-            {#snippet trigger()}
+            {#snippet trigger({ expanded, hasPopup })}
               <IconButton
                 type="button"
                 icon="ellipsis"
@@ -471,6 +496,8 @@
                 size={headerActionSize}
                 ariaLabel={`${section ?? title} actions`}
                 tooltip="Actions"
+                {expanded}
+                {hasPopup}
               />
             {/snippet}
           </Menu>
@@ -532,25 +559,17 @@
   </div>
 {/if}
 
-<!-- Action confirmation dialog -->
-{#if pendingAction}
+<!-- Action confirmation dialog stays mounted through close so focus returns. -->
+{#if confirmDialog.mounted}
   <AlertDialog
-    open={true}
-    title={typeof pendingAction.confirm === "object" 
-      ? pendingAction.confirm.title 
-      : `${pendingAction.label}?`}
-    description={typeof pendingAction.confirm === "object" 
-      ? pendingAction.confirm.description 
-      : `Are you sure you want to ${pendingAction.label.toLowerCase()}?`}
-    confirmLabel={typeof pendingAction.confirm === "object"
-      ? pendingAction.confirm.confirmLabel ?? pendingAction.label
-      : pendingAction.label}
-    cancelLabel={typeof pendingAction.confirm === "object"
-      ? pendingAction.confirm.cancelLabel ?? "Cancel"
-      : "Cancel"}
-    tone={pendingAction.tone === "danger" ? "danger" : "warning"}
+    open={confirmDialog.open}
+    title={confirmTitle}
+    description={confirmDescription}
+    confirmLabel={confirmLabel}
+    cancelLabel={confirmCancelLabel}
+    tone={pendingAction?.tone === "danger" ? "danger" : "warning"}
     onConfirm={handleConfirm}
-    onOpenChange={handleConfirmOpenChange}
+    onOpenChange={confirmDialog.handleOpenChange}
   />
 {/if}
 

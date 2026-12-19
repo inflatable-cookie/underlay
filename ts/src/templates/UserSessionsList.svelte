@@ -14,6 +14,7 @@
   import type { PillTone } from "@inflatable-cookie/poodle-svelte";
   import { getAuthConfig, useAuthenticatedData } from "../runtime/auth";
   import { copyToClipboard, useToasts } from "../runtime/feedback";
+  import { createRetainedDialog } from "./dialog-state.svelte";
   import {
     type UserSessionItem,
     type UserSessionListLoader,
@@ -55,7 +56,8 @@
   ];
 
   let hasActivated = $state(false);
-  let pendingRevokeSession = $state<UserSessionItem | null>(null);
+  const revokeDialog = createRetainedDialog<UserSessionItem>();
+  const pendingRevokeSession = $derived(revokeDialog.payload);
   let lastNotifiedCount = $state<number | null>(null);
 
   // Lazy-load gate: the first activation latches, so deactivating the tab
@@ -88,7 +90,7 @@
   const currentUserId = $derived(userId);
   $effect.pre(() => {
     void currentUserId;
-    pendingRevokeSession = null;
+    revokeDialog.reset();
   });
 
   // Data carries the user it was loaded for, so a late response for the
@@ -140,7 +142,7 @@
 
     switch (event.action.value) {
       case "revoke":
-        pendingRevokeSession = session;
+        revokeDialog.request(session);
         break;
       case "copy-session-id":
         void copyToClipboard(toastStore, session.id, "Copied session ID");
@@ -149,7 +151,7 @@
   }
 
   async function handleRevokeConfirm() {
-    const session = pendingRevokeSession;
+    const session = revokeDialog.payload;
     if (!session || !revokeAction) {
       return;
     }
@@ -174,10 +176,6 @@
     }
   }
 
-  // The dialog stays mounted until it reports closed, after confirm or cancel.
-  function handleRevokeOpenChange(open: boolean) {
-    if (!open) pendingRevokeSession = null;
-  }
 </script>
 
 {#if hasActivated}
@@ -212,17 +210,17 @@
   {/if}
 {/if}
 
-{#if pendingRevokeSession}
+{#if revokeDialog.mounted}
   <AlertDialog
-    open={true}
+    open={revokeDialog.open}
     title="Revoke session"
     description="This signs the session out immediately. This action cannot be undone."
     itemLabel="Session"
-    itemValue={pendingRevokeSession.id}
+    itemValue={pendingRevokeSession?.id ?? null}
     tone="danger"
     confirmLabel="Revoke"
     cancelLabel="Cancel"
     onConfirm={handleRevokeConfirm}
-    onOpenChange={handleRevokeOpenChange}
+    onOpenChange={revokeDialog.handleOpenChange}
   />
 {/if}

@@ -17,11 +17,9 @@ describe("templates/MediaActionsMenu", () => {
 	it("renders a visible default trigger that opens the actions menu", async () => {
 		const { container } = render(MediaActionsMenu, { media, onReplaceRequest: () => {} });
 
-		const trigger = container.querySelector<HTMLElement>(
-			'.poodle-menu__trigger[aria-label="Media actions"]',
-		);
-		if (!trigger) throw new Error("Media actions menu trigger is missing");
+		const trigger = screen.getByRole("button", { name: "Media actions" });
 		expect(trigger.querySelector("svg")).toBeTruthy();
+		expect(container.querySelectorAll(".poodle-menu__trigger")).toHaveLength(1);
 
 		await fireEvent.click(trigger);
 
@@ -45,10 +43,7 @@ describe("templates/MediaActionsMenu", () => {
 		try {
 			render(MediaActionsMenuTrashHarness);
 
-			const trigger = document.querySelector<HTMLElement>(
-				'.poodle-menu__trigger[aria-label="Media actions"]',
-			);
-			if (!trigger) throw new Error("Media actions menu trigger is missing");
+			const trigger = screen.getByRole("button", { name: "Media actions" });
 			await fireEvent.click(trigger);
 			await fireEvent.click(await screen.findByRole("menuitem", { name: "Move to trash" }));
 

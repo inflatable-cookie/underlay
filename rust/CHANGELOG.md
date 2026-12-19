@@ -4,6 +4,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- No Rust source changes. Develop against the Nightfire `v0.7.2` tag alongside
+  the TypeScript development version `0.7.2`; the TypeScript Nightfire peer
+  floor stays at `>=0.7.1 <0.8` for the embed host fix, alongside Poodle
+  `>=0.6.2 <0.7`. Consumers with a direct Rust `nightfire` dependency move it
+  to `v0.7.2` too, which keeps start times and unlisted Vimeo hashes on
+  page-link videos.
+
 ## [0.18.6] - 2026-12-19
 
 ### Changed

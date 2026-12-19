@@ -5,6 +5,7 @@
   import { copyToClipboard, useToasts } from "../runtime/feedback";
   import type { ToastStore } from "../runtime/feedback";
   import type { TemplateSurface } from "./template.types";
+  import { createRetainedDialog } from "./dialog-state.svelte";
 
   type CopyItem = {
     label: string;
@@ -32,7 +33,9 @@
   interface Props {
     toastStore?: ToastStore;
     copies?: CopyItem[];
+    /** Custom trigger snippet; receives Poodle's `{ expanded, hasPopup }` trigger state. */
     trigger?: TemplateSurface;
+    /** Fallback trigger content; receives the same `{ expanded, hasPopup }` state. */
     children?: TemplateSurface;
     content?: TemplateSurface;
     align?: "start" | "center" | "end";
@@ -69,7 +72,7 @@
   const fallbackToastStore = useToasts();
   const resolvedToastStore = $derived(toastStore ?? fallbackToastStore);
 
-  let deleteOpen = $state(false);
+  const deleteDialog = createRetainedDialog<DeleteConfig>();
   let deleteBusy = $state(false);
   let isNarrowViewport = $state(false);
   let destroyed = false;
@@ -103,13 +106,14 @@
         entries.push({ key: "separator-delete", separator: true });
       }
 
+      const config = deleteConfig;
       entries.push({
         key: "delete",
-        label: deleteConfig.confirmLabel,
+        label: config.confirmLabel,
         destructive: true,
         disabled: deleteBusy,
         onSelect: () => {
-          deleteOpen = true;
+          deleteDialog.request(config);
         },
       });
     }
@@ -169,10 +173,10 @@
   }
 
   async function handleDeleteConfirm(): Promise<void> {
-    if (!deleteConfig || deleteBusy) return;
+    const config = deleteDialog.payload;
+    if (!config || deleteBusy) return;
 
     deleteBusy = true;
-    const config = deleteConfig;
     const toast = resolvedToastStore;
     const successHandler = onDeleteSuccess;
     try {
@@ -225,12 +229,13 @@
     triggerAriaLabel={triggerAriaLabel}
     {placement}
     onAction={handleMenuAction}
+    triggerIsInteractive
   >
-    {#snippet trigger()}
+    {#snippet trigger({ expanded, hasPopup })}
       {#if customTrigger}
-        {@render customTrigger()}
+        {@render customTrigger({ expanded, hasPopup })}
       {:else if children}
-        {@render children()}
+        {@render children({ expanded, hasPopup })}
       {:else}
         <IconButton
           type="button"
@@ -239,25 +244,23 @@
           size={responsiveTriggerSize}
           ariaLabel={triggerAriaLabel}
           tooltip={triggerTooltip}
+          {expanded}
+          {hasPopup}
         />
       {/if}
     {/snippet}
   </Menu>
 {/if}
 
-{#if deleteConfig && (deleteOpen || deleteBusy)}
+{#if deleteDialog.mounted}
   <AlertDialog
-    bind:open={deleteOpen}
-    title={deleteConfig.title}
-    description={deleteConfig.description}
-    itemLabel={deleteConfig.entityLabel ? "Item" : null}
-    itemValue={deleteConfig.entityLabel ?? null}
-    confirmLabel={deleteBusy ? "Working..." : deleteConfig.confirmLabel}
+    open={deleteDialog.open}
+    title={deleteDialog.payload?.title ?? "Delete?"}
+    description={deleteDialog.payload?.description ?? ""}
+    itemLabel={deleteDialog.payload?.entityLabel ? "Item" : null}
+    itemValue={deleteDialog.payload?.entityLabel ?? null}
+    confirmLabel={deleteBusy ? "Working..." : (deleteDialog.payload?.confirmLabel ?? "Delete")}
     onConfirm={handleDeleteConfirm}
-    onCancel={() => {
-      if (!deleteBusy) {
-        deleteOpen = false;
-      }
-    }}
+    onOpenChange={deleteDialog.handleOpenChange}
   />
 {/if}

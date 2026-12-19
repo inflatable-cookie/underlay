@@ -7,6 +7,7 @@
     Popover as PoodlePopover
   } from "@inflatable-cookie/poodle-svelte";
   import { resolveRedirectTo } from "../client/route-protection";
+  import { createRetainedDialog } from "./dialog-state.svelte";
 
   interface Props {
     displayName?: string | null;
@@ -36,7 +37,8 @@
   }: Props = $props();
 
   let userMenuOpen = $state(false);
-  let logoutOpen = $state(false);
+  let userMenuTrigger = $state<HTMLElement | null>(null);
+  const logoutDialog = createRetainedDialog<true>();
   let loggingOut = $state(false);
   let logoutError = $state<string | null>(null);
 
@@ -88,7 +90,7 @@
     }
 
     if (disposed) return;
-    logoutOpen = false;
+    logoutDialog.handleOpenChange(false);
   };
 
   const handleNavigate = () => {
@@ -97,17 +99,23 @@
   };
 
   const handleLogoutClick = () => {
+    const trigger =
+      userMenuTrigger?.closest<HTMLElement>(".poodle-popover__trigger") ?? userMenuTrigger;
     userMenuOpen = false;
     logoutError = null;
     onNavigate?.();
-    logoutOpen = true;
+    logoutDialog.request(true, trigger);
   };
 </script>
 
 <div class={variant === "mobile" ? "admin-mobile-overlay__user" : "admin-nav__user-section"}>
   <PoodlePopover bind:open={userMenuOpen} placement="top-start" ariaLabel="User menu" block>
     {#snippet trigger()}
-      <div class="admin-nav__user-trigger" data-state={userMenuOpen ? "open" : "closed"}>
+      <div
+        class="admin-nav__user-trigger"
+        data-state={userMenuOpen ? "open" : "closed"}
+        bind:this={userMenuTrigger}
+      >
         <div class="admin-nav__user-avatar" style="background: {avatarGradient}" aria-hidden="true">
           {initialsFromName(displayName ?? "Admin")}
         </div>
@@ -135,16 +143,18 @@
     </nav>
   </PoodlePopover>
 
-  <PoodleAlertDialog
-    bind:open={logoutOpen}
-    title="Log out?"
-    description={logoutError ?? `You'll be signed out of ${appName}.`}
-    confirmLabel={loggingOut ? "Logging out..." : "Log out"}
-    cancelLabel="Cancel"
-    onConfirm={confirmLogout}
-    onCancel={() => (logoutOpen = false)}
-    tone="danger"
-  />
+  {#if logoutDialog.mounted}
+    <PoodleAlertDialog
+      open={logoutDialog.open}
+      title="Log out?"
+      description={logoutError ?? `You'll be signed out of ${appName}.`}
+      confirmLabel={loggingOut ? "Logging out..." : "Log out"}
+      cancelLabel="Cancel"
+      onConfirm={confirmLogout}
+      onOpenChange={logoutDialog.handleOpenChange}
+      tone="danger"
+    />
+  {/if}
 </div>
 
 <style>
