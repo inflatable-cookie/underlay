@@ -4,6 +4,25 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-19
+
+### Breaking
+
+- `SystemMediaTrashListPage` no longer links each trashed-media card to
+  `/media/{id}` by default. The media detail API returns 404 for trashed
+  items, so the link opened a page that could not load. Impact class:
+  `breaking`.
+  - Apps whose media detail page can load trashed items must pass
+    `getMediaHref` to keep the card link. Without it, their cards stop linking.
+  - Apps that already pass `getMediaHref` or `onMediaClick` need no change.
+    `onMediaClick` still takes precedence over `getMediaHref`.
+  - A card without a link is not a tab stop, does not look clickable and does
+    not react to Enter. Restore and Delete still work.
+- Adopt `rust-v0.20.0` and `ts-v0.20.0` together. Underlay-reference needs no
+  code change, and Acowtancy doesn't use this page. Poodle `>=0.6.2 <0.7`, wire
+  1.0 and config 3.0 are unchanged. To roll back, pin `rust-v0.19.2` and
+  `ts-v0.19.2`; Poodle 0.6.5 can stay.
+
 ### Changed
 
 - Develop against Poodle `0.6.5`, keeping the peer range at `>=0.6.2 <0.7`
@@ -20,19 +39,6 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - Consumer tests that assert focus right after closing a menu, popover or
   picker should wait for the deferred focus return, as the Poodle 0.6.5 release
   notes ask.
-
-### Breaking
-
-- `SystemMediaTrashListPage` no longer links each trashed-media card to
-  `/media/{id}` by default. The media detail API returns 404 for trashed
-  items, so the link opened a page that could not load. Impact class:
-  `breaking`.
-  - Apps whose media detail page can load trashed items must pass
-    `getMediaHref` to keep the card link. Without it, their cards stop linking.
-  - Apps that already pass `getMediaHref` or `onMediaClick` need no change.
-    `onMediaClick` still takes precedence over `getMediaHref`.
-  - A card without a link is not a tab stop, does not look clickable and does
-    not react to Enter. Restore and Delete still work.
 
 ## [0.19.2] - 2026-12-19
 
