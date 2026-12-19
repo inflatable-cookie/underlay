@@ -41,6 +41,7 @@
   import { default as EntityListToolbar } from "./EntityListToolbar.svelte";
   import { default as EntityListBody } from "./EntityListBody.svelte";
   import { default as EntityListBatchControls } from "./EntityListBatchControls.svelte";
+  import { keepListFocus } from "./list-focus";
   import {
     UNDERLAY_ENTITY_LIST_CONTEXT_KEY,
     type EntityListContext
@@ -849,6 +850,7 @@
   </Callout>
 {/snippet}
 
+<div class="underlay-entity-list" use:keepListFocus>
 {#if capabilitiesLoader && capabilities?.error}
   {@render retryCallout(capabilities.error, () => capabilities?.refetch() ?? Promise.resolve(), "Unable to load list options")}
 {/if}
@@ -982,8 +984,13 @@
   onDialogSubmit={handleDialogSubmit}
   onDialogCancel={handleDialogCancel}
 />
+</div>
 
 <style>
+  .underlay-entity-list {
+    display: contents;
+  }
+
   .underlay-entity-list__pagination {
     display: flex;
     justify-content: flex-end;

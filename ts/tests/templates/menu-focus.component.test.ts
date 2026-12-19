@@ -279,4 +279,49 @@ describe("menu trigger focus and disclosure state", () => {
 		await waitForFocusRestore();
 		expect(document.activeElement).toBe(deleteTrigger);
 	});
+
+	it("gives the user menu one real button that tracks the popover", async () => {
+		const onNavigate = vi.fn();
+		const onLogout = vi.fn();
+		render(AdminUserMenu, {
+			displayName: "Ada Lovelace",
+			roles: ["admin"],
+			variant: "mobile",
+			onNavigate,
+			onLogout,
+		});
+
+		const trigger = screen.getByRole("button", { name: /Ada Lovelace/i });
+		expect(trigger.tagName).toBe("BUTTON");
+		const wrapper = trigger.closest(".poodle-popover__trigger")!;
+		expect(wrapper.getAttribute("role")).toBeNull();
+		expect(wrapper.getAttribute("tabindex")).toBeNull();
+		expect(trigger.getAttribute("aria-haspopup")).toBe("dialog");
+		expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+		trigger.focus();
+		await fireEvent.click(trigger);
+		expect(trigger.getAttribute("aria-expanded")).toBe("true");
+		await fireEvent.keyDown(screen.getByRole("link", { name: "Account" }), { key: "Escape" });
+		await waitForFocusRestore();
+		expect(trigger.getAttribute("aria-expanded")).toBe("false");
+		expect(document.activeElement).toBe(trigger);
+
+		// Closing a mobile overlay here would unmount the confirm dialog.
+		await fireEvent.click(trigger);
+		await fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+		let dialog = await screen.findByRole("alertdialog");
+		await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+		await waitForFocusRestore();
+		expect(onNavigate).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(trigger);
+
+		await fireEvent.click(trigger);
+		await fireEvent.click(await screen.findByRole("button", { name: "Log out" }));
+		dialog = await screen.findByRole("alertdialog");
+		await fireEvent.click(within(dialog).getByRole("button", { name: "Log out" }));
+		await waitFor(() => expect(onNavigate).toHaveBeenCalledOnce());
+		expect(onLogout).toHaveBeenCalledOnce();
+	});
 });

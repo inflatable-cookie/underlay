@@ -6,6 +6,7 @@
     PageHeader,
     PageLoading
   } from "@inflatable-cookie/poodle-svelte";
+  import { keepListFocus } from "./list-focus";
   import { useTemplateBackInfo } from "./template-back-info.svelte";
   import type { TemplateSurface } from "./template.types";
 
@@ -87,6 +88,7 @@
   backIsContextual={resolvedBackInfo?.contextual ?? false}
 />
 
+<div class="underlay-entity-trash-page__focus" use:keepListFocus>
 {#if loading}
   <PageLoading message={loadingMessage} />
 {:else if error}
@@ -117,8 +119,13 @@
     {/if}
   </div>
 {/if}
+</div>
 
 <style>
+  .underlay-entity-trash-page__focus {
+    display: contents;
+  }
+
   .underlay-entity-trash-page {
     display: grid;
     gap: var(--underlay-space-6, 1.5rem);

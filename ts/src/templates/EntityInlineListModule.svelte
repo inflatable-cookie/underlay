@@ -13,6 +13,7 @@
   import { default as EntityActionsMenu } from "./EntityActionsMenu.svelte";
   import { default as EntityDetailModule } from "./EntityDetailModule.svelte";
   import { default as EntityList } from "./EntityList.svelte";
+  import { keepListFocus } from "./list-focus";
   import { default as EntityReorderControls } from "./EntityReorderControls.svelte";
 
   import type { QueryParams } from "../client/query";
@@ -489,20 +490,26 @@
           reorderActionState = state;
         }}
       />
-    {:else if loadedData?.loading && visibleItems.length === 0}
-      <PageLoading presentation="inline" message={`Loading ${title.toLowerCase()}...`} />
-    {:else if loadedData?.error}
-      <Callout tone="danger" message={loadedData.error} announceMode="polite" />
-    {:else if visibleItems.length === 0}
-      {#if emptyMessage === undefined || emptyMessage}
-        <p class="underlay-inline-list-module__empty">{emptyMessage ?? "No items yet."}</p>
-      {/if}
     {:else}
-      <ListGrid minItemWidth="var(--underlay-list-grid-min, 20rem)" variant={listGridVariant} gap={listGridGap}>
-        {#each visibleItems as entry}
-          {@render item(entry, getItemContext())}
-        {/each}
-      </ListGrid>
+      <div class="underlay-inline-list-module__items" use:keepListFocus>
+        {#if loadedData?.loading && visibleItems.length === 0}
+          <PageLoading presentation="inline" message={`Loading ${title.toLowerCase()}...`} />
+        {:else if loadedData?.error}
+          <Callout tone="danger" message={loadedData.error} announceMode="polite" />
+        {:else if visibleItems.length === 0}
+          {#if emptyMessage === undefined || emptyMessage}
+            <p class="underlay-inline-list-module__empty" data-underlay-list-empty>
+              {emptyMessage ?? "No items yet."}
+            </p>
+          {/if}
+        {:else}
+          <ListGrid minItemWidth="var(--underlay-list-grid-min, 20rem)" variant={listGridVariant} gap={listGridGap}>
+            {#each visibleItems as entry}
+              {@render item(entry, getItemContext())}
+            {/each}
+          </ListGrid>
+        {/if}
+      </div>
     {/if}
 
     {#if !showManagedList && showPagination}
@@ -538,6 +545,10 @@
 {/if}
 
 <style>
+  .underlay-inline-list-module__items {
+    display: contents;
+  }
+
   .underlay-inline-list-module {
     display: grid;
     gap: var(--poodle-space-stack-sm);

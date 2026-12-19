@@ -24,6 +24,19 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - Rollback: develop against Poodle 0.6.2 again; consumers already on 0.6.3
   can stay, since this train supports both.
 
+### Fixed
+
+- `AdminUserMenu`'s trigger is a real button: one tab stop, `aria-expanded` on
+  the control, and focus returns to it after Escape or cancelling Log out.
+- `AdminUserMenu` calls `onNavigate` after a confirmed log out instead of when
+  Log out is pressed. A mobile overlay that closed on that call unmounted the
+  confirm dialog, so mobile users could not log out.
+- Shared lists keep focus when the focused item is trashed, restored, purged,
+  revoked or batch-removed: it moves to the next item, else the previous one,
+  else the empty state or heading. Focus the user has moved is left alone.
+- `SystemMediaTrashListCard`'s Restore and Delete buttons no longer also follow
+  the card's link, which navigated away before either could finish.
+
 ## [0.19.0] - 2026-12-19
 
 ### Breaking

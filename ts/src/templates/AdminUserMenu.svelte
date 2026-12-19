@@ -91,6 +91,7 @@
 
     if (disposed) return;
     logoutDialog.handleOpenChange(false);
+    onNavigate?.();
   };
 
   const handleNavigate = () => {
@@ -99,31 +100,40 @@
   };
 
   const handleLogoutClick = () => {
-    const trigger =
-      userMenuTrigger?.closest<HTMLElement>(".poodle-popover__trigger") ?? userMenuTrigger;
     userMenuOpen = false;
     logoutError = null;
-    onNavigate?.();
-    logoutDialog.request(true, trigger);
+    // `onNavigate` waits for a confirmed logout: a mobile overlay that closes
+    // here unmounts this component, and the confirm dialog with it.
+    logoutDialog.request(true, userMenuTrigger);
   };
 </script>
 
 <div class={variant === "mobile" ? "admin-mobile-overlay__user" : "admin-nav__user-section"}>
-  <PoodlePopover bind:open={userMenuOpen} placement="top-start" ariaLabel="User menu" block>
-    {#snippet trigger()}
-      <div
+  <PoodlePopover
+    bind:open={userMenuOpen}
+    placement="top-start"
+    ariaLabel="User menu"
+    block
+    triggerIsInteractive
+  >
+    {#snippet trigger({ expanded, controls })}
+      <button
+        type="button"
         class="admin-nav__user-trigger"
-        data-state={userMenuOpen ? "open" : "closed"}
+        data-state={expanded ? "open" : "closed"}
+        aria-haspopup="dialog"
+        aria-expanded={expanded}
+        aria-controls={controls}
         bind:this={userMenuTrigger}
       >
-        <div class="admin-nav__user-avatar" style="background: {avatarGradient}" aria-hidden="true">
+        <span class="admin-nav__user-avatar" style="background: {avatarGradient}" aria-hidden="true">
           {initialsFromName(displayName ?? "Admin")}
-        </div>
-        <div class="admin-nav__user-meta">
+        </span>
+        <span class="admin-nav__user-meta">
           <span class="admin-nav__user-name">{displayName ?? "Admin user"}</span>
           <span class="admin-nav__user-role">{roleLabel(roles)}</span>
-        </div>
-      </div>
+        </span>
+      </button>
     {/snippet}
 
     <nav class="admin-nav__user-menu" aria-label="User menu">
@@ -169,12 +179,23 @@
     display: flex;
     align-items: center;
     width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    margin: 0;
     padding: 0.5rem;
     border-radius: var(--underlay-radius-control, 0.5rem);
     background: transparent;
     border: 1px solid transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
     justify-content: flex-start;
     gap: 0.6rem;
+  }
+
+  .admin-nav__user-trigger:focus-visible {
+    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-accent);
+    outline-offset: var(--underlay-focus-ring-offset, 2px);
   }
 
   .admin-nav__user-trigger:hover {

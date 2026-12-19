@@ -8,6 +8,7 @@
   import { Button, FileUpload, Icon, IconButton, Progress, formatFileSize } from "@inflatable-cookie/poodle-svelte";
   import type { FileUploadItem } from "@inflatable-cookie/poodle-svelte";
   import { default as MediaUploadPage } from "./MediaUploadPage.svelte";
+  import { keepListFocus } from "./list-focus";
 
   type UploadStatus =
     | "pending"
@@ -447,80 +448,83 @@
         </p>
       </section>
 
-      {#if uploadQueue.length > 0}
-        <section class="underlay-media-upload-workflow__panel">
-          <div class="underlay-media-upload-workflow__queue-header">
-            <h2>Upload Queue ({uploadQueue.length} file{uploadQueue.length === 1 ? "" : "s"})</h2>
-            {#if !uploading && !allDone}
-              <Button type="button" variant="ghost" size="sm" onClick={clearQueue}>
-                Clear All
-              </Button>
-            {/if}
-          </div>
+      <div class="underlay-media-upload-workflow__queue-focus" use:keepListFocus>
+        {#if uploadQueue.length > 0}
+          <section class="underlay-media-upload-workflow__panel">
+            <div class="underlay-media-upload-workflow__queue-header" data-underlay-list-batch>
+              <h2>Upload Queue ({uploadQueue.length} file{uploadQueue.length === 1 ? "" : "s"})</h2>
+              {#if !uploading && !allDone}
+                <Button type="button" variant="ghost" size="sm" onClick={clearQueue}>
+                  Clear All
+                </Button>
+              {/if}
+            </div>
 
-          <div class="underlay-media-upload-workflow__queue">
-            {#each uploadQueue as item (item.id)}
-              <article
-                class="underlay-media-upload-workflow__queue-item"
-                data-status={item.status}
-              >
-                <span class="underlay-media-upload-workflow__queue-icon">
-                  <Icon icon={getStatusIcon(item.status)} />
-                </span>
-
-                <div class="underlay-media-upload-workflow__queue-body">
-                  <strong>{item.file.name}</strong>
-                  <span>
-                    {formatFileSize(item.file.size)}
-                    {#if item.status !== "pending" && item.status !== "done" && item.status !== "error" && item.status !== "duplicate"}
-                      · {getStatusLabel(item.status)}
-                    {/if}
-                    {#if item.status === "error" && item.error}
-                      · {item.error}
-                    {/if}
-                    {#if item.status === "duplicate" && item.duplicateOf}
-                      · Duplicate of "{item.duplicateOf.title ?? item.duplicateOf.originalFilename ?? "Untitled"}"
-                    {/if}
+            <div class="underlay-media-upload-workflow__queue">
+              {#each uploadQueue as item (item.id)}
+                <article
+                  class="underlay-media-upload-workflow__queue-item"
+                  data-status={item.status}
+                  data-underlay-list-item
+                >
+                  <span class="underlay-media-upload-workflow__queue-icon">
+                    <Icon icon={getStatusIcon(item.status)} />
                   </span>
-                  {#if item.status === "uploading"}
-                    <Progress value={item.progress} max={100} size="sm" ariaLabel={`Upload progress for ${item.file.name}`} />
-                  {/if}
-                </div>
 
-                <div class="underlay-media-upload-workflow__queue-actions">
-                  {#if item.status === "done"}
-                    <Button type="button" variant="ghost" size="sm" onClick={() => viewMedia(item.mediaId)}>
-                      View
-                    </Button>
-                  {:else if item.status === "error"}
-                    <Button type="button" variant="ghost" size="sm" disabled={uploading} onClick={() => retryItem(item.id)}>
-                      Retry
-                    </Button>
-                  {:else if item.status === "duplicate"}
-                    <Button type="button" variant="ghost" size="sm" onClick={() => viewMedia(item.duplicateOf?.id)}>
-                      View Existing
-                    </Button>
-                    <Button type="button" variant="ghost" size="sm" disabled={uploading} onClick={() => uploadDuplicateAnyway(item.id)}>
-                      Upload Anyway
-                    </Button>
-                  {:else if item.status === "pending"}
-                    <IconButton
-                      type="button"
-                      variant="ghost"
-                      tone="danger"
-                      size="sm"
-                      icon="x"
-                      ariaLabel="Remove from queue"
-                      tooltip="Remove from queue"
-                      onClick={() => removeFromQueue(item.id)}
-                    />
-                  {/if}
-                </div>
-              </article>
-            {/each}
-          </div>
-        </section>
-      {/if}
+                  <div class="underlay-media-upload-workflow__queue-body">
+                    <strong>{item.file.name}</strong>
+                    <span>
+                      {formatFileSize(item.file.size)}
+                      {#if item.status !== "pending" && item.status !== "done" && item.status !== "error" && item.status !== "duplicate"}
+                        · {getStatusLabel(item.status)}
+                      {/if}
+                      {#if item.status === "error" && item.error}
+                        · {item.error}
+                      {/if}
+                      {#if item.status === "duplicate" && item.duplicateOf}
+                        · Duplicate of "{item.duplicateOf.title ?? item.duplicateOf.originalFilename ?? "Untitled"}"
+                      {/if}
+                    </span>
+                    {#if item.status === "uploading"}
+                      <Progress value={item.progress} max={100} size="sm" ariaLabel={`Upload progress for ${item.file.name}`} />
+                    {/if}
+                  </div>
+
+                  <div class="underlay-media-upload-workflow__queue-actions">
+                    {#if item.status === "done"}
+                      <Button type="button" variant="ghost" size="sm" onClick={() => viewMedia(item.mediaId)}>
+                        View
+                      </Button>
+                    {:else if item.status === "error"}
+                      <Button type="button" variant="ghost" size="sm" disabled={uploading} onClick={() => retryItem(item.id)}>
+                        Retry
+                      </Button>
+                    {:else if item.status === "duplicate"}
+                      <Button type="button" variant="ghost" size="sm" onClick={() => viewMedia(item.duplicateOf?.id)}>
+                        View Existing
+                      </Button>
+                      <Button type="button" variant="ghost" size="sm" disabled={uploading} onClick={() => uploadDuplicateAnyway(item.id)}>
+                        Upload Anyway
+                      </Button>
+                    {:else if item.status === "pending"}
+                      <IconButton
+                        type="button"
+                        variant="ghost"
+                        tone="danger"
+                        size="sm"
+                        icon="x"
+                        ariaLabel="Remove from queue"
+                        tooltip="Remove from queue"
+                        onClick={() => removeFromQueue(item.id)}
+                      />
+                    {/if}
+                  </div>
+                </article>
+              {/each}
+            </div>
+          </section>
+        {/if}
+      </div>
 
       <div class="underlay-media-upload-workflow__actions">
         <Button type="button" variant="ghost" onClick={() => cancelUpload("/media")}>
@@ -546,6 +550,10 @@
 </MediaUploadPage>
 
 <style>
+  .underlay-media-upload-workflow__queue-focus {
+    display: contents;
+  }
+
   .underlay-media-upload-workflow {
     display: grid;
     gap: var(--poodle-space-stack-md);
