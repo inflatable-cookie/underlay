@@ -96,6 +96,18 @@ the wrapper no longer supplies a tab stop. The default trigger is a single
 Poodle `IconButton` that already receives both attributes, and the `children`
 fallback receives the same state.
 
+### Focus after list removals
+
+`EntityList`, `EntityTrashPage`, `EntityInlineListModule`, `UserSessionsList`
+and the media upload queue keep keyboard focus when the focused item is removed.
+Focus moves to the next item, else the previous one, else the empty state or
+heading. Focus the user has moved is left alone. This works for grid cards and
+table rows without app code; mark custom item wrappers
+`data-underlay-list-item`.
+
+`AdminUserMenu` calls `onNavigate` for the Account link and after a confirmed
+log out, not when the confirm dialog opens.
+
 There is no separate shared `EntityTabList` wrapper. Real child-collection
 tabs should normally reuse the same app-local wrapper over `EntityListPage`
 that the root collection uses.

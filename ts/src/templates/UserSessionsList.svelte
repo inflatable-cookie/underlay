@@ -15,6 +15,7 @@
   import { getAuthConfig, useAuthenticatedData } from "../runtime/auth";
   import { copyToClipboard, useToasts } from "../runtime/feedback";
   import { createRetainedDialog } from "./dialog-state.svelte";
+  import { keepListFocus } from "./list-focus";
   import {
     type UserSessionItem,
     type UserSessionListLoader,
@@ -178,6 +179,7 @@
 
 </script>
 
+<div class="underlay-user-sessions-list" use:keepListFocus>
 {#if hasActivated}
   {#if stale || (listData.loading && sessions.length === 0)}
     <PageLoading presentation="inline" message="Loading sessions..." />
@@ -209,6 +211,7 @@
     </DataTable>
   {/if}
 {/if}
+</div>
 
 {#if revokeDialog.mounted}
   <AlertDialog
@@ -224,3 +227,9 @@
     onOpenChange={revokeDialog.handleOpenChange}
   />
 {/if}
+
+<style>
+  .underlay-user-sessions-list {
+    display: contents;
+  }
+</style>

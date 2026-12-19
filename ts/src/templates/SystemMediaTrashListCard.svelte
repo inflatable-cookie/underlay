@@ -99,6 +99,13 @@
     return "file-text";
   }
 
+  // The footer buttons sit inside the card's link: keep their clicks from also
+  // following it.
+  function keepOnCard(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
   function isSvgMedia(item: SystemMediaTrashItem): boolean {
     return (
       item.mimeType === "image/svg+xml" ||
@@ -127,7 +134,15 @@
 
 {#snippet mediaFooter()}
   <div class="underlay-system-media-trash-card__actions">
-    <Button type="button" variant="ghost" size="sm" onClick={() => onRestore?.(media)}>
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={(event) => {
+        keepOnCard(event);
+        onRestore?.(media);
+      }}
+    >
       <RotateCcw size={14} />
       Restore
     </Button>
@@ -137,6 +152,7 @@
       tone="danger"
       size="sm"
       onClick={(event) => {
+        keepOnCard(event);
         purgeDialog.request(
           media,
           event.currentTarget instanceof HTMLElement ? event.currentTarget : null
