@@ -20,8 +20,10 @@ consume a released tag.
 
 Both language surfaces use the same Nightfire `0.7.0` release. Underlay
 declares Nightfire and Poodle as peer ranges (`>=0.7.0 <0.8` and
-`>=0.5.0 <0.6`). Consumers must provide versions within those ranges; see
+`>=0.5.0 <0.7`). Consumers must provide versions within those ranges; see
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
+Nightfire `0.7.0` itself only allows Poodle below `0.6`, so use Poodle `0.5`
+with it until a Nightfire release widens that range.
 
 ```toml
 [dependencies]

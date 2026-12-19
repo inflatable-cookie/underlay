@@ -4,6 +4,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The `@inflatable-cookie/poodle-svelte` peer range is now `>=0.5.0 <0.7`.
+  No Underlay source changes are needed. Impact class is additive. Apps moving
+  to Poodle 0.6 follow its
+  [migration guide](https://github.com/inflatable-cookie/poodle/blob/v0.6.1/docs/release-notes/0.6.0.md)
+  for their own imports. Nightfire `0.7.0` still declares Poodle below `0.6`,
+  so npm refuses that pair and Bun installs it outside Nightfire's range.
+
 ## [0.18.4] - 2026-12-19
 
 ### Changed
