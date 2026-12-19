@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { defaultNavigate } from "./navigation";
   import { getAuthConfig, useAuthenticatedData } from "../runtime/auth";
   import { useToasts } from "../runtime/feedback";
   import { default as AdminPill } from "./AdminPill.svelte";
@@ -21,6 +20,7 @@
     TableRow,
     TableRowAction
   } from "@inflatable-cookie/poodle-svelte";
+  import { handleRowLinkClick } from "./row-link";
 
   interface Props {
     title?: string;
@@ -205,9 +205,7 @@
     const job = rowJob(row);
     if (!job) return [];
 
-    const actions: { value: string; label: string }[] = [
-      { value: "view", label: "View details" }
-    ];
+    const actions: TableRowAction[] = [];
 
     if (retryAction && (job.status === "failed" || job.status === "cancelled")) {
       actions.push({ value: "retry", label: "Retry" });
@@ -224,11 +222,6 @@
     const job = rowJob(row);
     if (!job) return;
 
-    if (action.value === "view") {
-      void (navigate ?? defaultNavigate)(detailHref(job));
-      return;
-    }
-
     if (action.value === "retry" && retryAction) {
       runJobAction(job, retryAction, "Job queued for retry", "Failed to retry job");
       return;
@@ -242,16 +235,6 @@
   function rowJob(row: TableRow) {
     return row.data ? row.data as SystemJobListItem : null;
   }
-
-  function rowHref(row: TableRow): string | null {
-    const job = rowJob(row);
-    return job ? detailHref(job) : null;
-  }
-
-  function rowLinkLabel(row: TableRow): string {
-    const job = rowJob(row);
-    return job ? formatJobType(job.jobType) : "";
-  }
 </script>
 
 {#snippet renderCell(column: TableColumn, row: TableRow, value: TableCellValue)}
@@ -260,7 +243,14 @@
     —
   {:else if column.id === "jobType"}
     <div class="underlay-system-job-list-page__job-cell">
-      <span class="underlay-system-job-list-page__job-title">{formatJobType(job.jobType)}</span>
+      <a
+        href={detailHref(job)}
+        class="underlay-system-job-list-page__job-link"
+        onclick={(event) => handleRowLinkClick(event, detailHref(job), navigate)}
+      >
+        <span class="underlay-system-job-list-page__job-title">{formatJobType(job.jobType)}</span>
+        <span class="underlay-system-job-list-page__job-action">View details</span>
+      </a>
       {#if job.errorMessage}
         <span class="underlay-system-job-list-page__job-error">{job.errorMessage}</span>
       {/if}
@@ -291,10 +281,8 @@
     presentation="table"
     {columns}
     {rowActions}
+    showRowActions={Boolean(retryAction || cancelAction)}
     {renderCell}
-    {rowHref}
-    {rowLinkLabel}
-    rowNavigate={navigate}
     onRowActionSelect={handleRowActionSelect}
     {queryVariants}
     defaultVariantId="pending"
@@ -313,8 +301,39 @@
     gap: 0.25rem;
   }
 
+  .underlay-system-job-list-page__job-link {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    width: fit-content;
+    border-radius: 0.25rem;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .underlay-system-job-list-page__job-link:hover .underlay-system-job-list-page__job-title,
+  .underlay-system-job-list-page__job-link:focus-visible .underlay-system-job-list-page__job-title {
+    text-decoration: underline;
+  }
+
+  .underlay-system-job-list-page__job-link:focus-visible {
+    outline: 2px solid var(--poodle-color-accent-focusRing, var(--underlay-color-accent, #14b8a6));
+    outline-offset: 2px;
+  }
+
   .underlay-system-job-list-page__job-title {
     font-weight: 500;
+  }
+
+  .underlay-system-job-list-page__job-action {
+    color: var(--poodle-color-text-secondary, #64748b);
+    font-size: 0.8125rem;
+  }
+
+  .underlay-system-job-list-page__job-link:hover .underlay-system-job-list-page__job-action,
+  .underlay-system-job-list-page__job-link:focus-visible .underlay-system-job-list-page__job-action {
+    color: var(--poodle-color-text-primary, inherit);
+    text-decoration: underline;
   }
 
   .underlay-system-job-list-page__job-error {

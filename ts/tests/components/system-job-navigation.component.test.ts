@@ -31,19 +31,22 @@ function props(overrides: Record<string, unknown> = {}) {
 }
 
 describe("system job navigation", () => {
-	it("renders a real link and leaves ordinary clicks to the browser", async () => {
+	it("renders View details as a real link and leaves ordinary clicks to the browser", async () => {
 		render(SystemJobListHarness, props());
-		const link = await screen.findByRole("link", { name: /test job/i });
+		const link = await screen.findByRole("link", { name: /view details/i });
+		expect(screen.getAllByRole("link", { name: /view details/i })).toHaveLength(1);
 		expect(link.getAttribute("href")).toBe("/system/jobs/job-1");
+		expect(link.textContent).toContain("Test Job");
+		expect(link.textContent).toContain("View details");
 		expect(link.querySelector("button, a")).toBeNull();
 		const event = new MouseEvent("click", { bubbles: true, cancelable: true });
 		expect(link.dispatchEvent(event)).toBe(true);
 	});
 
-	it("calls a custom navigator once for an ordinary click and preserves modified clicks", async () => {
+	it("calls a custom navigator once for an ordinary View details click and preserves modified clicks", async () => {
 		const navigate = vi.fn();
 		render(SystemJobListHarness, props({ navigate }));
-		const link = await screen.findByRole("link", { name: /test job/i });
+		const link = await screen.findByRole("link", { name: /view details/i });
 
 		const modified = new MouseEvent("click", {
 			bubbles: true,
@@ -71,18 +74,14 @@ describe("system job navigation", () => {
 		const navigate = vi.fn();
 		render(SystemJobListHarness, props({ retryAction, navigate }));
 
-		const link = await screen.findByRole("link", { name: /test job/i });
-		const trigger = await screen.findByRole("button", { name: /^Actions for/i });
-		expect(link.contains(trigger)).toBe(false);
+		const link = await screen.findByRole("link", { name: /view details/i });
+		const retry = await screen.findByRole("button", { name: /^Retry/i });
+		expect(link.contains(retry)).toBe(false);
+		expect(screen.queryByRole("menuitem", { name: "View details" })).toBeNull();
 
-		await fireEvent.click(trigger);
-		await fireEvent.click(await screen.findByRole("menuitem", { name: "Retry" }));
+		await fireEvent.click(retry);
 
 		await waitFor(() => expect(retryAction).toHaveBeenCalledTimes(1));
 		expect(navigate).not.toHaveBeenCalled();
-
-		await fireEvent.click(await screen.findByRole("button", { name: /^Actions for/i }));
-		await fireEvent.click(await screen.findByRole("menuitem", { name: "View details" }));
-		expect(navigate).toHaveBeenCalledExactlyOnceWith("/system/jobs/job-1");
 	});
 });

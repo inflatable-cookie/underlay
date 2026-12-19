@@ -18,6 +18,7 @@
     EntityListSharedProps,
     TemplateSurface
   } from "./template.types";
+  import { handleRowLinkClick } from "./row-link";
 
   interface Props {
     presentation: "cards" | "table" | "log";
@@ -152,13 +153,6 @@
     if (value !== null && value !== undefined && String(value).length > 0) return String(value);
     return row.id;
   }
-
-  function handleRowLinkClick(event: MouseEvent, href: string) {
-    if (!rowNavigate || event.defaultPrevented) return;
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    void rowNavigate(href);
-  }
 </script>
 
 {#if reorderMode && customReorderContent}
@@ -237,7 +231,7 @@
           href={rowLinkHref}
           class="underlay-entity-list__row-link"
           aria-label={resolveRowLinkLabel(row, value)}
-          onclick={(event) => handleRowLinkClick(event, rowLinkHref)}
+          onclick={(event) => handleRowLinkClick(event, rowLinkHref, rowNavigate)}
         ></a>
       {/if}
       {#if renderCell}

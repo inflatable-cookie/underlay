@@ -13,9 +13,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   for their own imports. Nightfire `0.7.0` still declares Poodle below `0.6`,
   so npm refuses that pair and Bun installs it outside Nightfire's range.
 - Shared table lists accept optional `rowHref`, `rowLinkLabel`, and `rowNavigate`
-  props for real row links. `SystemJobListPage`, `UsersListPage`, and
-  `ErrorLogListPage` link rows to their detail pages, preserve modified clicks
-  and custom navigators, and leave row actions and selection intact.
+  props for real row links. `SystemJobListPage` exposes each job row's visible
+  `View details` link, and `UsersListPage` plus `ErrorLogListPage` link rows to
+  their detail pages. Links preserve modified clicks and custom navigators while
+  leaving row actions and selection intact.
 
 ### Fixed
 
