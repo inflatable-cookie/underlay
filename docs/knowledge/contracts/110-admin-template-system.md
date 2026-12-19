@@ -616,6 +616,9 @@ Rules:
 - media trash pages should use `SystemMediaTrashListPage`; it owns the retained
   media-trash search/sort seam, while apps bind query state only when they need
   URL-synced filters
+- media trash cards do not link by default, since the media detail API returns
+  404 for trashed items; pass `getMediaHref` only when the app's detail page
+  can load trashed media, or `onMediaClick` for an in-page action
 - app API clients stay app-local; they adapt into shared loader/action callback
   types
 - retry/cancel/trigger/toggle behavior belongs behind template callbacks, not

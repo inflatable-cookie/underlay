@@ -130,6 +130,10 @@ Bring:
 Use `SystemMediaTrashListPage` only if the app exposes media soft-delete
 recovery in `/system`.
 
+Trashed media cards do not link by default, because the media detail API
+returns 404 for trashed items. Pass `getMediaHref` only when the app's detail
+page can load trashed media, or `onMediaClick` for an in-page action.
+
 Bring:
 
 - the trashed-media list command
