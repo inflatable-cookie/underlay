@@ -289,8 +289,8 @@ impl QueryParams {
     ///
     /// Unmapped fields are ignored. Declared mappings that fail the WHERE
     /// builder's identifier check are skipped and emit a warning diagnostic
-    /// when the `tracing` feature is enabled. The result omits the `ORDER BY`
-    /// keyword.
+    /// (via `tracing::warn!` when the `tracing` feature is enabled, or `stderr`
+    /// in default builds). The result omits the `ORDER BY` keyword.
     pub fn sql_order_by_checked(&self, field_map: &HashMap<&str, &str>) -> String {
         self.sort
             .iter()
@@ -299,11 +299,10 @@ impl QueryParams {
                 if is_safe_column_identifier(col) {
                     Some(format!("{} {}", col, sf.direction.sql()))
                 } else {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        field = %sf.field,
-                        target = %col,
-                        "invalid declared sort column; ignoring sort field"
+                    emit_invalid_sort_warning(
+                        &sf.field,
+                        col,
+                        "column is not a plain SQL identifier",
                     );
                     None
                 }
@@ -332,7 +331,8 @@ impl QueryParams {
     /// Supports plain column identifiers and parenthesised trusted static SQL
     /// expressions declared via `map_expr` / `sort_expr`. Undeclared client
     /// fields are ignored. Declared fields whose target is invalid are skipped
-    /// and emit a warning diagnostic when the `tracing` feature is enabled.
+    /// and emit a warning diagnostic (via `tracing::warn!` when the `tracing`
+    /// feature is enabled, or `stderr` in default builds).
     pub fn sql_order_by_mapped(&self, mapping: &FieldMapping) -> String {
         self.sort
             .iter()
@@ -345,14 +345,7 @@ impl QueryParams {
                     Some(format!("({}) {}", expr.trim(), sf.direction.sql()))
                 }
                 Some(ResolvedField::Invalid { raw, reason }) => {
-                    #[cfg(feature = "tracing")]
-                    tracing::warn!(
-                        field = %sf.field,
-                        target = %raw,
-                        reason = %reason,
-                        "invalid declared sort mapping; ignoring sort field"
-                    );
-                    let _ = (raw, reason);
+                    emit_invalid_sort_warning(&sf.field, raw, reason);
                     None
                 }
                 Some(_) => None,
@@ -398,6 +391,38 @@ impl QueryParams {
         } else {
             clause
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "tracing")))]
+pub(crate) mod test_sort_warnings {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn record(message: &str) {
+        MESSAGES.with(|messages| messages.borrow_mut().push(message.to_string()));
+    }
+
+    pub(crate) fn take() -> Vec<String> {
+        MESSAGES.with(|messages| std::mem::take(&mut *messages.borrow_mut()))
+    }
+}
+
+fn emit_invalid_sort_warning(field: &str, target: &str, reason: &str) {
+    let message = format!(
+        "invalid declared sort mapping for field '{field}': {target:?} ({reason}); ignoring sort field"
+    );
+    #[cfg(feature = "tracing")]
+    tracing::warn!(field = %field, target = %target, reason = %reason, "{message}");
+
+    #[cfg(not(feature = "tracing"))]
+    {
+        eprintln!("WARN [underlay-http::query]: {message}");
+        #[cfg(test)]
+        test_sort_warnings::record(&message);
     }
 }
 

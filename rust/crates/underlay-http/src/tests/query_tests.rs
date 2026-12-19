@@ -469,3 +469,36 @@ fn invalid_declared_sort_emits_diagnostic_and_uses_safe_default() {
         "expected invalid sort diagnostic in logs, got: {logs}"
     );
 }
+
+#[cfg(not(feature = "tracing"))]
+#[test]
+fn default_build_invalid_declared_sort_emits_diagnostic_and_uses_safe_default() {
+    let _ = crate::query::params::test_sort_warnings::take();
+
+    let mapping = FieldMapping::new().sort_only("broken", "m.title; DROP TABLE items");
+    let query = ListQueryParams::from_query_string_strict("sort=broken:desc").unwrap();
+
+    let order = query.sql_order_by_mapped_or(&mapping, "m.id ASC");
+    assert_eq!(order, "m.id ASC");
+
+    let warnings = crate::query::params::test_sort_warnings::take();
+    assert!(
+        warnings
+            .iter()
+            .any(|msg| msg.contains("invalid declared sort mapping") && msg.contains("broken")),
+        "expected default-build invalid sort diagnostic, got: {warnings:?}"
+    );
+
+    let checked_map = HashMap::from([("broken", "m.title; DROP TABLE items")]);
+    assert_eq!(
+        query.sql_order_by_checked_or(&checked_map, "m.id ASC"),
+        "m.id ASC"
+    );
+    let checked_warnings = crate::query::params::test_sort_warnings::take();
+    assert!(
+        checked_warnings
+            .iter()
+            .any(|msg| msg.contains("invalid declared sort mapping") && msg.contains("broken")),
+        "expected default-build checked sort diagnostic, got: {checked_warnings:?}"
+    );
+}

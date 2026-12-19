@@ -33,12 +33,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   identifier validation (including via `FieldMapping::filter_map()`), instead
   of silently dropping the filter and returning unfiltered rows.
 - `if_match_matches` keeps RFC 9110 strong comparison strict and emits a
-  `tracing::warn!` diagnostic when the server's `current_etag` is weak.
+  warning diagnostic (via `tracing::warn!` when tracing is enabled, or `stderr`
+  in default builds without tracing) when the server's `current_etag` is weak.
+  Invalid declared filter and sort mappings follow the same diagnostic routing.
 - Consumer action — find and migrate affected mappings and edit ETags:
-  - Search Rust handlers for `FieldMapping` calls whose target is not a plain
-    `column` or `alias.column` identifier (for example `COALESCE(`, `::`, `||`,
-    spaces, or parentheses):
-    `rg -n '\.(map|filter_only|sort_only)\s*\([^,]+,\s*"[^"]*[(:|\s]'`
+  - Search Rust handlers (including multiline declarations) for `FieldMapping`
+    calls whose target is not a plain `column` or `alias.column` identifier
+    (for example `COALESCE(`, `::`, `||`, spaces, or parentheses):
+    ```sh
+    rg -nU '\.(map|filter_only|sort_only)\s*\(\s*"[^"]+"\s*,\s*"[^"]*[^A-Za-z0-9_."][^"]*"'
+    ```
     Replace those declarations with `filter_expr`, `sort_expr`, or `map_expr`,
     and switch filter/sort application to `WhereBuilder::add_mapped_filter` and
     `sql_order_by_mapped_or`.

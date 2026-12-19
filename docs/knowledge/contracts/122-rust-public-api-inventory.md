@@ -54,7 +54,8 @@ The tables identify previous crates by their Cargo package names.
   `weak_etag_for_bytes` for cached read revalidation (`If-None-Match`) and
   `strong_etag_for_version` for length-prefixed strong version tags used in
   `If-Match` write preconditions. `if_match_matches` keeps RFC 9110 strong
-  comparison strict and emits a tracing warning when `current_etag` is weak.
+  comparison strict and emits a warning diagnostic (via `tracing::warn!` when
+  tracing is enabled, or `stderr` in default builds) when `current_etag` is weak.
 - Use checked constructors, typed values, builders, and accessors for HTTP
   cookie and CORS configuration, DB config and identifiers, and provider
   configuration. Request contexts, the error logging middleware and error

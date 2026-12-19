@@ -170,13 +170,7 @@ impl WhereBuilder {
             raw_target: raw_target.to_string(),
             reason: reason.to_string(),
         };
-        #[cfg(feature = "client")]
-        tracing::warn!(
-            field = %diagnostic.field,
-            target = %diagnostic.raw_target,
-            reason = %diagnostic.reason,
-            "invalid declared filter mapping; failing closed with FALSE"
-        );
+        crate::query::emit_query_warning(&format!("{diagnostic}; failing closed with FALSE"));
         self.diagnostics.push(diagnostic);
     }
 
@@ -390,6 +384,26 @@ mod tests {
         );
         assert!(!clause.contains("DROP TABLE"));
         assert_eq!(values, vec!["%' OR 1=1; DROP TABLE users; --%"]);
+    }
+
+    #[cfg(not(feature = "client"))]
+    #[test]
+    fn default_build_emits_diagnostic_when_declared_filter_fails_closed() {
+        let _ = crate::query::test_warnings::take();
+        let mapping = FieldMapping::new().filter_only("search", "COALESCE(u.name, '')");
+
+        let mut builder = WhereBuilder::new(1);
+        let _ = builder.add_filter(&FilterField::eq("search", "alice"), &mapping.filter_map());
+        let (clause, _) = builder.build_with_where();
+        assert_eq!(clause, "WHERE FALSE");
+
+        let warnings = crate::query::test_warnings::take();
+        assert!(
+            warnings
+                .iter()
+                .any(|msg| msg.contains("search") && msg.contains("failing closed with FALSE")),
+            "expected default-build diagnostic for fail-closed filter, got: {warnings:?}"
+        );
     }
 
     #[test]

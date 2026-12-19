@@ -130,6 +130,29 @@ fn if_match_matches_logs_diagnostic_when_server_current_etag_is_weak() {
     );
 }
 
+#[cfg(not(feature = "tracing"))]
+#[test]
+fn default_build_if_match_matches_emits_diagnostic_when_server_current_etag_is_weak() {
+    let _ = crate::caching::test_weak_etag_warnings::take();
+
+    let weak_current = weak_etag_for_bytes(br#"{"id":1}"#);
+    let mut headers = HeaderMap::new();
+    headers.insert(IF_MATCH, etag_header_value(&weak_current).unwrap());
+
+    assert!(
+        !if_match_matches(&headers, &weak_current),
+        "RFC 9110 strong comparison must remain strict"
+    );
+
+    let warnings = crate::caching::test_weak_etag_warnings::take();
+    assert!(
+        warnings
+            .iter()
+            .any(|msg| msg.contains("weak current ETag") && msg.contains("strong_etag_for_version")),
+        "expected default-build weak-tag diagnostic, got: {warnings:?}"
+    );
+}
+
 #[test]
 fn if_none_match_matches_exact_or_wildcard() {
     let current = "W/\"abc\"";

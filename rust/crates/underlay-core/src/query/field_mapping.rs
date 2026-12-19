@@ -237,25 +237,15 @@ impl FieldMapping {
                     Some((api.as_str(), parenthesised.as_str()))
                 }
                 MappedColumn::Identifier(raw) => {
-                    #[cfg(feature = "client")]
-                    tracing::warn!(
-                        field = %api,
-                        target = %raw,
-                        reason = INVALID_IDENTIFIER_REASON,
-                        "omitting invalid declared sort mapping from sort_map"
-                    );
-                    let _ = raw;
+                    crate::query::emit_query_warning(&format!(
+                        "omitting invalid declared sort mapping for field '{api}': {raw:?} ({INVALID_IDENTIFIER_REASON})"
+                    ));
                     None
                 }
                 MappedColumn::Expression { raw, .. } => {
-                    #[cfg(feature = "client")]
-                    tracing::warn!(
-                        field = %api,
-                        target = %raw,
-                        reason = EMPTY_EXPRESSION_REASON,
-                        "omitting empty declared sort expression from sort_map"
-                    );
-                    let _ = raw;
+                    crate::query::emit_query_warning(&format!(
+                        "omitting empty declared sort expression for field '{api}': {raw:?} ({EMPTY_EXPRESSION_REASON})"
+                    ));
                     None
                 }
             })
@@ -426,5 +416,26 @@ mod tests {
             mapping.resolve_filter("emptyExpr"),
             Some(ResolvedField::Invalid { raw: "   ", .. })
         ));
+    }
+
+    #[cfg(not(feature = "client"))]
+    #[test]
+    fn default_build_emits_diagnostic_when_sort_map_omits_invalid_column() {
+        let _ = crate::query::test_warnings::take();
+        let mapping = FieldMapping::new()
+            .map("title", "m.title")
+            .sort_only("broken", "m.x; DROP TABLE users");
+
+        let sort = mapping.sort_map();
+        assert_eq!(sort.get("title"), Some(&"m.title"));
+        assert!(!sort.contains_key("broken"));
+
+        let warnings = crate::query::test_warnings::take();
+        assert!(
+            warnings
+                .iter()
+                .any(|msg| msg.contains("broken") && msg.contains("invalid declared sort mapping")),
+            "expected default-build diagnostic for invalid sort_map entry, got: {warnings:?}"
+        );
     }
 }

@@ -21,6 +21,35 @@ pub use sort::{
 };
 pub use where_builder::{FilterDiagnostic, WhereBuilder};
 
+#[cfg(all(test, not(feature = "client")))]
+pub(crate) mod test_warnings {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn record(message: &str) {
+        MESSAGES.with(|messages| messages.borrow_mut().push(message.to_string()));
+    }
+
+    pub(crate) fn take() -> Vec<String> {
+        MESSAGES.with(|messages| std::mem::take(&mut *messages.borrow_mut()))
+    }
+}
+
+pub(crate) fn emit_query_warning(message: &str) {
+    #[cfg(feature = "client")]
+    tracing::warn!("{message}");
+
+    #[cfg(not(feature = "client"))]
+    {
+        eprintln!("WARN [underlay-core::query]: {message}");
+        #[cfg(test)]
+        test_warnings::record(message);
+    }
+}
+
 /// Create a [`FieldMapping`] with a concise syntax.
 ///
 /// All fields are mapped for both sorting and filtering by default.
