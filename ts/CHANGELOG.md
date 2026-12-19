@@ -4,6 +4,23 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Develop against Poodle `0.6.5`, keeping the peer range at `>=0.6.2 <0.7`
+  and keeping `createRetainedDialog` for Poodle 0.6.2 and 0.6.3. Poodle 0.6.5
+  makes `ListCardCounter`, `ToolCall`, not-live `ListCard`, `Pagination`,
+  `Tree` and other muted text readable at full opacity in every built-in
+  theme, and returns focus from menus, popovers and pickers just after they
+  close.
+- `EntityListToolbar` no longer dims its filter controls with opacity, which
+  faded the text of the Poodle inputs and selects inside them. Active and
+  placeholder states keep their colour.
+- The component test that checks focus after a retained card dialog closes now
+  waits for the deferred focus return, so it passes on Poodle 0.6.2 and 0.6.5.
+- Consumer tests that assert focus right after closing a menu, popover or
+  picker should wait for the deferred focus return, as the Poodle 0.6.5 release
+  notes ask.
+
 ## [0.19.2] - 2026-12-19
 
 ### Changed
