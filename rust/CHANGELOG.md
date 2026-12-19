@@ -4,11 +4,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-19
+
 ### Changed
 
 - Passkey registration prefers discoverable credentials while still accepting
   non-discoverable credentials. Existing passkeys may need to be registered
   again for email-free sign-in. Impact class: `additive` (registration behavior change).
+- The Rust train has no breaking change. It moves to 0.20.0 in lockstep with the
+  TypeScript train. Adopt `rust-v0.20.0` and `ts-v0.20.0` together. Wire 1.0 and
+  config 3.0 are unchanged. To roll back, pin `rust-v0.19.2` and `ts-v0.19.2`;
+  passkeys registered on 0.20.0 keep working.
 
 ## [0.19.2] - 2026-12-19
 
