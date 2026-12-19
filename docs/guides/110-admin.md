@@ -161,6 +161,8 @@ section is only about the retained runtime services that belong in the layout.
 
 For admin edit forms where concurrent writes are possible:
 
+- use weak tags (`weak_etag_for_bytes`) only for cached read revalidation (`If-None-Match` -> `304`)
+- emit a strong version tag (`strong_etag_for_version`) on editable detail `GET` endpoints — `if_match_matches` enforces RFC 9110 strong comparison, so a weak `ETag` can never pass `If-Match`
 - load detail with `ETag` (for example `getModuleAdminWithEtag`)
 - send `If-Match` on update
 - on `412 Precondition Failed`, reload latest server state and show a conflict message

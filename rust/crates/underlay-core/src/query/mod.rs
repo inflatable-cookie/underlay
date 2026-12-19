@@ -14,12 +14,12 @@ pub mod suggestions;
 pub mod where_builder;
 
 pub use crate::field_mapping;
-pub use field_mapping::FieldMapping;
+pub use field_mapping::{FieldMapping, ResolvedField};
 pub use filter::{FilterField, FilterOperator, ParseFilterOperatorError};
 pub use sort::{
     parse_sort_string, parse_sort_string_strict, ParseSortDirectionError, SortDirection, SortField,
 };
-pub use where_builder::WhereBuilder;
+pub use where_builder::{FilterDiagnostic, WhereBuilder};
 
 /// Create a [`FieldMapping`] with a concise syntax.
 ///

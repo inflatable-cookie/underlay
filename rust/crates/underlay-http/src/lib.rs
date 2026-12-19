@@ -54,8 +54,9 @@ mod responses_tests;
 
 pub use crate::cached_list::{CachedListEndpoint, CachedListResponse};
 pub use crate::caching::{
-    etag_header_value, if_match_matches, if_none_match_matches, weak_etag_for_bytes, MicroCache,
-    SingleFlight, CACHE_CONTROL_ADMIN_REVALIDATE, CACHE_CONTROL_NO_STORE,
+    etag_header_value, if_match_matches, if_none_match_matches, strong_etag_for_version,
+    weak_etag_for_bytes, MicroCache, SingleFlight, CACHE_CONTROL_ADMIN_REVALIDATE,
+    CACHE_CONTROL_NO_STORE,
 };
 pub use crate::context::{
     headers, resolve_client_ip, AuthenticatedContext, AuthenticatedUser, ContextError,
@@ -82,8 +83,9 @@ pub use crate::page_list::PageList;
 pub use crate::pagination::{PagePaginationParams, Paginated, PaginationMeta};
 pub use crate::path::{parse_uuid_path, parse_uuid_path_raw};
 pub use crate::query::{
-    parse_sort_string, parse_sort_string_strict, FieldMapping, FilterField, FilterOperator,
-    ListQueryParams, QueryParams, QueryValidationError, SortDirection, SortField, WhereBuilder,
+    parse_sort_string, parse_sort_string_strict, FieldMapping, FilterDiagnostic, FilterField,
+    FilterOperator, ListQueryParams, QueryParams, QueryValidationError, ResolvedField,
+    SortDirection, SortField, WhereBuilder,
 };
 pub use crate::responses::{created, list_ok, no_content, ok};
 pub use underlay_core::field_mapping;

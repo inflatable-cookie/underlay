@@ -393,3 +393,79 @@ fn test_query_params_filter_fields_order_is_deterministic() {
         ]
     );
 }
+
+#[test]
+fn mapped_http_sort_supports_static_expressions_and_safe_fallback_on_invalid_column() {
+    let mapping = FieldMapping::new()
+        .map("title", "m.title")
+        .sort_expr("displayName", "COALESCE(m.display_name, m.title)")
+        .sort_only("broken", "m.title; DROP TABLE items");
+
+    let expr_query =
+        ListQueryParams::from_query_string_strict("sort=displayName:desc,title:asc").unwrap();
+    assert_eq!(
+        expr_query.sql_order_by_mapped_or(&mapping, "m.id ASC"),
+        "(COALESCE(m.display_name, m.title)) DESC, m.title ASC"
+    );
+
+    // Invalid declared sort column is never interpolated and falls back to the safe default order.
+    let invalid_query = ListQueryParams::from_query_string_strict("sort=broken:desc").unwrap();
+    let order = invalid_query.sql_order_by_mapped_or(&mapping, "m.id ASC");
+    assert_eq!(order, "m.id ASC");
+    assert!(!order.contains("DROP TABLE"));
+
+    // Undeclared client sort field also falls back to the default order.
+    let undeclared_query = ListQueryParams::from_query_string_strict("sort=unknown:asc").unwrap();
+    assert_eq!(
+        undeclared_query.sql_order_by_mapped_or(&mapping, "m.id ASC"),
+        "m.id ASC"
+    );
+
+    // Checked map helper also falls back cleanly.
+    let checked_map = HashMap::from([("broken", "m.title; DROP TABLE items")]);
+    assert_eq!(
+        invalid_query.sql_order_by_checked_or(&checked_map, "m.id ASC"),
+        "m.id ASC"
+    );
+}
+
+#[cfg(feature = "tracing")]
+#[test]
+fn invalid_declared_sort_emits_diagnostic_and_uses_safe_default() {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let buf = SharedBuf::default();
+    let writer_buf = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer_buf.clone())
+        .finish();
+
+    let mapping = FieldMapping::new().sort_only("broken", "m.title; DROP TABLE items");
+    let query = ListQueryParams::from_query_string_strict("sort=broken:desc").unwrap();
+
+    let order = tracing::subscriber::with_default(subscriber, || {
+        query.sql_order_by_mapped_or(&mapping, "m.id ASC")
+    });
+    assert_eq!(order, "m.id ASC");
+
+    let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logs.contains("invalid declared sort mapping") && logs.contains("broken"),
+        "expected invalid sort diagnostic in logs, got: {logs}"
+    );
+}

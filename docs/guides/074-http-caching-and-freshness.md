@@ -46,7 +46,8 @@ Note: validator-only does not eliminate all DB work. For DB pressure relief, com
 
 - `ETag` must represent the response version for the route/profile/filter shape.
 - For list endpoints, include query-affecting dimensions in key derivation.
-- Prefer stable weak validators unless strong validators are required.
+- Use weak tags (`underlay_http::weak_etag_for_bytes`) for cached read revalidation (`If-None-Match` -> `304`).
+- Use strong version tags (`underlay_http::strong_etag_for_version(resource_type, id, version)`) for detail routes whose `ETag` will be sent back in `If-Match` on writes.
 
 ## 2) Conditional GET support
 
@@ -59,9 +60,9 @@ Note: validator-only does not eliminate all DB work. For DB pressure relief, com
 
 Where resources have version semantics:
 
-- Mutations accept `If-Match`
-- mismatch returns `412 Precondition Failed`
-- return a consistent conflict payload shape for client UX handling
+- Detail `GET` routes emit a strong version tag with `underlay_http::strong_etag_for_version(resource_type, id, version)` rather than `weak_etag_for_bytes`.
+- Mutations accept `If-Match` and validate it with `underlay_http::if_match_matches`, which uses RFC 9110 strong comparison (weak tags never match and emit a warning diagnostic if passed as the server's current tag).
+- Mismatch returns `412 Precondition Failed` with a consistent conflict payload shape for client UX handling.
 
 ## 4) Cache directive consistency
 
