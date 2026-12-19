@@ -4,7 +4,6 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
-<<<<<<< HEAD
 ### Changed
 
 - Develop against Poodle `0.6.5`, keeping the peer range at `>=0.6.2 <0.7`
