@@ -6,9 +6,12 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
-### Changed
+## [0.19.0] - 2026-12-19
 
-- **Breaking (0.19.0):** Underlay requires Poodle `>=0.6.2 <0.7` and Nightfire
+### Breaking
+
+- **Breaking (0.19.0).** Released in `rust-v0.19.0` and `ts-v0.19.0`.
+  Underlay requires Poodle `>=0.6.2 <0.7` and Nightfire
   `>=0.7.1 <0.8`. Update both peers together. Earlier Poodle versions can load
   an embed host outside its allow-list, and Nightfire 0.7.0 lacks the embed
   host fix and Poodle 0.6 support. Underlay also develops against Nightfire
@@ -21,7 +24,7 @@ release notes after 0.13.x.
   trigger mode; custom trigger snippets must render a focusable button and
   receive `{ expanded, hasPopup }`, and menu dialogs stay mounted through close
   so focus returns to the trigger after Escape, an action, or cancelling the
-  dialog. See the [TypeScript upgrade note](ts/CHANGELOG.md#unreleased),
+  dialog. See the [TypeScript upgrade note](ts/CHANGELOG.md#0190---2026-12-19),
   [Nightfire guide](docs/guides/076-nightfire.md), and
   [contract 023](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
 
