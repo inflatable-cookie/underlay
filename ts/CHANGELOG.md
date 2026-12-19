@@ -4,9 +4,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
-### Fixed
-
-- Template styles now use supported Poodle theme variables for colours, spacing and typography.
+## [0.18.5] - 2026-12-19
 
 ### Changed
 
@@ -21,11 +19,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `View details` link, and `UsersListPage` plus `ErrorLogListPage` link rows to
   their detail pages. Links preserve modified clicks and custom navigators while
   leaving row actions and selection intact.
+- Impact class is additive for underlay-reference and Acowtancy. Adopt
+  `rust-v0.18.5` and `ts-v0.18.5` together. Wire 1.0 and config 3.0 are
+  unchanged. To roll back, pin `rust-v0.18.4` and `ts-v0.18.4`.
 
 ### Fixed
 
 - Moving media to trash no longer logs a Svelte `derived_inert` warning from
   the shared actions menu.
+- Template styles now use supported Poodle theme variables for colours, spacing and typography.
 
 ## [0.18.4] - 2026-12-19
 
