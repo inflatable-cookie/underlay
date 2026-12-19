@@ -9,7 +9,7 @@
     href?: string | null;
     contextMenuItems?: MenuItem[];
     onContextAction?: (value: string) => void;
-    onClick?: () => void;
+    onClick?: (event: MouseEvent) => void;
   }
 
   let {

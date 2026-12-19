@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { defaultNavigate } from "./navigation";
   import { getAuthConfig } from "../runtime/auth";
   import { useToasts } from "../runtime/feedback";
   import { default as AdminPill } from "./AdminPill.svelte";
@@ -105,12 +106,6 @@
 
   function defaultTitle(nextTask: SystemScheduledTaskDetailItem): string {
     return formatName(nextTask.name);
-  }
-
-  function defaultNavigate(href: string): void {
-    if (typeof globalThis.location !== "undefined") {
-      globalThis.location.assign(href);
-    }
   }
 
   function openJob(job: SystemJobListItem): void {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { defaultNavigate } from "./navigation";
   import { getAuthConfig } from "../runtime/auth";
   import { useToasts } from "../runtime/feedback";
   import type { QueryParams } from "../client/query";
@@ -40,7 +41,7 @@
     dataLoader,
     triggerAction,
     toggleAction,
-    navigate = defaultNavigate,
+    navigate,
     query,
     onQueryChange,
     emptyTitle,
@@ -65,12 +66,6 @@
       ]
     }
   ];
-
-  function defaultNavigate(href: string): void {
-    if (typeof globalThis.location !== "undefined") {
-      globalThis.location.assign(href);
-    }
-  }
 
   function defaultDetailHref(task: SystemScheduledTaskListItem): string {
     return `/system/scheduled-tasks/${encodeURIComponent(task.id)}`;
@@ -121,7 +116,7 @@
       refreshRevision += 1;
 
       if (result && typeof result.jobId === "string" && result.jobId.length > 0) {
-        await navigate(jobHref(result.jobId));
+        await (navigate ?? defaultNavigate)(jobHref(result.jobId));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : failureMessage;
@@ -145,7 +140,7 @@
 
   function handleMenuAction(task: SystemScheduledTaskListItem, value: string) {
     if (value === "view") {
-      navigate(detailHref(task));
+      (navigate ?? defaultNavigate)(detailHref(task));
       return;
     }
 
@@ -166,7 +161,11 @@
     href={detailHref(task)}
     contextMenuItems={getMenuItems(task)}
     onContextAction={(value) => handleMenuAction(task, value)}
-    onClick={() => navigate(detailHref(task))}
+    onClick={navigate ? (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigate?.(detailHref(task));
+    } : undefined}
   />
 {/snippet}
 

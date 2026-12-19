@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Shared system and media workflow pages use SvelteKit navigation by default. Scheduled task links navigate once and preserve modified clicks; custom navigators still handle ordinary clicks.
+
 ## [0.18.2] - 2026-12-18
 
 ### Added

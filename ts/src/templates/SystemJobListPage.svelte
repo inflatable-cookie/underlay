@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { defaultNavigate } from "./navigation";
   import { getAuthConfig, useAuthenticatedData } from "../runtime/auth";
   import { useToasts } from "../runtime/feedback";
   import { default as AdminPill } from "./AdminPill.svelte";
@@ -80,12 +81,6 @@
   async function loadStats(fetch: typeof globalThis.fetch, token: unknown) {
     void refreshRevision;
     return statsLoader && typeof token === "string" ? await statsLoader(fetch, token) : null;
-  }
-
-  function defaultNavigate(href: string): void {
-    if (typeof globalThis.location !== "undefined") {
-      globalThis.location.assign(href);
-    }
   }
 
   const columns: TableColumn[] = [

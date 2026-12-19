@@ -98,6 +98,10 @@ The goal is stable page-shape acceleration, not total admin-page abstraction.
 
 ## Shared Boundary
 
+The system job list, scheduled-task pages, and media upload workflow use
+SvelteKit client-side navigation by default and accept a `navigate` override.
+Scheduled-task cards retain real links, including for modified clicks.
+
 ### Three-level composition model
 
 The template system is defined by a fixed three-level hierarchy.
