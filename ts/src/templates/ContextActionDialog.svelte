@@ -373,7 +373,7 @@
 
   .underlay-context-action-dialog__error {
     margin: 0;
-    color: var(--poodle-color-danger-text, #b91c1c);
+    color: var(--poodle-color-status-danger);
     font-size: 0.875rem;
     line-height: 1.4;
   }

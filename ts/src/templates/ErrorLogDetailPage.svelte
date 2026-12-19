@@ -193,7 +193,7 @@
     padding: 1rem;
     overflow: auto;
     border-radius: 0.75rem;
-    background: var(--poodle-color-surface-secondary, rgba(255, 255, 255, 0.04));
+    background: var(--poodle-color-background-elevated);
     font-size: 0.875rem;
   }
 </style>

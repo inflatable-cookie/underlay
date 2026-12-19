@@ -414,7 +414,7 @@
 
   .underlay-system-scheduled-task-detail-page__section h3 {
     margin: 0 0 0.75rem;
-    color: var(--poodle-color-text-muted, var(--admin-color-text-muted, #94a3b8));
+    color: var(--poodle-color-text-secondary);
     font-size: 0.75rem;
     font-weight: 600;
     letter-spacing: 0.05em;
@@ -426,7 +426,7 @@
   }
 
   .underlay-system-scheduled-task-detail-page__section--error {
-    color: var(--poodle-color-danger, var(--admin-color-danger, #ef4444));
+    color: var(--poodle-color-status-danger);
   }
 
   .underlay-system-scheduled-task-detail-page__jobs {
@@ -438,7 +438,7 @@
     padding: 0.75rem;
     overflow-x: auto;
     border-radius: 0.35rem;
-    background: var(--poodle-color-surface-subtle, var(--admin-color-surface-subtle, #111827));
+    background: var(--poodle-color-background-surface);
     font-size: 0.8rem;
     white-space: pre-wrap;
     word-break: break-word;

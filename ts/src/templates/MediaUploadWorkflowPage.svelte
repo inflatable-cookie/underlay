@@ -563,7 +563,7 @@
   .underlay-media-upload-workflow__hint {
     margin: 0;
     color: var(--poodle-color-text-secondary);
-    font-size: var(--poodle-typography-body-sm-size);
+    font-size: var(--poodle-typography-body-size);
     line-height: 1.5;
   }
 
@@ -584,12 +584,12 @@
 
   .underlay-media-upload-workflow__queue-header h2 {
     margin: 0;
-    font-size: var(--poodle-typography-heading-4-size);
+    font-size: var(--poodle-typography-heading-size);
   }
 
   .underlay-media-upload-workflow__queue {
     display: grid;
-    gap: var(--poodle-space-stack-xs);
+    gap: var(--poodle-space-inline-xs);
   }
 
   .underlay-media-upload-workflow__queue-item {
@@ -599,19 +599,19 @@
     gap: var(--poodle-space-inline-md);
     padding: var(--poodle-space-stack-sm);
     border-radius: var(--poodle-radius-control);
-    background: color-mix(in srgb, var(--poodle-color-background-base) 70%, transparent);
+    background: color-mix(in srgb, var(--poodle-color-background-canvas) 70%, transparent);
   }
 
   .underlay-media-upload-workflow__queue-item[data-status="done"] {
-    background: color-mix(in srgb, var(--poodle-color-success-base) 12%, transparent);
+    background: color-mix(in srgb, var(--poodle-color-status-success) 12%, transparent);
   }
 
   .underlay-media-upload-workflow__queue-item[data-status="error"] {
-    background: color-mix(in srgb, var(--poodle-color-danger-base) 12%, transparent);
+    background: color-mix(in srgb, var(--poodle-color-status-danger) 12%, transparent);
   }
 
   .underlay-media-upload-workflow__queue-item[data-status="duplicate"] {
-    background: color-mix(in srgb, var(--poodle-color-warning-base) 12%, transparent);
+    background: color-mix(in srgb, var(--poodle-color-status-warning) 12%, transparent);
   }
 
   .underlay-media-upload-workflow__queue-icon {
@@ -636,7 +636,7 @@
 
   .underlay-media-upload-workflow__queue-body span {
     color: var(--poodle-color-text-secondary);
-    font-size: var(--poodle-typography-body-sm-size);
+    font-size: var(--poodle-typography-body-size);
   }
 
   .underlay-media-upload-workflow__queue-actions {
