@@ -65,6 +65,7 @@
     onDeleteSuccess,
   }: Props = $props();
 
+  const customTrigger = $derived(trigger);
   const fallbackToastStore = useToasts();
   const resolvedToastStore = $derived(toastStore ?? fallbackToastStore);
 
@@ -214,8 +215,8 @@
     onAction={handleMenuAction}
   >
     {#snippet trigger()}
-      {#if trigger}
-        {@render trigger()}
+      {#if customTrigger}
+        {@render customTrigger()}
       {:else if children}
         {@render children()}
       {:else}

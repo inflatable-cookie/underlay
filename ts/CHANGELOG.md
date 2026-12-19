@@ -14,6 +14,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   are unchanged. Run `effigy test:components` in Underlay and check the
   affected forms in each consumer. See the [admin guide](../docs/guides/110-admin.md#createedit-page-pattern).
 
+### Fixed
+
+- Media actions menu triggers and `EntityDetailPage` error retry actions render
+  correctly.
+
 ## [0.18.3] - 2026-12-19
 
 ### Changed

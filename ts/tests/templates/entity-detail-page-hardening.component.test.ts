@@ -6,6 +6,19 @@ import type { DetailTabConfig } from "../../src/templates/template.types";
 
 const project = { id: "1" };
 
+it("renders and invokes the retry action in the error state", async () => {
+	const onRetry = vi.fn();
+	render(EntityDetailPage<typeof project>, {
+		title: "Project",
+		error: "Could not load project",
+		onRetry,
+	});
+
+	const retry = await screen.findByRole("button", { name: "Retry" });
+	await fireEvent.click(retry);
+	expect(onRetry).toHaveBeenCalledOnce();
+});
+
 it("keeps confirmation open and pending until the action settles, then announces rejection", async () => {
 	let rejectAction: (error: Error) => void = () => {};
 	const handler = vi.fn(

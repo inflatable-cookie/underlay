@@ -405,13 +405,13 @@
   <PageLoading presentation="inline" message={loadingMessage} />
 {:else if error}
   <Callout tone="danger" title={errorTitle} message={error} announceMode="polite">
-    {#if onRetry || dataLoader}
-      {#snippet actions()}
+    {#snippet actions()}
+      {#if onRetry || dataLoader}
         <Button type="button" variant="ghost" size="sm" onClick={handleRetry}>
           Retry
         </Button>
-      {/snippet}
-    {/if}
+      {/if}
+    {/snippet}
   </Callout>
 {:else if item}
   <div class="underlay-entity-detail-page">
