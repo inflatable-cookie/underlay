@@ -4,6 +4,26 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Develop against Poodle `0.6.3`, keeping the peer range at `>=0.6.2 <0.7`.
+  Poodle 0.6.3 keeps custom-accent pill text readable in every theme, sets
+  `color-scheme` per theme, and stops the `derived_inert` warning when a
+  dialog is unmounted by its own `onConfirm`. No Underlay source changes are
+  needed: the retained-dialog helper from 0.19.0 stays, because focus return
+  for a dialog unmounted while open is not in 0.6.3. Underlay's own pill
+  accents (`AdminPill` kinds and media version states) were checked at 4.5:1
+  or better in light and dark Poodle themes under the 0.6.3 pill rules.
+  `check:poodle-floor` runs against Poodle 0.6.2 again in `validate`, because
+  the floor now differs from the development version.
+- Impact class is additive. Affected consumers: underlay-reference and
+  Acowtancy only if they choose to move their Poodle pin to 0.6.3; no
+  consumer action is required, and Poodle 0.6.2 remains supported.
+- Validation: `effigy validate` and `effigy qa:docs`, including the Poodle
+  0.6.2 floor run.
+- Rollback: develop against Poodle 0.6.2 again; consumers already on 0.6.3
+  can stay, since this train supports both.
+
 ## [0.19.0] - 2026-12-19
 
 ### Breaking

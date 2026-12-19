@@ -323,7 +323,7 @@
 		"zod": "^4.6.7",
 		"jsdom": "31.0.1",
 		"@inflatable-cookie/nightfire": "0.7.2",
-		"@inflatable-cookie/poodle-svelte": "0.6.2",
+		"@inflatable-cookie/poodle-svelte": "0.6.3",
 		"@sveltejs/kit": "^3.4.1"
 	},
 	"guardrails": {
