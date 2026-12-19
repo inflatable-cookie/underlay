@@ -5,9 +5,10 @@ Owner: repo maintainers
 
 This document describes the live shared auth persistence model.
 
-The canonical source of truth is the migration:
+The canonical source of truth is the auth migration set:
 
 - [rust/crates/underlay-auth/migrations/0001_create_auth_tables.sql](../../../rust/crates/underlay-auth/migrations/0001_create_auth_tables.sql)
+- [rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql](../../../rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql)
 
 The shared Rust type surface in
 [rust/crates/underlay-auth/src/types.rs](../../../rust/crates/underlay-auth/src/types.rs)
@@ -84,7 +85,17 @@ Rules:
 
 - password, TOTP, and OAuth Google are unique per user
 - passkeys allow multiple credentials per user
-- passkey credential IDs are globally unique through the metadata index
+- passkey credential IDs are globally unique through
+  `idx_auth_passkey_credential_id_unique` on
+  `(metadata->>'credential_id')` where `type = 'passkey'`
+- `metadata` uses the snake_case `CredentialMetadata` JSON keys. Migration
+  `0003_repair_passkey_credential_id_unique.sql` renames legacy camelCase keys
+  (`credentialId` to `credential_id`, `lastCounter` to `last_counter`,
+  `memoryKb` to `memory_kb`, and `googleUserId` to `google_user_id`) where the
+  snake_case key is absent, stops with a clear error when existing duplicate
+  passkey credential IDs remain, and rebuilds the unique index under the same
+  name. It never deletes or merges duplicate rows, and is safe when an app has
+  already rebuilt the index on `credential_id`.
 
 ### auth.sessions
 
@@ -178,3 +189,6 @@ Preferred extension pattern:
 - keep `auth` focused on authentication mechanics
 - put identity/personalization into `account`
 - put product/domain state in app-local schemas
+- apps that use their own auth table or index names, such as Acowtancy's
+  `auth.credential`, must port migration `0003` to their schema instead of
+  applying the canonical file to `auth.credentials` unchanged

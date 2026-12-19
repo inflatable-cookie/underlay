@@ -64,6 +64,14 @@ fn sync_migrations_writes_then_skips_when_unchanged() {
             "unexpected synced filename: {file_name}"
         );
     }
+    assert!(
+        first.written.iter().any(|written| {
+            written.file_name().and_then(|n| n.to_str())
+                == Some("900000000003__underlay_auth__0003_repair_passkey_credential_id_unique.sql")
+        }),
+        "expected the passkey credential-id repair migration to be synced: {:?}",
+        first.written
+    );
 
     let second = sync_migrations(&path, false).expect("second sync should succeed");
     assert!(second.written.is_empty(), "second sync should not write");

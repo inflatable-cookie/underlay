@@ -4,6 +4,54 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Passkey credential IDs are unique again. The canonical auth migration indexed
+  `metadata->>'credentialId'`, but `CredentialMetadata::Passkey` has written
+  `credential_id` since the snake_case JSON contract change, so new passkeys
+  were not covered by the unique index. The new
+  [`0003_repair_passkey_credential_id_unique.sql`](../rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql)
+  migration renames legacy camelCase metadata keys (`credentialId`,
+  `lastCounter`, `memoryKb`, `googleUserId`) where the snake_case key is
+  absent, raises a clear error when duplicate passkey credential IDs exist
+  without deleting or merging rows, and rebuilds
+  `idx_auth_passkey_credential_id_unique` on `metadata->>'credential_id'`. It
+  is safe when an app has already rebuilt its index on `credential_id`.
+- Impact class: `breaking` (auth schema migration; consumers must resolve
+  duplicate passkeys and apply or port the migration).
+- Affected consumers: apps using the canonical `auth.credentials` schema,
+  including `underlay-reference`, and apps with their own auth schema such as
+  `acowtancy` (`auth.credential`).
+- Train pins and contracts: the next Rust train after `rust-v0.19.1`; this
+  change does not cut a release or bump a version. Wire 1.0 and config 3.0 are
+  unchanged.
+- Required actions:
+  - Canonical-schema apps: run
+    `underlay-devtools sync-migrations --target <migrations>` to receive
+    `900000000003__underlay_auth__0003_repair_passkey_credential_id_unique.sql`
+    and apply it. Resolve any duplicate passkey credential IDs first; the
+    migration stops without changing rows if duplicates exist.
+  - Apps with their own auth table or index names (for example Acowtancy's
+    `auth.credential`): do not apply the canonical file to `auth.credentials`
+    unchanged. Write and apply the equivalent migration for your table in this
+    order:
+    1. Stop with a clear error if duplicate passkey credential IDs exist,
+       reading `credential_id` and falling back to `credentialId` for each row.
+       Never delete or merge duplicate rows.
+    2. Rename the legacy camelCase metadata keys (`credentialId` to
+       `credential_id`, `lastCounter` to `last_counter`, `memoryKb` to
+       `memory_kb`, `googleUserId` to `google_user_id`) where the snake_case
+       key is absent. Do this even when your passkey index already targets
+       `credential_id`, because old rows still need the snake_case keys.
+    3. Rebuild your passkey unique index on `(metadata->>'credential_id')`
+       where `type = 'passkey'`, or confirm an existing index already targets
+       it. The canonical file itself targets `auth.credentials`.
+- Validation: `effigy rust:test:db -- -p underlay-auth` and the app's Postgres
+  migration/auth tests.
+- Rollback: pin the previous Rust train. No release or version bump is part of
+  this change; see
+  [auth database schema](../docs/knowledge/architecture/050-auth-database-schema.md).
+
 ## [0.19.1] - 2026-12-19
 
 ### Changed
