@@ -20,7 +20,14 @@ fn start_registration_produces_challenge_and_state() {
 
     // Basic sanity: challenge options must contain rp + user.
     let json = serde_json::to_value(&ccr).unwrap();
-    assert!(json.get("publicKey").is_some());
+    assert_eq!(
+        json["publicKey"]["authenticatorSelection"]["residentKey"],
+        "preferred"
+    );
+    assert_eq!(
+        json["publicKey"]["authenticatorSelection"]["requireResidentKey"],
+        false
+    );
     assert!(format!("{state:?}").contains("PasskeyRegistration"));
 }
 
@@ -49,7 +56,14 @@ fn http_start_registration_returns_state_id_and_options() {
     assert!(stored.borrow().is_some());
 
     let json = serde_json::to_value(&resp.options).unwrap();
-    assert!(json.get("publicKey").is_some());
+    assert_eq!(
+        json["publicKey"]["authenticatorSelection"]["residentKey"],
+        "preferred"
+    );
+    assert_eq!(
+        json["publicKey"]["authenticatorSelection"]["requireResidentKey"],
+        false
+    );
 }
 
 #[path = "authentication.rs"]

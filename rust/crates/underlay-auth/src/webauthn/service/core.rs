@@ -13,7 +13,8 @@ impl WebAuthnService {
         display_name: &str,
         exclude_credential_ids: Option<Vec<CredentialId>>,
     ) -> AuthResult<(CreationChallengeResponse, PasskeyRegistration)> {
-        self.inner
+        let (mut options, state) = self
+            .inner
             .start_passkey_registration(
                 user_id.into_inner(),
                 user_name,
@@ -22,8 +23,13 @@ impl WebAuthnService {
             )
             .map_err(|err| {
                 tracing::warn!(error = ?err, "webauthn start passkey registration failed");
-                WebAuthnError::RegistrationFailed.into()
-            })
+                AuthError::from(WebAuthnError::RegistrationFailed)
+            })?;
+        // Keep the server state non-required so authenticators without resident keys work.
+        if let Some(selection) = &mut options.public_key.authenticator_selection {
+            selection.resident_key = Some(webauthn_rs_proto::ResidentKeyRequirement::Preferred);
+        }
+        Ok((options, state))
     }
 
     pub fn credential_id_from_passkey(passkey: &Passkey) -> CredentialId {

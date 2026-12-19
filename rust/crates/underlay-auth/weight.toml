@@ -163,6 +163,7 @@ webauthn = [
   "url",
   "uuid",
   "webauthn-rs",
+  "webauthn-rs-proto",
 ]
 webauthn-attestation = [
   "aes-gcm",
@@ -178,6 +179,7 @@ webauthn-attestation = [
   "url",
   "uuid",
   "webauthn-rs",
+  "webauthn-rs-proto",
 ]
 webauthn-danger-state = [
   "aes-gcm",
@@ -193,6 +195,7 @@ webauthn-danger-state = [
   "url",
   "uuid",
   "webauthn-rs",
+  "webauthn-rs-proto",
 ]
 state-postgres = [
   "aes-gcm",
