@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-19
+
 ### Changed
 
 - Develop against Poodle `0.6.4`, keeping the peer range at `>=0.6.2 <0.7` and
@@ -12,6 +14,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   closes; both leave focus alone once `keepListFocus` has moved it, and
   `keepListFocus` leaves focus alone when Poodle restores it to a connected
   control.
+- Impact class is additive for underlay-reference and Acowtancy. Adopt
+  `rust-v0.19.2` and `ts-v0.19.2` together. Poodle 0.6.2 and 0.6.3 are still
+  supported. Wire 1.0 and config 3.0 are unchanged. To roll back, pin
+  `rust-v0.19.1` and `ts-v0.19.1`; Poodle 0.6.4 can stay.
 
 ### Fixed
 

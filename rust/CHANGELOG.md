@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-19
+
 ### Fixed
 
 - Passkey credential IDs are unique again. The canonical auth migration indexed
@@ -17,15 +19,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   without deleting or merging rows, and rebuilds
   `idx_auth_passkey_credential_id_unique` on `metadata->>'credential_id'`. It
   is safe when an app has already rebuilt its index on `credential_id`.
-- Impact class: `breaking` (auth schema migration; consumers must resolve
-  duplicate passkeys and apply or port the migration).
+- Impact class: `additive`. No Rust API changes, and an app that takes this
+  release without the migration behaves as it did before. Apply or port the
+  migration to get the uniqueness rule back.
 - Affected consumers: apps using the canonical `auth.credentials` schema,
   including `underlay-reference`, and apps with their own auth schema such as
   `acowtancy` (`auth.credential`).
-- Train pins and contracts: the next Rust train after `rust-v0.19.1`; this
-  change does not cut a release or bump a version. Wire 1.0 and config 3.0 are
-  unchanged.
-- Required actions:
+- Train pins and contracts: adopt `rust-v0.19.2` and `ts-v0.19.2` together.
+  Wire 1.0 and config 3.0 are unchanged.
+- Check your own passkey queries too. A lookup that reads
+  `metadata->>'credentialId'` never finds a passkey saved since the snake_case
+  change, so sign-in with it fails. Read `credential_id` instead.
+- To restore uniqueness:
   - Canonical-schema apps: run
     `underlay-devtools sync-migrations --target <migrations>` to receive
     `900000000003__underlay_auth__0003_repair_passkey_credential_id_unique.sql`
@@ -48,8 +53,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
        it. The canonical file itself targets `auth.credentials`.
 - Validation: `effigy rust:test:db -- -p underlay-auth` and the app's Postgres
   migration/auth tests.
-- Rollback: pin the previous Rust train. No release or version bump is part of
-  this change; see
+- Rollback: pin `rust-v0.19.1` and `ts-v0.19.1`. The repaired index and metadata
+  keys also work with 0.19.1 and can stay. See the
   [auth database schema](../docs/knowledge/architecture/050-auth-database-schema.md).
 
 ## [0.19.1] - 2026-12-19
