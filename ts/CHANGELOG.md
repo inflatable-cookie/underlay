@@ -4,14 +4,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.4] - 2026-12-19
+
 ### Changed
 
 - `EntityFormPage` and `SpaFormShell` now prompt by default before leaving
   with unsaved changes. Set `warnOnUnsavedChanges={false}` to opt out.
   Successful saves now use SvelteKit navigation by default.
-- Impact class is additive for underlay-reference and Acowtancy. Adopt the
-  next paired Rust and TypeScript tags when released. Wire 1.0 and config 3.0
-  are unchanged. Run `effigy test:components` in Underlay and check the
+- Impact class is additive for underlay-reference and Acowtancy. Adopt
+  `rust-v0.18.4` and `ts-v0.18.4` together. Wire 1.0 and config 3.0 are
+  unchanged. To roll back, pin `rust-v0.18.3` and `ts-v0.18.3`. Run `effigy test:components` in Underlay and check the
   affected forms in each consumer. See the [admin guide](../docs/guides/110-admin.md#createedit-page-pattern).
 
 ### Fixed
