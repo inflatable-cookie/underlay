@@ -38,6 +38,7 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "check:exports" = { visibility = "public", group = "checks", description = "Check TypeScript package exports", run = "cd {repo} && bun ts/scripts/check-exports.ts" }
 "check:component-test-hygiene" = { visibility = "public", group = "checks", description = "Check component test conventions", run = "cd {repo} && bun ts/scripts/check-component-test-hygiene.ts" }
 "check:poodle-prop-names" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-poodle-prop-names.ts" }
+"check:poodle-floor" = { visibility = "public", group = "checks", description = "Type check and component test against the lowest supported Poodle", run = "cd {repo} && bun ts/scripts/check-poodle-floor.ts" }
 "check:release-version-sync" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts {args}" }
 "check:release-tag" = { visibility = "public", group = "checks", description = "Check a release tag against both manifest versions", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts --tag {args}" }
 "check:contracts" = { visibility = "public", group = "checks", description = "Check contract declarations, versions and artifact digests", run = "cd {repo} && bun ts/scripts/check-contracts.ts {args}" }
@@ -83,6 +84,6 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 
 health = { visibility = "public", group = "validation", description = "Run the quick workspace checks", run = [{ task = "check:exports" }, { task = "check:component-test-hygiene" }, { task = "check:poodle-prop-names" }, { task = "check:release-version-sync" }, { task = "check:guardrails" },] }
 
-validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check:contracts" }, { task = "rust:weight" }, { task = "rust:each-feature" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" },] }
+validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check:contracts" }, { task = "rust:weight" }, { task = "rust:each-feature" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" }, { task = "check:poodle-floor" },] }
 
 qa = { visibility = "public", group = "validation", description = "Run validation and documentation checks", run = [{ task = "validate" }, { task = "qa:docs" },] }
