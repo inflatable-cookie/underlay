@@ -19,11 +19,22 @@ consume a released tag.
 ## Install Nightfire
 
 Both language surfaces use the same Nightfire `0.7.1` release. Underlay
-declares Nightfire and Poodle as peer ranges (`>=0.7.0 <0.8` and
-`>=0.5.0 <0.7`). Consumers must provide versions within those ranges; see
+declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
+`>=0.6.2 <0.7`). Consumers must provide versions within those ranges; see
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
 Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
-Vimeo and Audioboom embeds, and does not support Poodle 0.6.
+Vimeo and Audioboom embeds, and does not support Poodle 0.6. Use Poodle 0.6.2
+or later: earlier versions can load an embed host outside its allow-list, and
+0.6.2 adds interactive menu triggers and returns focus from menus and their
+dialogs.
+
+Upgrading from Underlay 0.18 requires both new peer floors. Update the
+Nightfire and Poodle pins together, then reparse stored embed results from
+their original input and apply your allow-list again before rendering them;
+results parsed before Poodle 0.6.2 can carry an incorrect provider label.
+`originalEmbed` remains raw, untrusted input, and generic embed markup must be
+sanitized before display. A clean install of Underlay with the floor versions
+needs no overrides.
 
 Nightfire 0.7.1 no longer preserves embed width, height, allow, referrerpolicy
 or title. Size frames in CSS and give the block a title. Nightfire rendering on

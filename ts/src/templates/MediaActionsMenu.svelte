@@ -3,12 +3,14 @@
   import type { NavigationContext } from "../runtime/navigation";
   import { AlertDialog } from "@inflatable-cookie/poodle-svelte";
   import EntityActionsMenu from "./EntityActionsMenu.svelte";
+  import { createRetainedDialog } from "./dialog-state.svelte";
   import type { MediaActionsMenuItem } from "./template.types";
   import type { TemplateSurface } from "./template-types/primitives";
 
   interface Props {
     media: MediaActionsMenuItem;
     sourceContext?: NavigationContext;
+    /** Custom trigger snippet; receives Poodle's `{ expanded, hasPopup }` trigger state. */
     trigger?: TemplateSurface;
     softDeleteAction?: (media: MediaActionsMenuItem) => Promise<void>;
     restoreAction?: (media: MediaActionsMenuItem) => Promise<void>;
@@ -44,7 +46,7 @@
   });
   const replaceContext = $derived(sourceContext ?? defaultContext);
 
-  let restoreOpen = $state(false);
+  const restoreDialog = createRetainedDialog<MediaActionsMenuItem>();
   let completedDeleteWasPermanent = false;
 
   const copies = $derived(
@@ -90,7 +92,7 @@
       actions.push({
         label: "Restore media",
         onSelect: () => {
-          restoreOpen = true;
+          restoreDialog.request(media);
         }
       });
     }
@@ -148,11 +150,11 @@
   }
 
   async function confirmRestore() {
+    const item = restoreDialog.payload ?? media;
     if (!restoreAction) return;
 
     try {
-      await restoreAction(media);
-      restoreOpen = false;
+      await restoreAction(item);
       toastStore.push({ variant: "success", message: "Media restored" });
       onRestoreSuccess?.();
     } catch (error) {
@@ -175,13 +177,13 @@
 />
 
 <AlertDialog
-  bind:open={restoreOpen}
+  open={restoreDialog.open}
   title="Restore media?"
   description="This returns the media to the active library."
   confirmLabel="Restore"
   cancelLabel="Cancel"
   onConfirm={confirmRestore}
-  onCancel={() => (restoreOpen = false)}
+  onOpenChange={restoreDialog.handleOpenChange}
   tone="warning"
 >
   <p>Media: <strong>{mediaDisplayName}</strong></p>

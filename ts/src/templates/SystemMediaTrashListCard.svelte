@@ -14,6 +14,7 @@
     type MediaKind as MediaKindType
   } from "../patterns/media-types";
   import { default as EntityListCard } from "./EntityListCard.svelte";
+  import { createRetainedDialog } from "./dialog-state.svelte";
   import type { EntityListCardBadge } from "./entity-list-card.types";
   import type { SystemMediaTrashItem } from "./template.types";
 
@@ -33,8 +34,14 @@
     onClick
   }: Props = $props();
 
-  let confirmPurgeOpen = $state(false);
   let purgeConfirmed = false;
+  const purgeDialog = createRetainedDialog<typeof media>((closedMedia) => {
+    const shouldPurge = purgeConfirmed;
+    purgeConfirmed = false;
+    if (shouldPurge) {
+      onPurge?.(closedMedia);
+    }
+  });
   let failedThumbnailUrl = $state<string | null>(null);
 
   const title = $derived(media.title ?? media.originalFilename ?? "Untitled");
@@ -68,16 +75,6 @@
   );
   const thumbnailKind = $derived(toPoodleMediaKind(normalizedKind));
   const leadingIcon = $derived(getLeadingIcon(normalizedKind));
-
-  // Unmount the dialog only once it has closed; unmounting from `onConfirm`
-  // leaves AlertDialog reading destroyed state.
-  function handlePurgeDialogOpenChange(open: boolean): void {
-    if (open) return;
-    confirmPurgeOpen = false;
-    if (!purgeConfirmed) return;
-    purgeConfirmed = false;
-    onPurge?.(media);
-  }
 
   function normalizeMediaKind(kind: string): MediaKindType {
     if (kind === MediaKind.Image) return MediaKind.Image;
@@ -139,8 +136,11 @@
       variant="ghost"
       tone="danger"
       size="sm"
-      onClick={() => {
-        confirmPurgeOpen = true;
+      onClick={(event) => {
+        purgeDialog.request(
+          media,
+          event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+        );
       }}
     >
       <Trash2 size={14} />
@@ -161,19 +161,17 @@
   {onClick}
 />
 
-{#if confirmPurgeOpen}
-  <AlertDialog
-    open={confirmPurgeOpen}
-    title="Permanently delete media"
-    description={`Are you sure you want to permanently delete "${title}"? This action cannot be undone.`}
-    confirmLabel="Delete forever"
-    onConfirm={() => {
-      purgeConfirmed = true;
-    }}
-    onOpenChange={handlePurgeDialogOpenChange}
-    tone="danger"
-  />
-{/if}
+<AlertDialog
+  open={purgeDialog.open}
+  title="Permanently delete media"
+  description={`Are you sure you want to permanently delete "${purgeDialog.payload?.title ?? media.title ?? media.originalFilename ?? "this media"}"? This action cannot be undone.`}
+  confirmLabel="Delete forever"
+  onConfirm={() => {
+    purgeConfirmed = true;
+  }}
+  onOpenChange={purgeDialog.handleOpenChange}
+  tone="danger"
+/>
 
 <style>
   .underlay-system-media-trash-card__thumbnail {

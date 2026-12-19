@@ -74,6 +74,26 @@ Admin chrome:
 Sections are public exports. Use them directly when you need a narrower inline
 surface that is not really a full browse/manage list tab.
 
+### Actions menu custom triggers
+
+`EntityActionsMenu` and `MediaActionsMenu` accept a custom `trigger` snippet.
+The trigger is interactive, so the snippet receives `{ expanded, hasPopup }`
+and should apply them to its real button:
+
+```svelte
+<MediaActionsMenu {media}>
+  {#snippet trigger({ expanded, hasPopup })}
+    <button type="button" aria-expanded={expanded} aria-haspopup={hasPopup}>
+      Actions
+    </button>
+  {/snippet}
+</MediaActionsMenu>
+```
+
+Zero-argument trigger snippets still work and keep opening the menu. The
+default trigger is a single Poodle `IconButton` that already receives both
+attributes, and the `children` fallback receives the same state.
+
 There is no separate shared `EntityTabList` wrapper. Real child-collection
 tabs should normally reuse the same app-local wrapper over `EntityListPage`
 that the root collection uses.

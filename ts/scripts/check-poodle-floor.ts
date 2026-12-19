@@ -73,12 +73,38 @@ function checkFloor(copyRoot: string): void {
 	console.log(`Poodle ${floor} floor check passed.`);
 }
 
-const copyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "underlay-poodle-floor-"));
+function readFloor(manifest: ReturnType<typeof readJson>): string {
+	const range: string = manifest.peerDependencies[packageName];
+	const floor = /^>=(\d+\.\d+\.\d+) /.exec(range)?.[1];
+	if (!floor) {
+		throw new Error(`Cannot read a floor from the ${packageName} range "${range}"`);
+	}
+	return floor;
+}
+
+function main(): void {
+	const rootManifest = readJson(path.join(repoRoot, "package.json"));
+	const developmentVersion: string | undefined = rootManifest.devDependencies?.[packageName];
+	const floor = readFloor(rootManifest);
+
+	if (developmentVersion === floor) {
+		console.log(
+			`Poodle floor ${floor} matches the development version; skipping the duplicate floor check.`,
+		);
+		return;
+	}
+
+	const copyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "underlay-poodle-floor-"));
+	try {
+		checkFloor(copyRoot);
+	} finally {
+		fs.rmSync(copyRoot, { recursive: true, force: true });
+	}
+}
+
 try {
-	checkFloor(copyRoot);
+	main();
 } catch (error) {
 	console.error(error instanceof Error ? error.message : error);
 	process.exitCode = 1;
-} finally {
-	fs.rmSync(copyRoot, { recursive: true, force: true });
 }

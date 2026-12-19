@@ -4,6 +4,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- No Rust source changes. Underlay 0.19.0 raises the TypeScript Nightfire peer
+  floor to `>=0.7.1 <0.8` alongside Poodle `>=0.6.2 <0.7`; Rust consumers should
+  stay on the matching Nightfire `v0.7.1` tag already adopted in 0.18.6.
+
 ## [0.18.6] - 2026-12-19
 
 ### Changed

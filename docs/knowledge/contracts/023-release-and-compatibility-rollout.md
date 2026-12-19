@@ -201,11 +201,17 @@ Rules:
 
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
-- the Poodle range is `>=0.5.0 <0.7` and the Nightfire range is
-  `>=0.7.0 <0.8`; raising the Nightfire floor is breaking, so consumers
-  should use 0.7.1 or later for the embed host fix
+- the Poodle range is `>=0.6.2 <0.7` and the Nightfire range is
+  `>=0.7.1 <0.8`; both floors are breaking. Earlier Poodle versions can load
+  an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
+  menu trigger state and returns focus from menus and their dialogs.
+  Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts.
+- consumers upgrading must reparse stored Poodle embed results from their
+  original input and apply their allow-list again before rendering, because
+  results parsed before Poodle 0.6.2 can carry an incorrect provider label
 - `bun.lock` holds the newest supported Poodle; `effigy check:poodle-floor`,
-  part of `validate`, type checks and component tests the Poodle floor
+  part of `validate`, type checks and component tests the Poodle floor and
+  skips the duplicate run when the floor equals the development version
 - Poodle and Nightfire are peers; consumers install compatible versions
 - Underlay's own `bun.lock` and `Cargo.lock` keep exact resolutions; only the
   declared ranges widen

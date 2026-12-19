@@ -6,6 +6,21 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (0.19.0):** Underlay requires Poodle `>=0.6.2 <0.7` and Nightfire
+  `>=0.7.1 <0.8`. Update both peers together. Earlier Poodle versions can load
+  an embed host outside its allow-list, and Nightfire 0.7.0 lacks the embed
+  host fix and Poodle 0.6 support. After upgrading, reparse stored Poodle embed
+  results from their original input and apply your allow-list again before
+  rendering; results parsed before 0.6.2 can carry an incorrect provider label.
+  Shared action menus now use Poodle's interactive trigger mode, and menu
+  dialogs stay mounted through close so focus returns to the trigger after
+  Escape, an action, or cancelling the dialog. See the
+  [TypeScript upgrade note](ts/CHANGELOG.md#unreleased),
+  [Nightfire guide](docs/guides/076-nightfire.md), and
+  [contract 023](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
+
 ## [0.18.0] - 2026-12-13
 
 ### Changed

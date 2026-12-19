@@ -348,7 +348,7 @@
             deleteConfig={getDeleteConfig(entry)}
             onDeleteSuccess={handleDeleteSuccess}
           >
-            {#snippet trigger()}
+            {#snippet trigger({ expanded, hasPopup })}
               <IconButton
                 type="button"
                 icon="ellipsis"
@@ -356,6 +356,8 @@
                 size="sm"
                 ariaLabel={`${title} item actions`}
                 tooltip="Actions"
+                {expanded}
+                {hasPopup}
               />
             {/snippet}
           </EntityActionsMenu>
@@ -520,9 +522,9 @@
   </section>
 </EntityDetailModule>
 
-{#if addDialog && addDialogOpen}
+{#if addDialog}
   <Dialog
-    open={true}
+    open={addDialogOpen}
     title={addDialog.title}
     description={addDialog.description ?? null}
     width={addDialog.width ?? "md"}
