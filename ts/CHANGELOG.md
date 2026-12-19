@@ -4,6 +4,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Develop against Nightfire 0.7.1, which supports Poodle 0.6 and fixes embed
+  host validation. The peer floor remains 0.7.0 because raising it is breaking;
+  consumers should upgrade to 0.7.1. YouTube, Vimeo and Audioboom embeds no
+  longer retain width, height, allow, referrerpolicy or title; size frames in
+  CSS and give the block a title. Bun below 1.5.0 needs jsdom 31.0.1 for
+  Nightfire rendering.
+
 ## [0.18.5] - 2026-12-19
 
 ### Changed

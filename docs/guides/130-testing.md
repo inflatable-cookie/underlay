@@ -296,6 +296,9 @@ export default defineConfig({
 
 ### Underlay Component Test Hygiene (Svelte/Vitest)
 
+Underlay pins jsdom to 31.0.1 because Nightfire rendering fails with jsdom
+31.1.0 or later on Bun below 1.5.0.
+
 Underlay component tests use a shared lifecycle setup to prevent jsdom teardown races and keep tests consistent.
 
 **Required rules:**

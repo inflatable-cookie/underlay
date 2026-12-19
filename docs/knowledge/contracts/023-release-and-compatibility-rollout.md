@@ -202,7 +202,8 @@ Rules:
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
 - the Poodle range is `>=0.5.0 <0.7` and the Nightfire range is
-  `>=0.7.0 <0.8`
+  `>=0.7.0 <0.8`; raising the Nightfire floor is breaking, so consumers
+  should use 0.7.1 or later for the embed host fix
 - `bun.lock` holds the newest supported Poodle; `effigy check:poodle-floor`,
   part of `validate`, type checks and component tests the Poodle floor
 - Poodle and Nightfire are peers; consumers install compatible versions

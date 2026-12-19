@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Use the Nightfire v0.7.1 tag alongside the TypeScript development dependency; Rust source is unchanged from v0.7.0.
+
 ## [0.18.5] - 2026-12-19
 
 ### Changed
