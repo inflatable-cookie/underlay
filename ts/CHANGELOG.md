@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-19
+
 ### Changed
 
 - Develop against Poodle `0.6.3`, keeping the peer range at `>=0.6.2 <0.7`.
@@ -16,13 +18,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   or better in light and dark Poodle themes under the 0.6.3 pill rules.
   `check:poodle-floor` runs against Poodle 0.6.2 again in `validate`, because
   the floor now differs from the development version.
-- Impact class is additive. Affected consumers: underlay-reference and
-  Acowtancy only if they choose to move their Poodle pin to 0.6.3; no
-  consumer action is required, and Poodle 0.6.2 remains supported.
-- Validation: `effigy validate` and `effigy qa:docs`, including the Poodle
-  0.6.2 floor run.
-- Rollback: develop against Poodle 0.6.2 again; consumers already on 0.6.3
-  can stay, since this train supports both.
+- Impact class is additive for underlay-reference and Acowtancy. Adopt
+  `rust-v0.19.1` and `ts-v0.19.1` together. Poodle 0.6.2 is still supported.
+  Wire 1.0 and config 3.0 are unchanged. Check anything that relied on
+  `AdminUserMenu` calling `onNavigate` as soon as Log out is pressed. To roll
+  back, pin `rust-v0.19.0` and `ts-v0.19.0`; Poodle 0.6.3 can stay.
 
 ### Fixed
 
