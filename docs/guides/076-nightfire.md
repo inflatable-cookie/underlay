@@ -18,29 +18,33 @@ consume a released tag.
 
 ## Install Nightfire
 
-Both language surfaces use the same Nightfire `0.7.0` release. Underlay
+Both language surfaces use the same Nightfire `0.7.1` release. Underlay
 declares Nightfire and Poodle as peer ranges (`>=0.7.0 <0.8` and
 `>=0.5.0 <0.7`). Consumers must provide versions within those ranges; see
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
-Nightfire `0.7.0` itself only allows Poodle below `0.6`, so use Poodle `0.5`
-with it until a Nightfire release widens that range.
+Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
+Vimeo and Audioboom embeds, and does not support Poodle 0.6.
+
+Nightfire 0.7.1 no longer preserves embed width, height, allow, referrerpolicy
+or title. Size frames in CSS and give the block a title. Nightfire rendering on
+Bun below 1.5.0 requires jsdom 31.0.1; jsdom 31.1.0 and later fails.
 
 ```toml
 [dependencies]
-nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.0" }
+nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.1" }
 ```
 
 ```json
 {
   "dependencies": {
-    "@inflatable-cookie/nightfire": "0.7.0"
+    "@inflatable-cookie/nightfire": "0.7.1"
   }
 }
 ```
 
 Use Nightfire's repository documentation for generic setup and APIs. The Rust
-crate uses the immutable `v0.7.0` Git tag; the TypeScript package uses the
-released npm version `0.7.0`. New code imports `nightfire` in Rust and
+crate uses the immutable `v0.7.1` Git tag; the TypeScript package uses the
+released npm version `0.7.1`. New code imports `nightfire` in Rust and
 `@inflatable-cookie/nightfire/*` in TypeScript.
 
 The historical `underlay-nightfire` Rust facade and the 14 pass-through
@@ -50,7 +54,7 @@ The historical `underlay-nightfire` Rust facade and the 14 pass-through
 
 ## Underlay Media Picker Context
 
-Nightfire `v0.7.0` has no `./media` subpath. Underlay retains
+Nightfire `v0.7.1` has no `./media` subpath. Underlay retains
 `@inflatable-cookie/underlay/nightfire/media` because it is an Underlay media
 library integration, not generic Nightfire runtime.
 
@@ -98,7 +102,7 @@ extraction from `NightfireValue`:
 ```toml
 [dependencies]
 underlay-storage = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["nightfire"] }
-nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.0" }
+nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.1" }
 ```
 
 Underlay supplies:
@@ -121,7 +125,7 @@ responses:
 ```toml
 [dependencies]
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["validation-nightfire"] }
-nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.0" }
+nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.1" }
 ```
 
 Nightfire remains the validation authority. Underlay only converts errors at
