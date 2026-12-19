@@ -491,6 +491,12 @@ impl WebAuthnAuthService {
 
 ### PassKey Registration (User adds a PassKey)
 
+Registration prefers discoverable credentials but does not require them. Older
+passkeys may still need an email for sign-in; register again to request a
+discoverable passkey, if the authenticator supports one. Attested passkey
+registration remains unchanged because its authentication flow uses an
+explicit list of credentials and does not support discoverable sign-in.
+
 ```rust
 use underlay_auth::webauthn::{
     StartPasskeyRegistrationRequest, StartPasskeyRegistrationResponse,

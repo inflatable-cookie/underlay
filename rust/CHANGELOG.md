@@ -4,6 +4,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Passkey registration prefers discoverable credentials while still accepting
+  non-discoverable credentials. Existing passkeys may need to be registered
+  again for email-free sign-in. Impact class: `additive` (registration behavior change).
+
 ## [0.19.2] - 2026-12-19
 
 ### Fixed

@@ -337,6 +337,11 @@ Rules:
 - passkey flows may be UI-assisted, but the underlying browser interaction and
   JSON conversion stay shared
 - discoverable/conditional mediation support is an explicit shared capability
+- ordinary passkey registration prefers, but does not require, discoverable
+  credentials; previously registered passkeys may need an email to sign in.
+  Register again to request a discoverable credential on a capable authenticator
+- attested passkeys use an explicit credential list for authentication and do
+  not support the discoverable sign-in flow
 
 ### OAuth
 
