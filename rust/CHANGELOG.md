@@ -22,19 +22,30 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - Affected consumers: apps using the canonical `auth.credentials` schema,
   including `underlay-reference`, and apps with their own auth schema such as
   `acowtancy` (`auth.credential`).
+- Train pins and contracts: the next Rust train after `rust-v0.19.1`; this
+  change does not cut a release or bump a version. Wire 1.0 and config 3.0 are
+  unchanged.
 - Required actions:
   - Canonical-schema apps: run
     `underlay-devtools sync-migrations --target <migrations>` to receive
     `900000000003__underlay_auth__0003_repair_passkey_credential_id_unique.sql`
     and apply it. Resolve any duplicate passkey credential IDs first; the
     migration stops without changing rows if duplicates exist.
-  - Apps with their own auth table or index names: write and apply the
-    equivalent migration for your table, checking duplicates and replacing your
-    passkey credential-id unique index with one on
-    `(metadata->>'credential_id')` where `type = 'passkey'`. The canonical file
-    itself targets `auth.credentials`; an app whose index already targets
-    `credential_id` can still run the canonical repair safely when it owns the
-    canonical table.
+  - Apps with their own auth table or index names (for example Acowtancy's
+    `auth.credential`): do not apply the canonical file to `auth.credentials`
+    unchanged. Write and apply the equivalent migration for your table in this
+    order:
+    1. Stop with a clear error if duplicate passkey credential IDs exist,
+       reading `credential_id` and falling back to `credentialId` for each row.
+       Never delete or merge duplicate rows.
+    2. Rename the legacy camelCase metadata keys (`credentialId` to
+       `credential_id`, `lastCounter` to `last_counter`, `memoryKb` to
+       `memory_kb`, `googleUserId` to `google_user_id`) where the snake_case
+       key is absent. Do this even when your passkey index already targets
+       `credential_id`, because old rows still need the snake_case keys.
+    3. Rebuild your passkey unique index on `(metadata->>'credential_id')`
+       where `type = 'passkey'`, or confirm an existing index already targets
+       it. The canonical file itself targets `auth.credentials`.
 - Validation: `effigy rust:test:db -- -p underlay-auth` and the app's Postgres
   migration/auth tests.
 - Rollback: pin the previous Rust train. No release or version bump is part of

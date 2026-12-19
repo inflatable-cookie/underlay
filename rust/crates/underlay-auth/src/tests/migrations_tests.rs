@@ -123,6 +123,16 @@ fn assert_unique_violation(err: &sqlx::Error) {
     }
 }
 
+fn assert_duplicate_migration_error(err: &sqlx::Error) {
+    let message = err.to_string();
+    assert!(
+        message.contains("underlay-auth migration 0003")
+            && message.contains("duplicate passkey credential_id")
+            && message.contains("resolve duplicates"),
+        "unclear duplicate error: {message}"
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn canonical_migrations_reject_duplicate_passkey_credential_ids() {
@@ -293,11 +303,7 @@ async fn repair_migration_refuses_existing_duplicates_without_changing_rows() {
     let err = run_repair(&db)
         .await
         .expect_err("repair migration must refuse existing duplicates");
-    let message = err.to_string();
-    assert!(
-        message.contains("duplicate") && message.contains("credential_id"),
-        "unclear duplicate error: {message}"
-    );
+    assert_duplicate_migration_error(&err);
 
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT metadata FROM auth.credentials \
@@ -308,6 +314,57 @@ async fn repair_migration_refuses_existing_duplicates_without_changing_rows() {
     .expect("duplicate rows should still exist");
     assert_eq!(rows.len(), 2, "migration must not delete or merge rows");
     assert!(rows.iter().all(|row| row == &metadata));
+
+    db.cleanup().await.expect("cleanup database");
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn repair_migration_refuses_mixed_legacy_and_new_duplicates() {
+    let server = TestDbServer::new().await.expect("test database server");
+    let db = server
+        .create_database(&auth_migrator(false))
+        .await
+        .expect("migrated database");
+    let user_id = Uuid::now_v7();
+    insert_user(&db, user_id).await;
+
+    let legacy_metadata = json!({
+        "type": "passkey",
+        "credentialId": "mixed-duplicate",
+        "transports": ["usb"],
+        "lastCounter": 7
+    });
+    let new_metadata = passkey_metadata("mixed-duplicate");
+    insert_credential(&db, user_id, "passkey", &legacy_metadata)
+        .await
+        .expect("legacy duplicate should insert before repair");
+    insert_credential(&db, user_id, "passkey", &new_metadata)
+        .await
+        .expect("new-key duplicate should insert before repair");
+
+    let err = run_repair(&db)
+        .await
+        .expect_err("repair migration must refuse a mixed legacy/new duplicate");
+    assert_duplicate_migration_error(&err);
+
+    let legacy_row: Value = sqlx::query_scalar(
+        "SELECT metadata FROM auth.credentials \
+         WHERE type = 'passkey' AND metadata->>'credentialId' = 'mixed-duplicate'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("legacy duplicate row should still exist unchanged");
+    assert_eq!(legacy_row, legacy_metadata);
+
+    let new_row: Value = sqlx::query_scalar(
+        "SELECT metadata FROM auth.credentials \
+         WHERE type = 'passkey' AND metadata->>'credential_id' = 'mixed-duplicate'",
+    )
+    .fetch_one(db.pool())
+    .await
+    .expect("new-key duplicate row should still exist unchanged");
+    assert_eq!(new_row, new_metadata);
 
     db.cleanup().await.expect("cleanup database");
 }
