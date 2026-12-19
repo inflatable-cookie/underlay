@@ -40,15 +40,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
     `auth.credential`): do not apply the canonical file to `auth.credentials`
     unchanged. Write and apply the equivalent migration for your table in this
     order:
-    1. Stop with a clear error if duplicate passkey credential IDs exist,
+    - First, stop with a clear error if duplicate passkey credential IDs exist,
        reading `credential_id` and falling back to `credentialId` for each row.
        Never delete or merge duplicate rows.
-    2. Rename the legacy camelCase metadata keys (`credentialId` to
+    - Next, rename the legacy camelCase metadata keys (`credentialId` to
        `credential_id`, `lastCounter` to `last_counter`, `memoryKb` to
        `memory_kb`, `googleUserId` to `google_user_id`) where the snake_case
        key is absent. Do this even when your passkey index already targets
        `credential_id`, because old rows still need the snake_case keys.
-    3. Rebuild your passkey unique index on `(metadata->>'credential_id')`
+    - Last, rebuild your passkey unique index on `(metadata->>'credential_id')`
        where `type = 'passkey'`, or confirm an existing index already targets
        it. The canonical file itself targets `auth.credentials`.
 - Validation: `effigy rust:test:db -- -p underlay-auth` and the app's Postgres
