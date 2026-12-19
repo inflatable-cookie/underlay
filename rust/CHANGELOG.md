@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-19
+
 ### Added
 
 - `FieldMapping::map_expr`, `filter_expr`, `sort_expr`, `resolve_filter`, and
@@ -28,6 +30,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   filters; existing valid plain-column mappings and undeclared client fields
   keep their previous behavior).
 - Affected consumers: `underlay-reference` and `acowtancy`.
+- Train pins and contracts: `rust-v0.18.3` and `ts-v0.18.3`; wire 1.0 and
+  config 3.0 are unchanged.
+- Migrate affected filter mappings in the same change as the upgrade. Until
+  then, using one returns an empty list instead of an unfiltered one.
+- Rollback: pin `rust-v0.18.2` and `ts-v0.18.2`. That restores the silent
+  filter drop.
 - `WhereBuilder::add_filter` and `WhereBuilder::add_mapped_filter` now fail
   closed with `FALSE` and a diagnostic when a declared filter column fails
   identifier validation (including via `FieldMapping::filter_map()`), instead
