@@ -46,6 +46,7 @@
     prepare?: PrepareHook;
     enhance?: EnhanceHook;
 
+    form?: HTMLFormElement;
     formClass?: string;
     autocomplete?: HTMLFormAttributes["autocomplete"];
 
@@ -72,6 +73,7 @@
     fieldErrors = null,
     prepare = null,
     enhance = null,
+    form = $bindable(),
     formClass = "underlay-form-grid",
     autocomplete = "off",
     headerMeta,
@@ -207,6 +209,7 @@
 
 <Card>
   <form
+    bind:this={form}
     {method}
     onformdata={handleFormData}
     use:useEnhanced={{ enhance, prepare }}

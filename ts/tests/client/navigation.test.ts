@@ -179,12 +179,12 @@ describe("client/navigation", () => {
 		const clientNav = await import("../../src/client/navigation");
 
 		clientNav.navigateOnCancel("/explicit");
-		expect((globalThis as any).window.location.href).toBe("/explicit");
+		expect(mocks.goto).toHaveBeenLastCalledWith("https://example.com/explicit");
 
 		(globalThis as any).window.location.pathname = "/articles/1/edit";
 		(globalThis as any).window.location.href = "https://example.com/articles/1/edit";
 		clientNav.navigateOnCancel(undefined);
-		expect((globalThis as any).window.location.href).toBe("https://example.com/articles/1");
+		expect(mocks.goto).toHaveBeenLastCalledWith("https://example.com/articles/1");
 
 		(globalThis as any).window.location.pathname = "/";
 		(globalThis as any).window.history.length = 2;
@@ -193,7 +193,7 @@ describe("client/navigation", () => {
 
 		(globalThis as any).window.history.length = 1;
 		clientNav.navigateOnCancel(undefined);
-		expect((globalThis as any).window.location.href).toBe("/");
+		expect(mocks.goto).toHaveBeenLastCalledWith("/");
 	});
 
 	it("initPageState merges consumed values and capturePageState passes through", async () => {

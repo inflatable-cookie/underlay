@@ -6,13 +6,16 @@ export type { SpaFormResult, SpaSubmitHandler, SpaNavigateFn } from "./spa-form-
 export * from "./context-actions.svelte";
 export { createEntityListState } from "./entity-list-state.svelte";
 export type {
-  EntityListFilterValueOptions,
-  EntityListState,
-  EntityListStateOptions,
+	EntityListFilterValueOptions,
+	EntityListState,
+	EntityListStateOptions,
 } from "./entity-list-state.svelte";
 export { createPageListQueryState } from "./page-list-query.svelte";
 export type {
-  PageListQueryMode,
-  PageListQueryState,
-  PageListQueryStateOptions,
+	PageListQueryMode,
+	PageListQueryState,
+	PageListQueryStateOptions,
 } from "./page-list-query.svelte";
+export { createUnsavedChangesGuard, type UnsavedChangesOptions } from "./unsaved-changes.svelte";
+export { default as UnsavedChangesDialog } from "./UnsavedChangesDialog.svelte";
+export { withoutUnsavedChangesPrompt } from "./unsaved-changes-navigation";

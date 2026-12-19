@@ -6,12 +6,18 @@
   import type { SpaFormResult, SpaSubmitHandler, SpaNavigateFn } from "./spa-form-types";
   import { resolveRedirectTo } from "../client/route-protection";
   import { default as FormShell } from "./FormShell.svelte";
+  import { defaultNavigate } from "../client/navigation";
+  import { createUnsavedChangesGuard } from "./unsaved-changes.svelte";
+  import UnsavedChangesDialog from "./UnsavedChangesDialog.svelte";
 
   // Use permissive type for snippets to handle linked dependency type mismatches
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   type SnippetLike = Snippet | ((...args: any[]) => any);
 
   interface Props {
+    warnOnUnsavedChanges?: boolean;
+    /** Unsaved state for edits outside the form DOM. Use a revision to track concurrent edits. */
+    dirty?: boolean | number;
     title?: string;
     section?: string;
     subtitle?: string;
@@ -38,11 +44,7 @@
     onSubmit: SpaSubmitHandler;
     /** Optional callback when submission completes */
     onResult?: (result: SpaFormResult) => void;
-    /**
-     * Navigation function for redirects after successful submission.
-     * Pass SvelteKit's `goto` for SvelteKit apps, or leave undefined for
-     * default browser navigation.
-     */
+    /** Override the default SvelteKit navigation after a successful save. */
     navigate?: SpaNavigateFn;
   }
 
@@ -67,7 +69,9 @@
     children,
     onSubmit,
     onResult,
-    navigate
+    navigate,
+    warnOnUnsavedChanges = true,
+    dirty = false
   }: Props = $props();
 
   // Internal state for form status - initialized from props, then managed locally
@@ -90,10 +94,12 @@
     disposed = true;
   });
 
-  // Default navigation function uses window.location
-  const defaultNavigate: SpaNavigateFn = (url: string) => {
-    window.location.href = url;
-  };
+  let form = $state<HTMLFormElement>();
+  const guard = createUnsavedChangesGuard({
+    form: () => form,
+    enabled: () => warnOnUnsavedChanges,
+    dirty: () => dirty
+  });
 
   /**
    * SPA-mode enhance function that intercepts form submission
@@ -115,6 +121,7 @@
 
       try {
         // Create form data
+        const submitted = guard.captureSubmission();
         const formData = new FormData(node);
 
         // Call prepare hook if provided
@@ -129,6 +136,7 @@
         }
 
         // Update state based on result
+        if (result.success) guard.markSaved(submitted);
         success = result.success;
         error = result.error ?? null;
         fieldErrors = result.fieldErrors ?? null;
@@ -169,7 +177,10 @@
   };
 </script>
 
+<UnsavedChangesDialog {guard} />
+
 <FormShell
+  bind:form
   {title}
   {section}
   {subtitle}
