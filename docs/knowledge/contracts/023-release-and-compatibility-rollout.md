@@ -208,10 +208,11 @@ Rules:
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
   develops against Nightfire 0.7.2, which also keeps start times and unlisted
   Vimeo hashes on page-link embeds; consumers with a direct Rust `nightfire`
-  dependency move it to `v0.7.2` too. Underlay develops against Poodle 0.6.3,
-  which keeps custom-accent pill text readable in every theme, sets
-  `color-scheme` per theme, and stops the `derived_inert` warning when a
-  dialog is unmounted by its own `onConfirm`; the Poodle peer floor stays at
+  dependency move it to `v0.7.2` too. Underlay develops against Poodle 0.6.4,
+  which returns focus when an open dialog is removed or a `ListCard` menu
+  closes (in addition to 0.6.3's custom-accent pill contrast, per-theme
+  `color-scheme`, and `derived_inert` fixes). `createRetainedDialog` stays
+  because Poodle 0.6.2 and 0.6.3 still need it. The Poodle peer floor stays at
   0.6.2, so `check:poodle-floor` runs against 0.6.2.
 - consumers upgrading must reparse stored Poodle embed results from their
   original input and apply their allow-list again before rendering, because

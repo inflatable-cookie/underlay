@@ -4,6 +4,24 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Develop against Poodle `0.6.4`, keeping the peer range at `>=0.6.2 <0.7` and
+  keeping `createRetainedDialog` for Poodle 0.6.2 and 0.6.3. Poodle 0.6.4 also
+  returns focus when an open dialog is removed and when a `ListCard` menu
+  closes; both leave focus alone once `keepListFocus` has moved it, and
+  `keepListFocus` leaves focus alone when Poodle restores it to a connected
+  control.
+
+### Fixed
+
+- `keepListFocus` moves focus to a row's first tabbable control (or the row
+  itself) when the focused control is removed while its row stays in place,
+  such as revoking a session in `UserSessionsList` where the row becomes
+  `revoked` and its actions menu button is replaced by `Copy Session ID`. A
+  control that is only disabled while every item stays does not move focus,
+  and focus moved by the user or a closing dialog is left alone.
+
 ## [0.19.1] - 2026-12-19
 
 ### Changed
