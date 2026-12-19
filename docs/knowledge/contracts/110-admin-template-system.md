@@ -100,7 +100,10 @@ The goal is stable page-shape acceleration, not total admin-page abstraction.
 
 The system job list, scheduled-task pages, and media upload workflow use
 SvelteKit client-side navigation by default and accept a `navigate` override.
-Scheduled-task cards retain real links, including for modified clicks.
+Scheduled-task cards retain real links, including for modified clicks. Shared
+table lists accept optional `rowHref`, `rowLinkLabel`, and `rowNavigate` props
+for real row links; job, user, and error-log rows link to their detail pages,
+preserve modified clicks, and apply custom navigators only to ordinary clicks.
 
 ### Three-level composition model
 
@@ -158,6 +161,7 @@ Core pieces:
 - batch action config
 - reorder config
 - card/table/log presentation modes
+- optional table row links via `rowHref`, `rowLinkLabel`, and `rowNavigate`
 - URL-synced `query` / `onQueryChange` seam
 - `beforeList`, `headerLeadingActions`, and `headerActions` extension slots
 

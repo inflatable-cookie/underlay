@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { AlertDialog, IconButton, Menu } from "@inflatable-cookie/poodle-svelte";
   import type { ControlSize, MenuItem } from "@inflatable-cookie/poodle-svelte";
   import { copyToClipboard, useToasts } from "../runtime/feedback";
@@ -72,6 +72,7 @@
   let deleteOpen = $state(false);
   let deleteBusy = $state(false);
   let isNarrowViewport = $state(false);
+  let destroyed = false;
   const responsiveTriggerSize = $derived<ControlSize>(isNarrowViewport ? "sm" : "md");
 
   const menuEntries = $derived.by(() => {
@@ -171,19 +172,30 @@
     if (!deleteConfig || deleteBusy) return;
 
     deleteBusy = true;
+    const config = deleteConfig;
+    const toast = resolvedToastStore;
+    const successHandler = onDeleteSuccess;
     try {
-      await deleteConfig.execute();
-      await onDeleteSuccess?.();
+      await config.execute();
+      await successHandler?.();
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Delete failed";
-      resolvedToastStore.push({ variant: "error", message });
+      if (!destroyed) {
+        const message = error instanceof Error ? error.message : "Delete failed";
+        toast.push({ variant: "error", message });
+      }
       // Rethrow so AlertDialog keeps the dialog open for retry (its confirm
       // handler only closes on success).
       throw error;
     } finally {
-      deleteBusy = false;
+      if (!destroyed) {
+        deleteBusy = false;
+      }
     }
   }
+
+  onDestroy(() => {
+    destroyed = true;
+  });
 
   onMount(() => {
     const mediaQuery = window.matchMedia("(max-width: 45rem)");

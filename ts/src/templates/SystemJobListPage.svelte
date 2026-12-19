@@ -54,7 +54,7 @@
     formatStatusLabel = getStatusLabel,
     statusAccent = undefined,
     statusTone = getStatusTone,
-    navigate = defaultNavigate,
+    navigate,
     query,
     onQueryChange,
     emptyTitle,
@@ -225,7 +225,7 @@
     if (!job) return;
 
     if (action.value === "view") {
-      void navigate(detailHref(job));
+      void (navigate ?? defaultNavigate)(detailHref(job));
       return;
     }
 
@@ -241,6 +241,16 @@
 
   function rowJob(row: TableRow) {
     return row.data ? row.data as SystemJobListItem : null;
+  }
+
+  function rowHref(row: TableRow): string | null {
+    const job = rowJob(row);
+    return job ? detailHref(job) : null;
+  }
+
+  function rowLinkLabel(row: TableRow): string {
+    const job = rowJob(row);
+    return job ? formatJobType(job.jobType) : "";
   }
 </script>
 
@@ -282,6 +292,9 @@
     {columns}
     {rowActions}
     {renderCell}
+    {rowHref}
+    {rowLinkLabel}
+    rowNavigate={navigate}
     onRowActionSelect={handleRowActionSelect}
     {queryVariants}
     defaultVariantId="pending"

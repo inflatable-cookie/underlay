@@ -33,6 +33,8 @@
     title?: string;
     backHref?: string;
     backLabel?: string;
+    detailHref?: (log: ErrorLogListItem) => string;
+    navigate?: (href: string) => unknown;
     query?: QueryParams;
     onQueryChange?: (query: QueryParams) => void;
     loadList: ErrorLogListLoader;
@@ -47,6 +49,8 @@
     title = "Error Log",
     backHref = "/system",
     backLabel = "Back to system",
+    detailHref = defaultDetailHref,
+    navigate,
     query,
     onQueryChange,
     loadList,
@@ -161,8 +165,22 @@
     return "neutral";
   }
 
+  function defaultDetailHref(log: ErrorLogListItem): string {
+    return `/system/errors/${encodeURIComponent(log.id)}`;
+  }
+
   function getRowLog(row: TableRow<ErrorLogListItem>): ErrorLogListItem | null {
     return row.data ?? null;
+  }
+
+  function rowHref(row: TableRow<ErrorLogListItem>): string | null {
+    const log = getRowLog(row);
+    return log ? detailHref(log) : null;
+  }
+
+  function rowLinkLabel(row: TableRow<ErrorLogListItem>): string {
+    const log = getRowLog(row);
+    return log ? `${log.method} ${log.endpoint}` : "";
   }
 
   async function toggleDetail(logId: string) {
@@ -330,6 +348,9 @@
   beforeList={beforeList as TemplateSurface}
   renderCell={renderCell as TemplateSurface}
   renderExpandedRow={renderExpandedRow as TemplateSurface}
+  {rowHref}
+  {rowLinkLabel}
+  rowNavigate={navigate}
   {emptyTitle}
   {emptyMessage}
   {emptyActions}

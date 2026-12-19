@@ -52,6 +52,9 @@
     renderCell?: TemplateSurface;
     renderExpandedRow?: TemplateSurface;
     expandedRowIds?: string[];
+    rowHref?: EntityListSharedProps<T>["rowHref"];
+    rowLinkLabel?: EntityListSharedProps<T>["rowLinkLabel"];
+    rowNavigate?: EntityListSharedProps<T>["rowNavigate"];
     selectionMode: boolean;
     selectedIds: string[];
     onRowActionSelect?: (row: TableRow<T>, action: TableRowAction) => void;
@@ -98,6 +101,9 @@
     renderCell,
     renderExpandedRow,
     expandedRowIds = [],
+    rowHref,
+    rowLinkLabel,
+    rowNavigate,
     selectionMode,
     selectedIds,
     onRowActionSelect,
@@ -133,6 +139,25 @@
     // Poodle's DataTable emits a non-generic TableRow; our row payload is
     // TableRow<T> at runtime.
     onRowActionSelect?.(event.row as TableRow<T>, event.action);
+  }
+
+  function resolveRowHref(row: TableRow): string | null {
+    const href = rowHref?.(row as TableRow<T>);
+    return typeof href === "string" && href.length > 0 ? href : null;
+  }
+
+  function resolveRowLinkLabel(row: TableRow, value: unknown): string {
+    const label = rowLinkLabel?.(row as TableRow<T>);
+    if (typeof label === "string" && label.length > 0) return label;
+    if (value !== null && value !== undefined && String(value).length > 0) return String(value);
+    return row.id;
+  }
+
+  function handleRowLinkClick(event: MouseEvent, href: string) {
+    if (!rowNavigate || event.defaultPrevented) return;
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void rowNavigate(href);
   }
 </script>
 
@@ -206,6 +231,15 @@
     onToggleAll={({ selected }) => onToggleAll(selected)}
   >
     {#snippet cell(column, row, value)}
+      {@const rowLinkHref = column.id === tableColumns[0]?.id ? resolveRowHref(row) : null}
+      {#if rowLinkHref}
+        <a
+          href={rowLinkHref}
+          class="underlay-entity-list__row-link"
+          aria-label={resolveRowLinkLabel(row, value)}
+          onclick={(event) => handleRowLinkClick(event, rowLinkHref)}
+        ></a>
+      {/if}
       {#if renderCell}
         {@render renderCell(column, row, value)}
       {:else}
@@ -221,6 +255,39 @@
 {/if}
 
 <style>
+  .underlay-entity-list__row-link {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    border-radius: inherit;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .underlay-entity-list__row-link:focus-visible {
+    outline: 2px solid var(--poodle-color-accent-focusRing, var(--underlay-color-accent, #14b8a6));
+    outline-offset: -2px;
+  }
+
+  :global(.poodle-data-table tbody tr:has(.underlay-entity-list__row-link)) {
+    position: relative;
+  }
+
+  :global(
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) td.poodle-data-table__selection,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) td.poodle-data-table__actions,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) a:not(.underlay-entity-list__row-link),
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) button,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) input,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) label,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) select,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) textarea,
+    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) :is([role="button"], [role="menuitem"], [data-row-action-trigger="true"])
+  ) {
+    position: relative;
+    z-index: 1;
+  }
+
   [data-reorder-highlighted="true"] {
     outline: 2px solid var(--underlay-color-accent, #14b8a6);
     outline-offset: 0.25rem;

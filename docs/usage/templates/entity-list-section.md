@@ -52,6 +52,11 @@ Use raw `EntityList` when the surface is truly narrower:
 If a tab needs filters, pagination summary, batch actions, reorder, header
 actions, or add flows, prefer `EntityListPage` instead.
 
+For table rows, `rowHref` adds a real link to each row, `rowLinkLabel` sets its
+accessible label, and `rowNavigate` intercepts ordinary clicks while leaving
+modified clicks and middle-click to the browser. Row actions and selection stay
+independent of the row link.
+
 `EntityList` also accepts `queryVariants`, `defaultVariantId`, and
 `capabilitiesLoader`. Variants are named baseline queries rendered above
 `FilterToolbar`; filters and sort controls then refine the active variant.
