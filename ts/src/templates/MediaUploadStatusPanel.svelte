@@ -129,8 +129,8 @@
 
   .underlay-media-upload-status-panel__header h3 {
     margin: 0;
-    font-size: var(--poodle-typography-heading-4-size);
-    line-height: var(--poodle-typography-heading-line-height);
+    font-size: var(--poodle-typography-heading-size);
+    line-height: var(--poodle-typography-heading-lineHeight);
   }
 
   .underlay-media-upload-status-panel__actions {

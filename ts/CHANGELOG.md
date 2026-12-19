@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Template styles now use supported Poodle theme variables for colours, spacing and typography.
+
 ### Changed
 
 - The `@inflatable-cookie/poodle-svelte` peer range is now `>=0.5.0 <0.7`.

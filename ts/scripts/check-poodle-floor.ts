@@ -66,6 +66,7 @@ function checkFloor(copyRoot: string): void {
 	}
 
 	console.log(`Checking against Poodle ${floor}`);
+	run("bun", ["ts/scripts/check-poodle-variables.ts"], copyRoot);
 	run("bun", ["x", "svelte-check", "--tsconfig", "./ts/tsconfig.json"], copyRoot);
 	run("bun", ["x", "tsc", "-p", "./ts/tsconfig.json"], copyRoot);
 	run("bun", ["x", "vitest", "run", "-c", "vitest.component.config.ts"], copyRoot);

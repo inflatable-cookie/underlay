@@ -271,7 +271,7 @@
 
   .underlay-entity-list__filter-control[data-active="false"] :global(.poodle-select__value[data-placeholder="true"]),
   .underlay-entity-list__filter-control[data-active="false"] :global(.poodle-order-by__summary[data-placeholder="true"]) {
-    color: var(--poodle-color-text-muted);
+    color: var(--poodle-color-text-secondary);
   }
 
   .underlay-entity-list__query-variants {
