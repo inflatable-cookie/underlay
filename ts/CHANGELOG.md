@@ -14,6 +14,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   are unchanged. Run `effigy test:components` in Underlay and check the
   affected forms in each consumer. See the [admin guide](../docs/guides/110-admin.md#createedit-page-pattern).
 
+### Fixed
+
+- The media actions menu renders its default trigger and forwards custom triggers.
+
 ## [0.18.3] - 2026-12-19
 
 ### Changed

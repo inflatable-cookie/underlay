@@ -168,13 +168,8 @@
   onDeleteSuccess={handleDeleteSuccess}
   triggerAriaLabel="Media actions"
   triggerTooltip="Actions"
->
-  {#if trigger}
-    {#snippet trigger()}
-      {@render trigger()}
-    {/snippet}
-  {/if}
-</EntityActionsMenu>
+  {trigger}
+/>
 
 <AlertDialog
   bind:open={restoreOpen}
