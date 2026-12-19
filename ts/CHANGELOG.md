@@ -16,7 +16,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Fixed
 
-- The media actions menu renders its default trigger and forwards custom triggers.
+- Media actions menu triggers and `EntityDetailPage` error retry actions render
+  correctly.
 
 ## [0.18.3] - 2026-12-19
 
