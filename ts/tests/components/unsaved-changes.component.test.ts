@@ -4,6 +4,7 @@ import { tick } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withoutUnsavedChangesPrompt } from "../../src/patterns/unsaved-changes-navigation";
 import type { SpaFormResult } from "../../src/patterns/spa-form-types";
+import UnsavedChangesGuardHarness from "../fixtures/UnsavedChangesGuardHarness.svelte";
 import UnsavedChangesHarness from "../fixtures/UnsavedChangesHarness.svelte";
 
 const router = vi.hoisted(() => ({
@@ -168,6 +169,48 @@ describe("form navigation details", () => {
 			expect(router.goto).not.toHaveBeenCalled();
 		},
 	);
+
+	it.each([-1, 1])(
+		"ignores repeated confirmation before history.go(%i) can replay",
+		async (delta) => {
+			const go = vi.spyOn(history, "go").mockImplementation(() => {
+				navigate("/destination", "popstate", { delta });
+			});
+			render(UnsavedChangesGuardHarness);
+			await editName();
+			expect(navigate("/destination", "popstate", { delta })).toHaveBeenCalledOnce();
+
+			const discard = await screen.findByRole("button", { name: "Discard changes" });
+			await fireEvent.click(discard);
+			await fireEvent.click(discard);
+			expect(go).not.toHaveBeenCalled();
+			window.dispatchEvent(new PopStateEvent("popstate"));
+			await tick();
+			expect(go).toHaveBeenCalledExactlyOnceWith(delta);
+		},
+	);
+
+	it("ignores repeated confirmation while a link navigation is pending", async () => {
+		let complete!: () => void;
+		router.goto.mockImplementation(
+			() =>
+				new Promise<void>((resolve) => {
+					complete = resolve;
+				}),
+		);
+		render(UnsavedChangesGuardHarness);
+		await editName();
+		expect(navigate("/destination")).toHaveBeenCalledOnce();
+
+		const discard = await screen.findByRole("button", { name: "Discard changes" });
+		await fireEvent.click(discard);
+		await fireEvent.click(discard);
+		expect(router.goto).toHaveBeenCalledExactlyOnceWith(new URL("/destination", location.href));
+		complete();
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Discard changes" })).toBeNull(),
+		);
+	});
 
 	it("allows forced sign-out and session expiry", async () => {
 		render(UnsavedChangesHarness);

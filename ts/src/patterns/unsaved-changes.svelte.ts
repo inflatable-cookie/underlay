@@ -69,6 +69,7 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 	let acknowledgedDirty: boolean | number = false;
 	let interacted = false;
 	let pending = $state<(() => void | Promise<void>) | null>(null);
+	let discarding = false;
 	let replaying = false;
 	let replayHistory: { delta: number; target: string; finish: () => void } | undefined;
 	let restored: Promise<void> | undefined;
@@ -234,18 +235,19 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 		},
 		async discard() {
 			const resume = pending;
-			if (!resume) return;
-			await restored;
-			if (pending !== resume) return;
+			if (!resume || discarding) return;
 
-			// Keep the baseline if replay fails. When the same component survives
-			// navigation, the destination establishes a fresh baseline.
-			replaying = true;
+			discarding = true;
 			try {
+				await restored;
+				if (pending !== resume) return;
+
+				replaying = true;
 				await resume();
 			} catch {
 				// Preserve edits if navigation fails so another attempt is guarded.
 			} finally {
+				discarding = false;
 				replaying = false;
 				if (pending === resume) pending = null;
 			}
