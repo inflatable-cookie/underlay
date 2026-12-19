@@ -36,6 +36,10 @@ pub mod webauthn;
 #[path = "tests/extractors_tests.rs"]
 mod extractors_tests;
 
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/migrations_tests.rs"]
+mod migrations_tests;
+
 pub use crate::errors::{AuthError, AuthResult};
 #[cfg(feature = "axum")]
 pub use crate::extractors::{Authenticated, HasAuthProvider, OptionalAuthenticated};
