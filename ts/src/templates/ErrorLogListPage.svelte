@@ -69,7 +69,7 @@
 
   const columns: TableColumn[] = [
     { id: "expand", label: "", width: "3.5rem", align: "center", hideable: false, isRowHeader: false },
-    { id: "occurredAt", label: "Time", width: "8rem" },
+    { id: "occurredAt", label: "Time", width: "8rem", isRowHeader: false },
     { id: "request", label: "Request", width: "minmax(18rem, 1.15fr)" },
     { id: "error", label: "Error", width: "minmax(20rem, 1.85fr)" }
   ];
@@ -272,7 +272,7 @@
   {:else if column.id === "request"}
     <div class="underlay-error-log-list-page__request">
       <div class="underlay-error-log-list-page__request-meta">
-        <AdminPill kind={getStatusTone(log.statusCode)} label={log.statusCode} typography="label" />
+        <span><AdminPill kind={getStatusTone(log.statusCode)} label={log.statusCode} typography="label" /></span>
         <code class="underlay-error-log-list-page__method">{log.method}</code>
       </div>
       <code class="underlay-error-log-list-page__path">{log.endpoint}</code>

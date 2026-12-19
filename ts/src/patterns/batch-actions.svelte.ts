@@ -57,14 +57,15 @@
  *   onAction={(id) => batch.requestAction(id)}
  * />
  *
- * {#if batch.pendingAction}
- *   <AlertDialog
- *     title={batch.pendingAction.confirm?.title}
- *     description={batch.getConfirmDescription()}
- *     onConfirm={batch.confirmPendingAction}
- *     onCancel={batch.cancelPendingAction}
- *   />
- * {/if}
+ * <!-- Keep the dialog mounted: unmounting it while onConfirm runs logs
+ *      Svelte's derived_inert warning. -->
+ * <AlertDialog
+ *   open={batch.pendingAction !== null}
+ *   title={batch.pendingAction?.confirm?.title ?? "Confirm"}
+ *   description={batch.getConfirmDescription()}
+ *   onConfirm={batch.confirmPendingAction}
+ *   onCancel={batch.cancelPendingAction}
+ * />
  * ```
  *
  * @module

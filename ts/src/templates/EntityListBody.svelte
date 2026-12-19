@@ -18,7 +18,7 @@
     EntityListSharedProps,
     TemplateSurface
   } from "./template.types";
-  import { handleRowLinkClick } from "./row-link";
+  import RowLink from "./RowLink.svelte";
 
   interface Props {
     presentation: "cards" | "table" | "log";
@@ -121,6 +121,11 @@
   }: Props = $props();
 
   const tableColumns = $derived<TableColumn[]>(columns ?? []);
+  // The row link goes in the first column that can head a row, which skips
+  // control columns such as an expander.
+  const linkColumnId = $derived(
+    (tableColumns.find((column) => column.isRowHeader !== false) ?? tableColumns[0])?.id
+  );
 
   const tableRows = $derived<TableRow<T>[]>(
     items.map((item) => ({
@@ -145,13 +150,6 @@
   function resolveRowHref(row: TableRow): string | null {
     const href = rowHref?.(row as TableRow<T>);
     return typeof href === "string" && href.length > 0 ? href : null;
-  }
-
-  function resolveRowLinkLabel(row: TableRow, value: unknown): string {
-    const label = rowLinkLabel?.(row as TableRow<T>);
-    if (typeof label === "string" && label.length > 0) return label;
-    if (value !== null && value !== undefined && String(value).length > 0) return String(value);
-    return row.id;
   }
 </script>
 
@@ -225,19 +223,27 @@
     onToggleAll={({ selected }) => onToggleAll(selected)}
   >
     {#snippet cell(column, row, value)}
-      {@const rowLinkHref = column.id === tableColumns[0]?.id ? resolveRowHref(row) : null}
-      {#if rowLinkHref}
-        <a
-          href={rowLinkHref}
-          class="underlay-entity-list__row-link"
-          aria-label={resolveRowLinkLabel(row, value)}
-          onclick={(event) => handleRowLinkClick(event, rowLinkHref, rowNavigate)}
-        ></a>
-      {/if}
-      {#if renderCell}
-        {@render renderCell(column, row, value)}
+      {@const href = column.id === linkColumnId ? resolveRowHref(row) : null}
+      {#snippet content()}
+        {#if renderCell}
+          {@render renderCell(column, row, value)}
+        {:else if href}
+          {value || rowLinkLabel?.(row as TableRow<T>) || row.id}
+        {:else}
+          {value}
+        {/if}
+      {/snippet}
+      {#if href}
+        <RowLink
+          {href}
+          label={rowLinkLabel?.(row as TableRow<T>)}
+          fallbackLabel={String(value || row.id)}
+          navigate={rowNavigate}
+        >
+          {@render content()}
+        </RowLink>
       {:else}
-        {value}
+        {@render content()}
       {/if}
     {/snippet}
     {#snippet expandedRow(row)}
@@ -249,39 +255,6 @@
 {/if}
 
 <style>
-  .underlay-entity-list__row-link {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    border-radius: inherit;
-    color: inherit;
-    text-decoration: none;
-  }
-
-  .underlay-entity-list__row-link:focus-visible {
-    outline: 2px solid var(--poodle-color-accent-focusRing, var(--underlay-color-accent, #14b8a6));
-    outline-offset: -2px;
-  }
-
-  :global(.poodle-data-table tbody tr:has(.underlay-entity-list__row-link)) {
-    position: relative;
-  }
-
-  :global(
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) td.poodle-data-table__selection,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) td.poodle-data-table__actions,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) a:not(.underlay-entity-list__row-link),
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) button,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) input,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) label,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) select,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) textarea,
-    .poodle-data-table tbody tr:has(.underlay-entity-list__row-link) :is([role="button"], [role="menuitem"], [data-row-action-trigger="true"])
-  ) {
-    position: relative;
-    z-index: 1;
-  }
-
   [data-reorder-highlighted="true"] {
     outline: 2px solid var(--underlay-color-accent, #14b8a6);
     outline-offset: 0.25rem;

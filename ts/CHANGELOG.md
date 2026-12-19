@@ -13,6 +13,25 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   CSS and give the block a title. Bun below 1.5.0 needs jsdom 31.0.1 for
   Nightfire rendering.
 
+### Fixed
+
+- Table row links (`rowHref`) wrap the first row-header cell's content instead
+  of covering the whole row, so row text can be selected and tooltips show. A
+  cell with its own controls gets a separate `View` link beside them.
+  `ErrorLogListPage` links the request cell. The
+  `underlay-entity-list__row-link` class is gone; apps that styled it or relied
+  on clicking anywhere in a row need to adjust.
+- `tokens.css` applies its dark values under Poodle's dark themes (`cobalt`,
+  `eclipse`, `forest`, `graphite`, `hornet`, `midnight`, `nord`, `rose`,
+  `solarized`), not only `dark`. This changes every Underlay colour token in
+  apps on those themes, and makes `Log out` and danger nav links readable.
+- Trashing or purging media from a list no longer logs Svelte's
+  `derived_inert` warning. Other shared confirm dialogs now unmount only after
+  they close.
+- `SystemJobDetailPage`, `SystemScheduledTaskDetailPage`,
+  `ErrorLogDetailPage`, `UserSessionsList` and `UserActivityList` reload when
+  their id changes and never show a late response for the previous one.
+
 ## [0.18.5] - 2026-12-19
 
 ### Changed

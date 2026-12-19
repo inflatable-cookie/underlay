@@ -57,6 +57,7 @@
   }: Props = $props();
 
   let confirmDeleteOpen = $state(false);
+  let deleteConfirmed = false;
   let failedThumbnailUrl = $state<string | null>(null);
 
   const normalizedKind = $derived(normalizeMediaKind(media.kind));
@@ -150,9 +151,14 @@
     });
   }
 
-  function handleDelete(): void {
-    onDelete?.(media.id);
+  // AlertDialog is still running while `onConfirm` returns, so unmount it and
+  // delete only once it reports that it has closed.
+  function handleDeleteDialogOpenChange(open: boolean): void {
+    if (open) return;
     confirmDeleteOpen = false;
+    if (!deleteConfirmed) return;
+    deleteConfirmed = false;
+    onDelete?.(media.id);
   }
 
   function handleContextAction(value: string): void {
@@ -232,10 +238,10 @@
     title="Move media to trash"
     description={`Are you sure you want to move "${title}" to trash? You can restore it later.`}
     confirmLabel="Move to trash"
-    onConfirm={handleDelete}
-    onCancel={() => {
-      confirmDeleteOpen = false;
+    onConfirm={() => {
+      deleteConfirmed = true;
     }}
+    onOpenChange={handleDeleteDialogOpenChange}
     tone="danger"
   />
 {/if}

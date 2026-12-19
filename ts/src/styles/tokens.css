@@ -153,7 +153,17 @@
   --underlay-admin-nav-badge-system: linear-gradient(135deg, #94a3b8, #64748b);
 }
 
+/* Dark mode: `.dark`, `data-theme="dark"`, or one of Poodle's dark themes. */
 [data-theme="dark"],
+[data-theme="cobalt"],
+[data-theme="eclipse"],
+[data-theme="forest"],
+[data-theme="graphite"],
+[data-theme="hornet"],
+[data-theme="midnight"],
+[data-theme="nord"],
+[data-theme="rose"],
+[data-theme="solarized"],
 .dark {
   --underlay-color-bg-surface: #111827;
   --underlay-color-popover-bg: var(--underlay-color-bg-surface);

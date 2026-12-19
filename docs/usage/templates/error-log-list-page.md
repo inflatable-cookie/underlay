@@ -12,7 +12,7 @@ It owns the repeated error-log posture:
 - compact request/error table layout
 - optional stats cards
 - expandable detail rows with message and context
-- real row links to the error detail page, preserving modified clicks
+- a link on each request cell to the error detail page, preserving modified clicks
 
 Use it when an app is rendering the standard platform error-log surface and the
 main variation is just which client command family supplies list, detail, and

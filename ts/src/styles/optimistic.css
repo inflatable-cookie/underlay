@@ -60,8 +60,20 @@
 	}
 
 	/* Dark mode adjustments */
-	[data-theme="dark"] [data-pending="true"][data-pending-striped]::after,
-	.dark [data-pending="true"][data-pending-striped]::after {
+	:is(
+			[data-theme="dark"],
+			[data-theme="cobalt"],
+			[data-theme="eclipse"],
+			[data-theme="forest"],
+			[data-theme="graphite"],
+			[data-theme="hornet"],
+			[data-theme="midnight"],
+			[data-theme="nord"],
+			[data-theme="rose"],
+			[data-theme="solarized"],
+			.dark
+		)
+		[data-pending="true"][data-pending-striped]::after {
 		background: repeating-linear-gradient(
 			-45deg,
 			transparent,
