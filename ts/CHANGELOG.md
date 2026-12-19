@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-19
+
 ### Breaking
 
 - Raise the peer floors to Poodle `>=0.6.2 <0.7` and Nightfire
@@ -26,6 +28,22 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   and [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
 
 ### Changed
+
+- Impact class: `breaking` (consumer rollout).
+- Affected consumers: underlay-reference and Acowtancy.
+- Train pins and contract versions: `rust-v0.19.0` and `ts-v0.19.0`, wire 1.0
+  and config 3.0.
+- Required actions:
+  - Pin both release tags where both trains are used.
+  - Install Poodle 0.6.2 or later and Nightfire 0.7.1 or later first.
+  - Move any direct Rust `nightfire` dependency to `v0.7.2`.
+  - Make sure custom action-menu trigger snippets render a focusable button.
+  - Reparse stored Poodle embed results, if you keep any.
+- Validation: run the consumer's normal validation, and check menus and their
+  dialogs by keyboard.
+- Rollback: pin `rust-v0.18.6` and `ts-v0.18.6`, and Rust `nightfire` `v0.7.1`.
+  Keep Poodle 0.6.2 and Nightfire 0.7.1 or later for the embed fixes; 0.18.6
+  supports both.
 
 - `EntityActionsMenu`, `MediaActionsMenu`, and `EntityDetailPage` opt into
   Poodle's `triggerIsInteractive` Menu trigger mode, so the real button is the
