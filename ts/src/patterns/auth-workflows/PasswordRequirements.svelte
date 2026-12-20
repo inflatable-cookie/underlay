@@ -97,13 +97,13 @@
 
   .underlay-password-requirements__loading {
     margin: 0;
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     font-size: 0.9rem;
   }
 
   .underlay-password-requirements__error {
     margin: 0 0 var(--underlay-space-2, 0.5rem);
-    color: var(--underlay-color-error, #dc2626);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     font-size: var(--underlay-font-size-sm, 0.85rem);
   }
 

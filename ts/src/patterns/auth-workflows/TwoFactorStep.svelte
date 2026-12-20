@@ -257,11 +257,11 @@
     margin: 0;
     font-size: var(--underlay-font-size-sm, 0.875rem);
     line-height: 1.5;
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .underlay-two-factor-step__hint :global(strong) {
-    color: var(--underlay-color-text, #111827);
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
     font-weight: 500;
   }
 
@@ -277,11 +277,11 @@
     gap: var(--underlay-space-2, 0.5rem);
     justify-content: center;
     padding-top: var(--underlay-space-2, 0.5rem);
-    border-top: 1px solid var(--underlay-color-border, rgba(255, 255, 255, 0.1));
+    border-top: 1px solid var(--underlay-color-border, var(--poodle-color-border-subtle));
   }
 
   .underlay-two-factor-step__resend-text {
     font-size: var(--underlay-font-size-sm, 0.8rem);
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 </style>

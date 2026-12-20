@@ -114,7 +114,7 @@
   }
 
   .underlay-row-link:focus-visible {
-    outline: 2px solid var(--poodle-color-accent-focusRing, var(--underlay-color-accent, #14b8a6));
+    outline: 2px solid var(--underlay-color-focus, var(--poodle-color-accent-focusRing));
     outline-offset: 2px;
   }
 

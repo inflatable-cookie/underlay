@@ -341,16 +341,24 @@ The auth components are designed to work with cattle-grid API commands. Here's a
 
 ## Styling
 
-All components use CSS variables for theming. Override these in your app's global styles:
+Auth components read colours from Poodle through
+`var(--underlay-color-NAME, <Poodle colour>)`. Poodle supplies the
+defaults, so an app normally maps nothing and overrides a colour only for a
+deliberate difference. The colour names are `text`, `text-muted`, `accent`,
+`focus`, `danger`, `danger-bg`, `danger-border`, `danger-solid`, `on-danger`,
+`success-bg`, `warning-bg`, `warning-border`, `border`, `surface-muted`,
+`field-bg`, `field-bg-hover`, `hover-bg` and `accent-tint-bg`.
+
+Override these in your app's global styles only for a deliberate difference:
 
 ```css
 :root {
-  /* Colors */
-  --underlay-color-text: #e5e7eb;
-  --underlay-color-text-muted: #64748b;
-  --underlay-color-accent: #3b82f6;
-  --underlay-color-success: #22c55e;
-  --underlay-color-border: rgba(255, 255, 255, 0.1);
+  /* Optional: override only a deliberate difference from Poodle */
+  --underlay-color-text: var(--poodle-color-text-primary);
+  --underlay-color-text-muted: var(--poodle-color-text-secondary);
+  --underlay-color-accent: var(--poodle-color-accent-text);
+  --underlay-color-danger: var(--poodle-color-status-danger);
+  --underlay-color-border: var(--poodle-color-border-subtle);
 
   /* Spacing */
   --underlay-space-1: 0.25rem;

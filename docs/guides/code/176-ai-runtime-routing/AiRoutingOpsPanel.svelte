@@ -441,13 +441,13 @@ import {
 
   .ops-card__body {
     font-size: 0.86rem;
-    color: var(--underlay-color-text-muted, rgba(148, 163, 184, 0.9));
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .summary-text {
     margin: 0.2rem 0;
     font-size: 0.86rem;
-    color: var(--underlay-color-text-muted, rgba(148, 163, 184, 0.9));
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .pill-row {

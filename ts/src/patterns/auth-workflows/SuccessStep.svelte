@@ -98,14 +98,14 @@
     margin: 0;
     font-size: var(--underlay-font-size-lg, 1.1rem);
     font-weight: 600;
-    color: var(--underlay-color-text, #e5e7eb);
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
   }
 
   .underlay-success-step__message {
     margin: 0;
     font-size: var(--underlay-font-size-sm, 0.875rem);
     line-height: 1.5;
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     max-width: 20rem;
   }
 

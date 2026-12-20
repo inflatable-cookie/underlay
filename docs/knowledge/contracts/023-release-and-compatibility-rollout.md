@@ -222,6 +222,14 @@ Rules:
   back after an overlay closes wait for it. `createRetainedDialog` stays
   because Poodle 0.6.2 and 0.6.3 still need it. The Poodle peer floor stays at
   0.6.2, so `check:poodle-floor` runs against 0.6.2.
+- Underlay components read colours as
+  `var(--underlay-color-NAME, <Poodle colour>)` and define no
+  `--underlay-color-*` defaults, so Poodle themes and nested `[data-theme]`
+  scopes resolve them. Apps delete `--underlay-color-*` mappings onto Poodle,
+  replace their own reads of the removed names with the Poodle colour, and keep
+  an override only for a deliberate difference using the current names in the
+  [upgrade guide](../../guides/190-upgrade-compatibility.md#upgrading-to-0210).
+  Fixed colours in component styles fail `effigy health`.
 - consumers upgrading must reparse stored Poodle embed results from their
   original input and apply their allow-list again before rendering, because
   results parsed before Poodle 0.6.2 can carry an incorrect provider label

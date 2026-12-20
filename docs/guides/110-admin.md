@@ -217,7 +217,7 @@ SvelteKit layout groups (directories wrapped in parentheses) allow different rou
 
 ### Root Layout (Minimal)
 
-The root `+layout.svelte` contains only shared CSS variables and global body styles. It imports the Underlay CSS **before** custom `:root` overrides so the overrides take precedence.
+The root `+layout.svelte` contains only shared CSS variables and global body styles. It imports the Underlay CSS **before** custom `:root` overrides so the overrides take precedence. Underlay components read Poodle colours directly; the `--underlay-color-*` block below keeps only this app's deliberate differences using the current names.
 
 ```svelte
 <!-- apps/admin/src/routes/+layout.svelte -->
@@ -248,14 +248,14 @@ The root `+layout.svelte` contains only shared CSS variables and global body sty
     --admin-color-text-muted: #9ca3af;
     --admin-color-accent: #14b8a6;
 
-    /* Map to Underlay tokens */
-    --underlay-color-bg-surface: var(--admin-color-surface);
+    /* Override Underlay colours only for this app's deliberate difference */
     --underlay-color-text: var(--admin-color-text);
+    --underlay-color-text-muted: var(--admin-color-text-muted);
+    --underlay-color-accent: var(--admin-color-accent);
+    --underlay-color-focus: var(--admin-color-accent);
     --underlay-color-surface-muted: var(--admin-color-surface-card);
-    --underlay-color-on-surface: var(--admin-color-text);
-    --underlay-color-primary: var(--admin-color-accent);
-    --underlay-color-primary-strong: #0f766e;
-    --underlay-color-border-subtle: var(--admin-color-border-subtle);
+    --underlay-color-field-bg: var(--admin-color-surface-card);
+    --underlay-color-border: var(--admin-color-border-subtle);
   }
 
   :global(html) {

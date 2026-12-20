@@ -790,17 +790,19 @@ interface Props {
 
 ### Design Tokens
 
-The component uses these CSS custom properties:
+Pagination reads colours from Poodle through
+`var(--underlay-color-NAME, <Poodle colour>)`. Poodle supplies the
+defaults; an app overrides a name only for a deliberate difference.
 
-| Token | Purpose | Default |
-|-------|---------|---------|
-| `--underlay-color-surface-muted` | Container background | transparent |
-| `--underlay-color-border-subtle` | Borders | rgba(148, 163, 184, 0.2) |
-| `--underlay-color-button-neutral-bg` | Button background | rgba(255, 255, 255, 0.05) |
-| `--underlay-color-button-neutral-hover` | Button hover | rgba(255, 255, 255, 0.1) |
-| `--underlay-color-text` | Text color | inherit |
-| `--underlay-color-text-muted` | Info text | #9ca3af |
-| `--underlay-color-primary` | Focus rings | #14b8a6 |
+| Token | Purpose | Poodle default |
+|-------|---------|----------------|
+| `--underlay-color-surface-muted` | Container background | `--poodle-color-fill-rest` |
+| `--underlay-color-border` | Borders | `--poodle-color-border-subtle` |
+| `--underlay-color-field-bg` | Button background | `--poodle-color-fill-rest` |
+| `--underlay-color-field-bg-hover` | Button hover | `--poodle-color-fill-hover` |
+| `--underlay-color-text` | Text color | `--poodle-color-text-primary` |
+| `--underlay-color-text-muted` | Info text | `--poodle-color-text-secondary` |
+| `--underlay-color-focus` | Focus rings | `--poodle-color-accent-focusRing` |
 
 ## Complete Example
 
@@ -1008,11 +1010,13 @@ This is expected when:
 
 ### Styles Not Matching Theme
 
-Ensure your app defines the required CSS custom properties:
-- `--underlay-color-button-neutral-bg`
-- `--underlay-color-border-subtle`
+Poodle themes supply the defaults for these override names; check that your
+app is not reading removed names:
+- `--underlay-color-field-bg`
+- `--underlay-color-border`
 - `--underlay-color-text`
 - `--underlay-color-text-muted`
+- `--underlay-color-focus`
 
 See the [Design Tokens](#design-tokens) section for the full list.
 

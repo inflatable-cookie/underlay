@@ -38,8 +38,10 @@
 			-45deg,
 			transparent,
 			transparent 4px,
-			rgba(0, 0, 0, 0.03) 4px,
-			rgba(0, 0, 0, 0.03) 8px
+			color-mix(in srgb, var(--underlay-color-text, var(--poodle-color-text-primary)) 3%, transparent)
+				4px,
+			color-mix(in srgb, var(--underlay-color-text, var(--poodle-color-text-primary)) 3%, transparent)
+				8px
 		);
 		border-radius: inherit;
 	}
@@ -57,30 +59,6 @@
 		50% {
 			opacity: 0.5;
 		}
-	}
-
-	/* Dark mode adjustments */
-	:is(
-			[data-theme="dark"],
-			[data-theme="cobalt"],
-			[data-theme="eclipse"],
-			[data-theme="forest"],
-			[data-theme="graphite"],
-			[data-theme="hornet"],
-			[data-theme="midnight"],
-			[data-theme="nord"],
-			[data-theme="rose"],
-			[data-theme="solarized"],
-			.dark
-		)
-		[data-pending="true"][data-pending-striped]::after {
-		background: repeating-linear-gradient(
-			-45deg,
-			transparent,
-			transparent 4px,
-			rgba(255, 255, 255, 0.03) 4px,
-			rgba(255, 255, 255, 0.03) 8px
-		);
 	}
 
 	/* Respect reduced motion preferences */
@@ -104,10 +82,10 @@
 		align-items: center;
 		gap: 0.75rem;
 		padding: 0.75rem 1rem;
-		background: var(--underlay-color-danger-bg, #fef2f2);
-		border: 1px solid var(--underlay-color-danger-border, #fecaca);
+		background: var(--underlay-color-danger-bg, var(--poodle-color-status-dangerFill));
+		border: 1px solid var(--underlay-color-danger-border, color-mix(in srgb, var(--poodle-color-status-danger) 35%, transparent));
 		border-radius: var(--underlay-radius-md, 0.75rem);
-		color: var(--underlay-color-danger, #dc2626);
+		color: var(--underlay-color-danger, var(--poodle-color-status-danger));
 		font-size: 0.875rem;
 	}
 
@@ -134,13 +112,13 @@
 	}
 
 	.underlay-optimistic-error button:hover {
-		background: var(--underlay-color-danger, #dc2626);
-		color: var(--underlay-color-on-danger, #ffffff);
-		border-color: var(--underlay-color-danger, #dc2626);
+		background: var(--underlay-color-danger-solid, var(--poodle-color-status-dangerSolid));
+		color: var(--underlay-color-on-danger, var(--poodle-color-status-dangerOn));
+		border-color: var(--underlay-color-danger-solid, var(--poodle-color-status-dangerSolid));
 	}
 
 	.underlay-optimistic-error button:focus-visible {
-		outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-primary, #2563eb);
+		outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-focus, var(--poodle-color-accent-focusRing));
 		outline-offset: var(--underlay-focus-ring-offset, 2px);
 	}
 
@@ -151,7 +129,7 @@
 
 	@keyframes underlay-confirm-flash {
 		0% {
-			background-color: var(--underlay-color-success-bg, #f0fdf4);
+			background-color: var(--underlay-color-success-bg, var(--poodle-color-status-successFill));
 		}
 		100% {
 			background-color: transparent;

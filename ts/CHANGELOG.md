@@ -4,6 +4,25 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Breaking
+
+- Underlay components now read colours as
+  `var(--underlay-color-NAME, <Poodle colour>)` instead of defining
+  fixed light and dark `--underlay-color-*` values in `tokens.css`. Underlay
+  defines no `--underlay-color-*` defaults, so Poodle themes and nested
+  `[data-theme]` scopes resolve every component colour. Remove any app
+  `--underlay-color-*` mapping onto Poodle, replace the app's own reads of
+  removed names with the Poodle colour, and keep an override only for a
+  deliberate difference using the current names. Component script colours now
+  use Poodle variables too, and `effigy health` rejects fixed component colours.
+  Impact class: `breaking`. See the
+  [0.21.0 upgrade note](../docs/guides/190-upgrade-compatibility.md#upgrading-to-0210),
+  [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md),
+  and the [auth](../docs/guides/062-auth-ui-components.md),
+  [pagination](../docs/guides/093-pagination.md),
+  [shared admin patterns](../docs/guides/098-shared-admin-patterns.md), and
+  [admin](../docs/guides/110-admin.md) guides.
+
 ### Changed
 
 - Develop against Poodle `0.6.6`, keeping the peer range at `>=0.6.2 <0.7`

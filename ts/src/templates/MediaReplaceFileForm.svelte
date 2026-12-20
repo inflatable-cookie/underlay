@@ -197,22 +197,12 @@
     flex-direction: column;
     gap: 1rem;
 
-    --underlay-upload-border: 2px dashed var(--admin-color-border-strong);
-    --underlay-upload-border-active: 2px dashed var(--admin-color-accent);
-    --underlay-upload-bg: var(--admin-color-surface-card);
-    --underlay-upload-bg-hover: var(--admin-color-surface-subtle);
-    --color-border: var(--admin-color-border-subtle);
-    --color-surface: var(--admin-color-surface-card);
-    --color-surface-subtle: var(--admin-color-surface-subtle);
-    --color-surface-hover: var(--admin-color-surface-subtle);
-    --color-text-muted: var(--admin-color-text-muted);
-    --color-primary: var(--admin-color-accent);
   }
 
   .underlay-media-replace-file-form__upload,
   .underlay-media-replace-file-form__progress {
-    background: var(--admin-color-surface-card);
-    border: 1px solid var(--admin-color-border-subtle);
+    background: var(--underlay-color-surface-muted, var(--poodle-color-fill-rest));
+    border: 1px solid var(--underlay-color-border, var(--poodle-color-border-subtle));
     border-radius: 0.5rem;
     padding: 1.25rem;
   }
@@ -220,7 +210,7 @@
   .underlay-media-replace-file-form__hint {
     margin: 1rem 0 0;
     font-size: 0.875rem;
-    color: var(--admin-color-text-muted);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     line-height: 1.5;
   }
 
@@ -234,7 +224,7 @@
   .underlay-media-replace-file-form__progress-stage,
   .underlay-media-replace-file-form__progress-percent {
     font-size: 0.875rem;
-    color: var(--admin-color-text);
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
   }
 
   .underlay-media-replace-file-form__progress-percent {
@@ -246,7 +236,7 @@
     align-items: center;
     gap: 0.5rem;
     margin-top: 1rem;
-    color: #10b981;
+    color: var(--poodle-color-status-success);
     font-weight: 500;
   }
 

@@ -57,7 +57,7 @@
     margin: 0;
     font-size: var(--underlay-font-size-sm, 0.875rem);
     line-height: 1.5;
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   :global(.underlay-login-page__google-button) {
@@ -71,8 +71,8 @@
     width: 1.6em;
     height: 1.6em;
     border-radius: 999px;
-    background: var(--underlay-color-field-bg, rgba(148, 163, 184, 0.18));
-    color: var(--underlay-color-text, inherit);
+    background: var(--underlay-color-field-bg, var(--poodle-color-fill-rest));
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
     font-weight: 700;
     font-size: 0.95em;
     line-height: 1;

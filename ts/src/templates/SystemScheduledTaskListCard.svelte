@@ -53,7 +53,7 @@
   {href}
   notLive={!task.enabled}
   leadingIcon={calendar}
-  badges={task.enabled ? [] : [{ label: "disabled", accent: "#64748b", appearance: "subtle", size: "sm" }]}
+  badges={task.enabled ? [] : [{ label: "disabled", accent: "var(--underlay-color-text-muted, var(--poodle-color-text-secondary))", appearance: "subtle", size: "sm" }]}
   {contextMenuItems}
   contextMenuAriaLabel="Scheduled task actions"
   contextMenuTrigger="leading"

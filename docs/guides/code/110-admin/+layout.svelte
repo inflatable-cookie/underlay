@@ -21,19 +21,14 @@
     --admin-color-text-muted: #9ca3af;
     --admin-color-accent: #14b8a6;
 
-    --underlay-color-bg-surface: var(--admin-color-surface);
+    /* Override Underlay colours only for this app's deliberate difference */
     --underlay-color-text: var(--admin-color-text);
-    --underlay-color-surface-muted: var(--admin-color-surface-card);
-    --underlay-color-on-surface: var(--admin-color-text);
-    --underlay-color-primary: var(--admin-color-accent);
-    --underlay-color-primary-strong: #0f766e;
+    --underlay-color-text-muted: var(--admin-color-text-muted);
     --underlay-color-accent: var(--admin-color-accent);
-    --underlay-color-button-neutral-bg: #1f2933;
-    --underlay-color-button-neutral-hover: #374151;
-    --underlay-color-on-primary: #ffffff;
-    --underlay-color-border-subtle: var(--admin-color-border-subtle);
-    --underlay-color-border-strong: var(--admin-color-border-strong);
-    --underlay-color-popover-bg: #1f2428;
+    --underlay-color-focus: var(--admin-color-accent);
+    --underlay-color-surface-muted: var(--admin-color-surface-card);
+    --underlay-color-field-bg: var(--admin-color-surface-card);
+    --underlay-color-border: var(--admin-color-border-subtle);
     --underlay-shadow-popover: 0 22px 60px rgba(0, 0, 0, 0.7);
   }
 

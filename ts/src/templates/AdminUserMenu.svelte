@@ -171,7 +171,7 @@
   .admin-nav__user-section {
     margin-top: 1rem;
     padding: 1rem 0.9rem 0 0;
-    border-top: 1px solid var(--underlay-color-border-subtle);
+    border-top: 1px solid var(--underlay-color-border, var(--poodle-color-border-subtle));
     flex-shrink: 0;
   }
 
@@ -194,17 +194,17 @@
   }
 
   .admin-nav__user-trigger:focus-visible {
-    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-accent);
+    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-focus, var(--poodle-color-accent-focusRing));
     outline-offset: var(--underlay-focus-ring-offset, 2px);
   }
 
   .admin-nav__user-trigger:hover {
-    background: var(--underlay-color-hover-bg);
+    background: var(--underlay-color-hover-bg, var(--poodle-color-fill-hover));
   }
 
   .admin-nav__user-trigger[data-state="open"] {
-    background: var(--underlay-color-accent-tint-bg);
-    border-color: var(--underlay-color-border-subtle);
+    background: var(--underlay-color-accent-tint-bg, var(--poodle-color-select-accentSubtle));
+    border-color: var(--underlay-color-border, var(--poodle-color-border-subtle));
   }
 
   .admin-nav__user-avatar {
@@ -238,7 +238,7 @@
 
   .admin-nav__user-role {
     font-size: 0.7rem;
-    color: var(--underlay-color-text-muted);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .admin-nav__user-menu {
@@ -279,21 +279,21 @@
   }
 
   .admin-nav__user-menu-item:hover {
-    background: var(--underlay-color-hover-bg);
+    background: var(--underlay-color-hover-bg, var(--poodle-color-fill-hover));
   }
 
   .admin-nav__user-menu-item:focus-visible {
-    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-accent);
+    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-focus, var(--poodle-color-accent-focusRing));
     outline-offset: var(--underlay-focus-ring-offset, 2px);
   }
 
   .admin-nav__user-menu-item--danger {
-    color: var(--underlay-color-danger-strong);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
   }
 
   .admin-nav__user-menu-item--danger:hover,
   .admin-nav__user-menu-item--danger:focus-visible {
-    background: var(--underlay-color-danger-bg);
+    background: var(--underlay-color-danger-bg, var(--poodle-color-status-dangerFill));
   }
 
   .admin-nav__user-menu-item :global(.admin-nav__user-menu-icon) {
@@ -305,6 +305,6 @@
   .admin-mobile-overlay__user {
     margin-top: auto;
     padding-top: 1rem;
-    border-top: 1px solid var(--underlay-color-border-subtle);
+    border-top: 1px solid var(--underlay-color-border, var(--poodle-color-border-subtle));
   }
 </style>

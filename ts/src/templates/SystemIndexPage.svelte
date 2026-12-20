@@ -42,28 +42,28 @@
       href: "/system/errors",
       title: "Error log",
       description: "View and investigate application errors and exceptions.",
-      accent: "var(--admin-color-danger, #dc2626)",
+      accent: "var(--underlay-color-danger, var(--poodle-color-status-danger))",
       icon: errorsIconSnippet as never
     },
     {
       href: "/system/jobs",
       title: "Job queue",
       description: "Monitor background jobs, view status, and retry failed jobs.",
-      accent: "var(--admin-color-primary, #8b5cf6)",
+      accent: "var(--underlay-color-accent, var(--poodle-color-accent-text))",
       icon: jobsIconSnippet as never
     },
     {
       href: "/system/scheduled-tasks",
       title: "Scheduled tasks",
       description: "Manage cron-scheduled maintenance tasks.",
-      accent: "var(--admin-color-success, #10b981)",
+      accent: "var(--poodle-color-status-success)",
       icon: tasksIconSnippet as never
     },
     {
       href: "/system/audit",
       title: "Audit log",
       description: "Track changes made to content and configuration.",
-      accent: "var(--admin-color-info, #6366f1)",
+      accent: "var(--poodle-color-status-info)",
       icon: auditIconSnippet as never
     }
   ];
@@ -124,7 +124,7 @@
           {#snippet icon()}
             <span
               class="underlay-system-index-page__icon"
-              style:background={card.accent ?? "var(--poodle-color-accent-base)"}
+              style:background={card.accent ?? "var(--underlay-color-accent, var(--poodle-color-accent-text))"}
             >
               {@render renderIcon()}
             </span>
@@ -170,7 +170,7 @@
     width: 2rem;
     height: 2rem;
     border-radius: var(--poodle-radius-control);
-    color: white;
+    color: var(--poodle-color-background-canvas);
   }
 
   .underlay-system-index-page__icon :global(svg) {

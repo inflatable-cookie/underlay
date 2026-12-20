@@ -138,7 +138,7 @@
   }
 
   .underlay-relation-link__secondary {
-    color: var(--underlay-color-text-muted, rgba(148, 163, 184, 0.75));
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     font-size: 0.8125em;
     font-style: italic;
     font-weight: 400;

@@ -318,7 +318,7 @@
   }
 
   .underlay-system-job-list-page__job-action {
-    color: var(--poodle-color-text-secondary, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     font-size: 0.8125rem;
   }
 
@@ -327,12 +327,12 @@
       .underlay-system-job-list-page__job-link:is(:hover, :focus-visible)
         .underlay-system-job-list-page__job-action
     ) {
-    color: var(--poodle-color-text-primary, inherit);
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
     text-decoration: underline;
   }
 
   .underlay-system-job-list-page__job-error {
-    color: var(--admin-color-danger, #ef4444);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     font-size: 0.875rem;
   }
 </style>

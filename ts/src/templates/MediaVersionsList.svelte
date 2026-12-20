@@ -39,10 +39,10 @@
   }
 
   function defaultVersionStateAccent(state: string): string {
-    if (state === "ready") return "#22c55e";
-    if (state === "failed") return "#ef4444";
-    if (state === "pending" || state === "processing") return "#f59e0b";
-    return "#64748b";
+    if (state === "ready") return "var(--poodle-color-status-success)";
+    if (state === "failed") return "var(--underlay-color-danger, var(--poodle-color-status-danger))";
+    if (state === "pending" || state === "processing") return "var(--poodle-color-status-warning)";
+    return "var(--underlay-color-text-muted, var(--poodle-color-text-secondary))";
   }
 
   function shouldShowVersionState(state: string): boolean {
@@ -194,7 +194,7 @@
 
   .underlay-media-versions-list__sublabel {
     font-size: 0.8rem;
-    color: var(--underlay-color-text-muted, #9ca3af);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

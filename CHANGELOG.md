@@ -4,6 +4,23 @@ This log tracks shared contract changes and cross-cutting notes. See the
 [Rust](rust/CHANGELOG.md) and [TypeScript](ts/CHANGELOG.md) changelogs for
 release notes after 0.13.x.
 
+## [Unreleased]
+
+### Breaking
+
+- **Underlay colours come from Poodle (breaking).** Underlay's TypeScript
+  components read colours as
+  `var(--underlay-color-NAME, <Poodle colour>)` and no longer define
+  fixed light and dark `--underlay-color-*` values in `tokens.css`. Apps delete
+  any `--underlay-color-*` mapping onto Poodle, replace their own reads of
+  removed names with the Poodle colour, and keep an override only for a
+  deliberate difference using the current names. Poodle themes and nested
+  `[data-theme]` scopes now drive component colours, including script-set
+  accents. `effigy health` checks the colour rule. See the
+  [0.21.0 upgrade note](docs/guides/190-upgrade-compatibility.md#upgrading-to-0210),
+  [TypeScript changelog](ts/CHANGELOG.md), and
+  [contract 023](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
+
 ## [0.20.3] - 2026-12-20
 
 ### Changed
