@@ -6,6 +6,8 @@ import { withoutUnsavedChangesPrompt } from "../../src/patterns/unsaved-changes-
 import type { SpaFormResult } from "../../src/patterns/spa-form-types";
 import UnsavedChangesGuardHarness from "../fixtures/UnsavedChangesGuardHarness.svelte";
 import UnsavedChangesHarness from "../fixtures/UnsavedChangesHarness.svelte";
+import UnsavedDraftsPageHarness from "../fixtures/UnsavedDraftsPageHarness.svelte";
+import type { UnsavedChangesGuard } from "../../src/patterns/unsaved-changes.svelte";
 
 const router = vi.hoisted(() => ({
 	beforeNavigate: vi.fn(),
@@ -140,6 +142,205 @@ describe.each(["entity", "spa"] as const)("%s form unsaved changes", (shell) => 
 		expect(unload()).toBe(true);
 		await view.rerender({ dirty: false });
 		expect(unload()).toBe(false);
+	});
+});
+
+describe.each(["entity", "spa"] as const)("%s form while busy", (shell) => {
+	it("blocks links, Back and unload without offering a discard", async () => {
+		const onBlocked = vi.fn();
+		const onDiscard = vi.fn();
+		const view = render(UnsavedChangesHarness, { shell, busy: true, onBlocked, onDiscard });
+
+		expect(navigate("/link")).toHaveBeenCalledOnce();
+		expect(navigate("/back", "popstate", { delta: -1 })).toHaveBeenCalledOnce();
+		window.dispatchEvent(new PopStateEvent("popstate"));
+		expect(onBlocked).toHaveBeenCalledTimes(2);
+		expect(unload()).toBe(true);
+		expect(onBlocked).toHaveBeenCalledTimes(2);
+		await tick();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(onDiscard).not.toHaveBeenCalled();
+
+		await view.rerender({ busy: false });
+		expect(navigate("/link")).not.toHaveBeenCalled();
+		expect(unload()).toBe(false);
+	});
+
+	it("still lets forced sign-out through", async () => {
+		render(UnsavedChangesHarness, { shell, busy: true });
+		expect(navigate("/login", "goto")).not.toHaveBeenCalled();
+		await withoutUnsavedChangesPrompt(() => {
+			expect(navigate("/custom-sign-in", "goto")).not.toHaveBeenCalled();
+			expect(unload()).toBe(false);
+		});
+	});
+
+	it("refuses a discard when the work starts with the dialog open", async () => {
+		const onBlocked = vi.fn();
+		const onDiscard = vi.fn();
+		const view = render(UnsavedChangesHarness, { shell, onBlocked, onDiscard });
+		await editName();
+		navigate("/next");
+		await dialog();
+		view.component.startWork();
+		await tick();
+		await fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+		expect(onBlocked).toHaveBeenCalledOnce();
+		expect(onDiscard).not.toHaveBeenCalled();
+		expect(router.goto).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+	});
+});
+
+describe.each(["entity", "spa"] as const)("%s form with an upload to stop", (shell) => {
+	it("stops it once on Discard, before leaving, and not on Stay", async () => {
+		const onDiscard = vi.fn();
+		render(UnsavedChangesHarness, { shell, dirty: true, onDiscard });
+		navigate("/next");
+		await dialog();
+		await fireEvent.click(screen.getByRole("button", { name: "Stay" }));
+		expect(onDiscard).not.toHaveBeenCalled();
+
+		navigate("/next");
+		await dialog();
+		const discard = screen.getByRole("button", { name: "Discard changes" });
+		await fireEvent.click(discard);
+		await fireEvent.click(discard);
+		await waitFor(() => expect(router.goto).toHaveBeenCalledOnce());
+		expect(onDiscard).toHaveBeenCalledOnce();
+		expect(onDiscard.mock.invocationCallOrder[0]).toBeLessThan(
+			router.goto.mock.invocationCallOrder[0]!,
+		);
+	});
+});
+
+describe.each(["entity", "spa"] as const)("%s form dialog wording", (shell) => {
+	it("keeps the default wording", async () => {
+		render(UnsavedChangesHarness, { shell, dirty: true });
+		navigate();
+		await dialog();
+		screen.getByText("Your unsaved changes will be lost.");
+		screen.getByRole("button", { name: "Discard changes" });
+		screen.getByRole("button", { name: "Stay" });
+	});
+
+	it("takes custom wording", async () => {
+		render(UnsavedChangesHarness, {
+			shell,
+			dirty: true,
+			unsavedChangesDialog: {
+				title: "Leave the upload?",
+				description: "The photo will not be kept.",
+				confirmLabel: "Leave",
+				cancelLabel: "Keep editing",
+			},
+		});
+		navigate();
+		await screen.findByRole("alertdialog", { name: "Leave the upload?" });
+		screen.getByText("The photo will not be kept.");
+		screen.getByRole("button", { name: "Leave" });
+		screen.getByRole("button", { name: "Keep editing" });
+	});
+});
+
+describe("shared drafts", () => {
+	const edit = (name: string) =>
+		fireEvent.input(screen.getByRole("textbox", { name }), { target: { value: "Edited" } });
+
+	function renderPage(props: Record<string, unknown> = {}) {
+		const guards: Record<string, UnsavedChangesGuard> = {};
+		const view = render(UnsavedDraftsPageHarness, {
+			...props,
+			onGuard: (name: string, guard: UnsavedChangesGuard) => {
+				guards[name] = guard;
+			},
+		});
+		return { ...view, guards };
+	}
+
+	it.each([
+		["sibling", "First", "Second"],
+		["nested", "Nested", "Other nested"],
+		["outer and nested", "First", "Nested"],
+	])("asks once for two dirty %s drafts", async (_shape, one, two) => {
+		renderPage();
+		expect(router.beforeNavigate).toHaveBeenCalledOnce();
+		expect(navigate()).not.toHaveBeenCalled();
+		await edit(one);
+		await edit(two);
+		expect(unload()).toBe(true);
+		expect(navigate()).toHaveBeenCalledOnce();
+		await dialog();
+		expect(screen.getAllByRole("alertdialog")).toHaveLength(1);
+	});
+
+	it("blocks the whole page while a nested draft is busy", async () => {
+		const onBlocked = vi.fn();
+		const view = renderPage({ nestedBusy: true, onBlocked });
+		await edit("First");
+		expect(navigate()).toHaveBeenCalledOnce();
+		expect(onBlocked).toHaveBeenCalledOnce();
+		expect(unload()).toBe(true);
+		await tick();
+		expect(screen.queryByRole("alertdialog")).toBeNull();
+		expect(view.guards.group!.isClean()).toBe(false);
+	});
+
+	it("stops every draft's work on Discard", async () => {
+		const onDiscard = vi.fn();
+		renderPage({ onDiscard });
+		await edit("First");
+		navigate("/next");
+		await dialog();
+		await fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+		await waitFor(() => expect(router.goto).toHaveBeenCalledOnce());
+		expect(onDiscard.mock.calls.map(([name]) => name).sort()).toEqual(["first", "second"]);
+	});
+
+	it("forgets a dirty draft when it unmounts", async () => {
+		const view = renderPage();
+		await edit("First");
+		expect(view.guards.page!.isClean()).toBe(false);
+		await view.rerender({ first: false });
+		expect(view.guards.page!.isClean()).toBe(true);
+		expect(navigate()).not.toHaveBeenCalled();
+		expect(unload()).toBe(false);
+	});
+
+	it("answers for a group and for the drafts besides the one saving", async () => {
+		const view = renderPage();
+		const { page, first, group } = view.guards;
+		await edit("First");
+		expect(group!.isClean()).toBe(true);
+		expect(page!.isClean(first)).toBe(true);
+		expect(page!.isClean()).toBe(false);
+
+		await edit("Shell");
+		expect(page!.isClean(first)).toBe(false);
+		expect(page!.isClean(view.component.shellGuard())).toBe(false);
+
+		await edit("Nested");
+		expect(group!.isClean()).toBe(false);
+	});
+
+	it("tracks a draft without a form by its dirty revision", async () => {
+		const view = renderPage({ extraDirty: true });
+		const { group, formless } = view.guards;
+		expect(group!.isClean()).toBe(false);
+		expect(navigate()).toHaveBeenCalledOnce();
+		await dialog();
+		formless!.markSaved(formless!.captureSubmission());
+		expect(group!.isClean()).toBe(true);
+	});
+
+	it("leaves a saved form's own redirect to the other drafts", async () => {
+		renderPage();
+		await edit("Shell");
+		await fireEvent.submit(screen.getByRole("textbox", { name: "Shell" }).closest("form")!);
+		await tick();
+		expect(navigate("/saved", "goto")).not.toHaveBeenCalled();
+		await edit("Second");
+		expect(navigate("/saved", "goto")).toHaveBeenCalledOnce();
 	});
 });
 
