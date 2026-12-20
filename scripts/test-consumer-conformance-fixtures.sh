@@ -138,6 +138,8 @@ const divisionResult = 100 / 4 / 5;
 // ENVIRONMENT comment after division expressions.
 const cleanRegex = /a\/b/gi;
 // ENVIRONMENT comment after a closed regex literal.
+function checkText(x) { return /a\/b/.test(x); }
+// ENVIRONMENT comment after a keyword regex.
 EOF
 	cat > "$root/svelte.config.js" <<'EOF'
     // ENVIRONMENT is mentioned in this indented comment only.
@@ -419,6 +421,19 @@ const regexQuote = /['"]/; const templateAfterQuoteRegex = `
 `;
 const regexApostrophe = /'/; /*
 // x */ export const leakedAfterRegex = process.env.ENVIRONMENT;
+function f(x) { return /'/.test(x); } const templateAfterReturn = `
+// ${process.env.ENVIRONMENT}
+`;
+const kindOf = typeof /'/; const templateAfterTypeof = `
+// ${process.env.ENVIRONMENT}
+`;
+if (true) { }
+/'/.test("a"); const templateAfterBrace = `
+// ${process.env.ENVIRONMENT}
+`;
+const dividedThing = (a) / `template /
+// ${process.env.ENVIRONMENT}
+`;
 EOF
 }
 
@@ -587,7 +602,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 17 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 21 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -627,9 +642,9 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec '\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT")" -ne 3 ]] ||
+	if [[ "$(grep -Ec '\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT")" -ne 7 ]] ||
 		! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterRegex' <<<"$UNSAFE_OUTPUT"; then
-		echo "reads hidden behind regex literals on an earlier line were not all reported for build-env-read under $bash_path" >&2
+		echo "reads hidden behind regex literals, keywords, a closing brace, or a closing parenthesis on an earlier line were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi

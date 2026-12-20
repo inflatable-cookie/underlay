@@ -21,11 +21,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   longer need rewording. Code with a trailing `//` comment, a line with `//`
   inside a string, and lines in or after a `/* */` block still fail,
   including `//`-led lines inside a block comment, template literal, or
-  backslash-continued string. Regex literals are recognised so `//`, a
-  quote, or `/*` inside one cannot hide a later template or block
-  opening; a regex left unclosed on its line makes the rest of that file
-  fail closed, with no `//` exemptions. The existing per-line
-  `conformance: allow` waiver is unchanged. Impact class:
+  backslash-continued string. Regex literals after operators, opening
+  brackets, commas, colons, semicolons, and keywords such as `return`
+  and `typeof` are recognised, scanned to their closing `/` outside
+  `[...]`, so `//`, a quote, or `/*` inside one cannot hide a later
+  template or block opening. The previous token is carried across
+  lines. A `/` after `}` or `)`, and a regex left unclosed on its line,
+  are ambiguous: either makes the rest of that file fail closed, with
+  no `//` exemptions. The existing per-line `conformance: allow`
+  waiver is unchanged. Impact class:
   `additive`; consumers need no code change. To roll back, pin the previous
   `ts-v0.21.0`.
 

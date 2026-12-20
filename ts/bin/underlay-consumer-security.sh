@@ -415,10 +415,12 @@ if ! skip "build-env-read"; then
   # a security check a false alarm is better than a missed read.
   #
   # Regex literals are modelled with a previous-token heuristic: a `/`
-  # after an operator, opening bracket, comma, colon, semicolon, or at
-  # line start opens a regex, scanned to its closing `/` outside any
-  # `[...]` character class. A regex that never closes on its line marks
-  # the file uncertain, and no later `//` line in that file is exempted.
+  # after an operator, opening bracket, comma, colon, semicolon, or a
+  # keyword such as `return` or `typeof` opens a regex, scanned to its
+  # closing `/` outside any `[...]` character class. The previous token
+  # is carried across lines. A `/` after `}` or `)` is ambiguous, as is
+  # a regex that never closes on its line: either marks the file
+  # uncertain, and no later `//` line in that file is exempted.
   raw_hits=""
   while IFS= read -r -d '' file; do
     file_hits=$(awk -v file="$file" '
@@ -428,6 +430,8 @@ if ! skip "build-env-read"; then
         cr = sprintf("%c", 13)
         sp = 0
         prev_sig = ""
+        prev_word = ""
+        word_buf = ""
         uncertain = 0
       }
       function push_mode(mode, brace_depth) {
@@ -458,6 +462,15 @@ if ! skip "build-env-read"; then
           prev == "^" || prev == "~" || prev == "<" || prev == ">" || \
           prev == "/" || prev == "."
       }
+      function is_word_char(c) {
+        return c ~ /^[A-Za-z0-9_$]$/
+      }
+      function is_regex_keyword(w) {
+        return w == "return" || w == "typeof" || w == "instanceof" || \
+          w == "in" || w == "of" || w == "void" || w == "delete" || \
+          w == "throw" || w == "case" || w == "do" || w == "else" || \
+          w == "yield" || w == "await" || w == "new"
+      }
       function scan_line(line,    i, len, c, nc, top) {
         len = length(line)
         i = 1
@@ -465,6 +478,14 @@ if ! skip "build-env-read"; then
           c = substr(line, i, 1)
           nc = (i < len) ? substr(line, i + 1, 1) : ""
           top = top_mode()
+          if (top == "normal" || top == "interp") {
+            if (is_word_char(c)) {
+              word_buf = word_buf c
+            } else if (word_buf != "") {
+              prev_word = word_buf
+              word_buf = ""
+            }
+          }
           if (top == "block") {
             if (c == "*" && nc == "/") {
               pop_mode()
@@ -478,6 +499,8 @@ if ! skip "build-env-read"; then
             } else if (c == bt) {
               pop_mode()
               prev_sig = bt
+              prev_word = ""
+              word_buf = ""
               i++
             } else if (c == "$" && nc == "{") {
               push_mode("interp", 1)
@@ -498,6 +521,8 @@ if ! skip "build-env-read"; then
             } else if (c == "/" && !in_class[sp]) {
               pop_mode()
               prev_sig = ")"
+              prev_word = ""
+              word_buf = ""
               i++
               while (i <= len && substr(line, i, 1) ~ /[A-Za-z]/) i++
             } else {
@@ -509,6 +534,8 @@ if ! skip "build-env-read"; then
             } else if ((top == "sq" && c == sq) || (top == "dq" && c == "\"")) {
               pop_mode()
               prev_sig = c
+              prev_word = ""
+              word_buf = ""
               i++
             } else {
               i++
@@ -519,7 +546,10 @@ if ! skip "build-env-read"; then
             push_mode("block", 0)
             i += 2
           } else if (c == "/") {
-            if (regex_can_open(prev_sig)) {
+            if (prev_sig == "}" || prev_sig == ")") {
+              uncertain = 1
+              prev_sig = "/"
+            } else if (regex_can_open(prev_sig) || is_regex_keyword(prev_word)) {
               push_mode("regex", 0)
               in_class[sp] = 0
             } else {
@@ -548,6 +578,10 @@ if ! skip "build-env-read"; then
             if (c != " " && c != "\t" && c != cr) prev_sig = c
             i++
           }
+        }
+        if (word_buf != "") {
+          prev_word = word_buf
+          word_buf = ""
         }
         # Quoted strings end at the newline unless it is escaped by a
         # trailing backslash, which carries the string onto the next line.
