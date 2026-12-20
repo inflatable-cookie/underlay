@@ -477,8 +477,10 @@ Core pieces:
 - `createSessionCoordinator()`
 - `SessionCoordinator`
 - `configureSessionCoordinator()` / `getSessionCoordinator()`
-- `SessionRefreshOutcome` with `success`, `temporary`, `revoked`, and `stale`
-- `SessionState`, `SessionTokens`, and `SessionRefreshContext`
+- `SessionRefreshOutcome` with `success`, `replaced`, `temporary`, `revoked`,
+  and `stale`
+- `SessionState`, `SessionTokens`, `SessionRefreshContext`, and
+  `SessionReplacedEvent`
 
 Rules:
 
@@ -507,12 +509,29 @@ Rules:
   after losing a rotation race; a second refusal is revoked
 - a refresh that finishes after login, logout, or session replacement resolves
   `stale` and must not mutate the new session or fire extra logout callbacks
+- `SessionTokens` may carry an optional stable `sessionId`. The first id seen
+  is not a replacement, and omitting ids keeps the existing behaviour. When a
+  refresh returns a different id from the known one, the coordinator treats it
+  as a replaced session: it bumps the session generation so waiting callers
+  (including parallel callers sharing one refresh and proactive token provider
+  callers) reject their old request without replaying it, holds the new
+  session's tokens (clearing an omitted body-mode refresh token), calls
+  `onSessionReplaced`, and resolves `replaced`
 - a slow or missing Web Lock must not block login or logout; login and logout
-  invalidate waiting refreshes without taking the lock
-- `configureSessionCoordinator()` binds one browser-wide coordinator so
-  per-call `createHttpClient()` instances share it, while callers opt public
-  and auth endpoints out with `session: false` (or legacy `auth: false`) so a
-  refresh cannot call itself
+  invalidate waiting refreshes without taking the lock. Waiting to acquire the
+  lock is bounded by `lockWaitTimeoutMs` (default 10 seconds), after which the
+  lock wait is cancelled and the refresh proceeds without the lock; a refresh
+  that has already started is never cut short
+- `configureSessionCoordinator(coordinator, { origins })` binds one
+  browser-wide coordinator to a required, non-empty list of valid
+  `http:`/`https:` API origins (compared by parsed `.origin`). Per-call
+  `createHttpClient()` instances share it automatically only when their
+  `baseUrl` matches one of those origins; any other client behaves as if
+  nothing were bound, while passing `session` explicitly works for any
+  `baseUrl`. Callers opt public and auth endpoints on a bound origin out with
+  `session: false` (or legacy `auth: false`) so a refresh cannot call itself
+- aborting a request stops it waiting for its token (proactive or 401 refresh)
+  without cancelling the shared refresh for other callers
 - the browser binding throws during SSR and `getSessionCoordinator()` returns
   null on the server. Server renders create a per-request coordinator or
   per-request token store; a module-global coordinator must never carry tokens

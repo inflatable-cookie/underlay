@@ -11,16 +11,25 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `configureSessionCoordinator()`, `getSessionCoordinator()`, and the
   `SessionCoordinator`/`SessionRefreshOutcome` types. It is framework-free,
   owns the access token and expiry, shares one refresh per page, uses a
-  configurable Web Locks name for tab turn-taking, retries once on
-  `auth.token_invalid`, and returns `success`, `temporary`, `revoked`, or
-  `stale` outcomes. App login, registration, 2FA, route, and user types stay
-  in app callbacks; cookie and body-token transport are both supported. A
-  browser app-wide binding lets per-call clients share it, with
-  `session: false` (or `auth: false`) opt-outs for public/auth endpoints. The
-  binding throws during SSR and server renders use per-request coordinators or
-  token stores instead of module-global state. Impact class: `additive` for
-  `underlay-reference` and Acowtancy; existing `client/http` exports and app
-  auth managers keep working. See the
+  configurable Web Locks name for tab turn-taking (bounding the lock wait to
+  `lockWaitTimeoutMs`, default 10 seconds, before refreshing without it),
+  retries once on `auth.token_invalid`, and returns `success`, `replaced`,
+  `temporary`, `revoked`, or `stale` outcomes. Optional `sessionId` lets a
+  refresh returning a different id bump the generation, reject waiting callers
+  without replaying, hold the new session's tokens (clearing an omitted
+  body-mode refresh token), and invoke `onSessionReplaced`. App login,
+  registration, 2FA, route, and user types stay in app callbacks; cookie and
+  body-token transport are both supported.
+  `configureSessionCoordinator(session, { origins })` binds the coordinator
+  only for clients whose parsed `baseUrl` origin matches the required non-empty
+  `http:`/`https:` origin list (explicit `session` still works for any
+  `baseUrl`), with `session: false` (or `auth: false`) opt-outs for
+  public/auth endpoints. Aborting a request stops it waiting for its token
+  without cancelling the shared refresh. The binding throws during SSR and
+  server renders use per-request coordinators or token stores instead of
+  module-global state. Impact class: `additive` for `underlay-reference` and
+  Acowtancy; existing `client/http` exports and app auth managers keep working.
+  See the
   [session coordinator guide](../docs/guides/065-session-management.md#shared-browser-session-coordinator-client-session)
   and the [upgrade note](../docs/guides/190-upgrade-compatibility.md#shared-client-session-coordinator-2026-12-20).
   - Acowtancy migration: in `packages/cattle-grid/src/utils/auth-manager.ts`
@@ -29,16 +38,21 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
     cookie-mode coordinator using an app-unique lock name (for example
     `"acowtancy-auth-refresh"`). Keep `authCommands`, user/session types, and
     login/register/2FA/passkey callbacks in the app through
-    `login()`/`setSession()`/`logout()`; bind once in the browser, keep
-    per-call clients on the binding, give `credentials: "include"` auth/CSRF
-    clients `session: false`, map refresh results with `extractTokens`, and
-    surface the separately exposed 429 state/outcome.
+    `login()`/`setSession()`/`logout()`; bind once in the browser with API
+    origins (`configureSessionCoordinator(session, { origins: [apiBaseUrl] })`),
+    keep per-call clients on the binding, give `credentials: "include"`
+    auth/CSRF clients `session: false`, map `sessionId: response.session_id`
+    in `extractTokens` with `onSessionReplaced` to reload or reset user state,
+    and surface the separately exposed 429 state/outcome.
   - underlay-reference migration: in `packages/acme-client/src/utils/auth-manager.ts`
     and `client-factory.ts`, replace the token store, `refreshOnce`, and
-    `sharedRefreshInFlight` with a coordinator bound for browser clients and
-    `session: false` on login/register/refresh/public clients. Keep
-    `AuthSession`/user types and app callbacks in the app, use cookie mode in
-    the browser and body mode where refresh tokens are app-managed, and keep
+    `sharedRefreshInFlight` with a coordinator bound for browser clients with
+    API origins (`configureSessionCoordinator(session, { origins: [apiBaseUrl] })`)
+    and `session: false` on login/register/refresh/public clients. Keep
+    `AuthSession`/user types and app callbacks in the app, map
+    `sessionId: response.session_id` in `extractTokens` with
+    `onSessionReplaced` to reload or reset user state, use cookie mode in the
+    browser and body mode where refresh tokens are app-managed, and keep
     temporary failures (including 429) from signing the user out.
 
 ### Fixed

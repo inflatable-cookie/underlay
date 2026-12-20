@@ -249,14 +249,22 @@ Rules:
 - 401 refresh is coordinated through one `refreshInFlight` path or the
   app-wide session coordinator to avoid refresh storms
 - `client/session` owns the shared browser refresh lifecycle; a bound
-  coordinator is used by per-call clients unless they opt out with
-  `session: false` or `auth: false` for public/auth endpoints
+  coordinator requires a non-empty list of valid `http:`/`https:` API origins
+  and applies automatically only to per-call clients whose parsed `baseUrl`
+  origin matches one of them (unless they opt out with `session: false` or
+  `auth: false` for public/auth endpoints). Third-party clients behave as if
+  nothing were bound; an explicit `session` option still works for any
+  `baseUrl`
+- aborting a request stops it waiting for its token (proactive or 401 refresh)
+  without cancelling the shared refresh for other callers
 - only refresh statuses 400, 401, and 403 are revoked; all other failures,
   including statusless transport/abort errors, network errors, 5xx, and 429,
   are transient and keep the session, and 429 is exposed separately so an app
   can show its notice
 - a delayed 401 from a logged-out or replaced session is rejected rather than
-  refreshing or replaying against the next session
+  refreshing or replaying against the next session, and a refresh that returns
+  a different session id rejects waiting callers (including parallel callers
+  and proactive token provider callers) without replaying their requests
 - retries are only for idempotent methods (`GET`, `DELETE`) and only on the
   configured retryable statuses
 - timeout protection applies to all methods when `AbortController` is available
