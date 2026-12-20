@@ -7,6 +7,8 @@ use crate::session::config::SessionServiceConfig;
 use crate::session::repository::{AccountProvider, AccountStatus, SessionRepository};
 use crate::session::types::{SessionFingerprint, SessionRecord, Tokens};
 
+const MAX_CAS_RETRIES: usize = 2;
+
 /// Result of a successful refresh: the session and its answer tokens.
 ///
 /// A real rotation returns the new refresh token; a previous-token replay
@@ -124,7 +126,6 @@ where
 
         // A lost rotation CAS is a benign concurrent-refresh race. Re-read the
         // session and take the same path instead of failing the loser.
-        const MAX_CAS_RETRIES: usize = 2;
         let mut cas_retries = 0usize;
 
         loop {
@@ -279,61 +280,41 @@ where
                 });
             }
 
-            // The immediately previous refresh token, exactly one version
-            // behind the stored current one, is accepted inside the replay
-            // window as a concurrent-tab/reload duplicate.
-            let is_previous_version =
-                expected_version.checked_add(1) == Some(session.refresh_token_version);
-            if is_previous_version {
-                let window = self.config.refresh_replay_window();
-                if window.is_zero() {
-                    if cas_retries == 0 {
+            // The immediately previous token follows the same bounded
+            // classification in refresh and logout.
+            match self.classify_previous_refresh_token(&session, &claims, expected_version) {
+                Ok(Some(current_refresh_token)) => {
+                    tracing::info!(
+                        session_id = %session.id,
+                        user_id = %session.user_id,
+                        "accepted previous refresh token within replay window"
+                    );
+
+                    // A replay writes nothing to the session, so keep the reply
+                    // aligned with the stored session roles until the next real
+                    // rotation.
+                    let roles = session.roles.clone();
+                    let (new_access_token, _) = self
+                        .jwt
+                        .issue_access_token(session.user_id, session.id, roles.clone())
+                        .map_err(AuthError::from)?;
+
+                    return Ok(RefreshOutcome {
+                        session,
+                        tokens: Tokens {
+                            access_token: new_access_token,
+                            refresh_token: current_refresh_token,
+                        },
+                        roles,
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    if matches!(&error, AuthError::TokenInvalid) && cas_retries == 0 {
                         self.revoke_family_on_reuse(session.id).await;
                     }
-                    return Err(AuthError::TokenInvalid);
+                    return Err(error);
                 }
-
-                // Rebuild the current token from the stored session. If the
-                // fingerprint does not match (key or lifetime change), refuse
-                // without ending the session.
-                let Some((current_refresh_token, issued_at)) =
-                    self.rebuild_current_refresh_token(&session, claims.common.token_id)?
-                else {
-                    return Err(AuthError::TokenFingerprintMismatch);
-                };
-
-                let replay_window =
-                    chrono::Duration::from_std(window).unwrap_or_else(|_| chrono::Duration::zero());
-                if Utc::now() - issued_at > replay_window {
-                    if cas_retries == 0 {
-                        self.revoke_family_on_reuse(session.id).await;
-                    }
-                    return Err(AuthError::TokenInvalid);
-                }
-
-                tracing::info!(
-                    session_id = %session.id,
-                    user_id = %session.user_id,
-                    "accepted previous refresh token within replay window"
-                );
-
-                // A replay writes nothing to the session, so keep the reply
-                // aligned with the stored session roles until the next real
-                // rotation.
-                let roles = session.roles.clone();
-                let (new_access_token, _) = self
-                    .jwt
-                    .issue_access_token(session.user_id, session.id, roles.clone())
-                    .map_err(AuthError::from)?;
-
-                return Ok(RefreshOutcome {
-                    session,
-                    tokens: Tokens {
-                        access_token: new_access_token,
-                        refresh_token: current_refresh_token,
-                    },
-                    roles,
-                });
             }
 
             // Anything older, newer, or otherwise mismatched is reuse unless
@@ -397,6 +378,41 @@ where
         Ok(None)
     }
 
+    /// Classify the immediately previous refresh token using the same window
+    /// and fingerprint checks for refresh and logout.
+    fn classify_previous_refresh_token(
+        &self,
+        session: &SessionRecord,
+        claims: &crate::jwt::RefreshTokenClaims,
+        expected_version: i32,
+    ) -> AuthResult<Option<String>> {
+        if expected_version.checked_add(1) != Some(session.refresh_token_version) {
+            return Ok(None);
+        }
+
+        let window = self.config.refresh_replay_window();
+        if window.is_zero() {
+            return Err(AuthError::TokenInvalid);
+        }
+
+        // Rebuild the current token from the stored session. If the
+        // fingerprint does not match (key or lifetime change), refuse without
+        // ending the session.
+        let Some((current_refresh_token, issued_at)) =
+            self.rebuild_current_refresh_token(session, claims.common.token_id)?
+        else {
+            return Err(AuthError::TokenFingerprintMismatch);
+        };
+
+        let replay_window =
+            chrono::Duration::from_std(window).unwrap_or_else(|_| chrono::Duration::zero());
+        if Utc::now() - issued_at > replay_window {
+            return Err(AuthError::TokenInvalid);
+        }
+
+        Ok(Some(current_refresh_token))
+    }
+
     /// Verify an access token against the live session.
     ///
     /// A token stays valid until it expires or its session ends; a later
@@ -431,36 +447,46 @@ where
             .jwt
             .verify_refresh_token(refresh_token)
             .map_err(AuthError::from)?;
-        let session = self
-            .repo
-            .get_session(claims.session_id)
-            .await?
-            .ok_or(AuthError::SessionRevoked)?;
+        let expected_version =
+            i32::try_from(claims.version).map_err(|_| AuthError::TokenInvalid)?;
+        let mut cas_retries = 0usize;
 
-        if !session.is_active || session.user_id != claims.common.subject {
-            return Err(AuthError::SessionRevoked);
+        loop {
+            let session = self
+                .repo
+                .get_session(claims.session_id)
+                .await?
+                .ok_or(AuthError::SessionRevoked)?;
+
+            if !session.is_active || session.user_id != claims.common.subject {
+                return Err(AuthError::SessionRevoked);
+            }
+
+            if session.refresh_token_version == expected_version {
+                if session.refresh_token_fingerprint != token_fingerprint(refresh_token) {
+                    return Err(AuthError::TokenFingerprintMismatch);
+                }
+                if session.refresh_token_id != claims.common.token_id {
+                    return Err(AuthError::TokenInvalid);
+                }
+            } else {
+                self.classify_previous_refresh_token(&session, &claims, expected_version)?
+                    .ok_or(AuthError::TokenInvalid)?;
+            }
+
+            if self
+                .repo
+                .revoke_session_if_current(&session, "logout")
+                .await?
+            {
+                return Ok(());
+            }
+
+            cas_retries += 1;
+            if cas_retries > MAX_CAS_RETRIES {
+                return Err(AuthError::TokenInvalid);
+            }
         }
-
-        if session.refresh_token_fingerprint != token_fingerprint(refresh_token) {
-            return Err(AuthError::TokenFingerprintMismatch);
-        }
-
-        let version = i32::try_from(claims.version).map_err(|_| AuthError::TokenInvalid)?;
-        if session.refresh_token_id != claims.common.token_id
-            || session.refresh_token_version != version
-        {
-            return Err(AuthError::TokenInvalid);
-        }
-
-        if !self
-            .repo
-            .revoke_session_if_current(&session, "logout")
-            .await?
-        {
-            return Err(AuthError::TokenInvalid);
-        }
-
-        Ok(())
     }
 
     pub async fn list_sessions_for_user(&self, user_id: Uuid) -> AuthResult<Vec<SessionRecord>> {
