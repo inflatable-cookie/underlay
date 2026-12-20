@@ -4,6 +4,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-20
+
+### Changed
+
+- The Rust train has no code change. It moves to 0.20.2 in lockstep with the
+  TypeScript train. Impact class: `additive`. Adopt `rust-v0.20.2` and
+  `ts-v0.20.2` together. Wire 1.0 and config 3.0 are unchanged. To roll back,
+  pin `rust-v0.20.1` and `ts-v0.20.1`.
+
 ## [0.20.1] - 2026-12-20
 
 ### Changed

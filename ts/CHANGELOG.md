@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-20
+
 ### Added
 
 - The unsaved-changes guard covers saves, uploads and several drafts. `busy`
@@ -29,6 +31,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   [session guide](../docs/guides/065-session-management.md#shared-browser-session-coordinator-client-session),
   [admin guide](../docs/guides/110-admin.md), and
   [upgrade note](../docs/guides/190-upgrade-compatibility.md#shared-client-session-coordinator-2026-12-20).
+- Adopt `rust-v0.20.2` and `ts-v0.20.2` together. Peer ranges, wire 1.0 and
+  config 3.0 are unchanged. To roll back, pin `rust-v0.20.1` and `ts-v0.20.1`,
+  and undo any use of the new guard options or a missing `onRefresh`.
 
 ## [0.20.1] - 2026-12-20
 
