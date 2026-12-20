@@ -50,7 +50,7 @@ utoipa = "6.0.0"
 
 # Hashing / encoding shared deps (hoisted g08.020 to prevent version drift)
 sha1 = "0.11"
-sha2 = "0.11"
+sha2 = "0.11.3"
 hex = "0.4"
 url = "2"
 rand = "0.10.4"

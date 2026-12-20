@@ -2,6 +2,17 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
+## [Unreleased]
+
+### Security
+
+- Require `sha2` 0.11.3 or later because upstream yanked 0.11.2. The upstream
+  0.11.3 notes list fixes for big-endian AArch64 backends, an AArch64 backend
+  compile error, and the 32-bit RISC-V backend; they do not state the yank's
+  reason explicitly. This floor reaches published crates that depend on
+  `sha2`, including `underlay-auth`, `underlay-devtools`, `underlay-http`,
+  `underlay-storage`, and `underlay-testing`. The MSRV remains 1.97.1.
+
 ## [0.20.3] - 2026-12-20
 
 ### Security
