@@ -4,11 +4,12 @@ This log tracks shared contract changes and cross-cutting notes. See the
 [Rust](rust/CHANGELOG.md) and [TypeScript](ts/CHANGELOG.md) changelogs for
 release notes after 0.13.x.
 
-## [Unreleased]
+## [0.21.0] - 2026-12-20
 
 ### Breaking
 
-- **Underlay colours come from Poodle (breaking).** Underlay's TypeScript
+- **Underlay colours come from Poodle (breaking).** Released in
+  `rust-v0.21.0` and `ts-v0.21.0`. Underlay's TypeScript
   components read colours as
   `var(--underlay-color-NAME, <Poodle colour>)` and no longer define
   fixed light and dark `--underlay-color-*` values in `tokens.css`. Apps delete

@@ -21,7 +21,9 @@ Reusable templates:
 
 ## Upgrading to 0.21.0
 
-Unreleased. Underlay's TypeScript components no longer define or default
+Pin `rust-v0.21.0` and `ts-v0.21.0` together where both are used. The Rust
+train has no API change, and the `nightfire` tag stays at `v0.7.2`. Wire 1.0
+and config 3.0 are unchanged. Underlay's TypeScript components no longer define or default
 `--underlay-color-*` in `tokens.css`; each component reads a colour as
 `var(--underlay-color-NAME, <Poodle colour>)`, so Poodle themes and
 nested `[data-theme]` scopes drive the result. Impact class: `breaking`.
@@ -65,7 +67,7 @@ as follows:
 | `--underlay-color-border` | `--poodle-color-border-subtle` |
 | `--underlay-color-border-subtle` | `--poodle-color-border-subtle` |
 | `--underlay-color-border-strong` | `--poodle-color-border-strong` |
-| `--underlay-color-primary` | `--poodle-color-accent-text` (links, accent text) or `--poodle-color-accent-focusRing` (focus outlines) |
+| `--underlay-color-primary` | `--poodle-color-accent-text` (links, accent text), `--poodle-color-accent-focusRing` (focus outlines) or `--poodle-color-accent-base` (solid fills) |
 | `--underlay-color-primary-strong` | `--poodle-color-accent-hover` |
 | `--underlay-color-on-primary` | `--poodle-color-accent-on` |
 | `--underlay-color-accent` | `--poodle-color-accent-text` |
@@ -92,6 +94,10 @@ as follows:
 | `--underlay-color-button-secondary-strong` | `--poodle-color-accent-hover` |
 | `--underlay-color-surface-warning` | `--poodle-color-status-warningFill` |
 | `--underlay-color-border-warning` | `color-mix(in srgb, var(--poodle-color-status-warning) 40%, transparent)` |
+
+Don't put accent-coloured text on a filled background such as
+`--poodle-color-fill-rest`: it misses 4.5:1 in some themes. Use
+`--poodle-color-text-primary` there.
 
 Current override names and their Poodle defaults:
 

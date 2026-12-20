@@ -2,7 +2,7 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.21.0] - 2026-12-20
 
 ### Security
 
@@ -12,6 +12,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   reason explicitly. This floor reaches published crates that depend on
   `sha2`, including `underlay-auth`, `underlay-devtools`, `underlay-http`,
   `underlay-storage`, and `underlay-testing`. The MSRV remains 1.97.1.
+  Impact class: `additive`.
+
+### Changed
+
+- The Rust train has no API change. It moves to 0.21.0 in lockstep with the
+  TypeScript train, which is breaking. Adopt `rust-v0.21.0` and `ts-v0.21.0`
+  together. The `nightfire` tag stays at `v0.7.2`. Wire 1.0 and config 3.0 are
+  unchanged. To roll back, pin `rust-v0.20.3` and `ts-v0.20.3`; keep `sha2` at
+  0.11.3 or later.
 
 ## [0.20.3] - 2026-12-20
 

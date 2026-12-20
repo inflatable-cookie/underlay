@@ -2,7 +2,7 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.21.0] - 2026-12-20
 
 ### Breaking
 
@@ -34,6 +34,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `additive`. See
   [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md)
   and the [Nightfire guide](../docs/guides/076-nightfire.md).
+- Adopt `rust-v0.21.0` and `ts-v0.21.0` together. Peer ranges, wire 1.0 and
+  config 3.0 are unchanged. To roll back, pin `rust-v0.20.3` and `ts-v0.20.3`
+  and restore the app's `--underlay-color-*` mapping.
 
 ## [0.20.3] - 2026-12-20
 
