@@ -123,6 +123,10 @@ pub async fn append_borrowed_rows(mut rows: Vec<Row>, pool: &PgPool) -> Result<(
     Ok(())
 }
 EOF
+	cat > "$root/vite.config.ts" <<'EOF'
+// ENVIRONMENT, vault secret, or prior `config:generate` run is needed
+// ENVIRONMENT through `config:generate`.
+EOF
 }
 
 write_unsafe_fixture() {
@@ -366,6 +370,17 @@ const scoped = process.env.ENVIRONMENT; // conformance: allow ROW-ENRICHMENT-LOO
 export const broad = process.env.ENVIRONMENT; // conformance: allow this build config reads the deployment environment deliberately.
 export const cased = process.env.ENVIRONMENT; // CONFORMANCE: ALLOW a differently cased marker is not the legacy text.
 export const spaced = process.env.ENVIRONMENT; // conformance:  allow a differently spaced marker is not the legacy text.
+export const trailing = process.env.ENVIRONMENT; // ENVIRONMENT read in code before a trailing comment.
+export const inString = "//"; export const afterString = process.env.ENVIRONMENT;
+/*
+ * ENVIRONMENT inside a block comment
+ */
+/* build notes
+// */ export const leakedAfterBlockComment = process.env.ENVIRONMENT;
+*/
+export const templateStart = `
+// built for ${process.env.ENVIRONMENT}
+`;
 EOF
 }
 
@@ -471,6 +486,11 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$SAFE_OUTPUT" >&2
 		exit 1
 	fi
+	if grep -Eq 'FAIL +build-env-read|vite\.config\.ts:' <<<"$SAFE_OUTPUT"; then
+		echo "comment-only ENVIRONMENT lines in build config were reported for build-env-read under $bash_path" >&2
+		printf '%s\n' "$SAFE_OUTPUT" >&2
+		exit 1
+	fi
 
 	UNSAFE_OUTPUT="$(run_both_entry_points "$UNSAFE_ROOT" 1 "$bash_path")"
 	for rule in env-fail-closed db-errors seeds-gated totp-cipher canonical-sessions role-hierarchy refresh-recheck per-row-reorder cors-canonical; do
@@ -529,7 +549,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 3 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 8 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -541,8 +561,21 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if grep -Eq 'vite\.config\.ts:2:' <<<"$UNSAFE_OUTPUT"; then
+	if grep -Eq '^\./vite\.config\.ts:2:' <<<"$UNSAFE_OUTPUT"; then
 		echo "the literal broad allowance line stopped waiving build-env-read under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if ! grep -Eq 'vite\.config\.ts:[0-9]+:export const trailing =' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:export const inString =' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*ENVIRONMENT inside a block comment' <<<"$UNSAFE_OUTPUT"; then
+		echo "code with a trailing comment, a string holding // before a read, and a line inside a block comment were not all reported for build-env-read under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if ! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterBlockComment' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*built for \$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT"; then
+		echo "// */ followed by a read and the template line were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi

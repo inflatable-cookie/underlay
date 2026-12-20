@@ -13,6 +13,21 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   No Underlay source renders `SlashCommandPalette` or handles its `onClose`,
   so no component code changes.
 
+### Fixed
+
+- The `build-env-read` consumer security check ignores a matching line in
+  `vite.config.*`, `svelte.config.*`, and `*generate-public-config*` files
+  only when its first non-space characters are `//` and it contains none
+  of `*/`, `${`, or `process.env`, so comments mentioning `ENVIRONMENT`
+  no longer need rewording. Every other matching line still fails,
+  including code with a trailing comment and text inside a block comment,
+  and the per-line `conformance: allow` waiver and report format are
+  unchanged. This is a plain per-line test with no state between lines:
+  a `//`-led line inside a template, string, or block comment opened on
+  an earlier line can pass if it has none of those markers. Impact
+  class: `additive`; consumers need no code change. To roll back, pin
+  the previous `ts-v0.21.0`.
+
 ## [0.21.0] - 2026-12-20
 
 ### Breaking

@@ -404,9 +404,31 @@ fi
 # identifier would ship it to prod; public config comes from the config stack)
 # --------------------------------------------------------------------------
 if ! skip "build-env-read"; then
-  hits=$(rg -n "ENVIRONMENT" "$SCAN_ROOT" \
+  # Plain per-line test on the file's own text (not the `path:line:` prefix
+  # `rg -n` adds): ignore a matching line only when its first non-space
+  # characters are `//` and it contains none of `*/`, `${`, or `process.env`.
+  # Accepted limit: with no state between lines, a `//`-led line inside a
+  # template, string, or block comment opened on an earlier line can pass
+  # here if it has none of those markers. This check catches mistakes; it
+  # is not a barrier against hiding a read (anyone can already waive a line
+  # with `conformance: allow`).
+  raw_hits=""
+  while IFS= read -r -d '' file; do
+    file_hits=$(awk -v file="$file" '
+      /ENVIRONMENT/ {
+        if ($0 ~ /^[[:space:]]*\/\// && !index($0, "*/") && \
+            !index($0, "${") && !index($0, "process.env")) next
+        printf "%s:%d:%s\n", file, NR, $0
+      }
+    ' "$file" || true)
+    if [[ -n "$file_hits" ]]; then
+      raw_hits="${raw_hits}${file_hits}
+"
+    fi
+  done < <(rg -l "ENVIRONMENT" "$SCAN_ROOT" \
     -g 'vite.config.*' -g 'svelte.config.*' -g '*generate-public-config*' \
-    -g '!node_modules' 2>/dev/null | keep_unwaived_lines || true)
+    -g '!node_modules' 2>/dev/null | tr '\n' '\0')
+  hits=$(printf '%s' "$raw_hits" | keep_unwaived_lines || true)
   if [[ -z "$hits" ]]; then
     pass "build-env-read"
   else
