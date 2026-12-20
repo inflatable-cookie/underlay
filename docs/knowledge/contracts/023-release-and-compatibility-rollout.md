@@ -211,12 +211,15 @@ Rules:
   no Nightfire stylesheet. The Rust `nightfire` tag stays at `v0.7.2`, whose
   code is identical. Underlay shares Nightfire types with its consumers, so a
   direct Rust `nightfire` dependency must use the same tag as Underlay; moving
-  the tag is breaking. Underlay develops against Poodle 0.6.5,
+  the tag is breaking. Underlay develops against Poodle 0.6.6,
   which makes muted text meet contrast at full opacity in every built-in theme
   and returns focus from menus, popovers and pickers just after they close
-  (on top of 0.6.4's focus returns for removed dialogs and `ListCard` menus).
-  Underlay does not dim Poodle text with its own opacity, and tests that expect
-  focus back after an overlay closes wait for it. `createRetainedDialog` stays
+  (0.6.5, on top of 0.6.4's focus returns for removed dialogs and `ListCard`
+  menus), and fixes pages that returned a 500 under `vite dev` when they were
+  server-rendered and passed elements into a Poodle component. Apps that
+  server-render pages should use Poodle 0.6.6 or later for that fix. Underlay
+  does not dim Poodle text with its own opacity, and tests that expect focus
+  back after an overlay closes wait for it. `createRetainedDialog` stays
   because Poodle 0.6.2 and 0.6.3 still need it. The Poodle peer floor stays at
   0.6.2, so `check:poodle-floor` runs against 0.6.2.
 - consumers upgrading must reparse stored Poodle embed results from their

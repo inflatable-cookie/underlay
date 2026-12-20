@@ -2,6 +2,20 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- Develop against Poodle `0.6.6`, keeping the peer range at `>=0.6.2 <0.7`
+  and keeping `createRetainedDialog` for Poodle 0.6.2 and 0.6.3. Poodle 0.6.6
+  fixes pages that returned a 500 under `vite dev` when they were
+  server-rendered and passed elements into a Poodle component. Apps that
+  server-render pages should use Poodle `0.6.6` or later; apps that do not
+  server-render can stay on any version in the peer range. Impact class:
+  `additive`. See
+  [contract 023](../docs/knowledge/contracts/023-release-and-compatibility-rollout.md)
+  and the [Nightfire guide](../docs/guides/076-nightfire.md).
+
 ## [0.20.3] - 2026-12-20
 
 ### Changed
