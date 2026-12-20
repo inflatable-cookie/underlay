@@ -268,11 +268,13 @@ describe("client/sveltekit refresh adapter", () => {
 		const networkOutage = new UnderlayHttpError(0, "Network error");
 		const rejected401 = new UnderlayHttpError(401, "Invalid refresh token");
 		const rejected403 = new UnderlayHttpError(403, "Account disabled");
+		const rateLimited429 = new UnderlayHttpError(429, "Too many requests");
 
 		const rawRequest = vi
 			.fn()
 			.mockRejectedValueOnce(serverOutage)
 			.mockRejectedValueOnce(networkOutage)
+			.mockRejectedValueOnce(rateLimited429)
 			.mockRejectedValueOnce(rejected401)
 			.mockRejectedValueOnce(rejected403);
 
@@ -282,6 +284,9 @@ describe("client/sveltekit refresh adapter", () => {
 		await expect(
 			refresh({ rawRequest, getRefreshToken: vi.fn().mockResolvedValue("rt") }),
 		).rejects.toBe(networkOutage);
+		await expect(
+			refresh({ rawRequest, getRefreshToken: vi.fn().mockResolvedValue("rt") }),
+		).rejects.toBe(rateLimited429);
 		await expect(
 			refresh({ rawRequest, getRefreshToken: vi.fn().mockResolvedValue("rt") }),
 		).resolves.toEqual({ success: false, accessToken: null, refreshToken: null });

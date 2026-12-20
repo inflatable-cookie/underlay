@@ -11,6 +11,7 @@ import {
 	type HttpRequestOptions,
 	type TokenStore,
 } from "./http";
+import { isTransientRefreshError } from "./refresh-errors";
 import type { SingleResponse } from "./envelopes";
 
 export interface CookieTokenStoreOptions {
@@ -253,10 +254,7 @@ export function createAuthHandle(options: SvelteKitAuthOptions): Handle {
 							refreshToken: session.refreshToken,
 						};
 					} catch (err) {
-						if (
-							err instanceof TypeError ||
-							(err instanceof UnderlayHttpError && (err.status === 0 || err.status >= 500))
-						) {
+						if (isTransientRefreshError(err)) {
 							throw err;
 						}
 						return { success: false, accessToken: null, refreshToken: null };

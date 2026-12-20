@@ -46,6 +46,8 @@ Primary:
 - [`rust/crates/underlay-auth/src/webauthn/mod.rs`](../../../rust/crates/underlay-auth/src/webauthn/mod.rs)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
+- [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
+- [`ts/src/client/refresh-errors.ts`](../../../ts/src/client/refresh-errors.ts)
 - [`ts/src/client/useAuth.ts`](../../../ts/src/client/useAuth.ts)
 - [`ts/src/runtime/auth.ts`](../../../ts/src/runtime/auth.ts)
 - [`ts/src/patterns/auth.ts`](../../../ts/src/patterns/auth.ts)
@@ -398,6 +400,50 @@ Rules:
 - initialization may attempt refresh-on-401 to recover a browser session
 - retained runtime helpers may depend on global auth configuration, but they
   must not assume any one app’s store implementation
+
+### Client session coordinator
+
+`@inflatable-cookie/underlay/client/session` owns the framework-free browser
+session coordinator. App login, registration, 2FA, route, and user types stay
+in app callbacks.
+
+Core pieces:
+
+- `createSessionCoordinator()`
+- `SessionCoordinator`
+- `configureSessionCoordinator()` / `getSessionCoordinator()`
+- `SessionRefreshOutcome` with `success`, `temporary`, `revoked`, and `stale`
+- `SessionState`, `SessionTokens`, and `SessionRefreshContext`
+
+Rules:
+
+- the coordinator owns the access token and its expiry, keeps app user/session
+  types in callbacks, and supports both cookie mode and body-token mode
+- one refresh promise is shared across every caller on the page; where Web
+  Locks exist, tabs take turns under a configurable lock name that differs
+  between apps on one origin
+- a refresh failure is `revoked` only for HTTP 400, 401, and 403; network
+  errors, 5xx, 429, and other non-revoked statuses are `temporary`, keep the
+  session, and let the caller retry. `isTransientRefreshError()` (exported from
+  `client/http` and `client/session`) is the one classification rule, and 429
+  is exposed separately through `rateLimited`
+- a cookie-mode refresh that fails with `401 auth.token_invalid` retries once
+  after losing a rotation race; a second refusal is revoked
+- a refresh that finishes after login, logout, or session replacement resolves
+  `stale` and must not mutate the new session or fire extra logout callbacks
+- a slow or missing Web Lock must not block login or logout; login and logout
+  invalidate waiting refreshes without taking the lock
+- `configureSessionCoordinator()` binds one browser-wide coordinator so
+  per-call `createHttpClient()` instances share it, while callers opt public
+  and auth endpoints out with `session: false` (or legacy `auth: false`) so a
+  refresh cannot call itself
+- the browser binding throws during SSR and `getSessionCoordinator()` returns
+  null on the server. Server renders create a per-request coordinator or
+  per-request token store; a module-global coordinator must never carry tokens
+  between concurrent requests
+- `SessionCoordinator` also owns expiry-aware token access and the
+  login/logout/session-replacement generation rules, so app auth managers keep
+  only their app-specific operations, loading, error, user, and route shape
 
 ### Retained auth workflow shells
 

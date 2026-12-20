@@ -8,6 +8,7 @@ export * from "./pagination";
 export * from "./query";
 export * from "./restore";
 export * from "./route-protection";
+export * from "./session";
 export * from "./suggestions";
 export * from "./sveltekit";
 export * from "./types";

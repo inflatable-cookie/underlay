@@ -246,8 +246,14 @@ Rules:
 - `Accept: application/json` is added when absent
 - `Authorization: Bearer <token>` is attached when an access token exists and
   the request did not already provide `Authorization`
-- 401 refresh is coordinated through one `refreshInFlight` path to avoid
-  refresh storms
+- 401 refresh is coordinated through one `refreshInFlight` path or the
+  app-wide session coordinator to avoid refresh storms
+- `client/session` owns the shared browser refresh lifecycle; a bound
+  coordinator is used by per-call clients unless they opt out with
+  `session: false` or `auth: false` for public/auth endpoints
+- only refresh statuses 400, 401, and 403 are revoked; network errors, 5xx, and
+  429 are transient and keep the session, and 429 is exposed separately so an
+  app can show its notice
 - retries are only for idempotent methods (`GET`, `DELETE`) and only on the
   configured retryable statuses
 - timeout protection applies to all methods when `AbortController` is available

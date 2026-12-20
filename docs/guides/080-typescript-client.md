@@ -94,6 +94,11 @@ consumers should not require separate path variants just to get a narrower DTO.
 - `HttpAuthOptions` - Authentication configuration with token refresh support
 - `RefreshContext` - Context provided to token refresh callbacks
 - `RefreshResult` - Result from token refresh operations
+- `createSessionCoordinator()` / `configureSessionCoordinator()` from
+  `@inflatable-cookie/underlay/client/session` - Framework-free app-wide token
+  ownership, expiry, shared page refresh, cross-tab Web Locks, and
+  success/temporary/revoked/stale outcomes. See
+  [Shared Browser Session Coordinator](./065-session-management.md#shared-browser-session-coordinator-client-session).
 
 ## Step 1: Package Setup
 
