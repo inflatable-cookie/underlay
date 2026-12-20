@@ -140,6 +140,10 @@ const cleanRegex = /a\/b/gi;
 // ENVIRONMENT comment after a closed regex literal.
 function checkText(x) { return /a\/b/.test(x); }
 // ENVIRONMENT comment after a keyword regex.
+const plainDivision = a / 2;
+// ENVIRONMENT comment after plain division.
+const propertyDivision = cfg.foo / 2;
+// ENVIRONMENT comment after property division.
 EOF
 	cat > "$root/svelte.config.js" <<'EOF'
     // ENVIRONMENT is mentioned in this indented comment only.
@@ -435,6 +439,25 @@ const dividedThing = (a) / `template /
 // ${process.env.ENVIRONMENT}
 `;
 EOF
+	mkdir -p "$root/regex-of" "$root/regex-in" "$root/regex-postfix"
+	cp "$root/_headers" "$root/regex-of/_headers"
+	cp "$root/_headers" "$root/regex-in/_headers"
+	cp "$root/_headers" "$root/regex-postfix/_headers"
+	cat > "$root/regex-of/vite.config.ts" <<'EOF'
+const of = 4; const zOf = of / 2; const tOf = `x/y
+// ${process.env.ENVIRONMENT}
+`;
+EOF
+	cat > "$root/regex-in/vite.config.ts" <<'EOF'
+const zIn = cfg.in / 2; const tIn = `x/y
+// ${process.env.ENVIRONMENT}
+`;
+EOF
+	cat > "$root/regex-postfix/vite.config.ts" <<'EOF'
+let i = 0; i++ / 2; const tPostfix = `x/y
+// ${process.env.ENVIRONMENT}
+`;
+EOF
 }
 
 if ! bun -e 'const { files } = JSON.parse(await Bun.file(process.argv[1]).text());
@@ -602,7 +625,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 21 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 24 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -614,7 +637,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if grep -Eq 'vite\.config\.ts:2:' <<<"$UNSAFE_OUTPUT"; then
+	if grep -Eq '^\./vite\.config\.ts:2:' <<<"$UNSAFE_OUTPUT"; then
 		echo "the literal broad allowance line stopped waiving build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -642,9 +665,9 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec '\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT")" -ne 7 ]] ||
+	if [[ "$(grep -Ec '\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT")" -ne 10 ]] ||
 		! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterRegex' <<<"$UNSAFE_OUTPUT"; then
-		echo "reads hidden behind regex literals, keywords, a closing brace, or a closing parenthesis on an earlier line were not all reported for build-env-read under $bash_path" >&2
+		echo "reads hidden behind regex literals, keywords, a closing brace, a closing parenthesis, an identifier named like a keyword, a keyword-named property, or a postfix operator on an earlier line were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi

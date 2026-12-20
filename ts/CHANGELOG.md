@@ -26,9 +26,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   and `typeof` are recognised, scanned to their closing `/` outside
   `[...]`, so `//`, a quote, or `/*` inside one cannot hide a later
   template or block opening. The previous token is carried across
-  lines. A `/` after `}` or `)`, and a regex left unclosed on its line,
-  are ambiguous: either makes the rest of that file fail closed, with
-  no `//` exemptions. The existing per-line `conformance: allow`
+  lines. A `/` after `}` or `)`, after `of`, `await`, or `yield` (also
+  valid identifiers), after a keyword-named property such as `cfg.in`,
+  after a postfix `++` or `--`, and a regex left unclosed on its line
+  are ambiguous: any of these makes the rest of that file fail closed,
+  with no `//` exemptions. The existing per-line `conformance: allow`
   waiver is unchanged. Impact class:
   `additive`; consumers need no code change. To roll back, pin the previous
   `ts-v0.21.0`.

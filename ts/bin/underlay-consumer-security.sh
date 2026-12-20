@@ -418,9 +418,11 @@ if ! skip "build-env-read"; then
   # after an operator, opening bracket, comma, colon, semicolon, or a
   # keyword such as `return` or `typeof` opens a regex, scanned to its
   # closing `/` outside any `[...]` character class. The previous token
-  # is carried across lines. A `/` after `}` or `)` is ambiguous, as is
-  # a regex that never closes on its line: either marks the file
-  # uncertain, and no later `//` line in that file is exempted.
+  # is carried across lines. Some slashes are ambiguous and fail closed
+  # for the rest of the file instead of guessing: a `/` after `}` or
+  # `)`, after `of`, `await`, or `yield` (also valid identifiers), after
+  # a keyword-named property such as `cfg.in`, after a postfix `++` or
+  # `--`, or a regex that never closes on its line.
   raw_hits=""
   while IFS= read -r -d '' file; do
     file_hits=$(awk -v file="$file" '
@@ -430,8 +432,11 @@ if ! skip "build-env-read"; then
         cr = sprintf("%c", 13)
         sp = 0
         prev_sig = ""
+        prev2_sig = ""
         prev_word = ""
+        prev_word_after_dot = 0
         word_buf = ""
+        word_after_dot = 0
         uncertain = 0
       }
       function push_mode(mode, brace_depth) {
@@ -444,6 +449,10 @@ if ! skip "build-env-read"; then
       }
       function top_mode() {
         return sp > 0 ? stack[sp] : "normal"
+      }
+      function set_prev(c) {
+        prev2_sig = prev_sig
+        prev_sig = c
       }
       function start_is_special(    i, top) {
         if (sp == 0) return 0
@@ -467,9 +476,12 @@ if ! skip "build-env-read"; then
       }
       function is_regex_keyword(w) {
         return w == "return" || w == "typeof" || w == "instanceof" || \
-          w == "in" || w == "of" || w == "void" || w == "delete" || \
+          w == "in" || w == "void" || w == "delete" || \
           w == "throw" || w == "case" || w == "do" || w == "else" || \
-          w == "yield" || w == "await" || w == "new"
+          w == "new"
+      }
+      function is_ambiguous_word(w) {
+        return w == "of" || w == "await" || w == "yield"
       }
       function scan_line(line,    i, len, c, nc, top) {
         len = length(line)
@@ -480,9 +492,11 @@ if ! skip "build-env-read"; then
           top = top_mode()
           if (top == "normal" || top == "interp") {
             if (is_word_char(c)) {
+              if (word_buf == "") word_after_dot = (prev_sig == ".")
               word_buf = word_buf c
             } else if (word_buf != "") {
               prev_word = word_buf
+              prev_word_after_dot = word_after_dot
               word_buf = ""
             }
           }
@@ -498,13 +512,14 @@ if ! skip "build-env-read"; then
               i += 2
             } else if (c == bt) {
               pop_mode()
-              prev_sig = bt
+              set_prev(bt)
               prev_word = ""
+              prev_word_after_dot = 0
               word_buf = ""
               i++
             } else if (c == "$" && nc == "{") {
               push_mode("interp", 1)
-              prev_sig = "{"
+              set_prev("{")
               i += 2
             } else {
               i++
@@ -520,8 +535,9 @@ if ! skip "build-env-read"; then
               i++
             } else if (c == "/" && !in_class[sp]) {
               pop_mode()
-              prev_sig = ")"
+              set_prev(")")
               prev_word = ""
+              prev_word_after_dot = 0
               word_buf = ""
               i++
               while (i <= len && substr(line, i, 1) ~ /[A-Za-z]/) i++
@@ -533,8 +549,9 @@ if ! skip "build-env-read"; then
               i += 2
             } else if ((top == "sq" && c == sq) || (top == "dq" && c == "\"")) {
               pop_mode()
-              prev_sig = c
+              set_prev(c)
               prev_word = ""
+              prev_word_after_dot = 0
               word_buf = ""
               i++
             } else {
@@ -546,14 +563,18 @@ if ! skip "build-env-read"; then
             push_mode("block", 0)
             i += 2
           } else if (c == "/") {
-            if (prev_sig == "}" || prev_sig == ")") {
+            if (prev_sig == "}" || prev_sig == ")" || \
+                is_ambiguous_word(prev_word) || \
+                (is_regex_keyword(prev_word) && prev_word_after_dot) || \
+                ((prev_sig == "+" || prev_sig == "-") && \
+                 (prev2_sig == "+" || prev2_sig == "-"))) {
               uncertain = 1
-              prev_sig = "/"
+              set_prev("/")
             } else if (regex_can_open(prev_sig) || is_regex_keyword(prev_word)) {
               push_mode("regex", 0)
               in_class[sp] = 0
             } else {
-              prev_sig = "/"
+              set_prev("/")
             }
             i++
           } else if (c == sq) {
@@ -567,20 +588,21 @@ if ! skip "build-env-read"; then
             i++
           } else if (top == "interp" && c == "{") {
             depth[sp]++
-            prev_sig = c
+            set_prev(c)
             i++
           } else if (top == "interp" && c == "}") {
             depth[sp]--
-            prev_sig = c
+            set_prev(c)
             i++
             if (depth[sp] == 0) pop_mode()
           } else {
-            if (c != " " && c != "\t" && c != cr) prev_sig = c
+            if (c != " " && c != "\t" && c != cr) set_prev(c)
             i++
           }
         }
         if (word_buf != "") {
           prev_word = word_buf
+          prev_word_after_dot = word_after_dot
           word_buf = ""
         }
         # Quoted strings end at the newline unless it is escaped by a
@@ -591,7 +613,7 @@ if ! skip "build-env-read"; then
         if (top == "regex") {
           pop_mode()
           uncertain = 1
-          prev_sig = ")"
+          set_prev(")")
         } else if ((top == "sq" || top == "dq") && substr(line, len, 1) != "\\") {
           pop_mode()
         }
