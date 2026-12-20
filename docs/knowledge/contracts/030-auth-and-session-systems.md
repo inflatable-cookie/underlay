@@ -422,11 +422,17 @@ Rules:
 - one refresh promise is shared across every caller on the page; where Web
   Locks exist, tabs take turns under a configurable lock name that differs
   between apps on one origin
-- a refresh failure is `revoked` only for HTTP 400, 401, and 403; network
-  errors, 5xx, 429, and other non-revoked statuses are `temporary`, keep the
-  session, and let the caller retry. `isTransientRefreshError()` (exported from
-  `client/http` and `client/session`) is the one classification rule, and 429
-  is exposed separately through `rateLimited`
+- a refresh failure is `revoked` only for HTTP 400, 401, and 403; every other
+  failure - including statusless transport, abort, or app errors as well as
+  network/status 0, 5xx, 429, and other non-revoked statuses - is `temporary`,
+  keeps the session, and lets the caller retry. `isTransientRefreshError()`
+  (exported from `client/http` and `client/session`) is the one classification
+  rule, and 429 is exposed separately through `rateLimited`
+- body mode retains its refresh token across a same-session refresh that omits
+  it, but a replacement login/session clears it when the new result omits it so
+  one user cannot inherit another user's refresh token
+- a delayed 401 from a logged-out or replaced session is rejected instead of
+  triggering a refresh or replaying with the next session's token
 - a cookie-mode refresh that fails with `401 auth.token_invalid` retries once
   after losing a rotation race; a second refusal is revoked
 - a refresh that finishes after login, logout, or session replacement resolves

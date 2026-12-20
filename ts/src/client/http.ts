@@ -449,9 +449,14 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 			hasHeader(req.headers ?? {}, "Authorization") ||
 			hasHeader(options.defaultHeaders ?? {}, "Authorization");
 
-		// Remember the token this attempt was built with. A 401 that lands after
-		// another request already rotated the token is stale: retry with the
-		// current token instead of refreshing (and revoking) the new family again.
+		// Remember the token and session this attempt was built with. A 401 that
+		// lands after another request rotated the token in the same session can
+		// retry with the current token; a 401 from a logged-out or replaced session
+		// must never trigger a refresh or replay against the next session.
+		const startedSessionGeneration = sessionCoordinator?.getSessionGeneration() ?? null;
+		const sessionChanged = () =>
+			sessionCoordinator !== null &&
+			sessionCoordinator.getSessionGeneration() !== startedSessionGeneration;
 		const startedWithToken = hasExplicitAuth ? null : ((await getAccessToken?.()) ?? null);
 
 		const attempt = (token: string | null) =>
@@ -475,8 +480,11 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 				throw err;
 			}
 
+			if (sessionChanged()) throw err;
+
 			if (startedWithToken !== null) {
 				const currentToken = await readCurrentToken();
+				if (sessionChanged()) throw err;
 				if (currentToken !== null && currentToken !== startedWithToken) {
 					try {
 						return await attempt(currentToken);
@@ -489,9 +497,11 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 			}
 
 			if (signal?.aborted) throw requestAborted();
+			if (sessionChanged()) throw err;
 
 			if (sessionCoordinator) {
 				const outcome = await waitForRefresh(sessionCoordinator.refresh(), signal);
+				if (sessionChanged()) throw err;
 				if (outcome.status === "success") {
 					const retryToken = sessionCoordinator.getAccessToken() ?? outcome.accessToken;
 					return await attempt(retryToken);

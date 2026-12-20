@@ -27,14 +27,15 @@ describe("client refresh error classification", () => {
 		}
 	});
 
-	it("keeps network, 5xx and 429 failures transient and exposes 429", () => {
+	it("keeps statusless, network, 5xx and 429 failures transient and exposes 429", () => {
 		expect(isTransientRefreshError(new TypeError("Failed to fetch"))).toBe(true);
+		expect(isTransientRefreshError(new Error("refresh exploded"))).toBe(true);
+		expect(isTransientRefreshError(new DOMException("Aborted", "AbortError"))).toBe(true);
 		expect(isTransientRefreshError(httpError(503))).toBe(true);
 		expect(isTransientRefreshError(httpError(0))).toBe(true);
 		expect(isTransientRefreshError(httpError(429))).toBe(true);
 		expect(isRefreshRateLimitedError(httpError(429))).toBe(true);
 		expect(isRefreshRateLimitedError(httpError(503))).toBe(false);
-		expect(isTransientRefreshError(new Error("refresh exploded"))).toBe(false);
 	});
 
 	it("accepts error-like objects as well as UnderlayHttpError", () => {

@@ -112,6 +112,8 @@ export interface SessionCoordinator<TResult = SessionTokens> {
 	/** Current body-mode refresh token, or null in cookie mode. */
 	getRefreshToken(): string | null;
 	getExpiresAt(): number | null;
+	/** Monotonic session identity used to reject work from an ended/replaced session. */
+	getSessionGeneration(): number;
 	isExpired(bufferSeconds?: number): boolean;
 	isAuthenticated(): boolean;
 
@@ -300,7 +302,10 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		return tokens;
 	}
 
-	function tokensToState(tokens: SessionTokens): {
+	function tokensToState(
+		tokens: SessionTokens,
+		preserveMissingRefreshToken: boolean,
+	): {
 		accessToken: string;
 		refreshToken: string | null;
 		expiresAt: number;
@@ -316,14 +321,16 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 			transport === "body"
 				? tokens.refreshToken !== undefined
 					? tokens.refreshToken
-					: state.refreshToken
+					: preserveMissingRefreshToken
+						? state.refreshToken
+						: null
 				: null;
 		return { accessToken: tokens.accessToken, refreshToken, expiresAt };
 	}
 
 	function setSession(result: TResult): void {
 		const tokens = tokensFromResult(result);
-		const next = tokensToState(tokens);
+		const next = tokensToState(tokens, false);
 		bumpGeneration();
 		activeLogoutGeneration = null;
 		state = {
@@ -439,7 +446,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 
 				const result = locked.value as TResult;
 				const tokens = tokensFromResult(result);
-				const next = tokensToState(tokens);
+				const next = tokensToState(tokens, true);
 				state = {
 					...state,
 					...next,
@@ -543,6 +550,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		getAccessToken: () => state.accessToken,
 		getRefreshToken: () => (transport === "body" ? state.refreshToken : null),
 		getExpiresAt: () => state.expiresAt,
+		getSessionGeneration: () => sessionGeneration,
 		isExpired,
 		isAuthenticated: () => state.accessToken !== null && !isExpired(0),
 		login,

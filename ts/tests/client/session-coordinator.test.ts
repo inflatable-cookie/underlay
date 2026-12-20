@@ -222,6 +222,33 @@ describe("client/session coordinator", () => {
 		expect(coordinator.getAccessToken()).toBe("access-old");
 	});
 
+	it("keeps the session on statusless transport and abort failures", async () => {
+		vi.stubGlobal("navigator", {});
+		for (const error of [
+			new Error("transport failed"),
+			new DOMException("Aborted", "AbortError"),
+		]) {
+			const onLogout = vi.fn();
+			const coordinator = createSessionCoordinator({
+				refresh: async () => {
+					throw error;
+				},
+				onLogout,
+			});
+			coordinator.setSession(SESSION);
+
+			const outcome = await coordinator.refresh();
+
+			expect(outcome).toMatchObject({
+				status: "temporary",
+				error,
+				rateLimited: false,
+				state: { accessToken: "access-old", refreshFailure: "transient" },
+			});
+			expect(onLogout).not.toHaveBeenCalled();
+		}
+	});
+
 	it("clears rate-limited state after a later successful refresh", async () => {
 		vi.stubGlobal("navigator", {});
 		const refresh = vi
@@ -274,6 +301,46 @@ describe("client/session coordinator", () => {
 			{ accessToken: "access-1", refreshToken: "refresh-1", transport: "body" },
 		]);
 		expect(coordinator.getRefreshToken()).toBe("refresh-2");
+	});
+
+	it("clears the previous body refresh token when a replacement session omits it", async () => {
+		vi.stubGlobal("navigator", {});
+		const contexts: Array<string | null> = [];
+		const refresh = vi.fn(async (context) => {
+			contexts.push(context.refreshToken);
+			return { accessToken: "b-access-refreshed", refreshToken: "b-refresh-rotated" };
+		});
+		const coordinator = createSessionCoordinator({ refresh, transport: "body" });
+
+		await coordinator.login(async () => ({
+			accessToken: "a-access",
+			refreshToken: "a-refresh",
+		}));
+		expect(coordinator.getRefreshToken()).toBe("a-refresh");
+
+		await coordinator.login(async () => ({ accessToken: "b-access" }));
+		expect(coordinator.getRefreshToken()).toBeNull();
+
+		await expect(coordinator.refresh()).resolves.toMatchObject({ status: "success" });
+		expect(contexts).toEqual([null]);
+		expect(coordinator.getRefreshToken()).toBe("b-refresh-rotated");
+	});
+
+	it("preserves the body refresh token when a same-session refresh omits it", async () => {
+		vi.stubGlobal("navigator", {});
+		const contexts: Array<string | null> = [];
+		const refresh = vi.fn(async (context) => {
+			contexts.push(context.refreshToken);
+			return { accessToken: `access-${contexts.length}` };
+		});
+		const coordinator = createSessionCoordinator({ refresh, transport: "body" });
+		coordinator.setSession({ accessToken: "access-0", refreshToken: "refresh-keep" });
+
+		await expect(coordinator.refresh()).resolves.toMatchObject({ status: "success" });
+		await expect(coordinator.refresh()).resolves.toMatchObject({ status: "success" });
+
+		expect(contexts).toEqual(["refresh-keep", "refresh-keep"]);
+		expect(coordinator.getRefreshToken()).toBe("refresh-keep");
 	});
 
 	it("keeps cookie-mode refresh tokens out of JavaScript and sends no body token", async () => {

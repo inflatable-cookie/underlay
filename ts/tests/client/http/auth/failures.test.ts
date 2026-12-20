@@ -106,7 +106,7 @@ describe("createHttpClient authentication failures", () => {
 		expect(refresh).not.toHaveBeenCalled();
 	});
 
-	it("clears tokens and rethrows when refresh handler throws", async () => {
+	it("clears tokens and rethrows when refresh handler throws a revoked refusal", async () => {
 		const tokenStore = new FakeTokenStore();
 		tokenStore.seedTokens("old-token", "refresh-token");
 
@@ -116,7 +116,9 @@ describe("createHttpClient authentication failures", () => {
 			error: { code: "auth.token_expired", message: "Expired" },
 		});
 		const refresh = vi.fn(async () => {
-			throw new Error("refresh exploded");
+			throw new UnderlayHttpError(401, "refresh revoked", {
+				error: { code: "auth.session_revoked", message: "refresh revoked" },
+			});
 		});
 		const client = createHttpClient({
 			baseUrl: "https://api.example.com",
@@ -124,7 +126,7 @@ describe("createHttpClient authentication failures", () => {
 			fetch: fetchMock,
 		});
 
-		await expect(client.get("/protected")).rejects.toThrow("refresh exploded");
+		await expect(client.get("/protected")).rejects.toMatchObject({ status: 401 });
 		expect(refresh).toHaveBeenCalledTimes(1);
 		tokenStore.expectTokens(null, null);
 	});
@@ -212,6 +214,33 @@ describe("createHttpClient authentication failures", () => {
 			Authorization: "Bearer caller-default",
 		});
 		tokenStore.expectTokens("store-access", "store-refresh");
+	});
+
+	it("preserves stored tokens when refresh throws a statusless Error or DOMException", async () => {
+		for (const statusless of [
+			new Error("refresh exploded"),
+			new DOMException("Aborted", "AbortError"),
+		]) {
+			const tokenStore = new FakeTokenStore();
+			tokenStore.seedTokens("old-token", "refresh-token");
+			fetchMock = mockFetchSequence({
+				ok: false,
+				status: 401,
+				error: { code: "auth.token_expired", message: "Expired" },
+			});
+			const refresh = vi.fn(async () => {
+				throw statusless;
+			});
+			const client = createHttpClient({
+				baseUrl: "https://api.example.com",
+				auth: { tokenStore, refresh },
+				fetch: fetchMock,
+			});
+
+			await expect(client.get("/protected")).rejects.toBe(statusless);
+			expect(tokenStore.clear).not.toHaveBeenCalled();
+			tokenStore.expectTokens("old-token", "refresh-token");
+		}
 	});
 
 	it("preserves stored tokens when refresh throws a transient 5xx or network UnderlayHttpError", async () => {

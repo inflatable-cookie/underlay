@@ -334,4 +334,80 @@ describe("client/session HTTP integration", () => {
 		expect(refresh).toHaveBeenCalledTimes(1);
 		expect(observed).toEqual(["Bearer fresh-token"]);
 	});
+
+	it("rejects a delayed 401 after logout without refreshing or restoring the session", async () => {
+		vi.stubGlobal("navigator", {});
+		const slowStarted = deferred<void>();
+		const slowResponse = deferred<Response>();
+		const refresh = vi.fn(async () => ({
+			accessToken: "restored-token",
+			refreshToken: "restored-refresh",
+		}));
+		const onLogout = vi.fn();
+		const coordinator = createSessionCoordinator({ refresh, onLogout });
+		coordinator.setSession({ accessToken: "old-access", refreshToken: "old-refresh" });
+
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			if (authHeader(init) === "Bearer old-access") {
+				slowStarted.resolve();
+				return slowResponse.promise;
+			}
+			return errorResponse(500, "unexpected");
+		});
+		const http = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const pending = http.get("/slow");
+		await slowStarted.promise;
+		await coordinator.logout(async () => {
+			throw new Error("logout request failed");
+		});
+		slowResponse.resolve(errorResponse(401, "auth.token_expired"));
+
+		await expect(pending).rejects.toMatchObject({ status: 401 });
+		expect(refresh).not.toHaveBeenCalled();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(coordinator.getAccessToken()).toBeNull();
+		expect(onLogout).toHaveBeenCalledTimes(1);
+	});
+
+	it("rejects a delayed 401 from a replaced session without retrying or refreshing", async () => {
+		vi.stubGlobal("navigator", {});
+		const slowStarted = deferred<void>();
+		const slowResponse = deferred<Response>();
+		const refresh = vi.fn(async () => ({ accessToken: "unused-refresh" }));
+		const onLogout = vi.fn();
+		const coordinator = createSessionCoordinator({ refresh, onLogout });
+		coordinator.setSession({ accessToken: "old-access", refreshToken: "old-refresh" });
+
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			if (authHeader(init) === "Bearer old-access") {
+				slowStarted.resolve();
+				return slowResponse.promise;
+			}
+			return errorResponse(500, "unexpected");
+		});
+		const http = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const pending = http.get("/slow");
+		await slowStarted.promise;
+		await coordinator.login(async () => ({
+			accessToken: "new-user-access",
+			refreshToken: "new-user-refresh",
+		}));
+		slowResponse.resolve(errorResponse(401, "auth.token_expired"));
+
+		await expect(pending).rejects.toMatchObject({ status: 401 });
+		expect(refresh).not.toHaveBeenCalled();
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(coordinator.getAccessToken()).toBe("new-user-access");
+		expect(onLogout).not.toHaveBeenCalled();
+	});
 });

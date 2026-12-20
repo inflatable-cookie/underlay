@@ -216,8 +216,11 @@ assuming the cache was the cause.
   `getSessionCoordinator()`. It owns access-token expiry, one refresh per page,
   configurable Web Locks turn-taking across tabs, one retry on
   `auth.token_invalid`, and success/temporary/revoked/stale outcomes. Only 400,
-  401, and 403 from the refresh endpoint are revoked; network, 5xx, and 429
-  keep the session, with 429 exposed through `rateLimited`.
+  401, and 403 from the refresh endpoint are revoked; all other failures
+  (including statusless transport/abort errors, network, 5xx, and 429) keep
+  the session, with 429 exposed through `rateLimited`. A delayed 401 from a
+  logged-out or replaced session is rejected, and body-mode replacement
+  sessions do not inherit an omitted refresh token from the previous user.
 - Required actions: optional migration. Bind one coordinator per browser page
   beneath `onMount` or a `typeof window` guard; give public/auth clients
   `session: false` so a refresh cannot call itself; keep login, registration,

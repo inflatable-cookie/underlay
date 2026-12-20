@@ -50,7 +50,7 @@ describe("client/sveltekit refresh adapter", () => {
 		const rawRequest = vi
 			.fn()
 			.mockResolvedValueOnce({ data: { accessToken: "a2", refreshToken: "r2" } })
-			.mockRejectedValueOnce(new Error("boom"));
+			.mockRejectedValueOnce(new UnderlayHttpError(401, "Invalid refresh token"));
 
 		await expect(
 			refresh({
@@ -228,13 +228,13 @@ describe("client/sveltekit refresh adapter", () => {
 			{ acceptedStatuses: [304] },
 		);
 
-		// Missing rawRequestWithMeta fails closed instead of fabricating { status: 200, headers: {} }
+		// Missing rawRequestWithMeta throws a statusless failure instead of fabricating { status: 200, headers: {} }
 		await expect(
 			refresh({
 				rawRequest: vi.fn(),
 				getRefreshToken: vi.fn().mockResolvedValue("rt"),
 			}),
-		).resolves.toEqual({ success: false, accessToken: null, refreshToken: null });
+		).rejects.toThrow(/rawRequestWithMeta is not available/);
 	});
 
 	it("rethrows transient 5xx and network failures while returning success:false for 401/403 rejections", async () => {
@@ -269,12 +269,14 @@ describe("client/sveltekit refresh adapter", () => {
 		const rejected401 = new UnderlayHttpError(401, "Invalid refresh token");
 		const rejected403 = new UnderlayHttpError(403, "Account disabled");
 		const rateLimited429 = new UnderlayHttpError(429, "Too many requests");
+		const statusless = new Error("refresh failed");
 
 		const rawRequest = vi
 			.fn()
 			.mockRejectedValueOnce(serverOutage)
 			.mockRejectedValueOnce(networkOutage)
 			.mockRejectedValueOnce(rateLimited429)
+			.mockRejectedValueOnce(statusless)
 			.mockRejectedValueOnce(rejected401)
 			.mockRejectedValueOnce(rejected403);
 
@@ -287,6 +289,9 @@ describe("client/sveltekit refresh adapter", () => {
 		await expect(
 			refresh({ rawRequest, getRefreshToken: vi.fn().mockResolvedValue("rt") }),
 		).rejects.toBe(rateLimited429);
+		await expect(
+			refresh({ rawRequest, getRefreshToken: vi.fn().mockResolvedValue("rt") }),
+		).rejects.toBe(statusless);
 		await expect(
 			refresh({ rawRequest, getRefreshToken: vi.fn().mockResolvedValue("rt") }),
 		).resolves.toEqual({ success: false, accessToken: null, refreshToken: null });

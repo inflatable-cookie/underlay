@@ -44,11 +44,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Fixed
 
 - Refresh failure classification now treats only HTTP 400, 401, and 403 from
-  the refresh endpoint as revoked; network errors, 5xx, 429, and other
-  non-revoked statuses are transient and preserve the session.
+  the refresh endpoint as revoked; every other failure, including statusless
+  transport, abort, or app errors as well as network errors, 5xx, 429, and
+  other non-revoked statuses, is transient and preserves the session.
   `isTransientRefreshError()` is the single shared rule, and
   `isRefreshRateLimitedError()` exposes 429 separately. Impact class:
   `additive`.
+- A delayed 401 from a logged-out or replaced session is rejected instead of
+  refreshing or replaying against the next session. Body-token mode retains its
+  refresh token across a same-session refresh that omits it, but clears it when
+  a replacement login/session omits it so one user cannot inherit another
+  user's refresh token. Impact class: `additive`.
 
 ## [0.20.0] - 2026-12-19
 

@@ -46,13 +46,12 @@ export function isAuthTokenInvalidError(error: unknown): boolean {
 }
 
 /**
- * Refresh failures that may clear on their own: network errors (including
- * status 0), 429, 5xx and any other non-revoked HTTP status. Stored tokens
- * are preserved for these so a recoverable outage does not silently sign the
- * user out. Only 400, 401 and 403 are revoked.
+ * Refresh failures that may clear on their own. Only an HTTP 400, 401 or 403
+ * refusal is revoked; every other failure - statusless transport, abort, or
+ * app errors as well as network/status 0, 429, 5xx, and other non-revoked
+ * statuses - is temporary and preserves the stored session so a later attempt
+ * can recover.
  */
 export function isTransientRefreshError(error: unknown): boolean {
-	if (isRefreshRevokedError(error)) return false;
-	if (error instanceof TypeError) return true;
-	return errorStatus(error) !== undefined;
+	return !isRefreshRevokedError(error);
 }

@@ -988,14 +988,18 @@ App flows use callbacks and keep their own types and loading/error state:
 - `refresh` outcome statuses are `success`, `temporary`, `revoked`, and
   `stale`. A late refresh after login, logout, or session replacement resolves
   `stale` and does not touch the new state.
-- Only 400, 401, and 403 from the refresh endpoint mean `revoked`. Network
-  errors, 5xx, and 429 are `temporary`, keep the session, and let the caller
-  retry. Read `outcome.rateLimited` or `session.getState().rateLimited` to show
-  a 429 notice; `isTransientRefreshError()` is the shared classification rule.
+- Only 400, 401, and 403 from the refresh endpoint mean `revoked`. Every other
+  failure - statusless transport, abort, or app errors, plus network errors,
+  5xx, and 429 - is `temporary`, keeps the session, and lets the caller retry.
+  Read `outcome.rateLimited` or `session.getState().rateLimited` to show a 429
+  notice; `isTransientRefreshError()` is the shared classification rule.
+- A delayed 401 from a logged-out or replaced session is rejected instead of
+  refreshing or replaying with the next session's token.
 - `session.getTokenProvider()` exposes expiry-aware token access for custom
   HTTP clients; `client/session` exports the same coordinator for `body` mode
-  (stored refresh token) and cookie mode (httpOnly cookie, no refresh token in
-  JavaScript).
+  (stored refresh token, retained across a same-session refresh that omits it
+  but cleared when a replacement session omits it) and cookie mode (httpOnly
+  cookie, no refresh token in JavaScript).
 - Where Web Locks exist, tabs take turns under `lockName`; without them the
   coordinator still shares one in-flight refresh per page. A slow or missing
   lock never holds login or logout open.
