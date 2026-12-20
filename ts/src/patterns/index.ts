@@ -16,6 +16,11 @@ export type {
 	PageListQueryState,
 	PageListQueryStateOptions,
 } from "./page-list-query.svelte";
-export { createUnsavedChangesGuard, type UnsavedChangesOptions } from "./unsaved-changes.svelte";
+export {
+	createUnsavedChangesGuard,
+	type UnsavedChangesDialogCopy,
+	type UnsavedChangesGuard,
+	type UnsavedChangesOptions,
+} from "./unsaved-changes.svelte";
 export { default as UnsavedChangesDialog } from "./UnsavedChangesDialog.svelte";
 export { withoutUnsavedChangesPrompt } from "./unsaved-changes-navigation";

@@ -802,6 +802,112 @@ Capture the baseline with `guard.captureSubmission()` when saving and call
 
 See the [admin template contract](../knowledge/contracts/110-admin-template-system.md#unsaved-changes).
 
+#### A form with an upload
+
+`busy` blocks leaving while work can't be taken back. `onDiscard` stops work
+that can. Both shells take `busy`, `onBlocked`, `onDiscard` and
+`unsavedChangesDialog`; a custom guard takes the first three as options
+(`busy` as a function) and `UnsavedChangesDialog` takes the wording as props.
+
+```svelte
+<script lang="ts">
+  import { SpaFormShell } from "@inflatable-cookie/underlay/patterns";
+  import { pushErrorToast, useToasts } from "@inflatable-cookie/underlay/runtime/feedback";
+
+  const toasts = useToasts();
+  let file = $state<File | null>(null);
+  let writing = $state(false);
+  let upload: AbortController | undefined;
+
+  async function save() {
+    upload = new AbortController();
+    const { signal } = upload;
+    try {
+      const key = file ? await uploadPhoto(file, { signal }) : undefined;
+      if (signal.aborted) return { success: false };
+      writing = true; // From here, leaving can't undo the save.
+      await createRecord({ photo: key });
+      return { success: true, redirectTo: "/records" };
+    } finally {
+      writing = false;
+    }
+  }
+</script>
+
+<SpaFormShell
+  onSubmit={save}
+  busy={writing}
+  onBlocked={() => toasts && pushErrorToast(toasts, "Still saving.")}
+  onDiscard={() => upload?.abort()}
+  unsavedChangesDialog={{ title: "Stop the upload?", confirmLabel: "Stop and leave" }}
+>
+  <input type="file" onchange={(event) => (file = event.currentTarget.files?.[0] ?? null)} />
+  <button type="submit">Save</button>
+</SpaFormShell>
+```
+
+#### A page with nested drafts
+
+Create one guard without `form` above the drafts and render its dialog. Every
+guard created in a component below it, including a shell's, joins it: one
+check, one dialog. It must be a parent component, or come first in the same
+component. A draft needs no form element; give it `dirty`. A group inside the
+page is another guard without `form`. Only the top dialog opens, so set the
+wording there.
+
+```svelte
+<!-- +page.svelte -->
+<script lang="ts">
+  import {
+    createUnsavedChangesGuard,
+    SpaFormShell,
+    UnsavedChangesDialog
+  } from "@inflatable-cookie/underlay/patterns";
+
+  const page = createUnsavedChangesGuard();
+  let record = $state<ReturnType<typeof SpaFormShell>>();
+
+  async function saveRecord(data: FormData) {
+    // This save reloads the page and replaces the other drafts, so ask about
+    // them first. A save that redirects needs no check: the guard asks then.
+    if (!page.isClean(record?.unsavedChanges) && !(await confirmDropDrafts())) {
+      return { success: false };
+    }
+    return updateRecord(data);
+  }
+</script>
+
+<UnsavedChangesDialog guard={page} />
+<SpaFormShell bind:this={record} onSubmit={saveRecord}>
+  <RecordFields />
+</SpaFormShell>
+<ContactList />
+
+<!-- ContactList.svelte: a group of ContactEditor drafts -->
+<script lang="ts">
+  const contacts = createUnsavedChangesGuard();
+
+  async function close() {
+    if (contacts.isClean() || (await confirmDropDrafts())) open = false;
+  }
+</script>
+
+<!-- ContactEditor.svelte: a draft with no form element -->
+<script lang="ts">
+  let revision = $state(0); // Bump on each edit; 0 again when reverted.
+  const draft = createUnsavedChangesGuard({ dirty: () => revision });
+
+  async function save() {
+    const submitted = draft.captureSubmission();
+    await saveContact();
+    draft.markSaved(submitted);
+  }
+</script>
+```
+
+`confirmDropDrafts` is the app's own prompt. `isClean()` answers when called;
+it is not a live value to render from.
+
 ```svelte
 <script lang="ts">
   import { goto } from "$app/navigation";

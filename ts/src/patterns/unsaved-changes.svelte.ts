@@ -1,11 +1,50 @@
 import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
+import { getContext, setContext } from "svelte";
 import { isUnsavedChangesPromptBypassed } from "./unsaved-changes-navigation";
 
 export interface UnsavedChangesOptions {
-	form: () => HTMLFormElement | undefined;
+	/**
+	 * The form to compare. Without one the guard tracks only `dirty`, and every
+	 * guard created in components below it shares its check and dialog.
+	 */
+	form?: () => HTMLFormElement | undefined;
 	enabled?: () => boolean;
 	/** Use a changing revision when another edit can occur while already dirty. */
 	dirty?: () => boolean | number;
+	/** Work that can't be taken back is running, so leaving is blocked. */
+	busy?: () => boolean;
+	/** A navigation was blocked by `busy`. Show the app's own message here. */
+	onBlocked?: () => void;
+	/** The user chose to discard. Stop work here, such as an upload. */
+	onDiscard?: () => void;
+}
+
+/** Wording for `UnsavedChangesDialog`. */
+export interface UnsavedChangesDialogCopy {
+	title?: string;
+	description?: string;
+	confirmLabel?: string;
+	cancelLabel?: string;
+}
+
+interface Draft {
+	guard: object;
+	options: UnsavedChangesOptions;
+	drafts: Set<Draft>;
+	dirty(): boolean;
+	busy(): boolean;
+	/** An ordinary browser POST from this draft's form is under way. */
+	posting(): boolean;
+}
+
+const sharedDraft = Symbol("underlay unsaved changes");
+
+function withDrafts(draft: Draft): Draft[] {
+	return [draft, ...Array.from(draft.drafts).flatMap(withDrafts)];
+}
+
+function reportBlocked(busy: Draft[]) {
+	for (const draft of busy) draft.options.onBlocked?.();
 }
 
 const fileIds = new WeakMap<File, number>();
@@ -61,8 +100,12 @@ interface SaveSnapshot {
 /**
  * Install in a SvelteKit component during initialization. Render
  * UnsavedChangesDialog with the returned guard alongside the form.
+ *
+ * For several drafts on one page, first create a guard without `form` in a
+ * parent component. Guards created below it join it, and only its dialog opens.
  */
-export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
+export function createUnsavedChangesGuard(options: UnsavedChangesOptions = {}) {
+	const parent = getContext<Draft | undefined>(sharedDraft);
 	const enabled = () => options.enabled?.() !== false;
 	const explicitDirty = () => options.dirty?.() || false;
 	let baseline = "";
@@ -74,22 +117,28 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 	let replayHistory: { delta: number; target: string; finish: () => void } | undefined;
 	let restored: Promise<void> | undefined;
 	let restoreHistory: (() => void) | undefined;
+	let nativeSubmit: SubmitEvent | undefined;
 
 	function reset() {
-		baseline = snapshot(options.form());
+		baseline = snapshot(options.form?.());
 		acknowledgedDirty = explicitDirty();
 		interacted = false;
 	}
 
 	function isDirty() {
-		const form = options.form();
+		if (!enabled()) return false;
+		const form = options.form?.();
+		if (options.form && !form) return false;
 		const dirty = explicitDirty();
 		return Boolean(
-			form &&
-			enabled() &&
-			!isUnsavedChangesPromptBypassed() &&
-			((dirty && dirty !== acknowledgedDirty) || (interacted && snapshot(form) !== baseline)),
+			(dirty && dirty !== acknowledgedDirty) || (form && interacted && snapshot(form) !== baseline),
 		);
+	}
+
+	function release() {
+		restoreHistory?.();
+		replayHistory?.finish();
+		pending = null;
 	}
 
 	$effect(() => {
@@ -97,6 +146,7 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 	});
 
 	$effect(() => {
+		if (!options.form) return;
 		const form = options.form();
 		if (!form || !enabled()) {
 			pending = null;
@@ -125,7 +175,6 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 			interacted = true;
 		}
 
-		let nativeSubmit: SubmitEvent | undefined;
 		function onSubmit(event: SubmitEvent) {
 			// An ordinary browser POST from this form needs to run without an
 			// unload prompt. Enhanced submissions are handled by markSaved.
@@ -135,28 +184,43 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 			}, 0);
 		}
 
-		function beforeUnload(event: BeforeUnloadEvent) {
-			if ((nativeSubmit && !nativeSubmit.defaultPrevented) || !isDirty() || replaying) return;
-			event.preventDefault();
-			event.returnValue = "";
-		}
-
 		const beforeEditEvents = ["pointerdown", "keydown", "beforeinput", "click"];
 		for (const type of beforeEditEvents) form.addEventListener(type, beforeEdit, true);
 		form.addEventListener("input", afterEdit, true);
 		form.addEventListener("change", afterEdit, true);
 		form.addEventListener("submit", onSubmit, true);
-		window.addEventListener("beforeunload", beforeUnload);
 
 		return () => {
 			for (const type of beforeEditEvents) form.removeEventListener(type, beforeEdit, true);
 			form.removeEventListener("input", afterEdit, true);
 			form.removeEventListener("change", afterEdit, true);
 			form.removeEventListener("submit", onSubmit, true);
+			release();
+		};
+	});
+
+	$effect(() => {
+		if (parent) {
+			parent.drafts.add(draft);
+			return () => {
+				parent.drafts.delete(draft);
+			};
+		}
+
+		function beforeUnload(event: BeforeUnloadEvent) {
+			if (replaying || isUnsavedChangesPromptBypassed()) return;
+			const unsaved = withDrafts(draft).some(
+				(each) => !each.posting() && (each.busy() || each.dirty()),
+			);
+			if (!unsaved) return;
+			event.preventDefault();
+			event.returnValue = "";
+		}
+
+		window.addEventListener("beforeunload", beforeUnload);
+		return () => {
 			window.removeEventListener("beforeunload", beforeUnload);
-			restoreHistory?.();
-			replayHistory?.finish();
-			pending = null;
+			release();
 		};
 	});
 
@@ -167,7 +231,7 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 		}
 	});
 
-	beforeNavigate((navigation) => {
+	function onNavigation(navigation: Parameters<Parameters<typeof beforeNavigate>[0]>[0]) {
 		const target = navigation.to?.url;
 		const traversal = replayHistory;
 		if (
@@ -179,15 +243,20 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 			void navigation.complete.then(traversal.finish, traversal.finish);
 			return;
 		}
-		if (navigation.type === "form" && navigation.event.target === options.form()) return;
 		// /login is the default Underlay authentication destination.
 		const login =
 			navigation.type === "goto" &&
 			target?.origin === location.origin &&
 			target.pathname.replace(/\/$/, "") === "/login";
-		if (!target || navigation.willUnload || login || !isDirty()) return;
+		if (!target || navigation.willUnload || login || isUnsavedChangesPromptBypassed()) return;
 
-		if (replaying) return;
+		// A form's own submission is its save, so only the other drafts count.
+		const submitted = navigation.type === "form" ? navigation.event.target : undefined;
+		const drafts = withDrafts(draft).filter(
+			(each) => !submitted || each.options.form?.() !== submitted,
+		);
+		const busy = drafts.filter((each) => each.busy());
+		if ((!busy.length && !drafts.some((each) => each.dirty())) || replaying) return;
 		navigation.cancel();
 		if (navigation.type === "popstate") {
 			// Kit cancels a traversal by going back to the source entry. Wait for
@@ -204,6 +273,10 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 				}
 				window.addEventListener("popstate", finish);
 			});
+		}
+		if (busy.length) {
+			reportBlocked(busy);
+			return;
 		}
 		if (pending) return;
 
@@ -224,14 +297,26 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 		} else {
 			pending = () => goto(target);
 		}
-	});
+	}
 
-	return {
+	if (!parent) beforeNavigate(onNavigation);
+
+	const guard = {
 		get open() {
 			return pending !== null;
 		},
 		stay() {
 			pending = null;
+		},
+		/**
+		 * Whether this guard and the drafts below it have nothing to lose: no
+		 * unsaved changes and nothing busy. `except` leaves out the draft that
+		 * is asking, such as the one being saved.
+		 */
+		isClean(except?: object): boolean {
+			return !withDrafts(draft).some(
+				(each) => each.guard !== except && (each.busy() || each.dirty()),
+			);
 		},
 		async discard() {
 			const resume = pending;
@@ -242,6 +327,16 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 				await restored;
 				if (pending !== resume) return;
 
+				// Work may have started while the dialog was open.
+				const busy = withDrafts(draft).filter((each) => each.busy());
+				if (busy.length) {
+					reportBlocked(busy);
+					return;
+				}
+
+				for (const each of withDrafts(draft)) {
+					if (each.options.enabled?.() !== false) each.options.onDiscard?.();
+				}
 				replaying = true;
 				await resume();
 			} catch {
@@ -254,14 +349,30 @@ export function createUnsavedChangesGuard(options: UnsavedChangesOptions) {
 		},
 		reset,
 		captureSubmission(): SaveSnapshot {
-			return { fields: snapshot(options.form()), dirty: explicitDirty() };
+			return { fields: snapshot(options.form?.()), dirty: explicitDirty() };
 		},
 		markSaved(submitted: SaveSnapshot) {
 			baseline = submitted.fields;
 			acknowledgedDirty = submitted.dirty;
 			// Compare against the submitted state, including edits that arrived
 			// while the request was in flight.
-			interacted = snapshot(options.form()) !== submitted.fields;
+			interacted = snapshot(options.form?.()) !== submitted.fields;
 		},
 	};
+
+	const draft: Draft = {
+		guard,
+		options,
+		drafts: new Set(),
+		dirty: isDirty,
+		busy: () => enabled() && Boolean(options.busy?.()),
+		posting: () => Boolean(nativeSubmit && !nativeSubmit.defaultPrevented),
+	};
+	// Only a guard without a form gathers the guards below it, so forms that
+	// predate sharing keep their own check and dialog.
+	if (!options.form) setContext(sharedDraft, draft);
+
+	return guard;
 }
+
+export type UnsavedChangesGuard = ReturnType<typeof createUnsavedChangesGuard>;

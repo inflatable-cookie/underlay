@@ -7,7 +7,10 @@
   import { resolveRedirectTo } from "../client/route-protection";
   import { default as FormShell } from "./FormShell.svelte";
   import { defaultNavigate } from "../client/navigation";
-  import { createUnsavedChangesGuard } from "./unsaved-changes.svelte";
+  import {
+    createUnsavedChangesGuard,
+    type UnsavedChangesDialogCopy
+  } from "./unsaved-changes.svelte";
   import UnsavedChangesDialog from "./UnsavedChangesDialog.svelte";
 
   // Use permissive type for snippets to handle linked dependency type mismatches
@@ -18,6 +21,14 @@
     warnOnUnsavedChanges?: boolean;
     /** Unsaved state for edits outside the form DOM. Use a revision to track concurrent edits. */
     dirty?: boolean | number;
+    /** A save that can't be taken back is running, so leaving is blocked. */
+    busy?: boolean;
+    /** A navigation was blocked by `busy`. */
+    onBlocked?: () => void;
+    /** The user chose to discard. Stop work here, such as an upload. */
+    onDiscard?: () => void;
+    /** Wording for the discard dialog. */
+    unsavedChangesDialog?: UnsavedChangesDialogCopy;
     title?: string;
     section?: string;
     subtitle?: string;
@@ -71,7 +82,11 @@
     onResult,
     navigate,
     warnOnUnsavedChanges = true,
-    dirty = false
+    dirty = false,
+    busy = false,
+    onBlocked,
+    onDiscard,
+    unsavedChangesDialog
   }: Props = $props();
 
   // Internal state for form status - initialized from props, then managed locally
@@ -98,8 +113,13 @@
   const guard = createUnsavedChangesGuard({
     form: () => form,
     enabled: () => warnOnUnsavedChanges,
-    dirty: () => dirty
+    dirty: () => dirty,
+    busy: () => busy,
+    onBlocked: () => onBlocked?.(),
+    onDiscard: () => onDiscard?.()
   });
+  /** For a shared guard's `isClean(except)` when this form is saving. */
+  export const unsavedChanges = guard;
 
   /**
    * SPA-mode enhance function that intercepts form submission
@@ -177,7 +197,7 @@
   };
 </script>
 
-<UnsavedChangesDialog {guard} />
+<UnsavedChangesDialog {guard} {...unsavedChangesDialog} />
 
 <FormShell
   bind:form

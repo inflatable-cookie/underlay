@@ -4,6 +4,20 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- The unsaved-changes guard covers saves, uploads and several drafts. `busy`
+  blocks leaving while a save can't be taken back and calls `onBlocked`;
+  `onDiscard` runs when the user discards. A guard created without `form` (now
+  optional) shares one check and dialog with every guard below it, and
+  `isClean(except?)` queries them. `UnsavedChangesDialog` takes `title`,
+  `description`, `confirmLabel` and `cancelLabel`. `SpaFormShell` and
+  `EntityFormPage` take `busy`, `onBlocked`, `onDiscard` and
+  `unsavedChangesDialog`, and expose `unsavedChanges`. New types:
+  `UnsavedChangesGuard`, `UnsavedChangesDialogCopy`. Existing callers behave as
+  before. Impact class: `additive`. See the
+  [admin guide](../docs/guides/110-admin.md#a-form-with-an-upload).
+
 ### Changed
 
 - `AuthConfig.onRefresh` is now optional. When a `client/session` coordinator

@@ -2,6 +2,7 @@
   import { Switch } from "@inflatable-cookie/poodle-svelte";
   import SpaFormShell from "../../src/patterns/SpaFormShell.svelte";
   import type { SpaNavigateFn, SpaSubmitHandler } from "../../src/patterns/spa-form-types";
+  import type { UnsavedChangesDialogCopy } from "../../src/patterns/unsaved-changes.svelte";
   import EntityFormPage from "../../src/templates/EntityFormPage.svelte";
   import EntityRelationField from "../../src/templates/EntityRelationField.svelte";
 
@@ -11,8 +12,16 @@
     warnOnUnsavedChanges = true,
     dirty = false,
     navigate,
-    onSubmit = async () => ({ success: true })
+    onSubmit = async () => ({ success: true }),
+    busy = false,
+    onBlocked,
+    onDiscard,
+    unsavedChangesDialog
   }: {
+    busy?: boolean;
+    onBlocked?: () => void;
+    onDiscard?: () => void;
+    unsavedChangesDialog?: UnsavedChangesDialogCopy;
     shell?: "entity" | "spa";
     initial?: string;
     warnOnUnsavedChanges?: boolean;
@@ -22,12 +31,26 @@
   } = $props();
 
   const Form = $derived(shell === "spa" ? SpaFormShell : EntityFormPage);
+  let working = $state(false);
+  export function startWork() {
+    working = true;
+  }
+
   let relation = $state("");
   let switched = $state(false);
   let richText = $state("");
 </script>
 
-<Form {warnOnUnsavedChanges} {dirty} {navigate} {onSubmit}>
+<Form
+  {warnOnUnsavedChanges}
+  {dirty}
+  {navigate}
+  {onSubmit}
+  busy={busy || working}
+  {onBlocked}
+  {onDiscard}
+  {unsavedChangesDialog}
+>
   {#snippet children()}
     <label>Name <input name="name" value={initial} /></label>
     <EntityRelationField

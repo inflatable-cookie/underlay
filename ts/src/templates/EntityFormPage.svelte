@@ -17,7 +17,10 @@
     SpaNavigateFn
   } from "../patterns/spa-form-types";
   import { defaultNavigate } from "../client/navigation";
-  import { createUnsavedChangesGuard } from "../patterns/unsaved-changes.svelte";
+  import {
+    createUnsavedChangesGuard,
+    type UnsavedChangesDialogCopy
+  } from "../patterns/unsaved-changes.svelte";
   import UnsavedChangesDialog from "../patterns/UnsavedChangesDialog.svelte";
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -27,6 +30,14 @@
     warnOnUnsavedChanges?: boolean;
     /** Unsaved state for edits outside the form DOM. Use a revision to track concurrent edits. */
     dirty?: boolean | number;
+    /** A save that can't be taken back is running, so leaving is blocked. */
+    busy?: boolean;
+    /** A navigation was blocked by `busy`. */
+    onBlocked?: () => void;
+    /** The user chose to discard. Stop work here, such as an upload. */
+    onDiscard?: () => void;
+    /** Wording for the discard dialog. */
+    unsavedChangesDialog?: UnsavedChangesDialogCopy;
     title?: string;
     section?: string;
     subtitle?: string;
@@ -85,6 +96,10 @@
     navigate,
     warnOnUnsavedChanges = true,
     dirty = false,
+    busy = false,
+    onBlocked,
+    onDiscard,
+    unsavedChangesDialog,
     children
   }: Props = $props();
 
@@ -118,8 +133,13 @@
   const guard = createUnsavedChangesGuard({
     form: () => form,
     enabled: () => warnOnUnsavedChanges,
-    dirty: () => dirty
+    dirty: () => dirty,
+    busy: () => busy,
+    onBlocked: () => onBlocked?.(),
+    onDiscard: () => onDiscard?.()
   });
+  /** For a shared guard's `isClean(except)` when this form is saving. */
+  export const unsavedChanges = guard;
 
   function handleFormData(event: FormDataEvent) {
     if (onSubmit) return;
@@ -190,7 +210,7 @@
   };
 </script>
 
-<UnsavedChangesDialog {guard} />
+<UnsavedChangesDialog {guard} {...unsavedChangesDialog} />
 
 <div class="underlay-entity-form-page">
   <div class="underlay-entity-form-page__header">

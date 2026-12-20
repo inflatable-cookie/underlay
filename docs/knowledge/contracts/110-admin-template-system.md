@@ -770,6 +770,25 @@ component initialization and render `UnsavedChangesDialog` alongside the
 form. This pattern belongs to the Svelte layer. SvelteKit remains an optional
 package peer.
 
+`busy` blocks navigation without offering a discard, including one chosen in a
+dialog that was already open, and calls `onBlocked`. Unloading uses the
+browser's prompt. The `/login` and `withoutUnsavedChangesPrompt` bypasses
+still apply. `onDiscard` runs when the user chooses to discard, before
+navigation, and not on Stay.
+
+A guard created without `form` gathers every guard created in components below
+it, or later in the same component. The top one alone watches navigation and
+opens its dialog; `busy`, `dirty` and `onDiscard` from all of them count. A
+guard leaves when its component unmounts. `isClean(except?)` is false while
+that guard or one below it has unsaved changes or is busy; `except` leaves out
+one guard's own state. Guards with a `form` never gather others, so sibling
+forms with no guard above them stay independent.
+
+`enabled` turns off only its own guard's state and callbacks.
+`warnOnUnsavedChanges={false}` therefore also turns off `busy` and
+`onDiscard`. Dialog wording defaults to "Discard changes?", "Your unsaved
+changes will be lost.", "Discard changes" and "Stay".
+
 
 ## Ownership Split
 
