@@ -209,7 +209,56 @@ Rules:
 - token fingerprints are used for lookup/revocation checks instead of storing
   raw tokens
 - roles are carried in access-token claims as transportable authorization hints,
-  not as the full policy model
+  not as the full policy model; `SessionService::verify_access_principal`
+  returns roles from the session record so a role change picked up by any
+  refresh reaches every tab
+
+Operator rulings (Tom, 2026-12-20):
+
+- For 10 seconds after a rotation, the server accepts the immediately previous
+  refresh token and returns the same current one.
+- An access token works until it expires or its session ends. A later refresh
+  no longer invalidates it.
+- Cost of the refresh window: a stolen previous refresh token is usable inside
+  the window and is caught at the next refresh after it.
+- Cost of session-scoped access tokens: a stolen access token can last its
+  full lifetime, until it expires or the session ends.
+
+Refresh replay window:
+
+- `SessionServiceConfig::refresh_replay_window` defaults to 10 seconds, zero
+  disables previous-token acceptance, and the window is clamped to at most 60
+  seconds
+- a verified refresh token for an active session whose version is exactly one
+  behind the stored version, presented inside the window, is accepted as a
+  benign concurrent-tab or reload replay
+- the window is measured from when the current refresh token was issued,
+  derived from its stored expiry and configured JWT refresh lifetime; it must
+  not use `updated_at`, which apps may change, and replaying must not extend
+  the window
+- the replay reply returns the current refresh token itself, never a further
+  rotation, with a fresh access token and no session write
+- the current refresh token is rebuilt from the stored session, because EdDSA
+  signing is deterministic; the rebuild result is checked against the stored
+  fingerprint and a mismatch (for example after a key or lifetime change)
+  refuses without ending the session; issue and expiry times that straddle a
+  second boundary are tolerated; raw tokens are never stored
+- every other check runs before replay classification: active session,
+  subject, absolute timeout, strict client fingerprint, and account status
+- an older version, a token outside the window, or any other mismatched token
+  still revokes the whole session family
+- a replay is logged at info level with the session id; tokens are never logged
+- the refresh replay window causes no `SessionRepository` or database change
+
+Access-token verification:
+
+- `verify_access_principal` checks the JWT, the active session, and the
+  subject, not the stored access-token fingerprint
+- the access-token fingerprint is still written on issue and rotation so
+  rolling back is safe
+- logout, session revocation, account-suspension revocation, and
+  password-change session revocation stop access immediately because the
+  session is no longer active
 
 Refresh rotation is a compare-and-swap operation:
 
@@ -221,14 +270,15 @@ Refresh rotation is a compare-and-swap operation:
 - `Ok(true)` means the expected old refresh state still matched and the new
   session state has been persisted
 - `Ok(false)` means a concurrent refresh rotated first (a benign double-submit
-  race, not reuse)
+  race, not reuse); the loser re-reads the session and takes the same path,
+  which accepts the token as the immediately previous one inside the replay
+  window instead of returning `auth.token_invalid`
 - refresh paths must not use a blind update write because that can accept
   concurrent or replayed refresh attempts
-- reuse of a superseded refresh token (stale fingerprint or mismatched
-  token id/version) revokes the whole session family, so a stolen token and
-  the legitimate current token both die (RFC 6819 / OAuth 2.0 Security BCP).
-  A lost atomic CAS is the legitimate concurrent-refresh race and does NOT
-  revoke - the loser retries with the freshly issued token
+- reuse of a superseded refresh token (mismatched token id/version, older than
+  the immediately previous version, or outside the replay window) revokes the
+  whole session family, so a stolen token and the legitimate current token both
+  die (RFC 6819 / OAuth 2.0 Security BCP)
 
 The legacy `SessionStore` and `SessionManager` types in `underlay-auth-jwt`
 were retired in `0.11.0`; `underlay_auth::session` owns the canonical session

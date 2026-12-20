@@ -70,9 +70,15 @@ The tables identify previous crates by their Cargo package names.
   promotion and token-based recovery fail closed unless the adapter implements
   the required primitives. Media lifecycle, simple usage, and usage-edge sync
   keep separate repository seams.
-- Session rotation retains atomic reuse detection. The auth crate's root
-  `SessionRepository` is the shared app repository trait, while
-  `underlay_auth::session::SessionRepository` serves the rotation service.
+- Session rotation retains atomic reuse detection with a bounded replay
+  window (`SessionServiceConfig::refresh_replay_window`, default 10s, zero
+  disables) that returns the current refresh token for the immediately
+  previous version; older or out-of-window replays still revoke the family.
+  Access verification is session-scoped and returns roles from the session
+  record while still writing access-token fingerprints for rollback safety.
+  The auth crate's root `SessionRepository` is the shared app repository trait,
+  while `underlay_auth::session::SessionRepository` serves the rotation
+  service.
 - Job repository methods preserve the job-store contract, dead-letter
   insertion, and SQL semantics. `JobStore`, `DeadLetterStore`, and
   `DomainEventWriter` are app-facing contracts.

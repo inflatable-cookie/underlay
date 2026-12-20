@@ -131,13 +131,50 @@ impl JwtService {
             version,
         };
 
+        let token = self.encode_refresh_token_claims(&claims)?;
+
+        Ok((token, claims))
+    }
+
+    /// Rebuild a refresh token from explicit persisted values. EdDSA signing is
+    /// deterministic, so the same claims produce the same token; the session
+    /// service uses this to reconstruct the stored current refresh token from
+    /// its session record without storing raw token material.
+    #[cfg(feature = "session")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_refresh_token_with_values(
+        &self,
+        user_id: Uuid,
+        session_id: Uuid,
+        token_id: Uuid,
+        previous_token_id: Option<Uuid>,
+        version: u32,
+        issued_at: u64,
+        expires_at: u64,
+    ) -> JwtResult<String> {
+        let claims = RefreshTokenClaims {
+            common: CommonClaims {
+                issuer: self.config.issuer().to_string(),
+                subject: user_id,
+                audience: self.config.audience().map(ToString::to_string),
+                issued_at,
+                expires_at,
+                not_before: Some(issued_at),
+                token_id,
+            },
+            token_use: TokenUse::Refresh,
+            session_id,
+            previous_token_id,
+            version,
+        };
+        self.encode_refresh_token_claims(&claims)
+    }
+
+    fn encode_refresh_token_claims(&self, claims: &RefreshTokenClaims) -> JwtResult<String> {
         let mut header = Header::new(Algorithm::EdDSA);
         header.typ = Some("JWT".to_string());
 
-        let token = encode(&header, &claims, &self.encoding_key)
-            .map_err(|e| JwtError::Internal(e.to_string()))?;
-
-        Ok((token, claims))
+        encode(&header, claims, &self.encoding_key).map_err(|e| JwtError::Internal(e.to_string()))
     }
 
     pub fn verify_access_token(&self, token: &str) -> JwtResult<AccessTokenClaims> {

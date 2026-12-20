@@ -92,6 +92,17 @@ impl AuthProvider for JwtAuthProvider {
 }
 ```
 
+For apps that persist sessions, verify bearer tokens through
+`underlay_auth::session::SessionService::verify_access_principal` rather than
+trusting the access token's claims alone. It validates the JWT and the live
+session, returns roles from the session record so a role change picked up by
+any refresh reaches every tab, and stops access immediately when the session is
+logged out, revoked, or ended. Refresh rotation keeps older access tokens valid
+until they expire or the session ends, and accepts the immediately previous
+refresh token inside the bounded replay window (default 10 seconds, zero
+disables) so concurrent tabs and page reloads converge on the same current
+refresh token.
+
 ### 3. Underlay Module
 
 Connects to Underlay and provides dev mode in `underlay.rs`:

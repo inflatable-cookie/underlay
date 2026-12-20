@@ -700,9 +700,20 @@ secure: process.env.NODE_ENV === \"production\"
 On each refresh:
 - Issue a **new** access token
 - Issue a **new** refresh token (rotation)
-- Invalidate the old refresh token (if using session storage)
+- Supersede the old refresh token (if using session storage)
 
-This limits the window of exposure if a refresh token is compromised.
+For a short replay window after rotation (default 10 seconds, configured with
+`SessionServiceConfig::refresh_replay_window`; zero disables it), the
+immediately previous refresh token is accepted and answered with the **same**
+current refresh token. This keeps concurrent tabs and reloads from signing the
+user out. Tokens older than one version, or replayed after the window, still end
+the session.
+
+Older access tokens remain valid until they expire or the session ends; a
+refresh does not invalidate them. Roles are read from the server-side session
+record, so a role change picked up by any refresh reaches every tab. This
+limits the window of exposure for a stolen refresh token to the replay window,
+while a stolen access token can remain valid for its full lifetime.
 
 ---
 
@@ -1033,14 +1044,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 
 ## Layout-Level Session Validation (Critical)
 
-**Server hooks check token *existence*, not token *validity*.** This creates a gap where users with invalid tokens (expired, fingerprint mismatch, revoked) can access pages that don't make API calls.
+**Server hooks check token *existence*, not token *validity*.** This creates a gap where users with invalid tokens (expired, revoked, or from an ended session) can access pages that don't make API calls.
 
 ### The Problem
 
 Consider this scenario:
 
 1. User logs in successfully, tokens are set in cookies
-2. User's session becomes invalid (admin revokes it, token fingerprint changes, etc.)
+2. User's session becomes invalid (admin revokes it, logout, suspension, etc.)
 3. Hooks see `accessToken` exists → `isAuthenticated = true`
 4. User navigates to a page with no API calls in its load function
 5. Page renders because `isAuthenticated` is true, but the session is actually invalid
@@ -1131,7 +1142,7 @@ export const load: PageServerLoad = async ({ locals, url, cookies }) => {
 |----------|-----------|-------------------|
 | Valid token | Works | Works |
 | Expired token (within refresh window) | Refreshes | Refreshes |
-| Token with wrong fingerprint | Appears logged in, API calls fail | Redirects to login |
+| Token from a revoked or ended session | Appears logged in, API calls fail | Redirects to login |
 | Revoked session | Appears logged in, API calls fail | Redirects to login |
 | Server session data changed | Appears logged in, stale data | Gets fresh data |
 

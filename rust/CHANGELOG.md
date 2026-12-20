@@ -4,6 +4,46 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Session refresh now tolerates ordinary concurrent tabs and page reloads
+  without signing people out. `SessionServiceConfig::refresh_replay_window`
+  defaults to 10 seconds, zero disables it, and it is clamped to at most 60
+  seconds. Inside the window, the immediately previous refresh token for an
+  active session is accepted and answered with the current refresh token
+  (rebuilt deterministically from the stored session and checked against its
+  stored fingerprint) plus a fresh access token; no session write occurs, so
+  replaying does not extend the window. Tokens older than one version, tokens
+  outside the window, and rebuild fingerprint mismatches keep their existing
+  behavior (older/outside replays revoke the family; a rebuild mismatch
+  refuses without revoking). A refresh that loses the rotation CAS re-reads the
+  session and takes the same path instead of returning `auth.token_invalid`.
+  `verify_access_principal` now checks the JWT, active session, and subject
+  without requiring the newest access-token fingerprint, and returns roles from
+  the session record so a refresh's role update reaches every tab. Access-token
+  fingerprints are still written on issue and rotation so rollback is safe.
+  There is no `SessionRepository` or database change. Trade-off: a stolen
+  previous refresh token is usable inside the window and is caught at the next
+  refresh after it; a stolen access token can last its full lifetime.
+- Impact class: `additive` (session security/behavior change, no signature
+  removals; new `refresh_replay_window` config accessor and builder).
+- What apps should check: custom `SessionRepository` implementations must
+  preserve `refresh_token_id`, `refresh_token_version`, and
+  `refresh_token_expires_at` accurately and must not rewrite the stored expiry;
+  browser clients must handle a refresh response that returns the same current
+  refresh token; tests or clients that expected immediate previous-token replay
+  to revoke the session, or expected an older access token to stop after a
+  refresh, need updating; callers that consumed access-token claim roles should
+  expect the session record's roles from `verify_access_principal`.
+- Rollback: pin the previous compatible Rust train. There is no schema or
+  repository trait change, and rotation continues to write access-token
+  fingerprints, so existing session rows work with the older behavior. Remove
+  any use of the new `SessionServiceConfig::refresh_replay_window` builder if
+  rolling back.
+- Affected consumers: apps using `underlay_auth::session::SessionService`
+  against their own `SessionRepository` and `AccountProvider` adapters,
+  including `underlay-reference` and `acowtancy`.
+
 ## [0.20.0] - 2026-12-19
 
 ### Changed

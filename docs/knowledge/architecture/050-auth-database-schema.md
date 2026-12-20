@@ -125,8 +125,14 @@ Stores active and historical shared session state.
 Notes:
 
 - the live shared session model includes both `status` and `is_active`
-- refresh rotation state is first-class in the schema
-- role snapshots live on sessions, not only on users
+- refresh rotation state is first-class in the schema; the immediately previous
+  refresh version is accepted for the configured replay window (default 10s)
+  without storing the raw token or changing the schema
+- role snapshots live on sessions, not only on users; access verification reads
+  roles from this record
+- `access_token_fingerprint` is still written on issue and rotation for
+  rollback safety, but access verification checks the live session rather than
+  requiring the newest access-token fingerprint
 
 ### auth.auth_state
 
