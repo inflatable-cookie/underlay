@@ -493,15 +493,15 @@
     padding: var(--underlay-field-padding-block, 0.55em)
       var(--underlay-field-padding-inline, 0.7em);
     border-radius: 0.35rem;
-    background: var(--underlay-color-field-bg, rgba(148, 163, 184, 0.18));
-    color: var(--underlay-color-text, #111827);
+    background: var(--underlay-color-field-bg, var(--poodle-color-fill-rest));
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
     font-size: 0.85rem;
     line-height: 1.2;
     cursor: pointer;
   }
 
   .underlay-relation-selector__field:hover {
-    background: var(--underlay-color-field-bg-hover, rgba(148, 163, 184, 0.25));
+    background: var(--underlay-color-field-bg-hover, var(--poodle-color-fill-hover));
   }
 
   .underlay-relation-selector__field--attached {
@@ -510,12 +510,12 @@
   }
 
   .underlay-relation-selector--error .underlay-relation-selector__field {
-    outline: 1px solid var(--underlay-color-danger, #ef4444);
+    outline: 1px solid var(--underlay-color-danger, var(--poodle-color-status-danger));
     outline-offset: -1px;
   }
 
   .underlay-relation-selector__field--placeholder {
-    color: var(--underlay-color-text-muted, #9ca3af);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .underlay-relation-selector__label {
@@ -537,10 +537,10 @@
     justify-content: center;
     width: 1.6rem;
     height: 1.6rem;
-    border: 0.0625rem solid rgba(148, 163, 184, 0.35);
+    border: 0.0625rem solid var(--underlay-color-border, var(--poodle-color-border-subtle));
     border-radius: 0.5rem;
-    background: var(--underlay-color-surface-secondary, #f3f4f6);
-    color: var(--underlay-color-text, #111827);
+    background: var(--underlay-color-surface-muted, var(--poodle-color-fill-rest));
+    color: var(--underlay-color-text, var(--poodle-color-text-primary));
   }
 
   .underlay-relation-selector__action {
@@ -552,7 +552,7 @@
 
   .underlay-relation-selector__error {
     margin-top: 0.35rem;
-    color: var(--underlay-color-danger, #ef4444);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     font-size: 0.8rem;
   }
 </style>

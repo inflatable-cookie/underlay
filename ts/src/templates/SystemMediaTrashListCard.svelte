@@ -60,7 +60,7 @@
     },
     {
       label: "deleted",
-      accent: "#ef4444",
+      accent: "var(--underlay-color-danger, var(--poodle-color-status-danger))",
       appearance: "badge",
       size: "sm"
     }
@@ -168,7 +168,7 @@
 <EntityListCard
   title={title}
   {href}
-  accentColor="#64748b"
+  accentColor="var(--underlay-color-text-muted, var(--poodle-color-text-secondary))"
   {badges}
   {footerText}
   leading={previewImageUrl ? mediaLeading : undefined}

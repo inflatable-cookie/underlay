@@ -19,6 +19,120 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.21.0
+
+Unreleased. Underlay's TypeScript components no longer define or default
+`--underlay-color-*` in `tokens.css`; each component reads a colour as
+`var(--underlay-color-NAME, <Poodle colour>)`, so Poodle themes and
+nested `[data-theme]` scopes drive the result. Impact class: `breaking`.
+
+Do these in order:
+
+1. Delete any `--underlay-color-*` mapping onto Poodle. Underlay no longer
+   defines those names, and Poodle is now the default inside each component.
+2. Replace the app's own reads of `--underlay-color-*` with the Poodle colour
+   in the table below. Nothing defines those names now, so a read falls to its
+   last value, often a fixed grey. This includes the names that used to exist
+   in `tokens.css`: if your app still reads `--underlay-color-text`,
+   `--underlay-color-text-muted`, `--underlay-color-border` or
+   `--underlay-color-primary`, replace it with the Poodle token rather than
+   relying on a fallback.
+3. Keep an override only for a deliberate difference, using the table's
+   current names (`--underlay-color-text`, `--underlay-color-text-muted`,
+   `--underlay-color-accent`, `--underlay-color-focus`,
+   `--underlay-color-danger`, `--underlay-color-danger-bg`,
+   `--underlay-color-danger-border`, `--underlay-color-danger-solid`,
+   `--underlay-color-on-danger`, `--underlay-color-success-bg`,
+   `--underlay-color-warning-bg`, `--underlay-color-warning-border`,
+   `--underlay-color-border`, `--underlay-color-surface-muted`,
+   `--underlay-color-field-bg`, `--underlay-color-field-bg-hover`,
+   `--underlay-color-hover-bg`, `--underlay-color-accent-tint-bg`). Set the
+   override in your app's own CSS, not on `:root` inside Underlay.
+
+Removed or no-longer-defined `--underlay-color-*` names map to Poodle colours
+as follows:
+
+| Removed name | Poodle colour |
+| --- | --- |
+| `--underlay-color-bg-surface` | `--poodle-color-background-surface` |
+| `--underlay-color-popover-bg` | `--poodle-color-background-elevated` |
+| `--underlay-color-menu-bg` | `--poodle-color-background-elevated` |
+| `--underlay-color-dialog-bg` | `--poodle-color-background-elevated` |
+| `--underlay-color-overlay-backdrop` | `--poodle-color-background-overlay` |
+| `--underlay-color-text` | `--poodle-color-text-primary` |
+| `--underlay-color-text-muted` | `--poodle-color-text-secondary` |
+| `--underlay-color-text-subtle` | `--poodle-color-text-tertiary` |
+| `--underlay-color-border` | `--poodle-color-border-subtle` |
+| `--underlay-color-border-subtle` | `--poodle-color-border-subtle` |
+| `--underlay-color-border-strong` | `--poodle-color-border-strong` |
+| `--underlay-color-primary` | `--poodle-color-accent-text` (links, accent text) or `--poodle-color-accent-focusRing` (focus outlines) |
+| `--underlay-color-primary-strong` | `--poodle-color-accent-hover` |
+| `--underlay-color-on-primary` | `--poodle-color-accent-on` |
+| `--underlay-color-accent` | `--poodle-color-accent-text` |
+| `--underlay-color-success` | `--poodle-color-status-success` |
+| `--underlay-color-success-bg` | `--poodle-color-status-successFill` |
+| `--underlay-color-warning` | `--poodle-color-status-warning` |
+| `--underlay-color-error` | `--poodle-color-status-danger` |
+| `--underlay-color-danger` | `--poodle-color-status-danger` |
+| `--underlay-color-danger-strong` | `--poodle-color-status-danger` |
+| `--underlay-color-danger-bg` | `--poodle-color-status-dangerFill` |
+| `--underlay-color-danger-border` | `color-mix(in srgb, var(--poodle-color-status-danger) 35%, transparent)` |
+| `--underlay-color-on-danger` | `--poodle-color-status-dangerOn` |
+| `--underlay-color-surface-muted` | `--poodle-color-fill-rest` |
+| `--underlay-color-surface-secondary` | `--poodle-color-fill-rest` |
+| `--underlay-color-on-surface` | `--poodle-color-text-primary` |
+| `--underlay-color-field-bg` | `--poodle-color-fill-rest` |
+| `--underlay-color-field-bg-hover` | `--poodle-color-fill-hover` |
+| `--underlay-color-hover-bg` | `--poodle-color-fill-hover` |
+| `--underlay-color-accent-tint-bg` | `--poodle-color-select-accentSubtle` |
+| `--underlay-color-accent-tint-border` | `--poodle-color-select-accentBorder` |
+| `--underlay-color-button-neutral-bg` | `--poodle-color-fill-rest` |
+| `--underlay-color-button-neutral-hover` | `--poodle-color-fill-hover` |
+| `--underlay-color-button-secondary` | `--poodle-color-accent-base` |
+| `--underlay-color-button-secondary-strong` | `--poodle-color-accent-hover` |
+| `--underlay-color-surface-warning` | `--poodle-color-status-warningFill` |
+| `--underlay-color-border-warning` | `color-mix(in srgb, var(--poodle-color-status-warning) 40%, transparent)` |
+
+Current override names and their Poodle defaults:
+
+| Current name | Poodle default |
+| --- | --- |
+| `--underlay-color-text` | `--poodle-color-text-primary` |
+| `--underlay-color-text-muted` | `--poodle-color-text-secondary` |
+| `--underlay-color-accent` | `--poodle-color-accent-text` |
+| `--underlay-color-focus` | `--poodle-color-accent-focusRing` |
+| `--underlay-color-danger` | `--poodle-color-status-danger` |
+| `--underlay-color-danger-bg` | `--poodle-color-status-dangerFill` |
+| `--underlay-color-danger-border` | `color-mix(in srgb, var(--poodle-color-status-danger) 35%, transparent)` |
+| `--underlay-color-danger-solid` | `--poodle-color-status-dangerSolid` |
+| `--underlay-color-on-danger` | `--poodle-color-status-dangerOn` |
+| `--underlay-color-success-bg` | `--poodle-color-status-successFill` |
+| `--underlay-color-warning-bg` | `--poodle-color-status-warningFill` |
+| `--underlay-color-warning-border` | `color-mix(in srgb, var(--poodle-color-status-warning) 40%, transparent)` |
+| `--underlay-color-border` | `--poodle-color-border-subtle` |
+| `--underlay-color-surface-muted` | `--poodle-color-fill-rest` |
+| `--underlay-color-field-bg` | `--poodle-color-fill-rest` |
+| `--underlay-color-field-bg-hover` | `--poodle-color-fill-hover` |
+| `--underlay-color-hover-bg` | `--poodle-color-fill-hover` |
+| `--underlay-color-accent-tint-bg` | `--poodle-color-select-accentSubtle` |
+
+Validation after upgrading:
+
+```sh
+effigy health
+effigy check
+effigy check:types
+effigy test:unit
+effigy test:components
+effigy check:poodle-variables
+effigy check:poodle-floor
+effigy qa:docs
+```
+
+Check a real page in a nested `[data-theme]` scope as well. Roll back by
+restoring the previous Underlay tag and your app's old CSS mappings; there is
+no compatibility shim for the removed names.
+
 ## Upgrading to 0.18.0
 
 Pin `rust-v0.18.0` and `ts-v0.18.0` together where both are used. Wire 1.0

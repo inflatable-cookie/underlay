@@ -288,7 +288,7 @@
       transparent
     );
     --poodle-recipe-card-shadow:
-      0 0.375rem 0.875rem color-mix(in srgb, black 12%, transparent),
+      0 0.375rem 0.875rem var(--poodle-color-shadow-ambient),
       inset 0 0 0 0.0625rem color-mix(in srgb, var(--poodle-color-border-default) 18%, transparent);
   }
 

@@ -286,7 +286,7 @@
   .underlay-media-editor__error {
     margin: 0;
     font-size: var(--underlay-font-size-sm, 0.8rem);
-    color: var(--underlay-color-error, #dc2626);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
   }
 
   .underlay-media-editor__field {
@@ -297,7 +297,7 @@
   .underlay-media-editor__label {
     font-size: var(--underlay-font-size-xs, 0.75rem);
     font-weight: 500;
-    color: var(--underlay-color-text-muted, #4b5563);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .underlay-media-editor__preview {
@@ -305,9 +305,9 @@
     gap: var(--underlay-space-3, 0.75rem);
     align-items: flex-start;
     padding: var(--underlay-space-3, 0.75rem);
-    border: 1px solid var(--underlay-color-border-subtle, rgba(148, 163, 184, 0.35));
+    border: 1px solid var(--underlay-color-border, var(--poodle-color-border-subtle));
     border-radius: var(--underlay-radius-md, 0.75rem);
-    background: var(--underlay-color-surface-secondary, #f3f4f6);
+    background: var(--underlay-color-surface-muted, var(--poodle-color-fill-rest));
   }
 
   .underlay-media-editor__preview :global(.media-thumbnail) {
@@ -340,7 +340,7 @@
 
   .underlay-media-editor__preview-id {
     font-size: calc(1em * var(--underlay-font-scale-xs, 0.75));
-    color: var(--underlay-color-text-muted, rgba(148, 163, 184, 0.7));
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

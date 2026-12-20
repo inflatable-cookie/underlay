@@ -256,7 +256,7 @@
 
 <style>
   [data-reorder-highlighted="true"] {
-    outline: 2px solid var(--underlay-color-accent, #14b8a6);
+    outline: 2px solid var(--underlay-color-focus, var(--poodle-color-accent-focusRing));
     outline-offset: 0.25rem;
     border-radius: 0.75rem;
   }

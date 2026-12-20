@@ -55,7 +55,7 @@
     justify-content: center;
     align-items: flex-start;
     padding: 1.5rem;
-    background: var(--underlay-color-surface-muted, rgba(255, 255, 255, 0.02));
+    background: var(--underlay-color-surface-muted, var(--poodle-color-fill-rest));
     border-radius: 0.5rem;
     min-height: 400px;
   }
@@ -73,6 +73,6 @@
     height: 80vh;
     border: 0;
     border-radius: 0.25rem;
-    background: white;
+    background: var(--poodle-color-background-elevated);
   }
 </style>

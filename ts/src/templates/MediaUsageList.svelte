@@ -73,7 +73,7 @@
     height: 0.375rem;
     margin-top: 0.45rem;
     border-radius: 999rem;
-    background: #6366f1;
+    background: var(--underlay-color-accent, var(--poodle-color-accent-text));
     flex-shrink: 0;
   }
 
@@ -90,7 +90,7 @@
 
   .underlay-media-usage-list__sublabel {
     font-size: 0.8rem;
-    color: var(--underlay-color-text-muted, #9ca3af);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     display: flex;
     gap: 0.35rem;
     align-items: center;
@@ -98,6 +98,6 @@
   }
 
   .underlay-media-usage-list__field {
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 </style>

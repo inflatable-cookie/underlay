@@ -260,11 +260,11 @@
     margin: 0;
     font-size: var(--underlay-font-size-sm, 0.875rem);
     line-height: 1.5;
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .underlay-forgot-password-flow__link {
-    color: var(--underlay-color-accent, #3b82f6);
+    color: var(--underlay-color-accent, var(--poodle-color-accent-text));
     font-size: var(--underlay-font-size-sm, 0.85rem);
     text-decoration: underline;
   }

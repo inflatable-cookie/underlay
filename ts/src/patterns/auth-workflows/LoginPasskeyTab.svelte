@@ -73,11 +73,11 @@
     margin: 0;
     font-size: var(--underlay-font-size-sm, 0.875rem);
     line-height: 1.5;
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
   }
 
   .underlay-login-page__microcopy {
-    color: var(--underlay-color-text-muted, #64748b);
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     font-size: 0.8125rem;
     line-height: 1.5;
   }

@@ -161,7 +161,7 @@
 
   .admin-nav__root:hover,
   .admin-nav__section-toggle:hover {
-    background-color: var(--underlay-color-hover-bg);
+    background-color: var(--underlay-color-hover-bg, var(--poodle-color-fill-hover));
   }
 
   .admin-nav__root:focus-visible,
@@ -169,7 +169,7 @@
   .admin-nav__children a:focus-visible,
   .admin-mobile-overlay__link:focus-visible,
   .admin-mobile-overlay__children a:focus-visible {
-    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-accent);
+    outline: var(--underlay-focus-ring-width, 2px) solid var(--underlay-color-focus, var(--poodle-color-accent-focusRing));
     outline-offset: var(--underlay-focus-ring-offset, 2px);
     opacity: 1;
   }
@@ -223,7 +223,7 @@
   .admin-nav__children a:hover,
   .admin-nav__children a.admin-nav__link--active {
     opacity: 1;
-    background-color: var(--underlay-color-hover-bg);
+    background-color: var(--underlay-color-hover-bg, var(--poodle-color-fill-hover));
   }
 
   .admin-nav__children a :global(.admin-nav__child-icon),
@@ -234,20 +234,20 @@
   }
 
   .admin-nav__children a.admin-nav__child-link--danger {
-    color: var(--underlay-color-danger-strong);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     opacity: 1;
   }
 
   .admin-nav__children a.admin-nav__child-link--danger:hover,
   .admin-nav__children a.admin-nav__child-link--danger:focus-visible,
   .admin-nav__children a.admin-nav__child-link--danger.admin-nav__link--active {
-    color: var(--underlay-color-danger-strong);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     opacity: 1;
-    background-color: var(--underlay-color-danger-bg);
+    background-color: var(--underlay-color-danger-bg, var(--poodle-color-status-dangerFill));
   }
 
   .admin-nav__link--active {
-    background-color: var(--underlay-color-accent-tint-bg);
+    background-color: var(--underlay-color-accent-tint-bg, var(--poodle-color-select-accentSubtle));
     font-weight: 550;
   }
 
@@ -321,7 +321,7 @@
   }
 
   .admin-mobile-overlay__link:hover {
-    background: var(--underlay-color-hover-bg);
+    background: var(--underlay-color-hover-bg, var(--poodle-color-fill-hover));
   }
 
   .admin-mobile-overlay__children {
@@ -348,21 +348,21 @@
 
   .admin-mobile-overlay__children a:hover,
   .admin-mobile-overlay__children a.admin-nav__link--active {
-    background: var(--underlay-color-hover-bg);
+    background: var(--underlay-color-hover-bg, var(--poodle-color-fill-hover));
     opacity: 1;
   }
 
   .admin-mobile-overlay__children a.admin-nav__child-link--danger {
-    color: var(--underlay-color-danger-strong);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     opacity: 1;
   }
 
   .admin-mobile-overlay__children a.admin-nav__child-link--danger:hover,
   .admin-mobile-overlay__children a.admin-nav__child-link--danger:focus-visible,
   .admin-mobile-overlay__children a.admin-nav__child-link--danger.admin-nav__link--active {
-    color: var(--underlay-color-danger-strong);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
     opacity: 1;
-    background: var(--underlay-color-danger-bg);
+    background: var(--underlay-color-danger-bg, var(--poodle-color-status-dangerFill));
   }
 
   .admin-mobile-overlay__link :global(.admin-nav__chevron) {

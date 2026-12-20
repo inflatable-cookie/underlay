@@ -93,6 +93,6 @@
     height: 70vh;
     border: 0;
     border-radius: 0.5rem;
-    background: var(--color-surface-subtle, #f8fafc);
+    background: var(--underlay-color-surface-muted, var(--poodle-color-fill-rest));
   }
 </style>

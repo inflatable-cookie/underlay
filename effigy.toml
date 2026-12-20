@@ -39,6 +39,7 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "check:component-test-hygiene" = { visibility = "public", group = "checks", description = "Check component test conventions", run = "cd {repo} && bun ts/scripts/check-component-test-hygiene.ts" }
 "check:poodle-prop-names" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-poodle-prop-names.ts" }
 "check:poodle-variables" = { visibility = "public", group = "checks", description = "Check Poodle CSS references against the installed package", run = "cd {repo} && bun ts/scripts/check-poodle-variables.ts" }
+"check:underlay-colors" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-underlay-colors.ts" }
 "check:poodle-floor" = { visibility = "public", group = "checks", description = "Type check and component test against the lowest supported Poodle", run = "cd {repo} && bun ts/scripts/check-poodle-floor.ts" }
 "check:release-version-sync" = { visibility = "internal", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts {args}" }
 "check:release-tag" = { visibility = "public", group = "checks", description = "Check a release tag against both manifest versions", run = "cd {repo} && bun ts/scripts/check-release-version-sync.ts --tag {args}" }
@@ -83,7 +84,7 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "qa:docs:contracts:local-paths" = { visibility = "internal", run = "cd {repo} && effigy docs check forbidden docs/knowledge/contracts/*.md --forbid '/U''sers/' --forbid '/home/'" }
 "qa:docs" = { visibility = "public", group = "documentation", description = "Run documentation checks", run = [{ task = "qa:docs:links" }, { task = "qa:docs:agent-defaults" }, { task = "qa:docs:contracts:local-paths" },] }
 
-health = { visibility = "public", group = "validation", description = "Run the quick workspace checks", run = [{ task = "check:exports" }, { task = "check:component-test-hygiene" }, { task = "check:poodle-prop-names" }, { task = "check:release-version-sync" }, { task = "check:guardrails" },] }
+health = { visibility = "public", group = "validation", description = "Run the quick workspace checks", run = [{ task = "check:exports" }, { task = "check:component-test-hygiene" }, { task = "check:poodle-prop-names" }, { task = "check:underlay-colors" }, { task = "check:release-version-sync" }, { task = "check:guardrails" },] }
 
 validate = { visibility = "public", group = "validation", description = "Run workspace checks and tests", run = [{ task = "health" }, { task = "check:contracts" }, { task = "rust:weight" }, { task = "rust:each-feature" }, { task = "check" }, { task = "check:types" }, { task = "test:unit" }, { task = "test:components" }, { task = "check:poodle-variables" }, { task = "check:poodle-floor" },] }
 

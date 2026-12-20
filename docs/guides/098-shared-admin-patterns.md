@@ -435,18 +435,22 @@ import { createKeyboardShortcuts } from "@inflatable-cookie/underlay/runtime/bro
 
 ## CSS Custom Properties
 
-All components use the standard Underlay design token CSS custom properties for theming:
+Components read colours from Poodle through
+`var(--underlay-color-NAME, <Poodle colour>)`. Poodle supplies the
+defaults; an app sets an override only for a deliberate difference. Underlay
+defines no `--underlay-color-*` defaults, so nested `[data-theme]` scopes work.
 
-| Token | Default | Usage |
-|-------|---------|-------|
-| `--underlay-color-surface` | `#1a1a2e` | Panel backgrounds (Drawer) |
-| `--underlay-color-text` | `inherit` | Primary text |
-| `--underlay-color-text-muted` | `#64748b` | Secondary text, icons |
-| `--underlay-color-border` | `rgba(148, 163, 184, 0.12)` | Borders, separators |
-| `--underlay-color-field-bg` | `rgba(148, 163, 184, 0.18)` | Input backgrounds, hover states |
-| `--underlay-color-primary` | `#2563eb` | Focus rings, active states |
-| `--underlay-color-success` | `#22c55e` | Success affordances |
-| `--underlay-color-error` | `#ef4444` | Error messages |
+| Token | Poodle default | Usage |
+|-------|----------------|-------|
+| `--underlay-color-surface-muted` | `--poodle-color-fill-rest` | Panel and field backgrounds |
+| `--underlay-color-text` | `--poodle-color-text-primary` | Primary text |
+| `--underlay-color-text-muted` | `--poodle-color-text-secondary` | Secondary text, icons |
+| `--underlay-color-border` | `--poodle-color-border-subtle` | Borders, separators |
+| `--underlay-color-field-bg` | `--poodle-color-fill-rest` | Input backgrounds |
+| `--underlay-color-field-bg-hover` | `--poodle-color-fill-hover` | Input hover states |
+| `--underlay-color-focus` | `--poodle-color-accent-focusRing` | Focus rings, active states |
+| `--underlay-color-danger` | `--poodle-color-status-danger` | Error messages |
+| `--underlay-color-accent` | `--poodle-color-accent-text` | Links, accent text |
 | `--underlay-radius-sm` | `0.25rem` | Small border radius |
 | `--underlay-radius-md` | `0.5rem` | Medium border radius |
 | `--underlay-font-size-sm` | `0.875rem` | Small text |

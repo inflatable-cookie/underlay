@@ -85,6 +85,6 @@
 
 <style>
   .underlay-media-file-details-card__deleted-date {
-    color: var(--color-danger, #ef4444);
+    color: var(--underlay-color-danger, var(--poodle-color-status-danger));
   }
 </style>

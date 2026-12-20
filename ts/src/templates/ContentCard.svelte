@@ -85,7 +85,7 @@
 
   .underlay-content-card__empty {
     margin: 0;
-    color: var(--underlay-color-text-muted, rgba(148, 163, 184, 0.75));
+    color: var(--underlay-color-text-muted, var(--poodle-color-text-secondary));
     font-size: 0.875rem;
     line-height: 1.5;
   }

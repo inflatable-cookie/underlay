@@ -2,71 +2,16 @@
   /*
    * Underlay design tokens
    *
-   * `--underlay-*` is the canonical token namespace.
+   * `--underlay-*` is the canonical token namespace. Colour reads live in
+   * components as `var(--underlay-color-NAME, <Poodle colour>)`, so
+   * Poodle themes and nested `[data-theme]` scopes resolve them directly.
    */
-
-  /* Surface and text */
-  --underlay-color-bg-surface: #ffffff;
-
-  /* Portaled surfaces (menus/popovers/dialogs). */
-  --underlay-color-popover-bg: var(--underlay-color-bg-surface);
-  --underlay-color-menu-bg: var(--underlay-color-bg-surface);
-  --underlay-color-dialog-bg: var(--underlay-color-bg-surface);
-
-  --underlay-color-overlay-backdrop: rgba(0, 0, 0, 0.65);
 
   --underlay-shadow-menu: 0 16px 40px rgba(0, 0, 0, 0.55);
   --underlay-shadow-dialog: 0 20px 40px rgba(0, 0, 0, 0.55);
 
-  --underlay-color-text: #111827;
-  --underlay-color-text-muted: #4b5563;
-  --underlay-color-text-subtle: #526071;
-
-  /* Borders */
-  --underlay-color-border: rgba(15, 23, 42, 0.18);
-  --underlay-color-border-subtle: rgba(15, 23, 42, 0.15);
-  --underlay-color-border-strong: rgba(15, 23, 42, 0.25);
-
-  /* Primary action */
-  --underlay-color-primary: #2563eb;
-  --underlay-color-primary-strong: #1d4ed8;
-  --underlay-color-on-primary: #ffffff;
-  --underlay-color-accent: var(--underlay-color-primary);
-
-  /* Status (WCAG AA >= 4.5:1 on light surface) */
-  --underlay-color-success: #15803d;
-  --underlay-color-success-bg: rgba(21, 128, 61, 0.12);
-  --underlay-color-warning: #b45309;
-  --underlay-color-error: #dc2626;
-  --underlay-color-danger: var(--underlay-color-error);
-  --underlay-color-danger-strong: #b91c1c;
-  --underlay-color-danger-bg: rgba(220, 38, 38, 0.1);
-  --underlay-color-danger-border: rgba(220, 38, 38, 0.35);
-  --underlay-color-on-danger: #ffffff;
-
-  /* Muted / secondary surfaces */
-  --underlay-color-surface-muted: #e5e7eb;
-  --underlay-color-surface-secondary: #f3f4f6;
-  --underlay-color-on-surface: #111827;
-
-  /* Form fields */
-  --underlay-color-field-bg: rgba(148, 163, 184, 0.18);
-  --underlay-color-field-bg-hover: rgba(148, 163, 184, 0.28);
   --underlay-field-padding-block: 0.55em;
   --underlay-field-padding-inline: 0.7em;
-
-  /* Hovers */
-  --underlay-color-hover-bg: rgba(148, 163, 184, 0.2);
-
-  /* Accent mixing helpers */
-  --underlay-color-accent-tint-bg: rgba(148, 163, 184, 0.08);
-  --underlay-color-accent-tint-border: rgba(148, 163, 184, 0.12);
-
-  /* Buttons */
-  --underlay-color-button-neutral-bg: #1f2933;
-  --underlay-color-button-neutral-hover: #374151;
-  --underlay-color-button-secondary: #ea580c;
-  --underlay-color-button-secondary-strong: #f97316;
 
   --underlay-button-gap: 0.35em;
   --underlay-button-padding-block: 0.6em;
@@ -153,55 +98,6 @@
   --underlay-admin-nav-badge-system: linear-gradient(135deg, #94a3b8, #64748b);
 }
 
-/* Dark mode: `.dark`, `data-theme="dark"`, or one of Poodle's dark themes. */
-[data-theme="dark"],
-[data-theme="cobalt"],
-[data-theme="eclipse"],
-[data-theme="forest"],
-[data-theme="graphite"],
-[data-theme="hornet"],
-[data-theme="midnight"],
-[data-theme="nord"],
-[data-theme="rose"],
-[data-theme="solarized"],
-.dark {
-  --underlay-color-bg-surface: #111827;
-  --underlay-color-popover-bg: var(--underlay-color-bg-surface);
-  --underlay-color-menu-bg: var(--underlay-color-bg-surface);
-  --underlay-color-dialog-bg: var(--underlay-color-bg-surface);
-  --underlay-color-text: #f3f4f6;
-  --underlay-color-text-muted: #cbd5e1;
-  --underlay-color-text-subtle: #a5b4c7;
-  --underlay-color-border: rgba(203, 213, 225, 0.24);
-  --underlay-color-border-subtle: rgba(203, 213, 225, 0.18);
-  --underlay-color-border-strong: rgba(203, 213, 225, 0.36);
-
-  --underlay-color-primary: #93b6ff;
-  --underlay-color-primary-strong: #b1c9ff;
-  --underlay-color-on-primary: #111827;
-  --underlay-color-accent: var(--underlay-color-primary);
-  --underlay-color-success: #86efac;
-  --underlay-color-success-bg: rgba(134, 239, 172, 0.14);
-  --underlay-color-warning: #fcd34d;
-  --underlay-color-error: #fca5a5;
-  --underlay-color-danger: var(--underlay-color-error);
-  --underlay-color-danger-strong: #fecaca;
-  --underlay-color-danger-bg: rgba(252, 165, 165, 0.14);
-  --underlay-color-danger-border: rgba(252, 165, 165, 0.38);
-  --underlay-color-on-danger: #1f1114;
-
-  --underlay-color-surface-muted: #293548;
-  --underlay-color-surface-secondary: #1d293b;
-  --underlay-color-on-surface: #f3f4f6;
-  --underlay-color-field-bg: rgba(203, 213, 225, 0.12);
-  --underlay-color-field-bg-hover: rgba(203, 213, 225, 0.2);
-  --underlay-color-hover-bg: rgba(203, 213, 225, 0.15);
-  --underlay-color-accent-tint-bg: rgba(147, 182, 255, 0.12);
-  --underlay-color-accent-tint-border: rgba(147, 182, 255, 0.24);
-  --underlay-color-button-neutral-bg: #344259;
-  --underlay-color-button-neutral-hover: #43536d;
-}
-
 [data-underlay-density="compact"] {
   --underlay-density-gap: 0.5rem;
   --underlay-card-padding: 1rem;
@@ -217,6 +113,5 @@
     --underlay-space-4: 0.75rem;
     --underlay-space-5: 1rem;
     --underlay-space-6: 1.5rem;
-
   }
 }

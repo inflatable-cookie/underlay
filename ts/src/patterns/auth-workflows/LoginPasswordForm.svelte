@@ -71,7 +71,7 @@
   }
 
   .underlay-login-page__link {
-    color: var(--underlay-color-accent, #3b82f6);
+    color: var(--underlay-color-accent, var(--poodle-color-accent-text));
     font-size: var(--underlay-font-size-sm, 0.85rem);
     text-decoration: underline;
   }
