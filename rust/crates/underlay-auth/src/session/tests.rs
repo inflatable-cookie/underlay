@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::jwt::{JwtConfig, JwtService};
+use crate::jwt::{token_fingerprint, JwtConfig, JwtService};
 use crate::{AuthError, AuthResult};
 use async_trait::async_trait;
 use tokio::sync::Barrier;
@@ -326,6 +326,13 @@ async fn previous_refresh_token_inside_window_returns_current_token() {
         .unwrap();
 
     let rotated = service.refresh(&tokens.refresh_token, None).await.unwrap();
+    let stored_before = service
+        .list_sessions_for_user(user_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == session.id)
+        .unwrap();
     let replay = service.refresh(&tokens.refresh_token, None).await.unwrap();
 
     assert_eq!(replay.session.id, session.id);
@@ -358,7 +365,121 @@ async fn previous_refresh_token_inside_window_returns_current_token() {
         .unwrap();
     assert_eq!(stored.refresh_token_version, 2);
     assert_eq!(stored.refresh_token_id, rotated.session.refresh_token_id);
+    assert_eq!(stored.updated_at, stored_before.updated_at);
+    assert_eq!(stored.last_used_at, stored_before.last_used_at);
     assert!(stored.is_active);
+}
+
+#[tokio::test]
+async fn replay_keeps_reply_aligned_with_stored_roles() {
+    let (accounts, state) = SharedAccounts::new(AccountStatus::Active, &["user"]);
+    let (config, _) = JwtConfig::generate().unwrap();
+    let service = SessionService::new(
+        JwtService::new(config).unwrap(),
+        InMemoryRepo::new(),
+        accounts,
+    );
+    let user_id = Uuid::new_v7();
+    let (tokens, _) = service
+        .create_session(user_id, vec!["user".to_string()], None)
+        .await
+        .unwrap();
+    service.refresh(&tokens.refresh_token, None).await.unwrap();
+
+    // The account roles change, but a replay writes nothing to storage.
+    state.lock().unwrap().roles = vec!["admin".to_string()];
+    let replay = service.refresh(&tokens.refresh_token, None).await.unwrap();
+    assert_eq!(replay.roles, vec!["user".to_string()]);
+    assert_eq!(replay.session.roles, vec!["user".to_string()]);
+    assert_eq!(
+        service
+            .verify_access_principal(&replay.tokens.access_token)
+            .await
+            .unwrap()
+            .1,
+        vec!["user".to_string()]
+    );
+
+    // The next real rotation persists and propagates the updated roles.
+    let rotated = service
+        .refresh(&replay.tokens.refresh_token, None)
+        .await
+        .unwrap();
+    assert_eq!(rotated.roles, vec!["admin".to_string()]);
+    assert_eq!(rotated.session.roles, vec!["admin".to_string()]);
+    assert_eq!(
+        service
+            .verify_access_principal(&tokens.access_token)
+            .await
+            .unwrap()
+            .1,
+        vec!["admin".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn previous_refresh_token_rebuilds_across_a_second_boundary() {
+    let (config, _) = JwtConfig::generate().unwrap();
+    let lifetime_secs = config.refresh_token_lifetime().num_seconds();
+    let jwt = JwtService::new(config).unwrap();
+    let user_id = Uuid::new_v7();
+    let session_id = Uuid::new_v7();
+
+    let (previous_token, previous_claims) = jwt
+        .issue_refresh_token(user_id, session_id, None, 1)
+        .unwrap();
+
+    // The current token's expiry is one second ahead of issued_at + lifetime,
+    // as when issuance crosses a second boundary between the two clock reads.
+    let expires_at_secs = chrono::Utc::now().timestamp() as u64 + lifetime_secs as u64 - 4;
+    let issued_at_secs = expires_at_secs - lifetime_secs as u64 - 1;
+    let current_token_id = Uuid::new_v7();
+    let current_token = jwt
+        .encode_refresh_token_with_values(
+            user_id,
+            session_id,
+            current_token_id,
+            Some(previous_claims.common.token_id),
+            2,
+            issued_at_secs,
+            expires_at_secs,
+        )
+        .unwrap();
+    let now = chrono::Utc::now();
+    let record = SessionRecord {
+        id: session_id,
+        user_id,
+        roles: vec!["user".to_string()],
+        is_active: true,
+        access_token_fingerprint: "unused".to_string(),
+        refresh_token_fingerprint: token_fingerprint(&current_token),
+        refresh_token_id: current_token_id,
+        refresh_token_version: 2,
+        access_token_expires_at: now + chrono::Duration::minutes(15),
+        refresh_token_expires_at: chrono::DateTime::from_timestamp(expires_at_secs as i64, 0)
+            .unwrap(),
+        created_at: now,
+        updated_at: now,
+        last_used_at: now,
+        ip_address: None,
+        user_agent: None,
+        revoked_reason: None,
+        revoked_at: None,
+    };
+    let repo = InMemoryRepo::new();
+    repo.insert_session(&record).await.unwrap();
+    let service = SessionService::new(
+        jwt,
+        repo,
+        StaticAccounts {
+            status: AccountStatus::Active,
+            roles: vec!["user".into()],
+        },
+    );
+
+    let replay = service.refresh(&previous_token, None).await.unwrap();
+    assert_eq!(replay.tokens.refresh_token, current_token);
+    assert_eq!(replay.session.refresh_token_version, 2);
 }
 
 #[tokio::test]
@@ -517,6 +638,56 @@ async fn concurrent_refresh_cas_loss_re_reads_and_succeeds() {
     );
     let sessions = service.list_sessions_for_user(user_id).await.unwrap();
     assert!(sessions.iter().all(|s| s.is_active));
+}
+
+#[tokio::test]
+async fn zero_replay_window_cas_loss_keeps_winners_session_active() {
+    let (config, _) = JwtConfig::generate().unwrap();
+    let mut repo = InMemoryRepo::new();
+    repo.rotation_barrier = Some(Barrier::new(2));
+    let service = SessionService::new(
+        JwtService::new(config).unwrap(),
+        repo,
+        StaticAccounts {
+            status: AccountStatus::Active,
+            roles: vec!["user".into()],
+        },
+    )
+    .with_config(
+        crate::session::SessionServiceConfig::default().with_refresh_replay_window(Duration::ZERO),
+    );
+    let user_id = Uuid::new_v7();
+    let (tokens, _) = service
+        .create_session(user_id, vec!["user".into()], None)
+        .await
+        .unwrap();
+
+    let (first, second) = tokio::join!(
+        service.refresh(&tokens.refresh_token, None),
+        service.refresh(&tokens.refresh_token, None),
+    );
+    let (winner, loser_err) = match (first, second) {
+        (Ok(winner), Err(loser)) | (Err(loser), Ok(winner)) => (winner, loser),
+        (Ok(_), Ok(_)) | (Err(_), Err(_)) => {
+            panic!("expected one rotation winner and one CAS loser")
+        }
+    };
+    assert!(matches!(loser_err, AuthError::TokenInvalid));
+    assert_eq!(winner.session.refresh_token_version, 2);
+
+    let sessions = service.list_sessions_for_user(user_id).await.unwrap();
+    assert!(
+        sessions.iter().all(|s| s.is_active),
+        "a CAS loss with the replay window off must not revoke the winner"
+    );
+    assert_eq!(
+        service
+            .verify_access_principal(&winner.tokens.access_token)
+            .await
+            .unwrap()
+            .0,
+        user_id
+    );
 }
 
 #[tokio::test]

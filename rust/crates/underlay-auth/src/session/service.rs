@@ -196,8 +196,6 @@ where
                     return Err(AuthError::AccountDeleted);
                 }
             }
-            session.roles = account.roles.clone();
-
             if session.refresh_token_version == expected_version {
                 // The current token must match both its id and stored
                 // fingerprint. Anything else is reuse.
@@ -211,6 +209,9 @@ where
                         AuthError::TokenFingerprintMismatch
                     });
                 }
+
+                // Only a real rotation persists the account's current roles.
+                session.roles = account.roles.clone();
 
                 // Issue the new token pair.
                 let next_version = claims
@@ -286,7 +287,9 @@ where
             if is_previous_version {
                 let window = self.config.refresh_replay_window();
                 if window.is_zero() {
-                    self.revoke_family_on_reuse(session.id).await;
+                    if cas_retries == 0 {
+                        self.revoke_family_on_reuse(session.id).await;
+                    }
                     return Err(AuthError::TokenInvalid);
                 }
 
@@ -302,7 +305,9 @@ where
                 let replay_window =
                     chrono::Duration::from_std(window).unwrap_or_else(|_| chrono::Duration::zero());
                 if Utc::now() - issued_at > replay_window {
-                    self.revoke_family_on_reuse(session.id).await;
+                    if cas_retries == 0 {
+                        self.revoke_family_on_reuse(session.id).await;
+                    }
                     return Err(AuthError::TokenInvalid);
                 }
 
@@ -312,9 +317,13 @@ where
                     "accepted previous refresh token within replay window"
                 );
 
+                // A replay writes nothing to the session, so keep the reply
+                // aligned with the stored session roles until the next real
+                // rotation.
+                let roles = session.roles.clone();
                 let (new_access_token, _) = self
                     .jwt
-                    .issue_access_token(session.user_id, session.id, account.roles.clone())
+                    .issue_access_token(session.user_id, session.id, roles.clone())
                     .map_err(AuthError::from)?;
 
                 return Ok(RefreshOutcome {
@@ -323,12 +332,16 @@ where
                         access_token: new_access_token,
                         refresh_token: current_refresh_token,
                     },
-                    roles: account.roles,
+                    roles,
                 });
             }
 
-            // Anything older, newer, or otherwise mismatched is reuse.
-            self.revoke_family_on_reuse(session.id).await;
+            // Anything older, newer, or otherwise mismatched is reuse unless
+            // this request already lost the rotation CAS, which is a benign
+            // concurrent-refresh race rather than reuse.
+            if cas_retries == 0 {
+                self.revoke_family_on_reuse(session.id).await;
+            }
             return Err(AuthError::TokenInvalid);
         }
     }

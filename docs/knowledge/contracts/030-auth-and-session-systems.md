@@ -256,8 +256,9 @@ Access-token verification:
   subject, not the stored access-token fingerprint
 - the access-token fingerprint is still written on issue and rotation so
   rolling back is safe
-- logout, revocation, suspension, and password-change session revocation stop
-  access immediately because the session is no longer active
+- logout, session revocation, account-suspension revocation, and
+  password-change session revocation stop access immediately because the
+  session is no longer active
 
 Refresh rotation is a compare-and-swap operation:
 
