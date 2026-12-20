@@ -30,7 +30,7 @@ deunicode = "1.6"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 serde_urlencoded = "0.7"
 validator = "0.21"
-nightfire = { git = "https://github.com/inflatable-cookie/nightfire.git", tag = "v0.7.2" }
+nightfire = { git = "https://github.com/inflatable-cookie/nightfire.git", tag = "v0.7.3" }
 
 # Image processing
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

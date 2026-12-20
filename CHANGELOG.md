@@ -6,6 +6,18 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
+### Changed
+
+- Underlay develops against Nightfire `0.7.3`: the npm dev dependency is
+  `0.7.3` and the Rust `nightfire` git tag is `v0.7.3`. The Rust code is
+  unchanged from 0.7.2, and the peer range stays `>=0.7.1 <0.8`. Nightfire
+  0.7.3 fixes dark text in dark themes and takes its editor colours from the
+  surrounding Poodle theme, so apps need no `nightfire/styles.css` import and
+  no dark-theme overrides. An app's own `--nightfire-*` overrides still win.
+  Impact class: `additive`; consumers change nothing. See the
+  [Nightfire guide](docs/guides/076-nightfire.md) and
+  [contract 023](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
+
 ## [0.19.0] - 2026-12-19
 
 ### Breaking

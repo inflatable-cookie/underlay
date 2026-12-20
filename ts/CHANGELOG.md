@@ -4,6 +4,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The development dependency `@inflatable-cookie/nightfire` moves to `0.7.3`.
+  The peer range `>=0.7.1 <0.8` is unchanged. Nightfire 0.7.3 fixes dark text
+  in dark themes and needs no stylesheet import or dark overrides. Impact
+  class: `additive`; consumers change nothing. See the
+  [Nightfire guide](../docs/guides/076-nightfire.md).
+
 ## [0.20.2] - 2026-12-20
 
 ### Added

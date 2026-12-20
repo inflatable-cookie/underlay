@@ -206,9 +206,10 @@ Rules:
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
-  develops against Nightfire 0.7.2, which also keeps start times and unlisted
-  Vimeo hashes on page-link embeds; consumers with a direct Rust `nightfire`
-  dependency move it to `v0.7.2` too. Underlay develops against Poodle 0.6.5,
+  develops against Nightfire 0.7.3, which fixes dark text in dark themes and
+  styles its editor colours from the surrounding Poodle theme, so apps import
+  no Nightfire stylesheet; consumers with a direct Rust `nightfire` dependency
+  move it to `v0.7.3` too. Underlay develops against Poodle 0.6.5,
   which makes muted text meet contrast at full opacity in every built-in theme
   and returns focus from menus, popovers and pickers just after they close
   (on top of 0.6.4's focus returns for removed dialogs and `ListCard` menus).
