@@ -404,19 +404,118 @@ fi
 # identifier would ship it to prod; public config comes from the config stack)
 # --------------------------------------------------------------------------
 if ! skip "build-env-read"; then
-  # A line whose first non-space characters are `//` is a comment-only line
-  # in the file itself and never counts as a read. Matching the file text
-  # directly keeps the `path:line:` prefix that `rg -n` adds from hiding
-  # that leading marker. Every other ENVIRONMENT line still counts,
-  # including code with a trailing `//` comment, a line with `//` inside a
-  # string, and lines in or after a `/* */` block: for a security check a
-  # false alarm is better than a missed read.
+  # A line whose first non-space characters are `//` counts as a comment
+  # only when it starts in plain code. Matching the file text directly
+  # keeps the `path:line:` prefix that `rg -n` adds from hiding that
+  # leading marker, and tracking `/* */` block, string, and template state
+  # across lines keeps a `//`-led line inside a block comment or template
+  # literal (where `//` is not a comment) from passing. A `//`-led line
+  # containing `*/`, a backtick, a quote, or `${` also still counts.
+  # Every other ENVIRONMENT line counts too, including code with a
+  # trailing `//` comment and a line with `//` inside a string: for a
+  # security check a false alarm is better than a missed read.
   raw_hits=""
   while IFS= read -r -d '' file; do
     file_hits=$(awk -v file="$file" '
-      /ENVIRONMENT/ {
-        if ($0 ~ /^[[:space:]]*\/\//) next
-        printf "%s:%d:%s\n", file, NR, $0
+      BEGIN {
+        sq = sprintf("%c", 39)
+        bt = sprintf("%c", 96)
+        sp = 0
+      }
+      function push_mode(mode, brace_depth) {
+        sp++
+        stack[sp] = mode
+        depth[sp] = brace_depth
+      }
+      function pop_mode() {
+        sp--
+      }
+      function top_mode() {
+        return sp > 0 ? stack[sp] : "normal"
+      }
+      function start_is_special(    i, top) {
+        if (sp == 0) return 0
+        top = stack[sp]
+        if (top == "block" || top == "sq" || top == "dq" || top == "interp") return 1
+        for (i = 1; i <= sp; i++) {
+          if (stack[i] == "template") return 1
+        }
+        return 0
+      }
+      function scan_line(line,    i, len, c, nc, top) {
+        len = length(line)
+        i = 1
+        while (i <= len) {
+          c = substr(line, i, 1)
+          nc = (i < len) ? substr(line, i + 1, 1) : ""
+          top = top_mode()
+          if (top == "block") {
+            if (c == "*" && nc == "/") {
+              pop_mode()
+              i += 2
+            } else {
+              i++
+            }
+          } else if (top == "template") {
+            if (c == "\\") {
+              i += 2
+            } else if (c == bt) {
+              pop_mode()
+              i++
+            } else if (c == "$" && nc == "{") {
+              push_mode("interp", 1)
+              i += 2
+            } else {
+              i++
+            }
+          } else if (top == "sq" || top == "dq") {
+            if (c == "\\") {
+              i += 2
+            } else if ((top == "sq" && c == sq) || (top == "dq" && c == "\"")) {
+              pop_mode()
+              i++
+            } else {
+              i++
+            }
+          } else if (c == "/" && nc == "/") {
+            break
+          } else if (c == "/" && nc == "*") {
+            push_mode("block", 0)
+            i += 2
+          } else if (c == sq) {
+            push_mode("sq", 0)
+            i++
+          } else if (c == "\"") {
+            push_mode("dq", 0)
+            i++
+          } else if (c == bt) {
+            push_mode("template", 0)
+            i++
+          } else if (top == "interp" && c == "{") {
+            depth[sp]++
+            i++
+          } else if (top == "interp" && c == "}") {
+            depth[sp]--
+            i++
+            if (depth[sp] == 0) pop_mode()
+          } else {
+            i++
+          }
+        }
+        top = top_mode()
+        if (top == "sq" || top == "dq") pop_mode()
+      }
+      {
+        line = $0
+        special_at_start = start_is_special()
+        is_comment_only = (line ~ /^[[:space:]]*\/\//)
+        has_suspicious = index(line, "*/") || index(line, bt) || \
+          index(line, sq) || index(line, "\"") || index(line, "${")
+        if (index(line, "ENVIRONMENT") && \
+            !(is_comment_only && !special_at_start && !has_suspicious)) {
+          printf "%s:%d:%s\n", file, NR, line
+        }
+        scan_line(line)
       }
     ' "$file" || true)
     if [[ -n "$file_hits" ]]; then

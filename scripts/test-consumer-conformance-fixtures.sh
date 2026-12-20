@@ -127,6 +127,10 @@ EOF
 // ENVIRONMENT is mentioned in this comment only; the build never reads it.
 	// A tab-indented ENVIRONMENT comment is documentation too.
 export const buildOnly = true;
+/* build notes */
+    // ENVIRONMENT comment after a closed block comment.
+export const closedTemplate = `done`;
+// ENVIRONMENT comment after a closed template literal.
 EOF
 	cat > "$root/svelte.config.js" <<'EOF'
     // ENVIRONMENT is mentioned in this indented comment only.
@@ -389,6 +393,15 @@ export const inString = "// ENVIRONMENT inside a string is not a comment";
 export const afterBlock = process.env.ENVIRONMENT;
 /* closed */ export const afterBlockSameLine = process.env.ENVIRONMENT;
 export const trailingMention = true; // ENVIRONMENT mentioned only in a trailing comment.
+/* build notes
+// generated config */ export const leakedAfterBlockComment = process.env.ENVIRONMENT;
+*/
+export const templateStart = `;
+// ${process.env.ENVIRONMENT}
+`;
+/*
+// ENVIRONMENT mentioned inside a block comment
+*/
 EOF
 }
 
@@ -557,7 +570,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 10 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 13 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -574,14 +587,21 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if ! grep -Eq 'vite\.config\.ts:5:export const trailing' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:6:export const inString' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:7:.*blockSingle' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:9:.*ENVIRONMENT inside a block comment' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:11:export const afterBlock' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:12:.*afterBlockSameLine' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:13:export const trailingMention' <<<"$UNSAFE_OUTPUT"; then
+	if ! grep -Eq 'vite\.config\.ts:[0-9]+:export const trailing =' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:export const inString =' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*blockSingle' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*ENVIRONMENT inside a block comment' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:export const afterBlock =' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*afterBlockSameLine' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:export const trailingMention =' <<<"$UNSAFE_OUTPUT"; then
 		echo "code with a trailing comment, // inside a string, block-comment lines and lines after a block were not all reported for build-env-read under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if ! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterBlockComment' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:// ENVIRONMENT mentioned inside a block comment' <<<"$UNSAFE_OUTPUT"; then
+		echo "//-led lines hiding a read after */ or inside a template literal, and //-led lines inside a block comment, were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
