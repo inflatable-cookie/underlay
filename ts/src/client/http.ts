@@ -1,5 +1,7 @@
 import { UnderlayHttpError, isErrorEnvelope } from "./errors";
 import { headersToRecord, hasHeader, setHeaderIfMissing } from "./http-headers.js";
+import { isTransientRefreshError } from "./refresh-errors.js";
+import { getSessionCoordinator, type SessionCoordinator } from "./session.js";
 import type {
 	HttpClient,
 	HttpClientOptions,
@@ -22,6 +24,12 @@ export type {
 	TokenStore,
 } from "./http-types.js";
 export { MemoryTokenStore } from "./http-token-store.js";
+export {
+	isAuthTokenInvalidError,
+	isRefreshRateLimitedError,
+	isRefreshRevokedError,
+	isTransientRefreshError,
+} from "./refresh-errors.js";
 
 /**
  * Lowercased media type of a response, or `null` when the server sent no
@@ -70,28 +78,22 @@ async function readUntypedBody(res: Response): Promise<unknown> {
 	return null;
 }
 
-/**
- * Refresh failures that may clear on their own: network errors and 5xx.
- * Stored tokens are preserved for these so a recoverable outage does not
- * silently sign the user out.
- */
-export function isTransientRefreshError(err: unknown): boolean {
-	return (
-		err instanceof TypeError ||
-		(err instanceof UnderlayHttpError && (err.status === 0 || err.status >= 500))
-	);
-}
-
 function requestAborted(): UnderlayHttpError {
 	return new UnderlayHttpError(0, "Request aborted", {
 		error: { code: "aborted", message: "Request aborted" },
 	});
 }
 
-function waitForRefresh(
-	refresh: Promise<RefreshResult>,
-	signal: AbortSignal | undefined,
-): Promise<RefreshResult> {
+function sessionChangedError(): UnderlayHttpError {
+	return new UnderlayHttpError(0, "Session changed while preparing request", {
+		error: {
+			code: "session_changed",
+			message: "Session changed while preparing request",
+		},
+	});
+}
+
+function waitForRefresh<T>(refresh: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
 	if (!signal) return refresh;
 
 	// A caller can stop waiting without aborting refresh for other requests.
@@ -130,25 +132,37 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 	const debug = options.debug ?? false;
 	const credentials = options.credentials ?? "omit";
 
+	const authOptions = options.auth === false ? undefined : options.auth;
+	let sessionCoordinator: SessionCoordinator | null = null;
+	if (!(options.auth === false) && options.session !== false && !authOptions) {
+		if (options.session) {
+			sessionCoordinator = options.session;
+		} else {
+			sessionCoordinator = getSessionCoordinator();
+		}
+	}
+
 	function log(...args: unknown[]): void {
 		if (debug) {
 			console.log("[HTTP]", ...args);
 		}
 	}
 
-	const tokenStore = options.auth?.tokenStore;
+	const tokenStore = authOptions?.tokenStore;
 
 	const getAccessToken =
-		options.auth?.getAccessToken ?? (tokenStore ? () => tokenStore.getAccessToken() : undefined);
+		authOptions?.getAccessToken ??
+		(tokenStore ? () => tokenStore.getAccessToken() : undefined) ??
+		(sessionCoordinator ? sessionCoordinator.getTokenProvider() : undefined);
 	const setAccessToken =
-		options.auth?.setAccessToken ??
+		authOptions?.setAccessToken ??
 		(tokenStore ? (t: string | null) => tokenStore.setAccessToken(t) : undefined);
 
 	const getRefreshToken =
-		options.auth?.getRefreshToken ??
+		authOptions?.getRefreshToken ??
 		(tokenStore ? () => tokenStore.getRefreshToken() : async () => null);
 	const setRefreshToken =
-		options.auth?.setRefreshToken ??
+		authOptions?.setRefreshToken ??
 		(tokenStore ? (t: string | null) => tokenStore.setRefreshToken(t) : undefined);
 
 	let refreshInFlight: Promise<RefreshResult> | null = null;
@@ -362,11 +376,11 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 		if (tokenStore) {
 			await tokenStore.clear();
 		}
-		if (options.auth?.setAccessToken) {
-			await options.auth.setAccessToken(null);
+		if (authOptions?.setAccessToken) {
+			await authOptions.setAccessToken(null);
 		}
-		if (options.auth?.setRefreshToken) {
-			await options.auth.setRefreshToken(null);
+		if (authOptions?.setRefreshToken) {
+			await authOptions.setRefreshToken(null);
 		}
 	}
 
@@ -386,7 +400,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 	 */
 	async function runRefreshOnce(): Promise<RefreshResult> {
 		if (refreshInFlight === null) {
-			const refreshFn = options.auth?.refresh;
+			const refreshFn = authOptions?.refresh;
 			if (!refreshFn) {
 				throw new Error("No refresh handler configured");
 			}
@@ -444,30 +458,43 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 			hasHeader(req.headers ?? {}, "Authorization") ||
 			hasHeader(options.defaultHeaders ?? {}, "Authorization");
 
-		// Remember the token this attempt was built with. A 401 that lands after
-		// another request already rotated the token is stale: retry with the
-		// current token instead of refreshing (and revoking) the new family again.
+		// Remember the token and session this attempt was built with. A 401 that
+		// lands after another request rotated the token in the same session can
+		// retry with the current token; a 401 from a logged-out or replaced session
+		// must never trigger a refresh or replay against the next session.
+		const startedSessionGeneration = sessionCoordinator?.getSessionGeneration() ?? null;
+		const sessionChanged = () =>
+			sessionCoordinator !== null &&
+			sessionCoordinator.getSessionGeneration() !== startedSessionGeneration;
 		const startedWithToken = hasExplicitAuth ? null : ((await getAccessToken?.()) ?? null);
+		if (!hasExplicitAuth && sessionChanged()) throw sessionChangedError();
 
 		const attempt = (token: string | null) =>
 			rawRequest<T>({ ...req, headers: authHeaders(req, token) }, requestOptions);
+
+		const readCurrentToken = async (): Promise<string | null> =>
+			sessionCoordinator
+				? sessionCoordinator.getAccessToken()
+				: ((await getAccessToken?.()) ?? null);
 
 		try {
 			return await attempt(startedWithToken);
 		} catch (err) {
 			if (!(err instanceof UnderlayHttpError)) throw err;
 
-			if (
-				err.status !== 401 ||
-				hasExplicitAuth ||
-				!options.auth?.refresh ||
-				!isBaseOrigin(req.path)
-			) {
+			const hasRefresh = sessionCoordinator
+				? sessionCoordinator.canRefresh
+				: Boolean(authOptions?.refresh);
+
+			if (err.status !== 401 || hasExplicitAuth || !hasRefresh || !isBaseOrigin(req.path)) {
 				throw err;
 			}
 
+			if (sessionChanged()) throw err;
+
 			if (startedWithToken !== null) {
-				const currentToken = (await getAccessToken?.()) ?? null;
+				const currentToken = await readCurrentToken();
+				if (sessionChanged()) throw err;
 				if (currentToken !== null && currentToken !== startedWithToken) {
 					try {
 						return await attempt(currentToken);
@@ -480,6 +507,19 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 			}
 
 			if (signal?.aborted) throw requestAborted();
+			if (sessionChanged()) throw err;
+
+			if (sessionCoordinator) {
+				const outcome = await waitForRefresh(sessionCoordinator.refresh(), signal);
+				if (sessionChanged()) throw err;
+				if (outcome.status === "success") {
+					const retryToken = sessionCoordinator.getAccessToken() ?? outcome.accessToken;
+					return await attempt(retryToken);
+				}
+				if (outcome.status === "temporary") throw outcome.error;
+				throw err;
+			}
+
 			const refreshed = await waitForRefresh(runRefreshOnce(), signal);
 
 			if (!refreshed.success) {

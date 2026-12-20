@@ -46,7 +46,7 @@ describe("tools/guardrails", () => {
 		expect(failures).toBe(1);
 	});
 
-	it("flags module-scope configureAuth/configureNightfireStrategies calls but not declarations or guarded calls", async () => {
+	it("flags module-scope configureAuth/configureNightfireStrategies/configureSessionCoordinator calls but not declarations or guarded calls", async () => {
 		const dir = await makeTempDir();
 		await writeFile(
 			path.join(dir, "sample.ts"),
@@ -57,9 +57,10 @@ describe("tools/guardrails", () => {
 				'if (typeof window !== "undefined") { configureAuth({}); }',
 				// function-local call: must NOT be flagged",
 				"function setup() { configureNightfireStrategies({}); }",
-				// unguarded module-scope calls: 2 flagged
+				// unguarded module-scope calls: 3 flagged
 				"configureAuth({});",
 				"configureNightfireStrategies({});",
+				"configureSessionCoordinator(null);",
 			].join("\n"),
 		);
 		vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -72,7 +73,7 @@ describe("tools/guardrails", () => {
 			suppressionPrefix: "guardrails-disable",
 		});
 
-		expect(failures).toBe(2);
+		expect(failures).toBe(3);
 	});
 
 	it("honors suppressions for TypeScript and scans Svelte script blocks", async () => {

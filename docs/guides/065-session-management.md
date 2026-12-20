@@ -929,6 +929,140 @@ export const handle = createAuthHandle({
 });
 ```
 
+## Shared Browser Session Coordinator (`client/session`)
+
+Underlay provides a framework-free coordinator for browser apps that build an
+HTTP client per call (commands, loads, and factories) and want one login
+refresh across every call and every tab:
+
+```ts
+import { createHttpClient } from "@inflatable-cookie/underlay/client/http";
+import {
+  configureSessionCoordinator,
+  createSessionCoordinator,
+} from "@inflatable-cookie/underlay/client/session";
+
+// One coordinator per browser page. App login, registration, 2FA, routes,
+// and user/session types stay in app callbacks.
+const session = createSessionCoordinator({
+  transport: "cookie", // or "body"
+  lockName: "myapp-auth-refresh", // must differ between apps on one origin
+  extractTokens: (response: AppLoginResponse) => ({
+    accessToken: response.access_token,
+    refreshToken: response.refresh_token,
+    expiresIn: response.expires_in,
+  }),
+  refresh: async () => {
+    // Opt the auth endpoint out so refresh cannot call itself.
+    const rawHttp = createHttpClient({ baseUrl, fetch, session: false });
+    const response = await rawHttp.post<SingleResponse<AppLoginResponse>>(
+      "/v1/auth/refresh",
+      { refreshToken: session.getRefreshToken() },
+    );
+    return response.data;
+  },
+  onLogout: () => {
+    // App keeps its own user state and routing.
+    window.location.assign("/login");
+  },
+});
+
+session.setSession(initialLoginResponse); // or wrap app login callbacks with session.login(...)
+configureSessionCoordinator(session); // browser-only; call from onMount or a typeof window guard
+```
+
+Clients made per call then share the coordinator automatically:
+
+```ts
+const http = createHttpClient({ baseUrl, fetch });
+await http.get("/v1/items"); // attaches the coordinator token, refreshes once on 401
+```
+
+Public and auth endpoints opt out with `session: false` (or legacy
+`auth: false`) so they neither attach the session token nor start a refresh
+loop:
+
+```ts
+const publicHttp = createHttpClient({ baseUrl, fetch, session: false });
+```
+
+App flows use callbacks and keep their own types and loading/error state:
+
+- `session.login(() => authCommands.login(...))` wraps any sign-in operation
+  (password login, registration, 2FA finish, passkey) and accepts its session
+  only when it succeeds. `session.setSession(result)` accepts an already
+  completed result.
+- `session.logout(() => authCommands.logout(...))` captures the current token
+  context, invalidates refreshes, and clears local state when the request
+  settles. A successful replacement login during a pending logout wins; a
+  failed login leaves logout authoritative.
+- `refresh` outcome statuses are `success`, `temporary`, `revoked`, and
+  `stale`. A late refresh after login, logout, or session replacement resolves
+  `stale` and does not touch the new state.
+- Only 400, 401, and 403 from the refresh endpoint mean `revoked`. Every other
+  failure - statusless transport, abort, or app errors, plus network errors,
+  5xx, and 429 - is `temporary`, keeps the session, and lets the caller retry.
+  Read `outcome.rateLimited` or `session.getState().rateLimited` to show a 429
+  notice; `isTransientRefreshError()` is the shared classification rule.
+- A request whose session is logged out or replaced while obtaining its token
+  or during proactive refresh is rejected before sending, and a delayed 401
+  from a logged-out or replaced session is rejected instead of refreshing or
+  replaying with the next session's token.
+- `session.getTokenProvider()` exposes expiry-aware token access for custom
+  HTTP clients; `client/session` exports the same coordinator for `body` mode
+  (stored refresh token, retained across a same-session refresh that omits it
+  but cleared when a replacement session omits it) and cookie mode (httpOnly
+  cookie, no refresh token in JavaScript).
+- Where Web Locks exist, tabs take turns under `lockName`; without them the
+  coordinator still shares one in-flight refresh per page. A slow or missing
+  lock never holds login or logout open.
+
+### Server rendering
+
+Never bind the browser coordinator during SSR. `configureSessionCoordinator()`
+throws when `window` is unavailable, `getSessionCoordinator()` returns null on
+the server, and `createHttpClient()` ignores the browser binding there. Create
+one coordinator or token store per server request and pass it explicitly:
+
+```ts
+// In a server request handler, never at module scope.
+const session = createSessionCoordinator({
+  refresh: async () => {
+    const rawHttp = createHttpClient({ baseUrl, fetch, session: false });
+    const response = await rawHttp.post<SingleResponse<AppLoginResponse>>(
+      "/v1/auth/refresh",
+      { refreshToken: event.cookies.get("refresh_token") },
+    );
+    return response.data;
+  },
+});
+const http = createHttpClient({ baseUrl, fetch, session });
+```
+
+### Migration notes
+
+- **Acowtancy** (`packages/cattle-grid/src/utils/auth-manager.ts`,
+  `client-factory.ts`): replace the token store, per-page refresh promise,
+  Web Locks wrapper, generation guard, and retry-on-`auth.token_invalid` logic
+  with a cookie-mode coordinator using an app-unique `lockName` (for example
+  `"acowtancy-auth-refresh"`). Keep `authCommands`, user/session types, login,
+  registration, 2FA, passkey, and route callbacks in the app; pass them through
+  `login()`/`setSession()` and `logout()`. Bind the coordinator once in the
+  browser; keep per-call `getHttpClient()` using it and give its
+  `credentials: "include"` auth/CSRF clients `session: false` so a refresh
+  cannot recurse. Map refresh results with `extractTokens`, surface
+  `outcome.rateLimited`/state for the app's notice, and read the body-mode
+  refresh token only in body mode.
+- **underlay-reference** (`packages/acme-client/src/utils/auth-manager.ts`,
+  `client-factory.ts`): replace the token store, `refreshOnce`, and
+  `sharedRefreshInFlight` state with a coordinator; bind it for browser clients
+  and pass `session: false` to login/register/refresh/public clients. Keep
+  `AuthSession`/user types and app callbacks in the app, use cookie mode for
+  browser auth and body mode where the app manages refresh tokens, and handle
+  `temporary` outcomes (including `rateLimited`) without signing the user out.
+  The explicit per-call `accessToken` server path can pass a per-request
+  coordinator or keep the existing per-request token store.
+
 ## Reference Implementation
 
 See your project for a complete working example:

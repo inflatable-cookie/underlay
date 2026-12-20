@@ -136,6 +136,10 @@
 			"types": "./ts/src/client/auth.ts",
 			"default": "./ts/src/client/auth.ts"
 		},
+		"./client/session": {
+			"types": "./ts/src/client/session.ts",
+			"default": "./ts/src/client/session.ts"
+		},
 		"./client/errors": {
 			"types": "./ts/src/client/errors.ts",
 			"default": "./ts/src/client/errors.ts"

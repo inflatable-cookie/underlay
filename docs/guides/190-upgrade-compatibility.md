@@ -204,6 +204,42 @@ assuming the cache was the cause.
 
 ## Current Feature Notes
 
+### Shared Client Session Coordinator (`2026-12-20`)
+
+- Impact class: `additive` for `underlay-reference` and Acowtancy. Existing
+  `client/http` exports and app auth managers keep working; no app change is
+  required until adoption.
+- Affected consumers: `underlay-reference` (`packages/acme-client` client
+  layer) and Acowtancy (`packages/cattle-grid` client layer).
+- New surface: `@inflatable-cookie/underlay/client/session` exports
+  `createSessionCoordinator()`, `configureSessionCoordinator()`, and
+  `getSessionCoordinator()`. It owns access-token expiry, one refresh per page,
+  configurable Web Locks turn-taking across tabs, one retry on
+  `auth.token_invalid`, and success/temporary/revoked/stale outcomes. Only 400,
+  401, and 403 from the refresh endpoint are revoked; all other failures
+  (including statusless transport/abort errors, network, 5xx, and 429) keep
+  the session, with 429 exposed through `rateLimited`. A delayed 401 from a
+  logged-out or replaced session is rejected, and body-mode replacement
+  sessions do not inherit an omitted refresh token from the previous user.
+- Required actions: optional migration. Bind one coordinator per browser page
+  beneath `onMount` or a `typeof window` guard; give public/auth clients
+  `session: false` so a refresh cannot call itself; keep login, registration,
+  2FA, route, and user types in app callbacks; create a coordinator per server
+  request and never bind it during SSR. See the
+  [session coordinator guide](./065-session-management.md#shared-browser-session-coordinator-client-session)
+  for both app migration notes.
+- Validation: run the consumer's normal TypeScript check, tests, and Effigy
+  validation, plus an auth smoke covering login, refresh, 401 retry, logout,
+  and a second browser tab. In Underlay run `effigy validate` and
+  `effigy qa:docs`.
+- Changed guidance:
+  [session management guide](./065-session-management.md),
+  [TypeScript client guide](./080-typescript-client.md),
+  [auth contract](../knowledge/contracts/030-auth-and-session-systems.md),
+  [HTTP contract](../knowledge/contracts/020-http-transport-and-server-boundary.md),
+  [TS runtime contract](../knowledge/contracts/090-ts-runtime-and-client-orchestration.md),
+  and [TypeScript changelog](../../ts/CHANGELOG.md).
+
 ### Migration And Testing Task Cutover (`2026-08-26`)
 
 - Impact class: `breaking` for consumers using package `db:*` selectors,

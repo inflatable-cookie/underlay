@@ -1,3 +1,5 @@
+import type { SessionCoordinator } from "./session.js";
+
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface TokenStore {
@@ -14,7 +16,18 @@ export interface HttpClientOptions {
 	baseUrl: string;
 	defaultHeaders?: Record<string, string>;
 	fetch?: typeof globalThis.fetch;
-	auth?: HttpAuthOptions;
+	/**
+	 * Legacy per-client auth seam. `false` opts out of auth entirely (for public
+	 * and auth endpoints so a refresh cannot call itself).
+	 */
+	auth?: HttpAuthOptions | false;
+	/**
+	 * Explicit session coordinator for this client (e.g. per-request on the
+	 * server), or `false` to opt out of the app-wide browser coordinator for
+	 * public and auth endpoints. When omitted in a browser, the configured
+	 * app-wide coordinator is used.
+	 */
+	session?: SessionCoordinator<any> | false;
 	timeoutMs?: number;
 	maxRetries?: number;
 	retryStatuses?: number[];

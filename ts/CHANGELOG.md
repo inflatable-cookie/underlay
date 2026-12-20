@@ -4,6 +4,61 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- Shared client session coordinator from
+  `@inflatable-cookie/underlay/client/session`: `createSessionCoordinator()`,
+  `configureSessionCoordinator()`, `getSessionCoordinator()`, and the
+  `SessionCoordinator`/`SessionRefreshOutcome` types. It is framework-free,
+  owns the access token and expiry, shares one refresh per page, uses a
+  configurable Web Locks name for tab turn-taking, retries once on
+  `auth.token_invalid`, and returns `success`, `temporary`, `revoked`, or
+  `stale` outcomes. App login, registration, 2FA, route, and user types stay
+  in app callbacks; cookie and body-token transport are both supported. A
+  browser app-wide binding lets per-call clients share it, with
+  `session: false` (or `auth: false`) opt-outs for public/auth endpoints. The
+  binding throws during SSR and server renders use per-request coordinators or
+  token stores instead of module-global state. Impact class: `additive` for
+  `underlay-reference` and Acowtancy; existing `client/http` exports and app
+  auth managers keep working. See the
+  [session coordinator guide](../docs/guides/065-session-management.md#shared-browser-session-coordinator-client-session)
+  and the [upgrade note](../docs/guides/190-upgrade-compatibility.md#shared-client-session-coordinator-2026-12-20).
+  - Acowtancy migration: in `packages/cattle-grid/src/utils/auth-manager.ts`
+    and `client-factory.ts`, replace the token store, per-page refresh promise,
+    Web Locks wrapper, generation guard, and `auth.token_invalid` retry with a
+    cookie-mode coordinator using an app-unique lock name (for example
+    `"acowtancy-auth-refresh"`). Keep `authCommands`, user/session types, and
+    login/register/2FA/passkey callbacks in the app through
+    `login()`/`setSession()`/`logout()`; bind once in the browser, keep
+    per-call clients on the binding, give `credentials: "include"` auth/CSRF
+    clients `session: false`, map refresh results with `extractTokens`, and
+    surface the separately exposed 429 state/outcome.
+  - underlay-reference migration: in `packages/acme-client/src/utils/auth-manager.ts`
+    and `client-factory.ts`, replace the token store, `refreshOnce`, and
+    `sharedRefreshInFlight` with a coordinator bound for browser clients and
+    `session: false` on login/register/refresh/public clients. Keep
+    `AuthSession`/user types and app callbacks in the app, use cookie mode in
+    the browser and body mode where refresh tokens are app-managed, and keep
+    temporary failures (including 429) from signing the user out.
+
+### Fixed
+
+- Refresh failure classification now treats only HTTP 400, 401, and 403 from
+  the refresh endpoint as revoked; every other failure, including statusless
+  transport, abort, or app errors as well as network errors, 5xx, 429, and
+  other non-revoked statuses, is transient and preserves the session.
+  `isTransientRefreshError()` is the single shared rule, and
+  `isRefreshRateLimitedError()` exposes 429 separately. Impact class:
+  `additive`.
+- A request whose session is logged out or replaced while obtaining its token
+  or during proactive refresh is rejected before sending, and a delayed 401
+  from a logged-out or replaced session is rejected instead of refreshing or
+  replaying against the next session. Body-token mode retains its refresh token
+  across a same-session refresh that omits it, but clears it when a replacement
+  login/session omits it so one user cannot inherit another user's refresh
+  token. A synchronously failed refresh cannot leave a settled promise cached.
+  Impact class: `additive`.
+
 ## [0.20.0] - 2026-12-19
 
 ### Breaking

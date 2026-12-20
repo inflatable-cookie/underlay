@@ -159,7 +159,7 @@ describe("client/useAuth init", () => {
 		});
 	});
 
-	it("sets anonymous with null error when refresh throws non-http error during init", async () => {
+	it("preserves tokens and sets anonymous with null error when refresh throws statusless error during init", async () => {
 		const { commands, tokenStore } = makeDeps();
 		commands.session.mockRejectedValue(new UnderlayHttpError(401, "Unauthorized"));
 		commands.refresh.mockRejectedValue(new Error("refresh exploded"));
@@ -167,7 +167,7 @@ describe("client/useAuth init", () => {
 
 		await auth.init();
 
-		expect(tokenStore.clear).toHaveBeenCalledOnce();
+		expect(tokenStore.clear).not.toHaveBeenCalled();
 		expect(get(auth.state)).toEqual({
 			status: "anonymous",
 			session: null,
