@@ -465,6 +465,11 @@ Rules:
 - initialization may attempt refresh-on-401 to recover a browser session
 - retained runtime helpers may depend on global auth configuration, but they
   must not assume any one app’s store implementation
+- `AuthConfig` requires `getToken`; `onRefresh` is optional. Without a refresh
+  handler, a 401 is surfaced as the original error and the request is not
+  retried. When a fetcher uses a bound session coordinator's HTTP client, it
+  can omit `onRefresh`; a request with its own `Authorization` header bypasses
+  the coordinator and still needs a handler or must drop that header.
 
 ### Client session coordinator
 

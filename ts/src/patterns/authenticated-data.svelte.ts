@@ -32,9 +32,9 @@ import {
  *   import { auth } from '$lib/stores/auth';
  *
  *   configureAuth({
- *     getToken: () => auth.getToken(),
- *     onRefresh: auth.getRefreshHandler()
+ *     getToken: () => auth.getToken()
  *   });
+ *   // Add onRefresh when the fetcher does not use an HTTP client that handles refresh.
  * </script>
  * ```
  *

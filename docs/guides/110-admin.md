@@ -127,6 +127,11 @@ export const handleError: HandleServerError = async ({ error: err }) => {
 
 For SPA admin apps, configure auth and shared runtime services in `(app)/+layout.svelte`:
 
+After binding a `client/session` coordinator for the API (see the
+[session management guide](./065-session-management.md#shared-browser-session-coordinator-client-session)),
+`configureAuth()` needs only a token getter for requests handled by that
+coordinator:
+
 - `configureAuth()` for automatic token refresh in `useAuthenticatedData()`
 - toast context (`createToastStore()` + Poodle `ToastHost`)
 - Nightfire strategy loading (`configureNightfireStrategies()`)
@@ -142,9 +147,9 @@ section is only about the retained runtime services that belong in the layout.
   import { nightfireCommands } from "@cattle-grid";
   import { auth } from "$lib/stores/auth";
 
+  // When client/session is bound for this API, it owns 401 refresh.
   configureAuth({
     getToken: () => auth.getToken(),
-    onRefresh: auth.getRefreshHandler()
   });
 
   configureNightfireStrategies({
@@ -156,6 +161,10 @@ section is only about the retained runtime services that belong in the layout.
   });
 </script>
 ```
+
+Commands that pass their own `Authorization` header skip the bound coordinator.
+Keep an `onRefresh` handler for those commands, or remove the header so the
+coordinator can attach its token and refresh the request.
 
 ### 5) Optimistic Concurrency (`If-Match` / `412`)
 

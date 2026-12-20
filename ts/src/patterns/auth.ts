@@ -20,10 +20,11 @@ export interface AuthConfig {
 	getToken: () => string | null;
 
 	/**
-	 * Function to refresh the access token.
+	 * Optional function to refresh the access token after a 401.
 	 * Should return the new token on success, or null if refresh failed.
+	 * When omitted, the original 401 is surfaced without retrying the request.
 	 */
-	onRefresh: (fetchFn: typeof fetch) => Promise<string | null>;
+	onRefresh?: (fetchFn: typeof fetch) => Promise<string | null>;
 
 	/**
 	 * Reactive getter for whether auth is still initializing.
@@ -70,10 +71,8 @@ export function subscribeAuthConfig(listener: () => void): () => void {
  *   import { configureAuth } from '@inflatable-cookie/underlay/runtime/auth';
  *   import { auth } from '$lib/stores/auth';
  *
- *   configureAuth({
- *     getToken: () => auth.getToken(),
- *     onRefresh: auth.getRefreshHandler()
- *   });
+ *   configureAuth({ getToken: () => auth.getToken() });
+ *   // Add onRefresh when requests do not use an HTTP client that handles refresh.
  * </script>
  * ```
  */

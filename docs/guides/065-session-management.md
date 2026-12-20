@@ -985,6 +985,18 @@ const http = createHttpClient({ baseUrl, fetch });
 await http.get("/v1/items"); // attaches the coordinator token, refreshes once on 401
 ```
 
+If `useAuthenticatedData()` uses these bound clients, `configureAuth()` only
+needs the token getter; the client handles refresh and a delayed 401 from a
+replaced session is rejected without replaying with the new user's token:
+
+```ts
+configureAuth({ getToken: () => session.getAccessToken() });
+```
+
+Requests that pass their own `Authorization` header skip the coordinator. Keep
+an `onRefresh` handler for those commands, or remove the explicit header so the
+bound client can attach the coordinator token and refresh the request.
+
 Clients built for any other origin behave as if nothing were bound, so a
 third-party API client never receives the session token and its 401s never
 trigger a refresh. `configureSessionCoordinator()` requires a non-empty list
@@ -1560,12 +1572,9 @@ In your app's authenticated layout, configure the global auth handlers:
   import { configureAuth } from '@inflatable-cookie/underlay/runtime/auth';
   import { auth, authLoading, currentUser } from '$lib/stores/auth';
 
-  // Configure global auth handlers for useAuthenticatedData
-  // This enables automatic token refresh on 401 errors
-  // and automatic initial fetch when auth is ready
+  // When client/session is bound for this API, it owns 401 refresh.
   configureAuth({
     getToken: () => auth.getToken(),
-    onRefresh: auth.getRefreshHandler(),
     getAuthLoading: () => $authLoading,
     getCurrentUser: () => $currentUser
   });
@@ -1579,18 +1588,20 @@ When `configureAuth()` is called, it registers handlers:
 | Handler | Purpose |
 |---------|---------|
 | `getToken` | Returns the current access token (synchronous) |
-| `onRefresh` | Attempts to refresh the token, returns new token or null |
+| `onRefresh` | Optional refresh callback for 401 errors. If omitted, the original 401 is surfaced without retrying. |
 | `getAuthLoading` | (Optional) Reactive getter for auth loading state — enables auto-fetch |
 | `getCurrentUser` | (Optional) Reactive getter for current user — enables auto-fetch |
+
+When requests use a bound `client/session` HTTP client, omit `onRefresh` and
+let that client coordinate refresh. Commands that pass their own `Authorization`
+header bypass the coordinator; keep a handler for those or remove the header.
 
 When both `getAuthLoading` and `getCurrentUser` are provided, `useAuthenticatedData` automatically creates an internal `$effect` that calls `tryFetch` when auth is ready. This eliminates the need for manual `$effect` wiring in each component.
 
 When `useAuthenticatedData` makes an API call and receives a 401 error:
 
-1. **Check for refresh handler** - If `onRefresh` is configured, proceed
-2. **Attempt refresh** - Call `onRefresh(fetch)` to get a new token
-3. **Retry on success** - If refresh returns a new token, retry the original request
-4. **Propagate on failure** - If refresh returns null, propagate the original error
+1. If a handler is configured, call `onRefresh(fetch)` and retry with its token on success.
+2. If the handler is missing, or refresh returns no token, surface the original 401 without replaying the request.
 
 ```
 ┌─────────────────┐         ┌─────────────────┐         ┌─────────────────┐
