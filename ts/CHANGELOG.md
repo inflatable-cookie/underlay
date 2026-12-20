@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-20
+
 ### Added
 
 - Shared client session coordinator from
@@ -72,6 +74,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   login/session omits it so one user cannot inherit another user's refresh
   token. A synchronously failed refresh cannot leave a settled promise cached.
   Impact class: `additive`.
+- Adopt `rust-v0.20.1` and `ts-v0.20.1` together: the 10-second lock wait relies
+  on the server accepting overlapping refreshes. Peer ranges, wire 1.0 and
+  config 3.0 are unchanged. To roll back, pin `rust-v0.20.0` and `ts-v0.20.0`,
+  and undo any move to `client/session`.
 
 ## [0.20.0] - 2026-12-19
 
