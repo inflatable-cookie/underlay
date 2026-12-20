@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-20
+
 ### Changed
 
 - Session refresh now tolerates ordinary concurrent tabs and page reloads
@@ -39,7 +41,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   to revoke the session, or expected an older access token to stop after a
   refresh, need updating; callers that consumed access-token claim roles should
   expect the session record's roles from `verify_access_principal`.
-- Rollback: pin the previous compatible Rust train. There is no schema or
+- Adopt `rust-v0.20.1` and `ts-v0.20.1` together. Wire 1.0 and config 3.0 are
+  unchanged.
+- Rollback: pin `rust-v0.20.0` and `ts-v0.20.0`. There is no schema or
   repository trait change, and rotation continues to write access-token
   fingerprints, so existing session rows work with the older behavior. Remove
   any use of the new `SessionServiceConfig::refresh_replay_window` builder if
