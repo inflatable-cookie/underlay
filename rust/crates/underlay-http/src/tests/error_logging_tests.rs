@@ -32,7 +32,12 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a Postgres test database"]
+    // The log lock serialises this test's first `trace_layer` span-callsite hit
+    // against scoped capture tests. `#[tokio::test]` runs on a current-thread
+    // runtime, so the guard cannot block another task that needs it.
+    #[allow(clippy::await_holding_lock)]
     async fn middleware_persists_response_request_id_and_handler_context() {
+        let _log_lock = crate::log_capture::lock();
         let db = TestDb::new().await;
         db.run_migrations("./migrations")
             .await

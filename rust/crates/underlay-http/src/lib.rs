@@ -52,6 +52,10 @@ mod error_logging_tests;
 #[path = "tests/responses_tests.rs"]
 mod responses_tests;
 
+#[cfg(test)]
+#[path = "tests/log_capture.rs"]
+mod log_capture;
+
 pub use crate::cached_list::{CachedListEndpoint, CachedListResponse};
 pub use crate::caching::{
     etag_header_value, if_match_matches, if_none_match_matches, strong_etag_for_version,

@@ -92,38 +92,14 @@ fn get_strong_etag_round_trips_through_if_match_and_fails_after_version_change()
 #[cfg(feature = "tracing")]
 #[test]
 fn if_match_matches_logs_diagnostic_when_server_current_etag_is_weak() {
-    use std::io;
-    use std::sync::Mutex;
-
-    #[derive(Clone, Default)]
-    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-
-    impl io::Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let buf = SharedBuf::default();
-    let writer_buf = buf.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer_buf.clone())
-        .finish();
-
     let weak_current = weak_etag_for_bytes(br#"{"id":1}"#);
     let mut headers = HeaderMap::new();
     headers.insert(IF_MATCH, etag_header_value(&weak_current).unwrap());
 
-    let matched =
-        tracing::subscriber::with_default(subscriber, || if_match_matches(&headers, &weak_current));
+    let (matched, logs) =
+        crate::log_capture::capture_fmt_output(|| if_match_matches(&headers, &weak_current));
     assert!(!matched, "RFC 9110 strong comparison must remain strict");
 
-    let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
     assert!(
         logs.contains("weak current ETag") && logs.contains("strong_etag_for_version"),
         "expected weak-tag diagnostic in logs, got: {logs}"
@@ -179,6 +155,7 @@ fn if_none_match_matches_exact_or_wildcard() {
 
 #[test]
 fn if_match_matches_exact_or_wildcard() {
+    let _log_lock = crate::log_capture::lock();
     let current = "W/\"abc\"";
 
     let mut headers = HeaderMap::new();
