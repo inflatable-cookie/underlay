@@ -410,4 +410,99 @@ describe("client/session HTTP integration", () => {
 		expect(coordinator.getAccessToken()).toBe("new-user-access");
 		expect(onLogout).not.toHaveBeenCalled();
 	});
+
+	it("rejects a mutation if the session is replaced during a proactive token refresh", async () => {
+		vi.stubGlobal("navigator", {});
+		let clock = 1_000;
+		const refreshStarted = deferred<void>();
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(async () => {
+			refreshStarted.resolve();
+			return finishRefresh.promise;
+		});
+		const coordinator = createSessionCoordinator({
+			now: () => clock,
+			refreshBufferSeconds: 60,
+			refresh,
+		});
+		coordinator.setSession({
+			accessToken: "user-a-expired",
+			refreshToken: "refresh-a",
+			expiresIn: 120,
+		});
+		clock += 130_000;
+		const fetchMock = vi.fn(async () => jsonResponse(200, { data: { ok: true } }));
+		const http = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const pendingMutation = http.post("/mutate", { value: 1 });
+		await refreshStarted.promise;
+		await coordinator.login(async () => ({
+			accessToken: "user-b-access",
+			refreshToken: "refresh-b",
+			expiresIn: 120,
+		}));
+		finishRefresh.resolve({
+			accessToken: "stale-user-a-refreshed",
+			refreshToken: "refresh-a-2",
+			expiresIn: 120,
+		});
+
+		await expect(pendingMutation).rejects.toMatchObject({
+			status: 0,
+			message: "Session changed while preparing request",
+			envelope: { error: { code: "session_changed" } },
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(coordinator.getAccessToken()).toBe("user-b-access");
+		expect(coordinator.getRefreshToken()).toBeNull();
+	});
+
+	it("rejects a request if logout happens during a proactive token refresh", async () => {
+		vi.stubGlobal("navigator", {});
+		let clock = 1_000;
+		const refreshStarted = deferred<void>();
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(async () => {
+			refreshStarted.resolve();
+			return finishRefresh.promise;
+		});
+		const coordinator = createSessionCoordinator({
+			now: () => clock,
+			refreshBufferSeconds: 60,
+			refresh,
+		});
+		coordinator.setSession({
+			accessToken: "user-a-expired",
+			refreshToken: "refresh-a",
+			expiresIn: 120,
+		});
+		clock += 130_000;
+		const fetchMock = vi.fn(async () => jsonResponse(200, { data: { ok: true } }));
+		const http = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const pending = http.get("/protected");
+		await refreshStarted.promise;
+		await coordinator.logout();
+		finishRefresh.resolve({
+			accessToken: "stale-user-a-refreshed",
+			refreshToken: "refresh-a-2",
+			expiresIn: 120,
+		});
+
+		await expect(pending).rejects.toMatchObject({
+			status: 0,
+			message: "Session changed while preparing request",
+			envelope: { error: { code: "session_changed" } },
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(coordinator.getAccessToken()).toBeNull();
+	});
 });

@@ -50,11 +50,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `isTransientRefreshError()` is the single shared rule, and
   `isRefreshRateLimitedError()` exposes 429 separately. Impact class:
   `additive`.
-- A delayed 401 from a logged-out or replaced session is rejected instead of
-  refreshing or replaying against the next session. Body-token mode retains its
-  refresh token across a same-session refresh that omits it, but clears it when
-  a replacement login/session omits it so one user cannot inherit another
-  user's refresh token. Impact class: `additive`.
+- A request whose session is logged out or replaced while obtaining its token
+  or during proactive refresh is rejected before sending, and a delayed 401
+  from a logged-out or replaced session is rejected instead of refreshing or
+  replaying against the next session. Body-token mode retains its refresh token
+  across a same-session refresh that omits it, but clears it when a replacement
+  login/session omits it so one user cannot inherit another user's refresh
+  token. A synchronously failed refresh cannot leave a settled promise cached.
+  Impact class: `additive`.
 
 ## [0.20.0] - 2026-12-19
 

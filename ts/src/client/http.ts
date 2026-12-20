@@ -84,6 +84,15 @@ function requestAborted(): UnderlayHttpError {
 	});
 }
 
+function sessionChangedError(): UnderlayHttpError {
+	return new UnderlayHttpError(0, "Session changed while preparing request", {
+		error: {
+			code: "session_changed",
+			message: "Session changed while preparing request",
+		},
+	});
+}
+
 function waitForRefresh<T>(refresh: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
 	if (!signal) return refresh;
 
@@ -458,6 +467,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 			sessionCoordinator !== null &&
 			sessionCoordinator.getSessionGeneration() !== startedSessionGeneration;
 		const startedWithToken = hasExplicitAuth ? null : ((await getAccessToken?.()) ?? null);
+		if (!hasExplicitAuth && sessionChanged()) throw sessionChangedError();
 
 		const attempt = (token: string | null) =>
 			rawRequest<T>({ ...req, headers: authHeaders(req, token) }, requestOptions);

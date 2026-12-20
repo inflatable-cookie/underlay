@@ -431,8 +431,13 @@ Rules:
 - body mode retains its refresh token across a same-session refresh that omits
   it, but a replacement login/session clears it when the new result omits it so
   one user cannot inherit another user's refresh token
-- a delayed 401 from a logged-out or replaced session is rejected instead of
-  triggering a refresh or replaying with the next session's token
+- a request whose session is logged out or replaced while obtaining its token
+  or during a proactive refresh is rejected before sending; a delayed 401 from
+  a logged-out or replaced session is rejected instead of triggering a refresh
+  or replaying with the next session's token
+- a synchronously failed refresh (such as a missing refresh callback) cannot
+  leave a settled promise cached; a later refresh with an explicit operation
+  still runs
 - a cookie-mode refresh that fails with `401 auth.token_invalid` retries once
   after losing a rotation race; a second refusal is revoked
 - a refresh that finishes after login, logout, or session replacement resolves

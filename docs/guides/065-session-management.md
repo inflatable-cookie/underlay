@@ -993,8 +993,10 @@ App flows use callbacks and keep their own types and loading/error state:
   5xx, and 429 - is `temporary`, keeps the session, and lets the caller retry.
   Read `outcome.rateLimited` or `session.getState().rateLimited` to show a 429
   notice; `isTransientRefreshError()` is the shared classification rule.
-- A delayed 401 from a logged-out or replaced session is rejected instead of
-  refreshing or replaying with the next session's token.
+- A request whose session is logged out or replaced while obtaining its token
+  or during proactive refresh is rejected before sending, and a delayed 401
+  from a logged-out or replaced session is rejected instead of refreshing or
+  replaying with the next session's token.
 - `session.getTokenProvider()` exposes expiry-aware token access for custom
   HTTP clients; `client/session` exports the same coordinator for `body` mode
   (stored refresh token, retained across a same-session refresh that omits it

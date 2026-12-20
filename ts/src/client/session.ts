@@ -399,7 +399,10 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		updateState({ refreshing: true });
 
 		let pending!: Promise<SessionRefreshOutcome<TResult>>;
-		pending = (async (): Promise<SessionRefreshOutcome<TResult>> => {
+		// Start on a microtask so a synchronous failure (for example, a missing
+		// refresh handler) runs its finally after pending is cached, never leaving a
+		// settled failure permanently in refreshPromise.
+		pending = Promise.resolve().then(async (): Promise<SessionRefreshOutcome<TResult>> => {
 			try {
 				const refreshOperation = operation ?? options.refresh;
 				if (!refreshOperation) {
@@ -501,7 +504,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 				if (controller) lockWaitControllers.delete(controller);
 				if (refreshPromise === pending) refreshPromise = null;
 			}
-		})();
+		});
 
 		refreshPromise = pending;
 		return pending;
@@ -523,14 +526,16 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	function getTokenProvider(): () => Promise<string | null> {
 		return async () => {
 			if (activeLogoutGeneration !== null || !hasKnownSession()) return null;
+			const providerGeneration = sessionGeneration;
 
 			if (isExpired(refreshBufferSeconds)) {
 				const outcome = await startRefresh(undefined, true);
+				if (providerGeneration !== sessionGeneration) return null;
 				if (outcome.status === "revoked") return null;
 				if (outcome.status === "temporary" && isExpired(0)) return null;
-				if (outcome.status === "stale" && activeLogoutGeneration !== null) return null;
 			}
 
+			if (providerGeneration !== sessionGeneration) return null;
 			return state.accessToken;
 		};
 	}

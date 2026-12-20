@@ -600,6 +600,30 @@ describe("client/session coordinator", () => {
 		expect(refresh).toHaveBeenCalledTimes(1);
 	});
 
+	it("clears a synchronously failed refresh promise so a later explicit operation can run", async () => {
+		vi.stubGlobal("navigator", {});
+		let clock = 1_000;
+		const coordinator = createSessionCoordinator({
+			now: () => clock,
+			refreshBufferSeconds: 60,
+		});
+		coordinator.setSession({ accessToken: "expired", refreshToken: "refresh-1", expiresIn: 120 });
+
+		clock += 130_000;
+		await expect(coordinator.getTokenProvider()()).resolves.toBeNull();
+
+		const operation = vi.fn(async () => ({
+			accessToken: "recovered",
+			refreshToken: "refresh-2",
+			expiresIn: 120,
+		}));
+		const outcome = await coordinator.refresh(operation);
+
+		expect(operation).toHaveBeenCalledTimes(1);
+		expect(outcome).toMatchObject({ status: "success", accessToken: "recovered" });
+		expect(coordinator.getAccessToken()).toBe("recovered");
+	});
+
 	it("returns no token for an expired temporary failure but keeps the session", async () => {
 		vi.stubGlobal("navigator", {});
 		let clock = 1_000;
