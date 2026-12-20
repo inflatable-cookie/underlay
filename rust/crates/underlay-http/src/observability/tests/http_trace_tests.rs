@@ -46,11 +46,11 @@ impl Visit for SpanFieldVisitor {
 }
 
 fn span_name_for_request(req: &Request<()>) -> Option<&'static str> {
-    let subscriber = registry();
-    let _guard = tracing::subscriber::set_default(subscriber);
-    let mut make_span = UnderlayMakeSpan;
-    let span = make_span.make_span(req);
-    span.metadata().map(|meta| meta.name())
+    crate::log_capture::with_subscriber(registry(), || {
+        let mut make_span = UnderlayMakeSpan;
+        let span = make_span.make_span(req);
+        span.metadata().map(|meta| meta.name())
+    })
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn make_span_records_path_without_query_string() {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let subscriber = registry().with(SpanFieldCapture(Arc::clone(&captured)));
 
-    tracing::subscriber::with_default(subscriber, || {
+    crate::log_capture::with_subscriber(subscriber, || {
         let mut make_span = UnderlayMakeSpan;
         drop(make_span.make_span(&req));
     });
