@@ -4,6 +4,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Security
+
+- The workspace requires `serde_json` 1.0.157 or later, which fixes
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Every published
+  crate that depends on `serde_json` inherits the floor. Apps that resolve
+  an older `serde_json` through their own dependencies should move to 1.0.157
+  too. The lockfile moves
+  `serde`, `serde_core` and `serde_derive` to 1.0.230 and `pin-project-lite` to
+  0.2.19, which replace yanked releases. Impact class: `additive`. The Rust
+  MSRV is unchanged at 1.97.1. There is no version bump.
+
 ## [0.20.2] - 2026-12-20
 
 ### Changed
