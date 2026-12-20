@@ -131,6 +131,9 @@ export const buildOnly = true;
     // ENVIRONMENT comment after a closed block comment.
 export const closedTemplate = `done`;
 // ENVIRONMENT comment after a closed template literal.
+// the build doesn't read ENVIRONMENT here.
+// use `ENVIRONMENT` here as docs.
+// see ${ENVIRONMENT} docs.
 EOF
 	cat > "$root/svelte.config.js" <<'EOF'
     // ENVIRONMENT is mentioned in this indented comment only.
@@ -402,6 +405,8 @@ export const templateStart = `;
 /*
 // ENVIRONMENT mentioned inside a block comment
 */
+export const continuedString = 'abc\
+ // x' + process.env.ENVIRONMENT;
 EOF
 }
 
@@ -570,7 +575,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 13 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 14 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -602,6 +607,11 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		! grep -Eq 'vite\.config\.ts:[0-9]+:.*\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT" ||
 		! grep -Eq 'vite\.config\.ts:[0-9]+:// ENVIRONMENT mentioned inside a block comment' <<<"$UNSAFE_OUTPUT"; then
 		echo "//-led lines hiding a read after */ or inside a template literal, and //-led lines inside a block comment, were not all reported for build-env-read under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if ! grep -Eq 'vite\.config\.ts:[0-9]+:.*// x.*process\.env\.ENVIRONMENT' <<<"$UNSAFE_OUTPUT"; then
+		echo "a read on a //-led line continuing a backslash-continued string was not reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi

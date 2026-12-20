@@ -20,8 +20,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `*generate-public-config*` files, so comments mentioning `ENVIRONMENT` no
   longer need rewording. Code with a trailing `//` comment, a line with `//`
   inside a string, and lines in or after a `/* */` block still fail,
-  including `//`-led lines inside a block comment or template literal, and
-  the existing per-line `conformance: allow` waiver is unchanged. Impact class:
+  including `//`-led lines inside a block comment, template literal, or
+  backslash-continued string. The existing per-line
+  `conformance: allow` waiver is unchanged. Impact class:
   `additive`; consumers need no code change. To roll back, pin the previous
   `ts-v0.21.0`.
 

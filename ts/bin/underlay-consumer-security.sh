@@ -408,12 +408,16 @@ if ! skip "build-env-read"; then
   # only when it starts in plain code. Matching the file text directly
   # keeps the `path:line:` prefix that `rg -n` adds from hiding that
   # leading marker, and tracking `/* */` block, string, and template state
-  # across lines keeps a `//`-led line inside a block comment or template
-  # literal (where `//` is not a comment) from passing. A `//`-led line
-  # containing `*/`, a backtick, a quote, or `${` also still counts.
-  # Every other ENVIRONMENT line counts too, including code with a
-  # trailing `//` comment and a line with `//` inside a string: for a
-  # security check a false alarm is better than a missed read.
+  # across lines keeps a `//`-led line inside a block comment, a template
+  # literal, or a backslash-continued string (where `//` is not a comment)
+  # from passing. Every other ENVIRONMENT line counts too, including code
+  # with a trailing `//` comment and a line with `//` inside a string: for
+  # a security check a false alarm is better than a missed read.
+  #
+  # Limitation: regex literals are not modelled, so a `//` inside a regex
+  # makes the scanner stop scanning that line and can miss a template or
+  # block opening later on it. Modelling regex literals needs expression
+  # context this line scanner does not track.
   raw_hits=""
   while IFS= read -r -d '' file; do
     file_hits=$(awk -v file="$file" '
@@ -502,17 +506,17 @@ if ! skip "build-env-read"; then
             i++
           }
         }
+        # Quoted strings end at the newline unless it is escaped by a
+        # trailing backslash, which carries the string onto the next line.
         top = top_mode()
-        if (top == "sq" || top == "dq") pop_mode()
+        if ((top == "sq" || top == "dq") && substr(line, len, 1) != "\\") pop_mode()
       }
       {
         line = $0
         special_at_start = start_is_special()
         is_comment_only = (line ~ /^[[:space:]]*\/\//)
-        has_suspicious = index(line, "*/") || index(line, bt) || \
-          index(line, sq) || index(line, "\"") || index(line, "${")
         if (index(line, "ENVIRONMENT") && \
-            !(is_comment_only && !special_at_start && !has_suspicious)) {
+            !(is_comment_only && !special_at_start)) {
           printf "%s:%d:%s\n", file, NR, line
         }
         scan_line(line)
