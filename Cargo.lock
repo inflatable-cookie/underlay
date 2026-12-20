@@ -3098,8 +3098,8 @@ dependencies = [
 
 [[package]]
 name = "nightfire"
-version = "0.7.2"
-source = "git+https://github.com/inflatable-cookie/nightfire.git?tag=v0.7.2#0ffc09ffd6379f89046a9e9b8ba5988f9f59812d"
+version = "0.7.3"
+source = "git+https://github.com/inflatable-cookie/nightfire.git?tag=v0.7.3#3ac899b8ad43f1e1353487e04f99d6ad9d3f9598"
 dependencies = [
  "blake3",
  "serde",
