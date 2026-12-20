@@ -2,6 +2,17 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- The development dependency `@inflatable-cookie/nightfire` moves to `0.7.4`.
+  The peer range `>=0.7.1 <0.8` is unchanged, and the Rust `nightfire` tag
+  stays at `v0.7.2`. Nightfire 0.7.4 closes the slash command palette on an
+  outside press and returns focus after a table confirmation is cancelled.
+  No Underlay source renders `SlashCommandPalette` or handles its `onClose`,
+  so no component code changes.
+
 ## [0.21.0] - 2026-12-20
 
 ### Breaking
