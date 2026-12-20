@@ -252,6 +252,21 @@ Refresh replay window:
 - a replay is logged at info level with the session id; tokens are never logged
 - the refresh replay window causes no `SessionRepository` or database change
 
+Logout during refresh rotation:
+
+- `SessionService::logout` ends an active session when given its current
+  refresh token or the immediately previous token inside the configured replay
+  window; it returns no token
+- logout uses the same previous-token version, rebuilt-fingerprint, and
+  issued-at window classification as refresh, but an invalid logout token does
+  not revoke the session
+- if the session rotates after logout reads it but before its conditional
+  revoke, logout re-reads and retries with the same bounded CAS retry limit as
+  refresh; a token that is then more than one version behind is refused
+- a zero replay window, a previous token outside the window, or a token two or
+  more versions old is refused; a logout for an already-ended session still
+  returns `SessionRevoked`
+
 Access-token verification:
 
 - `verify_access_principal` checks the JWT, the active session, and the

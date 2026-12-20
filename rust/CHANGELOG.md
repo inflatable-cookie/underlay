@@ -16,8 +16,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   replaying does not extend the window. Tokens older than one version, tokens
   outside the window, and rebuild fingerprint mismatches keep their existing
   behavior (older/outside replays revoke the family; a rebuild mismatch
-  refuses without revoking). A refresh that loses the rotation CAS re-reads the
-  session and takes the same path instead of returning `auth.token_invalid`.
+  refuses without revoking). Logout accepts the current refresh token or the
+  immediately previous token inside the same window, ends the session without
+  issuing a token, and retries its conditional revoke after a concurrent
+  rotation. Older, outside-window, zero-window, and already-ended logout cases
+  remain refused. A refresh that loses the rotation CAS re-reads the session
+  and takes the same path instead of returning `auth.token_invalid`.
   `verify_access_principal` now checks the JWT, active session, and subject
   without requiring the newest access-token fingerprint, and returns roles from
   the session record so a refresh's role update reaches every tab. Access-token

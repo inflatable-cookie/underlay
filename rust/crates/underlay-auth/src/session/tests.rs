@@ -5,7 +5,7 @@ use std::time::Duration;
 use crate::jwt::{token_fingerprint, JwtConfig, JwtService};
 use crate::{AuthError, AuthResult};
 use async_trait::async_trait;
-use tokio::sync::Barrier;
+use tokio::sync::{Barrier, Notify};
 use underlay_core::Uuid;
 
 use crate::session::repository::{AccountProvider, AccountState, AccountStatus, SessionRepository};
@@ -16,6 +16,8 @@ struct InMemoryRepo {
     sessions: Mutex<HashMap<Uuid, SessionRecord>>,
     revoke_calls: Mutex<Vec<(Uuid, String)>>,
     rotation_barrier: Option<Barrier>,
+    rotation_notification: Option<Arc<Notify>>,
+    revoke_wait_for_rotation: Mutex<Option<Arc<Notify>>>,
 }
 
 impl InMemoryRepo {
@@ -24,6 +26,8 @@ impl InMemoryRepo {
             sessions: Mutex::new(HashMap::new()),
             revoke_calls: Mutex::new(Vec::new()),
             rotation_barrier: None,
+            rotation_notification: None,
+            revoke_wait_for_rotation: Mutex::new(None),
         }
     }
 }
@@ -62,6 +66,10 @@ impl SessionRepository for InMemoryRepo {
             return Ok(false);
         }
         sessions.insert(session.id, session.clone());
+        drop(sessions);
+        if let Some(notification) = &self.rotation_notification {
+            notification.notify_one();
+        }
         Ok(true)
     }
 
@@ -81,6 +89,11 @@ impl SessionRepository for InMemoryRepo {
         expected: &SessionRecord,
         reason: &str,
     ) -> AuthResult<bool> {
+        let rotation_notification = self.revoke_wait_for_rotation.lock().unwrap().take();
+        if let Some(notification) = rotation_notification {
+            notification.notified().await;
+        }
+
         let mut sessions = self.sessions.lock().unwrap();
         let Some(current) = sessions.get_mut(&expected.id) else {
             return Ok(false);
@@ -834,28 +847,135 @@ async fn deleted_account_is_refused_on_replay_path() {
 }
 
 #[tokio::test]
-async fn logout_rejects_a_superseded_refresh_token_and_accepts_the_current_one() {
+async fn logout_accepts_the_immediately_previous_refresh_token_inside_the_window() {
     let (service, _) = service_with(AccountStatus::Active, &["user"]);
     let user_id = Uuid::new_v7();
     let (tokens, _) = service.create_session(user_id, vec![], None).await.unwrap();
     let rotated = service.refresh(&tokens.refresh_token, None).await.unwrap();
 
+    service.logout(&tokens.refresh_token).await.unwrap();
+    for access_token in [&tokens.access_token, &rotated.tokens.access_token] {
+        assert!(matches!(
+            service.verify_access_principal(access_token).await,
+            Err(AuthError::SessionRevoked)
+        ));
+    }
+    assert!(matches!(
+        service.logout(&rotated.tokens.refresh_token).await,
+        Err(AuthError::SessionRevoked)
+    ));
+
+    let current_user_id = Uuid::new_v7();
+    let (current_tokens, _) = service
+        .create_session(current_user_id, vec![], None)
+        .await
+        .unwrap();
+    service.logout(&current_tokens.refresh_token).await.unwrap();
+}
+
+#[tokio::test]
+async fn logout_refuses_two_versions_back_and_zero_window_tokens() {
+    let (service, _) = service_with(AccountStatus::Active, &["user"]);
+    let user_id = Uuid::new_v7();
+    let (tokens, _) = service.create_session(user_id, vec![], None).await.unwrap();
+    let v2 = service.refresh(&tokens.refresh_token, None).await.unwrap();
+    let v3 = service
+        .refresh(&v2.tokens.refresh_token, None)
+        .await
+        .unwrap();
     assert!(matches!(
         service.logout(&tokens.refresh_token).await,
-        Err(AuthError::TokenFingerprintMismatch)
+        Err(AuthError::TokenInvalid)
+    ));
+    assert!(service
+        .verify_access_principal(&v3.tokens.access_token)
+        .await
+        .is_ok());
+
+    let (service, _) = service_with(AccountStatus::Active, &["user"]);
+    let service = service.with_config(
+        crate::session::SessionServiceConfig::default().with_refresh_replay_window(Duration::ZERO),
+    );
+    let zero_user_id = Uuid::new_v7();
+    let (zero_tokens, _) = service
+        .create_session(zero_user_id, vec![], None)
+        .await
+        .unwrap();
+    let zero_rotated = service
+        .refresh(&zero_tokens.refresh_token, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        service.logout(&zero_tokens.refresh_token).await,
+        Err(AuthError::TokenInvalid)
+    ));
+    assert!(service
+        .verify_access_principal(&zero_rotated.tokens.access_token)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn logout_refuses_the_previous_token_outside_the_window() {
+    let (service, _) = service_with(AccountStatus::Active, &["user"]);
+    let service = service.with_config(
+        crate::session::SessionServiceConfig::default()
+            .with_refresh_replay_window(Duration::from_secs(1)),
+    );
+    let user_id = Uuid::new_v7();
+    let (tokens, _) = service.create_session(user_id, vec![], None).await.unwrap();
+    let rotated = service.refresh(&tokens.refresh_token, None).await.unwrap();
+
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+    assert!(matches!(
+        service.logout(&tokens.refresh_token).await,
+        Err(AuthError::TokenInvalid)
     ));
     assert!(service
         .verify_access_principal(&rotated.tokens.access_token)
         .await
         .is_ok());
+}
 
-    service.logout(&rotated.tokens.refresh_token).await.unwrap();
-    assert!(matches!(
-        service
-            .verify_access_principal(&rotated.tokens.access_token)
-            .await,
-        Err(AuthError::SessionRevoked)
-    ));
+#[tokio::test]
+async fn logout_re_reads_and_revokes_after_a_concurrent_rotation() {
+    let (config, _) = JwtConfig::generate().unwrap();
+    let rotation_notification = Arc::new(Notify::new());
+    let mut repo = InMemoryRepo::new();
+    repo.rotation_notification = Some(Arc::clone(&rotation_notification));
+    *repo.revoke_wait_for_rotation.lock().unwrap() = Some(Arc::clone(&rotation_notification));
+    let service = SessionService::new(
+        JwtService::new(config).unwrap(),
+        repo,
+        StaticAccounts {
+            status: AccountStatus::Active,
+            roles: vec!["user".into()],
+        },
+    );
+    let user_id = Uuid::new_v7();
+    let (tokens, _) = service
+        .create_session(user_id, vec!["user".into()], None)
+        .await
+        .unwrap();
+    let v2 = service.refresh(&tokens.refresh_token, None).await.unwrap();
+    // Consume the notification from the setup rotation before starting the
+    // race. The next rotation releases logout's first conditional revoke.
+    rotation_notification.notified().await;
+
+    let (logout, v3) = tokio::join!(
+        service.logout(&v2.tokens.refresh_token),
+        service.refresh(&v2.tokens.refresh_token, None),
+    );
+    let v3 = v3.unwrap();
+    logout.unwrap();
+
+    for access_token in [&v2.tokens.access_token, &v3.tokens.access_token] {
+        assert!(matches!(
+            service.verify_access_principal(access_token).await,
+            Err(AuthError::SessionRevoked)
+        ));
+    }
 }
 
 #[tokio::test]
