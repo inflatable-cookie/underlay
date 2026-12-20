@@ -30,7 +30,10 @@ Rust `nightfire` dependency on `v0.7.2`, the tag Underlay uses: Underlay shares
 Nightfire types with your app, and two tags will not compile together. Use Poodle
 0.6.2 or later: earlier versions can load an embed host outside its
 allow-list, and 0.6.2 adds interactive menu triggers and returns focus from
-menus and their dialogs.
+menus and their dialogs. Apps that server-render pages should use Poodle
+0.6.6 or later: earlier versions return a 500 under `vite dev` for a
+server-rendered page that passes elements into a Poodle component. Underlay
+develops against Poodle 0.6.6.
 
 Nightfire 0.7.3 takes its editor colours from the Poodle theme around it and
 loads its own stylesheet. Apps need no `nightfire/styles.css` import and no
