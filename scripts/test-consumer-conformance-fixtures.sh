@@ -123,6 +123,20 @@ pub async fn append_borrowed_rows(mut rows: Vec<Row>, pool: &PgPool) -> Result<(
     Ok(())
 }
 EOF
+	cat > "$root/vite.config.ts" <<'EOF'
+// ENVIRONMENT is mentioned in this comment only; the build never reads it.
+	// A tab-indented ENVIRONMENT comment is documentation too.
+export const buildOnly = true;
+EOF
+	cat > "$root/svelte.config.js" <<'EOF'
+    // ENVIRONMENT is mentioned in this indented comment only.
+export const svelteOnly = true;
+EOF
+	mkdir -p "$root/scripts"
+	cat > "$root/scripts/generate-public-config.ts" <<'EOF'
+// ENVIRONMENT is mentioned in this comment only; public config comes from the config stack.
+export const generated = true;
+EOF
 }
 
 write_unsafe_fixture() {
@@ -366,6 +380,15 @@ const scoped = process.env.ENVIRONMENT; // conformance: allow ROW-ENRICHMENT-LOO
 export const broad = process.env.ENVIRONMENT; // conformance: allow this build config reads the deployment environment deliberately.
 export const cased = process.env.ENVIRONMENT; // CONFORMANCE: ALLOW a differently cased marker is not the legacy text.
 export const spaced = process.env.ENVIRONMENT; // conformance:  allow a differently spaced marker is not the legacy text.
+export const trailing = process.env.ENVIRONMENT; // ENVIRONMENT read in code before a trailing comment.
+export const inString = "// ENVIRONMENT inside a string is not a comment";
+/* ENVIRONMENT inside a single-line block comment */ export const blockSingle = true;
+/*
+ * ENVIRONMENT inside a block comment
+ */
+export const afterBlock = process.env.ENVIRONMENT;
+/* closed */ export const afterBlockSameLine = process.env.ENVIRONMENT;
+export const trailingMention = true; // ENVIRONMENT mentioned only in a trailing comment.
 EOF
 }
 
@@ -471,6 +494,11 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$SAFE_OUTPUT" >&2
 		exit 1
 	fi
+	if grep -Eq 'FAIL +build-env-read|vite\.config\.ts:|svelte\.config\.|generate-public-config' <<<"$SAFE_OUTPUT"; then
+		echo "comment-only ENVIRONMENT lines in build config were reported for build-env-read under $bash_path" >&2
+		printf '%s\n' "$SAFE_OUTPUT" >&2
+		exit 1
+	fi
 
 	UNSAFE_OUTPUT="$(run_both_entry_points "$UNSAFE_ROOT" 1 "$bash_path")"
 	for rule in env-fail-closed db-errors seeds-gated totp-cipher canonical-sessions role-hierarchy refresh-recheck per-row-reorder cors-canonical; do
@@ -529,7 +557,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 3 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 10 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -543,6 +571,17 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 	fi
 	if grep -Eq 'vite\.config\.ts:2:' <<<"$UNSAFE_OUTPUT"; then
 		echo "the literal broad allowance line stopped waiving build-env-read under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if ! grep -Eq 'vite\.config\.ts:5:export const trailing' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:6:export const inString' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:7:.*blockSingle' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:9:.*ENVIRONMENT inside a block comment' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:11:export const afterBlock' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:12:.*afterBlockSameLine' <<<"$UNSAFE_OUTPUT" ||
+		! grep -Eq 'vite\.config\.ts:13:export const trailingMention' <<<"$UNSAFE_OUTPUT"; then
+		echo "code with a trailing comment, // inside a string, block-comment lines and lines after a block were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
