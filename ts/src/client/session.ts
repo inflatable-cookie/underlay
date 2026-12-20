@@ -21,6 +21,12 @@ export type RefreshFailureKind = "revoked" | "transient";
 export interface SessionTokens {
 	accessToken: string;
 	refreshToken?: string | null;
+	/**
+	 * Stable identifier for the authenticated session (for example the server's
+	 * `session_id`). Kept across same-session refreshes; a different id returned
+	 * on refresh signals that another tab replaced the session.
+	 */
+	sessionId?: string | null;
 	/** Access-token lifetime in seconds. */
 	expiresIn?: number | null;
 	/** Absolute expiry in epoch milliseconds. Takes precedence over `expiresIn`. */
@@ -32,6 +38,8 @@ export interface SessionState {
 	accessToken: string | null;
 	/** Only retained in body-token mode; cookie mode keeps the refresh token out of JavaScript. */
 	refreshToken: string | null;
+	/** Stable session identifier, when supplied by the app. */
+	sessionId: string | null;
 	/** Access-token expiry in epoch milliseconds. */
 	expiresAt: number | null;
 	refreshing: boolean;
@@ -56,6 +64,15 @@ export type SessionRefreshOutcome<TResult = SessionTokens> =
 			state: SessionState;
 	  }
 	| {
+			status: "replaced";
+			previousSessionId: string;
+			sessionId: string;
+			result: TResult;
+			tokens: SessionTokens;
+			accessToken: string;
+			state: SessionState;
+	  }
+	| {
 			status: "temporary";
 			error: unknown;
 			rateLimited: boolean;
@@ -73,6 +90,22 @@ export interface SessionLogoutEvent {
 	error?: unknown;
 }
 
+export interface SessionReplacedEvent<TResult = SessionTokens> {
+	previousSessionId: string;
+	sessionId: string;
+	result: TResult;
+	tokens: SessionTokens;
+}
+
+export interface SessionCoordinatorBindingOptions {
+	/**
+	 * API origins this browser-wide coordinator serves. Each entry is parsed with
+	 * `new URL()` and compared by `.origin`. Must be a non-empty list of valid
+	 * `http:`/`https:` URLs.
+	 */
+	origins: readonly string[];
+}
+
 export interface SessionCoordinatorOptions<TResult = SessionTokens> {
 	/**
 	 * App-owned refresh request. It owns its route, fetch, and payload types;
@@ -88,12 +121,20 @@ export interface SessionCoordinatorOptions<TResult = SessionTokens> {
 	transport?: RefreshTokenTransport;
 	/** Web Locks name, shared by every client on the app's origin. Defaults to `"underlay-auth-refresh"`. */
 	lockName?: string;
+	/**
+	 * Maximum time in milliseconds to wait for the Web Lock before refreshing
+	 * without it. Does not cut short a refresh that has started. Defaults to
+	 * `10_000` (10 seconds).
+	 */
+	lockWaitTimeoutMs?: number;
 	/** Seconds before expiry to refresh proactively. Defaults to 60. */
 	refreshBufferSeconds?: number;
 	/** Fallback access-token lifetime when the result carries no expiry. Defaults to 900. */
 	defaultExpiresInSeconds?: number;
 	/** Called when a known session ends through explicit logout or a revoked refresh. */
 	onLogout?: (event: SessionLogoutEvent) => void;
+	/** Called when a refresh returns a different `sessionId` from the known session. */
+	onSessionReplaced?: (event: SessionReplacedEvent<TResult>) => void;
 	/** Clock injection for tests. Defaults to `Date.now`. */
 	now?: () => number;
 }
@@ -111,6 +152,8 @@ export interface SessionCoordinator<TResult = SessionTokens> {
 	getAccessToken(): string | null;
 	/** Current body-mode refresh token, or null in cookie mode. */
 	getRefreshToken(): string | null;
+	/** Current stable session id, or null when unknown/signed out. */
+	getSessionId(): string | null;
 	getExpiresAt(): number | null;
 	/** Monotonic session identity used to reject work from an ended/replaced session. */
 	getSessionGeneration(): number;
@@ -152,6 +195,7 @@ export interface SessionCoordinator<TResult = SessionTokens> {
 
 const STALE = Symbol("underlay.session.stale");
 const DEFAULT_LOCK_NAME = "underlay-auth-refresh";
+const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 10_000;
 
 type LockedResult<T> = { kind: "stale" } | { kind: "value"; value: T };
 
@@ -159,9 +203,41 @@ function cloneState(state: SessionState): SessionState {
 	return { ...state };
 }
 
+function normalizeSessionId(sessionId: string | null | undefined): string | null {
+	return typeof sessionId === "string" && sessionId !== "" ? sessionId : null;
+}
+
+function parseHttpOrigin(raw: string): string | null {
+	if (typeof raw !== "string" || raw.trim() === "") return null;
+	try {
+		const parsed = new URL(raw);
+		if (parsed.origin === "null") return null;
+		if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+		return parsed.origin;
+	} catch {
+		return null;
+	}
+}
+
+function parseBindingOrigins(options: SessionCoordinatorBindingOptions | undefined): Set<string> {
+	if (!options || !Array.isArray(options.origins) || options.origins.length === 0) {
+		throw new Error("configureSessionCoordinator() requires a non-empty origins list.");
+	}
+	const origins = new Set<string>();
+	for (const entry of options.origins) {
+		const origin = parseHttpOrigin(entry);
+		if (origin === null) {
+			throw new Error(`Invalid session coordinator origin: ${String(entry)}`);
+		}
+		origins.add(origin);
+	}
+	return origins;
+}
+
 function runWithLock<T>(
 	lockName: string,
 	controller: AbortController | undefined,
+	lockWaitTimeoutMs: number,
 	operation: () => Promise<T>,
 	isGone: () => boolean,
 ): Promise<LockedResult<T>> {
@@ -173,56 +249,117 @@ function runWithLock<T>(
 			: (navigator as Navigator & { locks?: LockManager }).locks;
 
 	if (!locks || typeof locks.request !== "function") {
-		return Promise.resolve(operation()).then((value) => {
-			if (isGone()) return { kind: "stale" as const };
-			return { kind: "value" as const, value };
-		});
+		return Promise.resolve()
+			.then(operation)
+			.then((value) => {
+				if (isGone()) return { kind: "stale" as const };
+				return { kind: "value" as const, value };
+			});
 	}
 
-	let enteredOperation = false;
+	return new Promise<LockedResult<T>>((resolve, reject) => {
+		let runState: "waiting" | "locked" | "unlocked" | "gone" = "waiting";
+		let settled = false;
+		const lockController =
+			typeof AbortController === "undefined" ? undefined : new AbortController();
+		let waitTimer: ReturnType<typeof setTimeout> | undefined;
 
-	const invoke = async (): Promise<T | typeof STALE> => {
-		if (isGone()) return STALE;
-		enteredOperation = true;
-		return await operation();
-	};
+		const clearWait = () => {
+			if (waitTimer !== undefined) {
+				clearTimeout(waitTimer);
+				waitTimer = undefined;
+			}
+			controller?.signal.removeEventListener("abort", onGenerationAbort);
+		};
 
-	let lockPromise: Promise<T | typeof STALE>;
-	try {
-		lockPromise = controller
-			? (locks.request(lockName, { signal: controller.signal }, invoke) as Promise<
-					T | typeof STALE
-				>)
-			: (locks.request(lockName, invoke) as Promise<T | typeof STALE>);
-	} catch {
-		if (isGone()) return Promise.resolve({ kind: "stale" });
-		return Promise.resolve(operation()).then((value) => {
-			if (isGone()) return { kind: "stale" as const };
-			return { kind: "value" as const, value };
-		});
-	}
+		const settleValue = (value: T | typeof STALE) => {
+			if (settled) return;
+			settled = true;
+			clearWait();
+			if (value === STALE || isGone()) {
+				resolve({ kind: "stale" });
+			} else {
+				resolve({ kind: "value", value });
+			}
+		};
 
-	const lockWithFallback = lockPromise.then<T | typeof STALE, T | typeof STALE>(
-		(value) => value,
-		(error) => {
-			if (enteredOperation) throw error;
-			if (isGone()) return STALE;
-			return operation();
-		},
-	);
+		const settleError = (error: unknown) => {
+			if (settled) return;
+			settled = true;
+			clearWait();
+			if (isGone()) {
+				resolve({ kind: "stale" });
+			} else {
+				reject(error);
+			}
+		};
 
-	const staleOnGeneration = new Promise<typeof STALE>((resolve) => {
-		if (!controller) return;
-		if (controller.signal.aborted) {
-			resolve(STALE);
+		const startUnlocked = () => {
+			if (runState !== "waiting") return;
+			if (isGone()) {
+				runState = "gone";
+				clearWait();
+				lockController?.abort();
+				settleValue(STALE);
+				return;
+			}
+			// Cancel the pending lock wait without marking the session stale so
+			// another tab eventually releasing the lock will not run a duplicate
+			// refresh.
+			runState = "unlocked";
+			clearWait();
+			lockController?.abort();
+			Promise.resolve().then(operation).then(settleValue, settleError);
+		};
+
+		const onGenerationAbort = () => {
+			clearWait();
+			if (runState === "waiting") runState = "gone";
+			lockController?.abort();
+			settleValue(STALE);
+		};
+
+		if (controller) {
+			if (controller.signal.aborted) {
+				onGenerationAbort();
+				return;
+			}
+			controller.signal.addEventListener("abort", onGenerationAbort, { once: true });
+		}
+
+		waitTimer = setTimeout(startUnlocked, lockWaitTimeoutMs);
+
+		const invoke = async (): Promise<T | typeof STALE> => {
+			if (runState !== "waiting" || isGone()) return STALE;
+			runState = "locked";
+			clearWait();
+			return await operation();
+		};
+
+		let lockPromise: Promise<T | typeof STALE>;
+		try {
+			lockPromise = lockController
+				? (locks.request(lockName, { signal: lockController.signal }, invoke) as Promise<
+						T | typeof STALE
+					>)
+				: (locks.request(lockName, invoke) as Promise<T | typeof STALE>);
+		} catch {
+			startUnlocked();
 			return;
 		}
-		controller.signal.addEventListener("abort", () => resolve(STALE), { once: true });
-	});
 
-	return Promise.race([lockWithFallback, staleOnGeneration]).then((settled) => {
-		if (settled === STALE || isGone()) return { kind: "stale" as const };
-		return { kind: "value" as const, value: settled as T };
+		lockPromise.then(
+			(value) => {
+				if (runState === "locked") settleValue(value);
+			},
+			(error) => {
+				if (runState === "locked") {
+					settleError(error);
+				} else if (runState === "waiting") {
+					startUnlocked();
+				}
+			},
+		);
 	});
 }
 
@@ -238,6 +375,10 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 ): SessionCoordinator<TResult> {
 	const transport = options.transport ?? "cookie";
 	const lockName = options.lockName ?? DEFAULT_LOCK_NAME;
+	const lockWaitTimeoutMs = options.lockWaitTimeoutMs ?? DEFAULT_LOCK_WAIT_TIMEOUT_MS;
+	if (!Number.isFinite(lockWaitTimeoutMs) || lockWaitTimeoutMs < 0) {
+		throw new RangeError("lockWaitTimeoutMs must be a non-negative finite number");
+	}
 	const refreshBufferSeconds = options.refreshBufferSeconds ?? 60;
 	const defaultExpiresInSeconds = options.defaultExpiresInSeconds ?? 900;
 	const now = options.now ?? (() => Date.now());
@@ -247,6 +388,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	let state: SessionState = {
 		accessToken: null,
 		refreshToken: null,
+		sessionId: null,
 		expiresAt: null,
 		refreshing: false,
 		refreshFailure: null,
@@ -308,6 +450,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	): {
 		accessToken: string;
 		refreshToken: string | null;
+		sessionId: string | null;
 		expiresAt: number;
 	} {
 		const timestamp = now();
@@ -325,7 +468,14 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 						? state.refreshToken
 						: null
 				: null;
-		return { accessToken: tokens.accessToken, refreshToken, expiresAt };
+		const incomingSessionId = normalizeSessionId(tokens.sessionId);
+		const sessionId =
+			incomingSessionId !== null
+				? incomingSessionId
+				: preserveMissingRefreshToken
+					? state.sessionId
+					: null;
+		return { accessToken: tokens.accessToken, refreshToken, sessionId, expiresAt };
 	}
 
 	function setSession(result: TResult): void {
@@ -373,6 +523,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		state = {
 			accessToken: null,
 			refreshToken: null,
+			sessionId: null,
 			expiresAt: null,
 			refreshing: false,
 			refreshFailure: null,
@@ -403,6 +554,9 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		// refresh handler) runs its finally after pending is cached, never leaving a
 		// settled failure permanently in refreshPromise.
 		pending = Promise.resolve().then(async (): Promise<SessionRefreshOutcome<TResult>> => {
+			let replacedEvent: SessionReplacedEvent<TResult> | null = null;
+			let outcome: SessionRefreshOutcome<TResult>;
+
 			try {
 				const refreshOperation = operation ?? options.refresh;
 				if (!refreshOperation) {
@@ -412,6 +566,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 				const locked = await runWithLock(
 					lockName,
 					controller,
+					lockWaitTimeoutMs,
 					async () => {
 						if (generation !== sessionGeneration || activeLogoutGeneration !== null) {
 							return STALE;
@@ -449,22 +604,55 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 
 				const result = locked.value as TResult;
 				const tokens = tokensFromResult(result);
-				const next = tokensToState(tokens, true);
-				state = {
-					...state,
-					...next,
-					refreshing: false,
-					refreshFailure: null,
-					rateLimited: false,
-				};
-				notify();
-				return {
-					status: "success",
-					result,
-					tokens,
-					accessToken: next.accessToken,
-					state: getState(),
-				};
+				const previousSessionId = state.sessionId;
+				const returnedSessionId = normalizeSessionId(tokens.sessionId);
+				const isReplaced =
+					previousSessionId !== null &&
+					returnedSessionId !== null &&
+					returnedSessionId !== previousSessionId;
+
+				if (isReplaced) {
+					const next = tokensToState(tokens, false);
+					bumpGeneration();
+					state = {
+						...state,
+						...next,
+						refreshing: false,
+						refreshFailure: null,
+						rateLimited: false,
+					};
+					replacedEvent = {
+						previousSessionId,
+						sessionId: returnedSessionId,
+						result,
+						tokens,
+					};
+					outcome = {
+						status: "replaced",
+						previousSessionId,
+						sessionId: returnedSessionId,
+						result,
+						tokens,
+						accessToken: next.accessToken,
+						state: getState(),
+					};
+				} else {
+					const next = tokensToState(tokens, true);
+					state = {
+						...state,
+						...next,
+						refreshing: false,
+						refreshFailure: null,
+						rateLimited: false,
+					};
+					outcome = {
+						status: "success",
+						result,
+						tokens,
+						accessToken: next.accessToken,
+						state: getState(),
+					};
+				}
 			} catch (error) {
 				if (generation !== sessionGeneration) {
 					return { status: "stale", state: getState() };
@@ -490,6 +678,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 				state = {
 					accessToken: null,
 					refreshToken: null,
+					sessionId: null,
 					expiresAt: null,
 					refreshing: false,
 					refreshFailure: "revoked",
@@ -504,6 +693,12 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 				if (controller) lockWaitControllers.delete(controller);
 				if (refreshPromise === pending) refreshPromise = null;
 			}
+
+			notify();
+			if (replacedEvent !== null) {
+				options.onSessionReplaced?.(replacedEvent);
+			}
+			return outcome;
 		});
 
 		refreshPromise = pending;
@@ -531,6 +726,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 			if (isExpired(refreshBufferSeconds)) {
 				const outcome = await startRefresh(undefined, true);
 				if (providerGeneration !== sessionGeneration) return null;
+				if (outcome.status === "replaced") return null;
 				if (outcome.status === "revoked") return null;
 				if (outcome.status === "temporary" && isExpired(0)) return null;
 			}
@@ -554,6 +750,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		},
 		getAccessToken: () => state.accessToken,
 		getRefreshToken: () => (transport === "body" ? state.refreshToken : null),
+		getSessionId: () => state.sessionId,
 		getExpiresAt: () => state.expiresAt,
 		getSessionGeneration: () => sessionGeneration,
 		isExpired,
@@ -568,10 +765,13 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 }
 
 let appSessionCoordinator: SessionCoordinator<any> | null = null;
+let appSessionOrigins = new Set<string>();
 
 /**
- * Bind one browser-wide session coordinator so every per-call HTTP client
- * shares its token state, refresh promise, and Web Locks turn-taking.
+ * Bind one browser-wide session coordinator for the named API origins so
+ * per-call HTTP clients on those origins share its token state, refresh
+ * promise, and Web Locks turn-taking. Clients for any other origin behave as
+ * if nothing were bound. Pass `null` to clear the binding.
  *
  * This is browser-only process-global state. It throws during SSR because a
  * module-global coordinator would share tokens between concurrent server
@@ -579,7 +779,13 @@ let appSessionCoordinator: SessionCoordinator<any> | null = null;
  * `createHttpClient({ session })` (or use a per-request `auth.tokenStore`).
  */
 export function configureSessionCoordinator<TResult>(
+	coordinator: SessionCoordinator<TResult>,
+	options: SessionCoordinatorBindingOptions,
+): void;
+export function configureSessionCoordinator(coordinator: null): void;
+export function configureSessionCoordinator<TResult>(
 	coordinator: SessionCoordinator<TResult> | null,
+	options?: SessionCoordinatorBindingOptions,
 ): void {
 	if (typeof window === "undefined") {
 		throw new Error(
@@ -590,14 +796,26 @@ export function configureSessionCoordinator<TResult>(
 				"on the server.",
 		);
 	}
-	appSessionCoordinator = coordinator as SessionCoordinator<any> | null;
+	if (coordinator === null) {
+		appSessionCoordinator = null;
+		appSessionOrigins = new Set();
+		return;
+	}
+	const origins = parseBindingOrigins(options);
+	appSessionCoordinator = coordinator as SessionCoordinator<any>;
+	appSessionOrigins = origins;
 }
 
 /**
- * The browser-bound session coordinator, if any. Always null during SSR so
- * clients created there cannot accidentally reuse browser tokens.
+ * The browser-bound session coordinator, if any. When `baseUrl` is supplied,
+ * returns the coordinator only if `baseUrl` matches one of the bound origins.
+ * Always null during SSR so clients created there cannot accidentally reuse
+ * browser tokens.
  */
-export function getSessionCoordinator(): SessionCoordinator<any> | null {
-	if (typeof window === "undefined") return null;
+export function getSessionCoordinator(baseUrl?: string): SessionCoordinator<any> | null {
+	if (typeof window === "undefined" || appSessionCoordinator === null) return null;
+	if (baseUrl === undefined) return appSessionCoordinator;
+	const origin = parseHttpOrigin(baseUrl);
+	if (origin === null || !appSessionOrigins.has(origin)) return null;
 	return appSessionCoordinator;
 }

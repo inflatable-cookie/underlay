@@ -53,7 +53,7 @@ describe("client/session HTTP integration", () => {
 		});
 		const coordinator = createSessionCoordinator({ refresh });
 		coordinator.setSession({ accessToken: "old-access", refreshToken: "old-refresh" });
-		configureSessionCoordinator(coordinator);
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test"] });
 
 		const seenAuth: string[] = [];
 		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -95,7 +95,7 @@ describe("client/session HTTP integration", () => {
 		const refresh = vi.fn(async () => ({ accessToken: "new-access" }));
 		const coordinator = createSessionCoordinator({ refresh });
 		coordinator.setSession({ accessToken: "bound-access", refreshToken: "bound-refresh" });
-		configureSessionCoordinator(coordinator);
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test"] });
 
 		const observedAuth: Array<string | null> = [];
 		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -193,7 +193,7 @@ describe("client/session HTTP integration", () => {
 			onLogout,
 		});
 		coordinator.setSession({ accessToken: "bound-access", refreshToken: "bound-refresh" });
-		configureSessionCoordinator(coordinator);
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test"] });
 
 		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
 			if (authHeader(init) === "Bearer bound-access") {
@@ -283,7 +283,7 @@ describe("client/session HTTP integration", () => {
 			refresh: async () => ({ accessToken: "browser-refreshed" }),
 		});
 		browser.setSession({ accessToken: "browser-token", refreshToken: "browser-refresh" });
-		configureSessionCoordinator(browser);
+		configureSessionCoordinator(browser, { origins: ["https://api.test"] });
 
 		vi.stubGlobal("window", undefined);
 		expect(getSessionCoordinator()).toBeNull();
@@ -504,5 +504,266 @@ describe("client/session HTTP integration", () => {
 		});
 		expect(fetchMock).not.toHaveBeenCalled();
 		expect(coordinator.getAccessToken()).toBeNull();
+	});
+
+	it("does not send tokens to or refresh on 401 from a third-party client", async () => {
+		vi.stubGlobal("window", {});
+		vi.stubGlobal("navigator", {});
+		const refresh = vi.fn(async () => ({ accessToken: "new-access" }));
+		const coordinator = createSessionCoordinator({ refresh });
+		coordinator.setSession({ accessToken: "secret-user-token", refreshToken: "refresh-1" });
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test"] });
+
+		const seen: Array<{ url: string; auth: string | null }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			seen.push({ url: String(input), auth: authHeader(init) });
+			return errorResponse(401, "auth.token_expired");
+		});
+
+		for (const baseUrl of [
+			"https://third-party.test",
+			"http://api.test",
+			"https://api.test:8443",
+		]) {
+			const client = createHttpClient({ baseUrl, fetch: fetchMock });
+			await expect(client.get("/resource")).rejects.toMatchObject({ status: 401 });
+		}
+
+		expect(seen).toEqual([
+			{ url: "https://third-party.test/resource", auth: null },
+			{ url: "http://api.test/resource", auth: null },
+			{ url: "https://api.test:8443/resource", auth: null },
+		]);
+		expect(refresh).not.toHaveBeenCalled();
+		expect(coordinator.getAccessToken()).toBe("secret-user-token");
+	});
+
+	it("applies automatic binding to all configured origins and explicit session to any baseUrl", async () => {
+		vi.stubGlobal("window", {});
+		vi.stubGlobal("navigator", {});
+		const refresh = vi.fn(async () => ({ accessToken: "refreshed-token" }));
+		const coordinator = createSessionCoordinator({ refresh });
+		coordinator.setSession({ accessToken: "user-token" });
+		configureSessionCoordinator(coordinator, {
+			origins: ["https://api.test", "https://billing.test/v1"],
+		});
+
+		const seen: Array<{ url: string; auth: string | null }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			seen.push({ url: String(input), auth: authHeader(init) });
+			return jsonResponse(200, { data: { ok: true } });
+		});
+
+		const billingClient = createHttpClient({ baseUrl: "https://billing.test", fetch: fetchMock });
+		await billingClient.get("/invoices");
+
+		const explicitClient = createHttpClient({
+			baseUrl: "https://explicit.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+		await explicitClient.get("/data");
+		await explicitClient.get("https://other.test/leak");
+
+		expect(seen).toEqual([
+			{ url: "https://billing.test/invoices", auth: "Bearer user-token" },
+			{ url: "https://explicit.test/data", auth: "Bearer user-token" },
+			{ url: "https://other.test/leak", auth: null },
+		]);
+	});
+
+	it("does not replay a POST or parallel callers when a 401 refresh returns a different sessionId", async () => {
+		vi.stubGlobal("window", {});
+		vi.stubGlobal("navigator", {});
+		const onSessionReplaced = vi.fn();
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(() => finishRefresh.promise);
+		const coordinator = createSessionCoordinator({ refresh, onSessionReplaced });
+		coordinator.setSession({ accessToken: "user-a-access", sessionId: "sess-a" });
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test"] });
+
+		const calls: Array<{ method: string; path: string; auth: string | null }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			calls.push({
+				method: init?.method ?? "GET",
+				path: new URL(String(input)).pathname,
+				auth: authHeader(init),
+			});
+			if (authHeader(init) === "Bearer user-a-access") {
+				return errorResponse(401, "auth.token_expired");
+			}
+			return jsonResponse(200, { data: { replayedAsWrongUser: true } });
+		});
+
+		const client = createHttpClient({ baseUrl: "https://api.test", fetch: fetchMock });
+		const pendingPost = client.post("/transfers", { amount: 100 });
+		const pendingGet = client.get("/balance");
+
+		// Wait until both requests triggered the shared refresh.
+		await Promise.resolve();
+		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+
+		finishRefresh.resolve({ accessToken: "user-b-access", sessionId: "sess-b" });
+
+		await expect(pendingPost).rejects.toMatchObject({ status: 401 });
+		await expect(pendingGet).rejects.toMatchObject({ status: 401 });
+		expect(calls).toEqual([
+			{ method: "POST", path: "/transfers", auth: "Bearer user-a-access" },
+			{ method: "GET", path: "/balance", auth: "Bearer user-a-access" },
+		]);
+		expect(onSessionReplaced).toHaveBeenCalledTimes(1);
+		expect(onSessionReplaced).toHaveBeenCalledWith({
+			previousSessionId: "sess-a",
+			sessionId: "sess-b",
+			result: { accessToken: "user-b-access", sessionId: "sess-b" },
+			tokens: { accessToken: "user-b-access", sessionId: "sess-b" },
+		});
+		expect(coordinator.getAccessToken()).toBe("user-b-access");
+		expect(coordinator.getSessionId()).toBe("sess-b");
+	});
+
+	it("rejects parallel proactive requests without sending when refresh returns a different sessionId", async () => {
+		vi.stubGlobal("navigator", {});
+		let clock = 1_000;
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(() => finishRefresh.promise);
+		const onSessionReplaced = vi.fn();
+		const coordinator = createSessionCoordinator({
+			now: () => clock,
+			refreshBufferSeconds: 60,
+			refresh,
+			onSessionReplaced,
+		});
+		coordinator.setSession({
+			accessToken: "user-a-expired",
+			sessionId: "sess-a",
+			expiresIn: 120,
+		});
+		clock += 130_000;
+
+		const fetchMock = vi.fn(async () => jsonResponse(200, { data: { ok: true } }));
+		const client = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const p1 = client.post("/mutate", { value: 1 });
+		const p2 = client.get("/profile");
+		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+
+		finishRefresh.resolve({
+			accessToken: "user-b-access",
+			sessionId: "sess-b",
+			expiresIn: 120,
+		});
+
+		await expect(p1).rejects.toMatchObject({
+			status: 0,
+			envelope: { error: { code: "session_changed" } },
+		});
+		await expect(p2).rejects.toMatchObject({
+			status: 0,
+			envelope: { error: { code: "session_changed" } },
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(onSessionReplaced).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops waiting for a proactive token when a request aborts without cancelling the refresh for others", async () => {
+		vi.stubGlobal("navigator", {});
+		let clock = 1_000;
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(() => finishRefresh.promise);
+		const coordinator = createSessionCoordinator({
+			now: () => clock,
+			refreshBufferSeconds: 60,
+			refresh,
+		});
+		coordinator.setSession({
+			accessToken: "expiring",
+			expiresIn: 120,
+		});
+		clock += 130_000;
+
+		const seen: Array<{ path: string; auth: string | null }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const path = new URL(String(input)).pathname;
+			seen.push({ path, auth: authHeader(init) });
+			return jsonResponse(200, { data: { path } });
+		});
+		const client = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const abortController = new AbortController();
+		const abortedReq = client.getWithMeta("/aborted", undefined, {
+			signal: abortController.signal,
+		});
+		const waitingReq = client.getWithMeta("/kept");
+
+		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+		abortController.abort();
+
+		await expect(abortedReq).rejects.toMatchObject({
+			status: 0,
+			envelope: { error: { code: "aborted" } },
+		});
+
+		finishRefresh.resolve({ accessToken: "fresh-token", expiresIn: 120 });
+		await expect(waitingReq).resolves.toMatchObject({
+			status: 200,
+			body: { data: { path: "/kept" } },
+		});
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(seen).toEqual([{ path: "/kept", auth: "Bearer fresh-token" }]);
+	});
+
+	it("stops waiting for a 401 refresh when a request aborts without cancelling the refresh for others", async () => {
+		vi.stubGlobal("navigator", {});
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(() => finishRefresh.promise);
+		const coordinator = createSessionCoordinator({ refresh });
+		coordinator.setSession({ accessToken: "old-token" });
+
+		const seen: Array<{ path: string; auth: string | null }> = [];
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const path = new URL(String(input)).pathname;
+			const auth = authHeader(init);
+			seen.push({ path, auth });
+			if (auth === "Bearer old-token") return errorResponse(401, "auth.token_expired");
+			return jsonResponse(200, { data: { path } });
+		});
+		const client = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const abortController = new AbortController();
+		const abortedReq = client.getWithMeta("/aborted", undefined, {
+			signal: abortController.signal,
+		});
+		const waitingReq = client.getWithMeta("/kept");
+
+		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+		abortController.abort();
+
+		await expect(abortedReq).rejects.toMatchObject({
+			status: 0,
+			envelope: { error: { code: "aborted" } },
+		});
+
+		finishRefresh.resolve({ accessToken: "fresh-token" });
+		await expect(waitingReq).resolves.toMatchObject({
+			status: 200,
+			body: { data: { path: "/kept" } },
+		});
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(seen).toContainEqual({ path: "/aborted", auth: "Bearer old-token" });
+		expect(seen).not.toContainEqual({ path: "/aborted", auth: "Bearer fresh-token" });
+		expect(seen).toContainEqual({ path: "/kept", auth: "Bearer fresh-token" });
 	});
 });

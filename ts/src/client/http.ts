@@ -138,7 +138,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 		if (options.session) {
 			sessionCoordinator = options.session;
 		} else {
-			sessionCoordinator = getSessionCoordinator();
+			sessionCoordinator = getSessionCoordinator(options.baseUrl);
 		}
 	}
 
@@ -466,7 +466,10 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 		const sessionChanged = () =>
 			sessionCoordinator !== null &&
 			sessionCoordinator.getSessionGeneration() !== startedSessionGeneration;
-		const startedWithToken = hasExplicitAuth ? null : ((await getAccessToken?.()) ?? null);
+		const tokenPromise =
+			hasExplicitAuth || !getAccessToken ? null : Promise.resolve().then(() => getAccessToken());
+		const startedWithToken =
+			tokenPromise === null ? null : ((await waitForRefresh(tokenPromise, signal)) ?? null);
 		if (!hasExplicitAuth && sessionChanged()) throw sessionChangedError();
 
 		const attempt = (token: string | null) =>
@@ -475,7 +478,12 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 		const readCurrentToken = async (): Promise<string | null> =>
 			sessionCoordinator
 				? sessionCoordinator.getAccessToken()
-				: ((await getAccessToken?.()) ?? null);
+				: getAccessToken
+					? ((await waitForRefresh(
+							Promise.resolve().then(() => getAccessToken()),
+							signal,
+						)) ?? null)
+					: null;
 
 		try {
 			return await attempt(startedWithToken);
@@ -526,7 +534,12 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 				throw err;
 			}
 
-			const retryToken = (await getAccessToken?.()) ?? null;
+			const retryToken = getAccessToken
+				? ((await waitForRefresh(
+						Promise.resolve().then(() => getAccessToken()),
+						signal,
+					)) ?? null)
+				: null;
 			return await attempt(retryToken);
 		}
 	}

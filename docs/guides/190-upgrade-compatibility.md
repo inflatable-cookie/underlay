@@ -214,15 +214,27 @@ assuming the cache was the cause.
 - New surface: `@inflatable-cookie/underlay/client/session` exports
   `createSessionCoordinator()`, `configureSessionCoordinator()`, and
   `getSessionCoordinator()`. It owns access-token expiry, one refresh per page,
-  configurable Web Locks turn-taking across tabs, one retry on
-  `auth.token_invalid`, and success/temporary/revoked/stale outcomes. Only 400,
-  401, and 403 from the refresh endpoint are revoked; all other failures
-  (including statusless transport/abort errors, network, 5xx, and 429) keep
-  the session, with 429 exposed through `rateLimited`. A delayed 401 from a
-  logged-out or replaced session is rejected, and body-mode replacement
-  sessions do not inherit an omitted refresh token from the previous user.
+  configurable Web Locks turn-taking across tabs (with a bounded wait, default
+  10 seconds, before refreshing without the lock), one retry on
+  `auth.token_invalid`, and success/replaced/temporary/revoked/stale outcomes.
+  `configureSessionCoordinator(session, { origins })` requires a non-empty list
+  of valid `http:`/`https:` API origins and automatically binds only clients on
+  those parsed origins; explicit `session` still works for any `baseUrl`.
+  `SessionTokens` accepts an optional stable `sessionId` so a refresh returning
+  a different session id bumps the generation, rejects waiting requests
+  (including parallel callers and proactive token provider callers), keeps the
+  new session's tokens (clearing an omitted body-mode refresh token), resolves
+  `replaced`, and calls `onSessionReplaced`. Only 400, 401, and 403 from the
+  refresh endpoint are revoked; all other failures (including statusless
+  transport/abort errors, network, 5xx, and 429) keep the session, with 429
+  exposed through `rateLimited`. A delayed 401 from a logged-out or replaced
+  session is rejected, and aborting a request stops it waiting for its token
+  without cancelling the shared refresh.
 - Required actions: optional migration. Bind one coordinator per browser page
-  beneath `onMount` or a `typeof window` guard; give public/auth clients
+  beneath `onMount` or a `typeof window` guard with explicit API origins
+  (`configureSessionCoordinator(session, { origins: [apiBaseUrl] })`); map
+  `sessionId: response.session_id` in `extractTokens` and wire
+  `onSessionReplaced` to reload or reset user state; give public/auth clients
   `session: false` so a refresh cannot call itself; keep login, registration,
   2FA, route, and user types in app callbacks; create a coordinator per server
   request and never bind it during SSR. See the

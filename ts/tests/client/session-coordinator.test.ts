@@ -97,15 +97,61 @@ describe("client/session coordinator", () => {
 		expect(maxActive).toBe(1);
 	});
 
-	it("defaults to the generic lock name and may bind an app-wide coordinator", () => {
+	it("defaults to the generic lock name and binds an app-wide coordinator for configured origins", () => {
 		vi.stubGlobal("window", {});
 		const coordinator = createSessionCoordinator({ refresh: async () => SESSION });
-		configureSessionCoordinator(coordinator);
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test/v1"] });
 		expect(getSessionCoordinator()).toBe(coordinator);
+		expect(getSessionCoordinator("https://API.TEST:443/v2")).toBe(coordinator);
+		expect(getSessionCoordinator("https://third-party.test")).toBeNull();
+		expect(getSessionCoordinator("http://api.test")).toBeNull();
+		expect(getSessionCoordinator("https://api.test:8443")).toBeNull();
 		expect(coordinator.lockName).toBe("underlay-auth-refresh");
 
 		configureSessionCoordinator(null);
 		expect(getSessionCoordinator()).toBeNull();
+	});
+
+	it("rejects empty or invalid origin lists without disturbing an existing binding", () => {
+		vi.stubGlobal("window", {});
+		const coordinator = createSessionCoordinator({ refresh: async () => SESSION });
+		configureSessionCoordinator(coordinator, { origins: ["https://api.test"] });
+
+		const badInputs: unknown[] = [
+			undefined,
+			{},
+			{ origins: [] },
+			{ origins: [""] },
+			{ origins: ["   "] },
+			{ origins: ["/api"] },
+			{ origins: ["not-a-url"] },
+			{ origins: ["mailto:user@example.com"] },
+			{ origins: ["data:text/plain,hi"] },
+			{ origins: ["file:///etc/passwd"] },
+			{ origins: ["ftp://api.test"] },
+			{ origins: ["https://api.test", "invalid"] },
+		];
+
+		for (const input of badInputs) {
+			expect(() =>
+				configureSessionCoordinator(coordinator, input as { origins: string[] }),
+			).toThrow();
+		}
+
+		expect(getSessionCoordinator()).toBe(coordinator);
+		expect(getSessionCoordinator("https://api.test")).toBe(coordinator);
+	});
+
+	it("supports multiple bound origins", () => {
+		vi.stubGlobal("window", {});
+		const coordinator = createSessionCoordinator({ refresh: async () => SESSION });
+		configureSessionCoordinator(coordinator, {
+			origins: ["https://api.test", "https://billing.test/api"],
+		});
+
+		expect(getSessionCoordinator("https://api.test")).toBe(coordinator);
+		expect(getSessionCoordinator("https://billing.test")).toBe(coordinator);
+		expect(getSessionCoordinator("https://other.test")).toBeNull();
 	});
 
 	it("works without Web Locks and still shares one refresh", async () => {
@@ -666,7 +712,303 @@ describe("client/session coordinator", () => {
 	it("throws when configuring a browser-wide coordinator during SSR", () => {
 		expect(typeof window).toBe("undefined");
 		const coordinator = createSessionCoordinator();
-		expect(() => configureSessionCoordinator(coordinator)).toThrow(/SSR/);
+		expect(() =>
+			configureSessionCoordinator(coordinator, { origins: ["https://api.test"] }),
+		).toThrow(/SSR/);
 		expect(getSessionCoordinator()).toBeNull();
+	});
+
+	it("treats the first sessionId seen on refresh as success, not replacement", async () => {
+		vi.stubGlobal("navigator", {});
+		const onSessionReplaced = vi.fn();
+		const onLogout = vi.fn();
+		const coordinator = createSessionCoordinator({
+			refresh: async () => ({
+				accessToken: "access-1",
+				sessionId: "sess-a",
+			}),
+			onSessionReplaced,
+			onLogout,
+		});
+		coordinator.setSession({ accessToken: "access-0" });
+
+		const outcome = await coordinator.refresh();
+
+		expect(outcome).toMatchObject({ status: "success", accessToken: "access-1" });
+		expect(coordinator.getSessionId()).toBe("sess-a");
+		expect(coordinator.getState().sessionId).toBe("sess-a");
+		expect(onSessionReplaced).not.toHaveBeenCalled();
+		expect(onLogout).not.toHaveBeenCalled();
+	});
+
+	it("keeps the same session and preserves known sessionId when refresh omits it", async () => {
+		vi.stubGlobal("navigator", {});
+		const onSessionReplaced = vi.fn();
+		const refresh = vi
+			.fn()
+			.mockResolvedValueOnce({ accessToken: "access-1", sessionId: "sess-a" })
+			.mockResolvedValueOnce({ accessToken: "access-2" });
+		const coordinator = createSessionCoordinator({ refresh, onSessionReplaced });
+		coordinator.setSession({ accessToken: "access-0", sessionId: "sess-a" });
+		const initialGeneration = coordinator.getSessionGeneration();
+
+		await expect(coordinator.refresh()).resolves.toMatchObject({
+			status: "success",
+			accessToken: "access-1",
+		});
+		await expect(coordinator.refresh()).resolves.toMatchObject({
+			status: "success",
+			accessToken: "access-2",
+		});
+
+		expect(coordinator.getSessionId()).toBe("sess-a");
+		expect(coordinator.getSessionGeneration()).toBe(initialGeneration);
+		expect(onSessionReplaced).not.toHaveBeenCalled();
+	});
+
+	it("reports replaced session, bumps generation, holds new tokens, and notifies callback", async () => {
+		vi.stubGlobal("navigator", {});
+		const onSessionReplaced = vi.fn();
+		const onLogout = vi.fn();
+		const refresh = vi.fn(async () => ({
+			accessToken: "user-b-access",
+			sessionId: "sess-b",
+			expiresIn: 300,
+		}));
+		const coordinator = createSessionCoordinator({
+			transport: "body",
+			refresh,
+			onSessionReplaced,
+			onLogout,
+		});
+		coordinator.setSession({
+			accessToken: "user-a-access",
+			refreshToken: "user-a-refresh",
+			sessionId: "sess-a",
+		});
+		const oldGeneration = coordinator.getSessionGeneration();
+
+		const [one, two] = await Promise.all([coordinator.refresh(), coordinator.refresh()]);
+
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(one).toMatchObject({
+			status: "replaced",
+			previousSessionId: "sess-a",
+			sessionId: "sess-b",
+			accessToken: "user-b-access",
+			state: {
+				accessToken: "user-b-access",
+				refreshToken: null,
+				sessionId: "sess-b",
+				refreshFailure: null,
+				rateLimited: false,
+			},
+		});
+		expect(two).toBe(one);
+		expect(coordinator.getSessionGeneration()).toBeGreaterThan(oldGeneration);
+		expect(coordinator.getAccessToken()).toBe("user-b-access");
+		expect(coordinator.getRefreshToken()).toBeNull();
+		expect(coordinator.getSessionId()).toBe("sess-b");
+		expect(onSessionReplaced).toHaveBeenCalledTimes(1);
+		expect(onSessionReplaced).toHaveBeenCalledWith({
+			previousSessionId: "sess-a",
+			sessionId: "sess-b",
+			result: { accessToken: "user-b-access", sessionId: "sess-b", expiresIn: 300 },
+			tokens: { accessToken: "user-b-access", sessionId: "sess-b", expiresIn: 300 },
+		});
+		expect(onLogout).not.toHaveBeenCalled();
+	});
+
+	it("does not corrupt new session state if onSessionReplaced throws", async () => {
+		vi.stubGlobal("navigator", {});
+		const coordinator = createSessionCoordinator({
+			refresh: async () => ({
+				accessToken: "user-b-access",
+				sessionId: "sess-b",
+			}),
+			onSessionReplaced: () => {
+				throw new Error("reload failed");
+			},
+		});
+		coordinator.setSession({ accessToken: "user-a-access", sessionId: "sess-a" });
+
+		await expect(coordinator.refresh()).rejects.toThrow("reload failed");
+		expect(coordinator.getAccessToken()).toBe("user-b-access");
+		expect(coordinator.getSessionId()).toBe("sess-b");
+		expect(coordinator.getState().refreshFailure).toBeNull();
+	});
+
+	it("makes parallel proactive token provider callers return null when sessionId changes", async () => {
+		vi.stubGlobal("navigator", {});
+		let clock = 1_000;
+		const finishRefresh = deferred<SessionTokens>();
+		const refresh = vi.fn(() => finishRefresh.promise);
+		const onSessionReplaced = vi.fn();
+		const coordinator = createSessionCoordinator({
+			now: () => clock,
+			refreshBufferSeconds: 60,
+			refresh,
+			onSessionReplaced,
+		});
+		coordinator.setSession({
+			accessToken: "user-a-access",
+			sessionId: "sess-a",
+			expiresIn: 120,
+		});
+
+		clock += 130_000;
+		const provider = coordinator.getTokenProvider();
+		const p1 = provider();
+		const p2 = provider();
+		finishRefresh.resolve({
+			accessToken: "user-b-access",
+			sessionId: "sess-b",
+			expiresIn: 120,
+		});
+
+		await expect(Promise.all([p1, p2])).resolves.toEqual([null, null]);
+		expect(coordinator.getAccessToken()).toBe("user-b-access");
+		expect(coordinator.getSessionId()).toBe("sess-b");
+		expect(onSessionReplaced).toHaveBeenCalledTimes(1);
+	});
+
+	it("clears sessionId on logout and does not treat explicit login or post-logout init as replacement", async () => {
+		vi.stubGlobal("navigator", {});
+		const onSessionReplaced = vi.fn();
+		const coordinator = createSessionCoordinator({
+			refresh: async () => ({ accessToken: "init-b", sessionId: "sess-b" }),
+			onSessionReplaced,
+		});
+
+		coordinator.setSession({ accessToken: "a", sessionId: "sess-a" });
+		await coordinator.login(async () => ({ accessToken: "b", sessionId: "sess-b" }));
+		expect(onSessionReplaced).not.toHaveBeenCalled();
+
+		await coordinator.logout();
+		expect(coordinator.getSessionId()).toBeNull();
+
+		const outcome = await coordinator.initialize();
+		expect(outcome).toMatchObject({ status: "success", accessToken: "init-b" });
+		expect(coordinator.getSessionId()).toBe("sess-b");
+		expect(onSessionReplaced).not.toHaveBeenCalled();
+	});
+
+	it("bounds Web Lock wait to 10s by default and refreshes without running twice if lock later releases", async () => {
+		vi.useFakeTimers();
+		try {
+			let capturedSignal: AbortSignal | undefined;
+			let capturedCallback: (() => Promise<unknown>) | undefined;
+			let abortedOnTimeout = false;
+			const locks = {
+				request: vi.fn(
+					(_name: string, options: { signal?: AbortSignal }, cb: () => Promise<unknown>) => {
+						capturedSignal = options.signal;
+						capturedCallback = cb;
+						return new Promise(() => {
+							options.signal?.addEventListener("abort", () => {
+								abortedOnTimeout = true;
+							});
+						});
+					},
+				),
+			};
+			vi.stubGlobal("navigator", { locks });
+
+			const refresh = vi.fn(async () => ({ accessToken: "unlocked-access" }));
+			const coordinator = createSessionCoordinator({ refresh });
+			coordinator.setSession(SESSION);
+
+			const pending = coordinator.refresh();
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(refresh).not.toHaveBeenCalled();
+			expect(abortedOnTimeout).toBe(false);
+
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(pending).resolves.toMatchObject({
+				status: "success",
+				accessToken: "unlocked-access",
+			});
+			expect(refresh).toHaveBeenCalledTimes(1);
+			expect(capturedSignal?.aborted).toBe(true);
+			expect(abortedOnTimeout).toBe(true);
+
+			// Even if the browser ignores the abort and invokes the lock callback later,
+			// refresh must not run a second time.
+			await capturedCallback?.();
+			expect(refresh).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("supports configurable lockWaitTimeoutMs and does not cut short a refresh that already started", async () => {
+		vi.useFakeTimers();
+		try {
+			const finishRefresh = deferred<SessionTokens>();
+			const locks = {
+				request: vi.fn((_name: string, _options: unknown, cb: () => Promise<unknown>) => cb()),
+			};
+			vi.stubGlobal("navigator", { locks });
+
+			const refresh = vi.fn(() => finishRefresh.promise);
+			const coordinator = createSessionCoordinator({
+				lockWaitTimeoutMs: 50,
+				refresh,
+			});
+			coordinator.setSession(SESSION);
+
+			const pending = coordinator.refresh();
+			await vi.advanceTimersByTimeAsync(200);
+			expect(refresh).toHaveBeenCalledTimes(1);
+
+			finishRefresh.resolve({ accessToken: "slow-but-started" });
+			await expect(pending).resolves.toMatchObject({
+				status: "success",
+				accessToken: "slow-but-started",
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("cancels a bounded lock wait on login or logout without running the stale refresh after timeout", async () => {
+		vi.useFakeTimers();
+		try {
+			const locks = {
+				request: vi.fn((_name: string, options: { signal?: AbortSignal }) => {
+					return new Promise((_resolve, reject) => {
+						options.signal?.addEventListener("abort", () => {
+							reject(new DOMException("Aborted", "AbortError"));
+						});
+					});
+				}),
+			};
+			vi.stubGlobal("navigator", { locks });
+
+			const refresh = vi.fn(async () => ({ accessToken: "should-not-run" }));
+			const coordinator = createSessionCoordinator({
+				lockWaitTimeoutMs: 50,
+				refresh,
+			});
+			coordinator.setSession(SESSION);
+
+			const pending = coordinator.refresh();
+			await coordinator.login(async () => ({ accessToken: "logged-in" }));
+			await vi.advanceTimersByTimeAsync(200);
+
+			await expect(pending).resolves.toMatchObject({ status: "stale" });
+			expect(refresh).not.toHaveBeenCalled();
+			expect(coordinator.getAccessToken()).toBe("logged-in");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("rejects negative or non-finite lockWaitTimeoutMs", () => {
+		expect(() => createSessionCoordinator({ lockWaitTimeoutMs: -1 })).toThrow();
+		expect(() => createSessionCoordinator({ lockWaitTimeoutMs: Number.NaN })).toThrow();
+		expect(() =>
+			createSessionCoordinator({ lockWaitTimeoutMs: Number.POSITIVE_INFINITY }),
+		).toThrow();
 	});
 });

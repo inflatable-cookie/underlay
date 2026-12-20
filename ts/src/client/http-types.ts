@@ -23,9 +23,10 @@ export interface HttpClientOptions {
 	auth?: HttpAuthOptions | false;
 	/**
 	 * Explicit session coordinator for this client (e.g. per-request on the
-	 * server), or `false` to opt out of the app-wide browser coordinator for
-	 * public and auth endpoints. When omitted in a browser, the configured
-	 * app-wide coordinator is used.
+	 * server, or for a base URL outside the bound origins), or `false` to opt
+	 * out of the app-wide browser coordinator for public and auth endpoints.
+	 * When omitted in a browser, the configured app-wide coordinator is used
+	 * only when `baseUrl` matches one of its bound origins.
 	 */
 	session?: SessionCoordinator<any> | false;
 	timeoutMs?: number;

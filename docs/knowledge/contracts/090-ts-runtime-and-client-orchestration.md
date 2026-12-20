@@ -159,11 +159,15 @@ Rules:
   `configureNightfireStrategies()`, and `configureSessionCoordinator()` throw
   when called during SSR (`typeof window === "undefined"`), because their
   state is module-global and shared across concurrent server requests - a
-  closure over per-user tokens would leak between users. Consumers call them
-  client-only (inside `onMount` or a `typeof window` guard). The guardrails
-  scanner flags module-scope calls to them, alongside the browser-global
-  checks. (The Nightfire `registerSchema`/`registerBlockEditor` registry is
-  app-static component config and is safe to populate at module load.)
+  closure over per-user tokens would leak between users.
+  `configureSessionCoordinator(coordinator, { origins })` also requires a
+  non-empty list of valid `http:`/`https:` API origins and binds automatically
+  only for clients whose parsed `baseUrl` origin matches one of them (explicit
+  `session` works for any `baseUrl`). Consumers call them client-only (inside
+  `onMount` or a `typeof window` guard). The guardrails scanner flags
+  module-scope calls to them, alongside the browser-global checks. (The
+  Nightfire `registerSchema`/`registerBlockEditor` registry is app-static
+  component config and is safe to populate at module load.)
 
 ### SvelteKit auth and cookie integration
 
