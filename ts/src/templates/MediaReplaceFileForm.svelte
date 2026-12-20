@@ -201,7 +201,6 @@
 
   .underlay-media-replace-file-form__upload,
   .underlay-media-replace-file-form__progress {
-    background: var(--underlay-color-surface-muted, var(--poodle-color-fill-rest));
     border: 1px solid var(--underlay-color-border, var(--poodle-color-border-subtle));
     border-radius: 0.5rem;
     padding: 1.25rem;
