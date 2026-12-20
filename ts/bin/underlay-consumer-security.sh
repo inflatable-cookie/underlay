@@ -414,17 +414,21 @@ if ! skip "build-env-read"; then
   # with a trailing `//` comment and a line with `//` inside a string: for
   # a security check a false alarm is better than a missed read.
   #
-  # Limitation: regex literals are not modelled, so a `//` inside a regex
-  # makes the scanner stop scanning that line and can miss a template or
-  # block opening later on it. Modelling regex literals needs expression
-  # context this line scanner does not track.
+  # Regex literals are modelled with a previous-token heuristic: a `/`
+  # after an operator, opening bracket, comma, colon, semicolon, or at
+  # line start opens a regex, scanned to its closing `/` outside any
+  # `[...]` character class. A regex that never closes on its line marks
+  # the file uncertain, and no later `//` line in that file is exempted.
   raw_hits=""
   while IFS= read -r -d '' file; do
     file_hits=$(awk -v file="$file" '
       BEGIN {
         sq = sprintf("%c", 39)
         bt = sprintf("%c", 96)
+        cr = sprintf("%c", 13)
         sp = 0
+        prev_sig = ""
+        uncertain = 0
       }
       function push_mode(mode, brace_depth) {
         sp++
@@ -440,11 +444,19 @@ if ! skip "build-env-read"; then
       function start_is_special(    i, top) {
         if (sp == 0) return 0
         top = stack[sp]
-        if (top == "block" || top == "sq" || top == "dq" || top == "interp") return 1
+        if (top == "block" || top == "sq" || top == "dq" || top == "interp" || top == "regex") return 1
         for (i = 1; i <= sp; i++) {
           if (stack[i] == "template") return 1
         }
         return 0
+      }
+      function regex_can_open(prev) {
+        return prev == "" || prev == "(" || prev == "," || prev == "=" || \
+          prev == "[" || prev == "{" || prev == ":" || prev == ";" || \
+          prev == "!" || prev == "&" || prev == "|" || prev == "?" || \
+          prev == "+" || prev == "-" || prev == "*" || prev == "%" || \
+          prev == "^" || prev == "~" || prev == "<" || prev == ">" || \
+          prev == "/" || prev == "."
       }
       function scan_line(line,    i, len, c, nc, top) {
         len = length(line)
@@ -465,10 +477,29 @@ if ! skip "build-env-read"; then
               i += 2
             } else if (c == bt) {
               pop_mode()
+              prev_sig = bt
               i++
             } else if (c == "$" && nc == "{") {
               push_mode("interp", 1)
+              prev_sig = "{"
               i += 2
+            } else {
+              i++
+            }
+          } else if (top == "regex") {
+            if (c == "\\") {
+              i += 2
+            } else if (c == "[") {
+              in_class[sp] = 1
+              i++
+            } else if (c == "]" && in_class[sp]) {
+              in_class[sp] = 0
+              i++
+            } else if (c == "/" && !in_class[sp]) {
+              pop_mode()
+              prev_sig = ")"
+              i++
+              while (i <= len && substr(line, i, 1) ~ /[A-Za-z]/) i++
             } else {
               i++
             }
@@ -477,6 +508,7 @@ if ! skip "build-env-read"; then
               i += 2
             } else if ((top == "sq" && c == sq) || (top == "dq" && c == "\"")) {
               pop_mode()
+              prev_sig = c
               i++
             } else {
               i++
@@ -486,6 +518,14 @@ if ! skip "build-env-read"; then
           } else if (c == "/" && nc == "*") {
             push_mode("block", 0)
             i += 2
+          } else if (c == "/") {
+            if (regex_can_open(prev_sig)) {
+              push_mode("regex", 0)
+              in_class[sp] = 0
+            } else {
+              prev_sig = "/"
+            }
+            i++
           } else if (c == sq) {
             push_mode("sq", 0)
             i++
@@ -497,23 +537,34 @@ if ! skip "build-env-read"; then
             i++
           } else if (top == "interp" && c == "{") {
             depth[sp]++
+            prev_sig = c
             i++
           } else if (top == "interp" && c == "}") {
             depth[sp]--
+            prev_sig = c
             i++
             if (depth[sp] == 0) pop_mode()
           } else {
+            if (c != " " && c != "\t" && c != cr) prev_sig = c
             i++
           }
         }
         # Quoted strings end at the newline unless it is escaped by a
         # trailing backslash, which carries the string onto the next line.
+        # A regex never spans lines: one left open at the newline marks
+        # the file uncertain instead of carrying possibly-wrong state.
         top = top_mode()
-        if ((top == "sq" || top == "dq") && substr(line, len, 1) != "\\") pop_mode()
+        if (top == "regex") {
+          pop_mode()
+          uncertain = 1
+          prev_sig = ")"
+        } else if ((top == "sq" || top == "dq") && substr(line, len, 1) != "\\") {
+          pop_mode()
+        }
       }
       {
         line = $0
-        special_at_start = start_is_special()
+        special_at_start = start_is_special() || uncertain
         is_comment_only = (line ~ /^[[:space:]]*\/\//)
         if (index(line, "ENVIRONMENT") && \
             !(is_comment_only && !special_at_start)) {

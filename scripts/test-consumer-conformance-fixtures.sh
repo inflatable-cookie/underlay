@@ -134,6 +134,10 @@ export const closedTemplate = `done`;
 // the build doesn't read ENVIRONMENT here.
 // use `ENVIRONMENT` here as docs.
 // see ${ENVIRONMENT} docs.
+const divisionResult = 100 / 4 / 5;
+// ENVIRONMENT comment after division expressions.
+const cleanRegex = /a\/b/gi;
+// ENVIRONMENT comment after a closed regex literal.
 EOF
 	cat > "$root/svelte.config.js" <<'EOF'
     // ENVIRONMENT is mentioned in this indented comment only.
@@ -407,6 +411,14 @@ export const templateStart = `;
 */
 export const continuedString = 'abc\
  // x' + process.env.ENVIRONMENT;
+const regexSlash = /\/\//; const templateAfterRegex = `
+// ${process.env.ENVIRONMENT}
+`;
+const regexQuote = /['"]/; const templateAfterQuoteRegex = `
+// ${process.env.ENVIRONMENT}
+`;
+const regexApostrophe = /'/; /*
+// x */ export const leakedAfterRegex = process.env.ENVIRONMENT;
 EOF
 }
 
@@ -575,7 +587,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 14 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 17 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -612,6 +624,12 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 	fi
 	if ! grep -Eq 'vite\.config\.ts:[0-9]+:.*// x.*process\.env\.ENVIRONMENT' <<<"$UNSAFE_OUTPUT"; then
 		echo "a read on a //-led line continuing a backslash-continued string was not reported for build-env-read under $bash_path" >&2
+		printf '%s\n' "$UNSAFE_OUTPUT" >&2
+		exit 1
+	fi
+	if [[ "$(grep -Ec '\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT")" -ne 3 ]] ||
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterRegex' <<<"$UNSAFE_OUTPUT"; then
+		echo "reads hidden behind regex literals on an earlier line were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
