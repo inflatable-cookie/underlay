@@ -28,6 +28,16 @@ describe("patterns/auth", () => {
 		expect(getAuthConfig()?.getToken()).toBe("token-1");
 	});
 
+	it("allows a global auth config without a refresh handler", () => {
+		vi.stubGlobal("window", {});
+		const config = { getToken: () => "token-1" };
+
+		configureAuth(config);
+
+		expect(getAuthConfig()).toBe(config);
+		expect(getAuthConfig()?.onRefresh).toBeUndefined();
+	});
+
 	it("throws when configureAuth runs during SSR (no window)", () => {
 		// Default vitest env is node: `window` is undefined here, simulating SSR.
 		expect(typeof window).toBe("undefined");

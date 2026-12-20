@@ -35,10 +35,7 @@ async function flush(): Promise<void> {
 describe("patterns/list-controller.svelte.ts", () => {
 	it("defers missing getToken to the fetch path so setup stays SSR-safe", async () => {
 		const { createListController } = await loadListControllerModule({ mockAuthNull: true });
-		const controller = createListController(
-			async () => [],
-			{}
-		);
+		const controller = createListController(async () => [], {});
 		expect(controller.error).toBeNull();
 
 		await controller.tryFetch(false, { id: "u1" });
@@ -82,9 +79,11 @@ describe("patterns/list-controller.svelte.ts", () => {
 
 	it("supports refresh, filter updates, resetFilters, and local item updates", async () => {
 		const { createListController } = await loadListControllerModule();
-		const fetcher = vi.fn(async (_fetch: typeof fetch, _token: string, filters: Record<string, unknown>) => [
-			{ id: "a", filters: { ...filters } },
-		]);
+		const fetcher = vi.fn(
+			async (_fetch: typeof fetch, _token: string, filters: Record<string, unknown>) => [
+				{ id: "a", filters: { ...filters } },
+			],
+		);
 		const onItemsChange = vi.fn();
 		const onSuccess = vi.fn();
 
@@ -132,9 +131,12 @@ describe("patterns/list-controller.svelte.ts", () => {
 	it("starts one initial fetch and requires an explicit retry after failure", async () => {
 		const { createListController } = await loadListControllerModule();
 		let rejectFetch: (reason: Error) => void = () => {};
-		const fetcher = vi.fn(() => new Promise<{ id: number }[]>((_resolve, reject) => {
-			rejectFetch = reject;
-		}));
+		const fetcher = vi.fn(
+			() =>
+				new Promise<{ id: number }[]>((_resolve, reject) => {
+					rejectFetch = reject;
+				}),
+		);
 		const controller = createListController(fetcher, { getToken: () => "token" });
 		const user = { id: "u1" };
 
@@ -156,11 +158,10 @@ describe("patterns/list-controller.svelte.ts", () => {
 
 	it("removes string and numeric IDs across either representation", async () => {
 		const { createListController } = await loadListControllerModule();
-		const controller = createListController(async () => [
-			{ id: 10, slug: "20" },
-			{ id: "11", slug: "21" },
-			{ id: 12 },
-		], { getToken: () => "token" });
+		const controller = createListController(
+			async () => [{ id: 10, slug: "20" }, { id: "11", slug: "21" }, { id: 12 }],
+			{ getToken: () => "token" },
+		);
 
 		await controller.tryFetch(false, { id: "u1" });
 		controller.removeItem("10");
@@ -255,6 +256,15 @@ describe("patterns/list-controller.svelte.ts", () => {
 		expect(controllerSession.error).toBe("Session expired");
 		expect(onErrorSession).toHaveBeenCalledTimes(1);
 
+		const originalUnauthorized = Object.assign(new Error("original unauthorized"), { status: 401 });
+		const fetcherWithoutRefresh = vi.fn().mockRejectedValue(originalUnauthorized);
+		const controllerWithoutRefresh = createListController(fetcherWithoutRefresh as any, {
+			getToken: () => "old-user-token",
+		});
+		await controllerWithoutRefresh.tryFetch(false, { id: "old-user" });
+		expect(fetcherWithoutRefresh).toHaveBeenCalledTimes(1);
+		expect(controllerWithoutRefresh.error).toBe("original unauthorized");
+
 		const fetcherGenericError = vi.fn().mockRejectedValue("boom");
 		const onErrorGeneric = vi.fn();
 		const controllerGeneric = createListController(fetcherGenericError as any, {
@@ -278,10 +288,13 @@ describe("patterns/list-controller.svelte.ts", () => {
 		expect(controllerRetryErrorInstance.error).toBe("retry boom");
 
 		const fetcherGenericErrorInstance = vi.fn().mockRejectedValue(new Error("direct boom"));
-		const controllerGenericErrorInstance = createListController(fetcherGenericErrorInstance as any, {
-			getToken: () => "token",
-			onError: vi.fn(),
-		});
+		const controllerGenericErrorInstance = createListController(
+			fetcherGenericErrorInstance as any,
+			{
+				getToken: () => "token",
+				onError: vi.fn(),
+			},
+		);
 		await controllerGenericErrorInstance.tryFetch(false, { id: "u1" });
 		expect(controllerGenericErrorInstance.error).toBe("direct boom");
 	});

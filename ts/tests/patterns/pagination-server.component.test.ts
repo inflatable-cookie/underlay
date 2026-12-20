@@ -46,6 +46,27 @@ describe("patterns/pagination-server.svelte.ts (compiled)", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("keeps the original 401 and does not retry without a refresh handler", async () => {
+		const originalError = Object.assign(new Error("original unauthorized"), { status: 401 });
+		const fetcher = vi.fn().mockRejectedValue(originalError);
+		let controller!: ReturnType<typeof createPaginationController<Item>>;
+		const dispose = createEffectRoot(() => {
+			controller = createPaginationController<Item>(fetcher, {
+				getToken: () => "old-user-token",
+				pageSize: 10,
+			});
+		});
+
+		try {
+			await controller.tryFetch(false, { id: "old-user" });
+
+			expect(fetcher).toHaveBeenCalledTimes(1);
+			expect(controller.error).toBe("original unauthorized");
+		} finally {
+			dispose();
+		}
+	});
+
 	it("rolls back currentPage and cursorHistory when nextPage or prevPage fails or getToken returns null", async () => {
 		let token: string | null = "tok-1";
 		const fetcher = vi.fn(

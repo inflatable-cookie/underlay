@@ -106,7 +106,7 @@ imports and lockfiles together.
 |---|---|---|
 | Package manager | Bun | Use `bun` through the root workspace, not `pnpm`/`npm` |
 | SvelteKit admin deployment | SPA with adapter-static fallback | See `docs/guides/110-admin.md` |
-| Underlay client auth flow | `configureAuth()` + token refresh handler | Required for `useAuthenticatedData()` auto-refresh |
+| Underlay client auth flow | `configureAuth()` with a token getter; `onRefresh` is optional | Omit `onRefresh` when requests use a bound `client/session` client |
 | Admin navigation pattern | Navigation context helpers | Use `gotoWithContext` + `consumeNavigationContext` |
 | Form pattern | `SpaFormShell` + intent submit | Save/save-close/delete intent model; shell stays in Underlay, but status/framing UI inside it now follows Poodle surfaces |
 | CORS layer build | `cors_layer_for_env(cfg, env)` | `cors_layer(cfg)` panics on mirror-origin + credentials (local-dev pattern); default `CorsConfig` now allows no cross-origin. See g08 checkpoint log |
@@ -240,6 +240,16 @@ assuming the cache was the cause.
   request and never bind it during SSR. See the
   [session coordinator guide](./065-session-management.md#shared-browser-session-coordinator-client-session)
   for both app migration notes.
+- For `useAuthenticatedData()` with those bound clients, configure only the
+  token getter:
+
+  ```ts
+  configureAuth({ getToken: () => session.getAccessToken() });
+  ```
+
+  Commands that pass their own `Authorization` header skip the coordinator;
+  keep an `onRefresh` handler for those commands, or remove the header so the
+  client can attach the coordinator token and refresh the request.
 - Validation: run the consumer's normal TypeScript check, tests, and Effigy
   validation, plus an auth smoke covering login, refresh, 401 retry, logout,
   and a second browser tab. In Underlay run `effigy validate` and

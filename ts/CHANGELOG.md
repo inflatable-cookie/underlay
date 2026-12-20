@@ -4,6 +4,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `AuthConfig.onRefresh` is now optional. When a `client/session` coordinator
+  handles the request, configure `configureAuth()` with the token getter alone;
+  a 401 without a handler preserves the original error and does not retry. A
+  command with its own `Authorization` header bypasses the coordinator and
+  still needs a refresh handler or must drop that header. Impact class:
+  `additive`. See the
+  [session guide](../docs/guides/065-session-management.md#shared-browser-session-coordinator-client-session),
+  [admin guide](../docs/guides/110-admin.md), and
+  [upgrade note](../docs/guides/190-upgrade-compatibility.md#shared-client-session-coordinator-2026-12-20).
+
 ## [0.20.1] - 2026-12-20
 
 ### Added

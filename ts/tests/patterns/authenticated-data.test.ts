@@ -59,6 +59,26 @@ describe("patterns/authenticated-data.svelte.ts", () => {
 		expect(data.loading).toBe(false);
 	});
 
+	it("keeps the original 401 when the global config has no refresh handler", async () => {
+		const originalError = Object.assign(new Error("original unauthorized"), { status: 401 });
+		let currentUser = "old-user";
+		const { mod } = await loadAuthDataModule({
+			globalConfig: { getToken: () => `${currentUser}-token` },
+		});
+		const fetcher = vi.fn(async (_fetch: typeof fetch, token: string) => {
+			currentUser = "new-user";
+			expect(token).toBe("old-user-token");
+			throw originalError;
+		});
+		const data = mod.useAuthenticatedData(fetcher, {});
+
+		await data.tryFetch(false, { id: "old-user" });
+
+		expect(fetcher).toHaveBeenCalledTimes(1);
+		expect(fetcher).toHaveBeenCalledWith(expect.any(Function), "old-user-token");
+		expect(data.error).toBe("original unauthorized");
+	});
+
 	it("gates fetch by auth readiness and supports refetch lifecycle", async () => {
 		const { mod } = await loadAuthDataModule();
 		const fetcher = vi.fn(async (_fetch: typeof fetch, token: string) => ({ token }));
