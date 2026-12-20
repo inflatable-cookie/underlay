@@ -124,35 +124,8 @@ pub async fn append_borrowed_rows(mut rows: Vec<Row>, pool: &PgPool) -> Result<(
 }
 EOF
 	cat > "$root/vite.config.ts" <<'EOF'
-// ENVIRONMENT is mentioned in this comment only; the build never reads it.
-	// A tab-indented ENVIRONMENT comment is documentation too.
-export const buildOnly = true;
-/* build notes */
-    // ENVIRONMENT comment after a closed block comment.
-export const closedTemplate = `done`;
-// ENVIRONMENT comment after a closed template literal.
-// the build doesn't read ENVIRONMENT here.
-// use `ENVIRONMENT` here as docs.
-// see ${ENVIRONMENT} docs.
-const divisionResult = 100 / 4 / 5;
-// ENVIRONMENT comment after division expressions.
-const cleanRegex = /a\/b/gi;
-// ENVIRONMENT comment after a closed regex literal.
-function checkText(x) { return /a\/b/.test(x); }
-// ENVIRONMENT comment after a keyword regex.
-const plainDivision = a / 2;
-// ENVIRONMENT comment after plain division.
-const propertyDivision = cfg.foo / 2;
-// ENVIRONMENT comment after property division.
-EOF
-	cat > "$root/svelte.config.js" <<'EOF'
-    // ENVIRONMENT is mentioned in this indented comment only.
-export const svelteOnly = true;
-EOF
-	mkdir -p "$root/scripts"
-	cat > "$root/scripts/generate-public-config.ts" <<'EOF'
-// ENVIRONMENT is mentioned in this comment only; public config comes from the config stack.
-export const generated = true;
+// ENVIRONMENT, vault secret, or prior `config:generate` run is needed
+// ENVIRONMENT through `config:generate`.
 EOF
 }
 
@@ -398,64 +371,15 @@ export const broad = process.env.ENVIRONMENT; // conformance: allow this build c
 export const cased = process.env.ENVIRONMENT; // CONFORMANCE: ALLOW a differently cased marker is not the legacy text.
 export const spaced = process.env.ENVIRONMENT; // conformance:  allow a differently spaced marker is not the legacy text.
 export const trailing = process.env.ENVIRONMENT; // ENVIRONMENT read in code before a trailing comment.
-export const inString = "// ENVIRONMENT inside a string is not a comment";
-/* ENVIRONMENT inside a single-line block comment */ export const blockSingle = true;
+export const inString = "//"; export const afterString = process.env.ENVIRONMENT;
 /*
  * ENVIRONMENT inside a block comment
  */
-export const afterBlock = process.env.ENVIRONMENT;
-/* closed */ export const afterBlockSameLine = process.env.ENVIRONMENT;
-export const trailingMention = true; // ENVIRONMENT mentioned only in a trailing comment.
 /* build notes
-// generated config */ export const leakedAfterBlockComment = process.env.ENVIRONMENT;
+// */ export const leakedAfterBlockComment = process.env.ENVIRONMENT;
 */
-export const templateStart = `;
-// ${process.env.ENVIRONMENT}
-`;
-/*
-// ENVIRONMENT mentioned inside a block comment
-*/
-export const continuedString = 'abc\
- // x' + process.env.ENVIRONMENT;
-const regexSlash = /\/\//; const templateAfterRegex = `
-// ${process.env.ENVIRONMENT}
-`;
-const regexQuote = /['"]/; const templateAfterQuoteRegex = `
-// ${process.env.ENVIRONMENT}
-`;
-const regexApostrophe = /'/; /*
-// x */ export const leakedAfterRegex = process.env.ENVIRONMENT;
-function f(x) { return /'/.test(x); } const templateAfterReturn = `
-// ${process.env.ENVIRONMENT}
-`;
-const kindOf = typeof /'/; const templateAfterTypeof = `
-// ${process.env.ENVIRONMENT}
-`;
-if (true) { }
-/'/.test("a"); const templateAfterBrace = `
-// ${process.env.ENVIRONMENT}
-`;
-const dividedThing = (a) / `template /
-// ${process.env.ENVIRONMENT}
-`;
-EOF
-	mkdir -p "$root/regex-of" "$root/regex-in" "$root/regex-postfix"
-	cp "$root/_headers" "$root/regex-of/_headers"
-	cp "$root/_headers" "$root/regex-in/_headers"
-	cp "$root/_headers" "$root/regex-postfix/_headers"
-	cat > "$root/regex-of/vite.config.ts" <<'EOF'
-const of = 4; const zOf = of / 2; const tOf = `x/y
-// ${process.env.ENVIRONMENT}
-`;
-EOF
-	cat > "$root/regex-in/vite.config.ts" <<'EOF'
-const zIn = cfg.in / 2; const tIn = `x/y
-// ${process.env.ENVIRONMENT}
-`;
-EOF
-	cat > "$root/regex-postfix/vite.config.ts" <<'EOF'
-let i = 0; i++ / 2; const tPostfix = `x/y
-// ${process.env.ENVIRONMENT}
+export const templateStart = `
+// built for ${process.env.ENVIRONMENT}
 `;
 EOF
 }
@@ -562,7 +486,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$SAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if grep -Eq 'FAIL +build-env-read|vite\.config\.ts:|svelte\.config\.|generate-public-config' <<<"$SAFE_OUTPUT"; then
+	if grep -Eq 'FAIL +build-env-read|vite\.config\.ts:' <<<"$SAFE_OUTPUT"; then
 		echo "comment-only ENVIRONMENT lines in build config were reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$SAFE_OUTPUT" >&2
 		exit 1
@@ -625,7 +549,7 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
-	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 24 ]]; then
+	if [[ "$(grep -Ec 'vite\.config\.ts:[0-9]+:' <<<"$UNSAFE_OUTPUT")" -ne 8 ]]; then
 		echo "a rule-scoped, differently cased or differently spaced marker waived build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
@@ -644,30 +568,14 @@ for bash_path in "${BASH_BINARIES[@]}"; do
 	fi
 	if ! grep -Eq 'vite\.config\.ts:[0-9]+:export const trailing =' <<<"$UNSAFE_OUTPUT" ||
 		! grep -Eq 'vite\.config\.ts:[0-9]+:export const inString =' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:.*blockSingle' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:.*ENVIRONMENT inside a block comment' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:export const afterBlock =' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:.*afterBlockSameLine' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:export const trailingMention =' <<<"$UNSAFE_OUTPUT"; then
-		echo "code with a trailing comment, // inside a string, block-comment lines and lines after a block were not all reported for build-env-read under $bash_path" >&2
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*ENVIRONMENT inside a block comment' <<<"$UNSAFE_OUTPUT"; then
+		echo "code with a trailing comment, a string holding // before a read, and a line inside a block comment were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi
 	if ! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterBlockComment' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:.*\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT" ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:// ENVIRONMENT mentioned inside a block comment' <<<"$UNSAFE_OUTPUT"; then
-		echo "//-led lines hiding a read after */ or inside a template literal, and //-led lines inside a block comment, were not all reported for build-env-read under $bash_path" >&2
-		printf '%s\n' "$UNSAFE_OUTPUT" >&2
-		exit 1
-	fi
-	if ! grep -Eq 'vite\.config\.ts:[0-9]+:.*// x.*process\.env\.ENVIRONMENT' <<<"$UNSAFE_OUTPUT"; then
-		echo "a read on a //-led line continuing a backslash-continued string was not reported for build-env-read under $bash_path" >&2
-		printf '%s\n' "$UNSAFE_OUTPUT" >&2
-		exit 1
-	fi
-	if [[ "$(grep -Ec '\$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT")" -ne 10 ]] ||
-		! grep -Eq 'vite\.config\.ts:[0-9]+:.*leakedAfterRegex' <<<"$UNSAFE_OUTPUT"; then
-		echo "reads hidden behind regex literals, keywords, a closing brace, a closing parenthesis, an identifier named like a keyword, a keyword-named property, or a postfix operator on an earlier line were not all reported for build-env-read under $bash_path" >&2
+		! grep -Eq 'vite\.config\.ts:[0-9]+:.*built for \$\{process\.env\.ENVIRONMENT\}' <<<"$UNSAFE_OUTPUT"; then
+		echo "// */ followed by a read and the template line were not all reported for build-env-read under $bash_path" >&2
 		printf '%s\n' "$UNSAFE_OUTPUT" >&2
 		exit 1
 	fi

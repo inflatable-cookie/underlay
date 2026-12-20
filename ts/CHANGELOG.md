@@ -15,25 +15,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Fixed
 
-- The `build-env-read` consumer security check ignores lines whose first
-  non-space characters are `//` in `vite.config.*`, `svelte.config.*`, and
-  `*generate-public-config*` files, so comments mentioning `ENVIRONMENT` no
-  longer need rewording. Code with a trailing `//` comment, a line with `//`
-  inside a string, and lines in or after a `/* */` block still fail,
-  including `//`-led lines inside a block comment, template literal, or
-  backslash-continued string. Regex literals after operators, opening
-  brackets, commas, colons, semicolons, and keywords such as `return`
-  and `typeof` are recognised, scanned to their closing `/` outside
-  `[...]`, so `//`, a quote, or `/*` inside one cannot hide a later
-  template or block opening. The previous token is carried across
-  lines. A `/` after `}` or `)`, after `of`, `await`, or `yield` (also
-  valid identifiers), after a keyword-named property such as `cfg.in`,
-  after a postfix `++` or `--`, and a regex left unclosed on its line
-  are ambiguous: any of these makes the rest of that file fail closed,
-  with no `//` exemptions. The existing per-line `conformance: allow`
-  waiver is unchanged. Impact class:
-  `additive`; consumers need no code change. To roll back, pin the previous
-  `ts-v0.21.0`.
+- The `build-env-read` consumer security check ignores a matching line in
+  `vite.config.*`, `svelte.config.*`, and `*generate-public-config*` files
+  only when its first non-space characters are `//` and it contains none
+  of `*/`, `${`, or `process.env`, so comments mentioning `ENVIRONMENT`
+  no longer need rewording. Every other matching line still fails,
+  including code with a trailing comment and text inside a block comment,
+  and the per-line `conformance: allow` waiver and report format are
+  unchanged. This is a plain per-line test with no state between lines:
+  a `//`-led line inside a template, string, or block comment opened on
+  an earlier line can pass if it has none of those markers. Impact
+  class: `additive`; consumers need no code change. To roll back, pin
+  the previous `ts-v0.21.0`.
 
 ## [0.21.0] - 2026-12-20
 
