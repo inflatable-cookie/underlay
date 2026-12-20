@@ -3,7 +3,7 @@ members = ["rust/crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.20.2"
+version = "0.20.3"
 rust-version = "1.97.1"
 edition = "2021"
 license = "MIT"
@@ -30,7 +30,7 @@ deunicode = "1.6"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 serde_urlencoded = "0.7"
 validator = "0.21"
-nightfire = { git = "https://github.com/inflatable-cookie/nightfire.git", tag = "v0.7.3" }
+nightfire = { git = "https://github.com/inflatable-cookie/nightfire.git", tag = "v0.7.2" }
 
 # Image processing
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }

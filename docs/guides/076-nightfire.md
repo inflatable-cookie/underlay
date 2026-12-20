@@ -18,14 +18,16 @@ consume a released tag.
 
 ## Install Nightfire
 
-Both language surfaces develop against the same Nightfire `0.7.3` release.
+Underlay develops against the Nightfire `0.7.3` npm package and the Rust
+`v0.7.2` tag. Their Rust code is identical; 0.7.3 only changes the editor.
 Underlay declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
 `>=0.6.2 <0.7`). Consumers must provide versions within those ranges; see
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
 Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
 Vimeo and Audioboom embeds, and does not support Poodle 0.6. Underlay develops
-against Nightfire 0.7.3, which fixes dark text in dark themes. Consumers with a
-direct Rust `nightfire` dependency should move it to `v0.7.3` too. Use Poodle
+against Nightfire 0.7.3, which fixes dark text in dark themes. Keep a direct
+Rust `nightfire` dependency on `v0.7.2`, the tag Underlay uses: Underlay shares
+Nightfire types with your app, and two tags will not compile together. Use Poodle
 0.6.2 or later: earlier versions can load an embed host outside its
 allow-list, and 0.6.2 adds interactive menu triggers and returns focus from
 menus and their dialogs.
@@ -37,7 +39,7 @@ those values are no longer defined on `:root`, so do not rely on them as
 defaults.
 
 Upgrading from Underlay 0.18 requires both new peer floors. Update the
-Nightfire (`>=0.7.1 <0.8`, developing against `0.7.3` / Rust tag `v0.7.3`) and
+Nightfire (`>=0.7.1 <0.8`, developing against `0.7.3` / Rust tag `v0.7.2`) and
 Poodle (`>=0.6.2 <0.7`) pins together, then reparse stored embed results from
 their original input and apply your allow-list again before rendering them;
 results parsed before Poodle 0.6.2 can carry an incorrect provider label.
@@ -51,7 +53,7 @@ Bun below 1.5.0 requires jsdom 31.0.1; jsdom 31.1.0 and later fails.
 
 ```toml
 [dependencies]
-nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.3" }
+nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.2" }
 ```
 
 ```json
@@ -63,7 +65,7 @@ nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag 
 ```
 
 Use Nightfire's repository documentation for generic setup and APIs. The Rust
-crate uses the immutable `v0.7.3` Git tag; the TypeScript package uses the
+crate uses the immutable `v0.7.2` Git tag; the TypeScript package uses the
 released npm version `0.7.3`. New code imports `nightfire` in Rust and
 `@inflatable-cookie/nightfire/*` in TypeScript.
 
@@ -122,7 +124,7 @@ extraction from `NightfireValue`:
 ```toml
 [dependencies]
 underlay-storage = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["nightfire"] }
-nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.3" }
+nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.2" }
 ```
 
 Underlay supplies:
@@ -145,7 +147,7 @@ responses:
 ```toml
 [dependencies]
 underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["validation-nightfire"] }
-nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.3" }
+nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "v0.7.2" }
 ```
 
 Nightfire remains the validation authority. Underlay only converts errors at

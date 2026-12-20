@@ -4,13 +4,14 @@ This log tracks shared contract changes and cross-cutting notes. See the
 [Rust](rust/CHANGELOG.md) and [TypeScript](ts/CHANGELOG.md) changelogs for
 release notes after 0.13.x.
 
-## [Unreleased]
+## [0.20.3] - 2026-12-20
 
 ### Changed
 
-- Underlay develops against Nightfire `0.7.3`: the npm dev dependency is
-  `0.7.3` and the Rust `nightfire` git tag is `v0.7.3`. The Rust code is
-  unchanged from 0.7.2, and the peer range stays `>=0.7.1 <0.8`. Nightfire
+- Released in `rust-v0.20.3` and `ts-v0.20.3`. Underlay develops against the
+  Nightfire `0.7.3` npm package, and the peer range stays `>=0.7.1 <0.8`. The
+  Rust `nightfire` tag stays at `v0.7.2`, whose code is identical; keep a
+  direct Rust `nightfire` dependency on that same tag. Nightfire
   0.7.3 fixes dark text in dark themes and takes its editor colours from the
   surrounding Poodle theme, so apps need no `nightfire/styles.css` import and
   no dark-theme overrides. An app's own `--nightfire-*` overrides still win.
