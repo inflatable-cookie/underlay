@@ -2,7 +2,7 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.20.3] - 2026-12-20
 
 ### Security
 
@@ -13,7 +13,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   too. The lockfile moves
   `serde`, `serde_core` and `serde_derive` to 1.0.230 and `pin-project-lite` to
   0.2.19, which replace yanked releases. Impact class: `additive`. The Rust
-  MSRV is unchanged at 1.97.1. There is no version bump.
+  MSRV is unchanged at 1.97.1.
+
+### Changed
+
+- Adopt `rust-v0.20.3` and `ts-v0.20.3` together. The `nightfire` tag stays at
+  `v0.7.2`. Wire 1.0 and config 3.0 are unchanged. To roll back, pin
+  `rust-v0.20.2` and `ts-v0.20.2`; keep `serde_json` at 1.0.157 or later.
 
 ## [0.20.2] - 2026-12-20
 

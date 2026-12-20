@@ -2,7 +2,7 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.20.3] - 2026-12-20
 
 ### Changed
 
@@ -11,6 +11,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   in dark themes and needs no stylesheet import or dark overrides. Impact
   class: `additive`; consumers change nothing. See the
   [Nightfire guide](../docs/guides/076-nightfire.md).
+- Adopt `rust-v0.20.3` and `ts-v0.20.3` together. Peer ranges, wire 1.0 and
+  config 3.0 are unchanged. To roll back, pin `rust-v0.20.2` and `ts-v0.20.2`.
 
 ## [0.20.2] - 2026-12-20
 
