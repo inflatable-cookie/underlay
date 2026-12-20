@@ -123,8 +123,8 @@ export interface SessionCoordinatorOptions<TResult = SessionTokens> {
 	lockName?: string;
 	/**
 	 * Maximum time in milliseconds to wait for the Web Lock before refreshing
-	 * without it. Does not cut short a refresh that has started. Defaults to
-	 * `10_000` (10 seconds).
+	 * without it. Must be a finite number in `[0, 2_147_483_647]`. Does not cut
+	 * short a refresh that has started. Defaults to `10_000` (10 seconds).
 	 */
 	lockWaitTimeoutMs?: number;
 	/** Seconds before expiry to refresh proactively. Defaults to 60. */
@@ -133,7 +133,11 @@ export interface SessionCoordinatorOptions<TResult = SessionTokens> {
 	defaultExpiresInSeconds?: number;
 	/** Called when a known session ends through explicit logout or a revoked refresh. */
 	onLogout?: (event: SessionLogoutEvent) => void;
-	/** Called when a refresh returns a different `sessionId` from the known session. */
+	/**
+	 * Called when a refresh returns a different `sessionId` from the known
+	 * session. Errors thrown by this callback are caught so the `replaced`
+	 * outcome and new session state are preserved.
+	 */
 	onSessionReplaced?: (event: SessionReplacedEvent<TResult>) => void;
 	/** Clock injection for tests. Defaults to `Date.now`. */
 	now?: () => number;
@@ -196,6 +200,7 @@ export interface SessionCoordinator<TResult = SessionTokens> {
 const STALE = Symbol("underlay.session.stale");
 const DEFAULT_LOCK_NAME = "underlay-auth-refresh";
 const DEFAULT_LOCK_WAIT_TIMEOUT_MS = 10_000;
+const MAX_LOCK_WAIT_TIMEOUT_MS = 2_147_483_647;
 
 type LockedResult<T> = { kind: "stale" } | { kind: "value"; value: T };
 
@@ -264,18 +269,22 @@ function runWithLock<T>(
 			typeof AbortController === "undefined" ? undefined : new AbortController();
 		let waitTimer: ReturnType<typeof setTimeout> | undefined;
 
-		const clearWait = () => {
+		const clearWaitTimer = () => {
 			if (waitTimer !== undefined) {
 				clearTimeout(waitTimer);
 				waitTimer = undefined;
 			}
+		};
+
+		const cleanup = () => {
+			clearWaitTimer();
 			controller?.signal.removeEventListener("abort", onGenerationAbort);
 		};
 
 		const settleValue = (value: T | typeof STALE) => {
 			if (settled) return;
 			settled = true;
-			clearWait();
+			cleanup();
 			if (value === STALE || isGone()) {
 				resolve({ kind: "stale" });
 			} else {
@@ -286,7 +295,7 @@ function runWithLock<T>(
 		const settleError = (error: unknown) => {
 			if (settled) return;
 			settled = true;
-			clearWait();
+			cleanup();
 			if (isGone()) {
 				resolve({ kind: "stale" });
 			} else {
@@ -298,22 +307,22 @@ function runWithLock<T>(
 			if (runState !== "waiting") return;
 			if (isGone()) {
 				runState = "gone";
-				clearWait();
+				cleanup();
 				lockController?.abort();
 				settleValue(STALE);
 				return;
 			}
 			// Cancel the pending lock wait without marking the session stale so
 			// another tab eventually releasing the lock will not run a duplicate
-			// refresh.
+			// refresh. Keep the generation abort listener active until settled.
 			runState = "unlocked";
-			clearWait();
+			clearWaitTimer();
 			lockController?.abort();
 			Promise.resolve().then(operation).then(settleValue, settleError);
 		};
 
 		const onGenerationAbort = () => {
-			clearWait();
+			cleanup();
 			if (runState === "waiting") runState = "gone";
 			lockController?.abort();
 			settleValue(STALE);
@@ -332,7 +341,7 @@ function runWithLock<T>(
 		const invoke = async (): Promise<T | typeof STALE> => {
 			if (runState !== "waiting" || isGone()) return STALE;
 			runState = "locked";
-			clearWait();
+			clearWaitTimer();
 			return await operation();
 		};
 
@@ -376,8 +385,14 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	const transport = options.transport ?? "cookie";
 	const lockName = options.lockName ?? DEFAULT_LOCK_NAME;
 	const lockWaitTimeoutMs = options.lockWaitTimeoutMs ?? DEFAULT_LOCK_WAIT_TIMEOUT_MS;
-	if (!Number.isFinite(lockWaitTimeoutMs) || lockWaitTimeoutMs < 0) {
-		throw new RangeError("lockWaitTimeoutMs must be a non-negative finite number");
+	if (
+		!Number.isFinite(lockWaitTimeoutMs) ||
+		lockWaitTimeoutMs < 0 ||
+		lockWaitTimeoutMs > MAX_LOCK_WAIT_TIMEOUT_MS
+	) {
+		throw new RangeError(
+			`lockWaitTimeoutMs must be a finite number between 0 and ${MAX_LOCK_WAIT_TIMEOUT_MS}`,
+		);
 	}
 	const refreshBufferSeconds = options.refreshBufferSeconds ?? 60;
 	const defaultExpiresInSeconds = options.defaultExpiresInSeconds ?? 900;
@@ -696,7 +711,11 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 
 			notify();
 			if (replacedEvent !== null) {
-				options.onSessionReplaced?.(replacedEvent);
+				try {
+					options.onSessionReplaced?.(replacedEvent);
+				} catch {
+					// Preserve the replaced outcome and new session state if the app callback throws.
+				}
 			}
 			return outcome;
 		});

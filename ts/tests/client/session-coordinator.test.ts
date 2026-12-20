@@ -819,7 +819,7 @@ describe("client/session coordinator", () => {
 		expect(onLogout).not.toHaveBeenCalled();
 	});
 
-	it("does not corrupt new session state if onSessionReplaced throws", async () => {
+	it("keeps the replaced outcome and new session state if onSessionReplaced throws", async () => {
 		vi.stubGlobal("navigator", {});
 		const coordinator = createSessionCoordinator({
 			refresh: async () => ({
@@ -832,7 +832,12 @@ describe("client/session coordinator", () => {
 		});
 		coordinator.setSession({ accessToken: "user-a-access", sessionId: "sess-a" });
 
-		await expect(coordinator.refresh()).rejects.toThrow("reload failed");
+		await expect(coordinator.refresh()).resolves.toMatchObject({
+			status: "replaced",
+			previousSessionId: "sess-a",
+			sessionId: "sess-b",
+			accessToken: "user-b-access",
+		});
 		expect(coordinator.getAccessToken()).toBe("user-b-access");
 		expect(coordinator.getSessionId()).toBe("sess-b");
 		expect(coordinator.getState().refreshFailure).toBeNull();
@@ -1004,11 +1009,75 @@ describe("client/session coordinator", () => {
 		}
 	});
 
-	it("rejects negative or non-finite lockWaitTimeoutMs", () => {
+	it("rejects negative, non-finite, or overflowing lockWaitTimeoutMs", () => {
 		expect(() => createSessionCoordinator({ lockWaitTimeoutMs: -1 })).toThrow();
 		expect(() => createSessionCoordinator({ lockWaitTimeoutMs: Number.NaN })).toThrow();
 		expect(() =>
 			createSessionCoordinator({ lockWaitTimeoutMs: Number.POSITIVE_INFINITY }),
 		).toThrow();
+		expect(() => createSessionCoordinator({ lockWaitTimeoutMs: 2_147_483_648 })).toThrow();
+	});
+
+	it("releases callers as stale when login or logout runs after a locked refresh has started", async () => {
+		const locks = {
+			request: vi.fn((_name: string, _options: unknown, cb: () => Promise<unknown>) => cb()),
+		};
+		vi.stubGlobal("navigator", { locks });
+
+		const started = deferred<void>();
+		const refresh = vi.fn(() => {
+			started.resolve();
+			return new Promise<SessionTokens>(() => undefined);
+		});
+		const onLogout = vi.fn();
+		const coordinator = createSessionCoordinator({ refresh, onLogout });
+		coordinator.setSession(SESSION);
+
+		const pendingLoginRefresh = coordinator.refresh();
+		await started.promise;
+		await coordinator.login(async () => ({ accessToken: "logged-in-after-start" }));
+		await expect(pendingLoginRefresh).resolves.toMatchObject({ status: "stale" });
+		expect(coordinator.getAccessToken()).toBe("logged-in-after-start");
+
+		const secondStarted = deferred<void>();
+		refresh.mockImplementationOnce(() => {
+			secondStarted.resolve();
+			return new Promise<SessionTokens>(() => undefined);
+		});
+		const pendingLogoutRefresh = coordinator.refresh();
+		await secondStarted.promise;
+		await coordinator.logout();
+		await expect(pendingLogoutRefresh).resolves.toMatchObject({ status: "stale" });
+		expect(coordinator.getAccessToken()).toBeNull();
+		expect(onLogout).toHaveBeenCalledTimes(1);
+		expect(onLogout).toHaveBeenCalledWith({ reason: "logout" });
+	});
+
+	it("releases callers as stale when login runs after a timed-out unlocked refresh has started", async () => {
+		vi.useFakeTimers();
+		try {
+			const locks = {
+				request: vi.fn(() => new Promise(() => undefined)),
+			};
+			vi.stubGlobal("navigator", { locks });
+
+			const started = deferred<void>();
+			const refresh = vi.fn(() => {
+				started.resolve();
+				return new Promise<SessionTokens>(() => undefined);
+			});
+			const coordinator = createSessionCoordinator({ lockWaitTimeoutMs: 25, refresh });
+			coordinator.setSession(SESSION);
+
+			const pending = coordinator.refresh();
+			await vi.advanceTimersByTimeAsync(25);
+			await started.promise;
+
+			await coordinator.login(async () => ({ accessToken: "logged-in-after-unlocked-start" }));
+			await expect(pending).resolves.toMatchObject({ status: "stale" });
+			expect(coordinator.getAccessToken()).toBe("logged-in-after-unlocked-start");
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

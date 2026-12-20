@@ -766,4 +766,115 @@ describe("client/session HTTP integration", () => {
 		expect(seen).not.toContainEqual({ path: "/aborted", auth: "Bearer fresh-token" });
 		expect(seen).toContainEqual({ path: "/kept", auth: "Bearer fresh-token" });
 	});
+
+	it("releases an HTTP request waiting on a started locked 401 refresh when logout or login runs", async () => {
+		const locks = {
+			request: vi.fn((_name: string, _options: unknown, cb: () => Promise<unknown>) => cb()),
+		};
+		vi.stubGlobal("navigator", { locks });
+
+		const refreshStarted = deferred<void>();
+		const refresh = vi.fn(() => {
+			refreshStarted.resolve();
+			return new Promise<SessionTokens>(() => undefined);
+		});
+		const coordinator = createSessionCoordinator({ refresh });
+		coordinator.setSession({ accessToken: "old-token" });
+
+		const fetchMock = vi.fn(async () => errorResponse(401, "auth.token_expired"));
+		const client = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		const pending = client.get("/protected");
+		await refreshStarted.promise;
+		await coordinator.logout();
+
+		await expect(pending).rejects.toMatchObject({ status: 401 });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(coordinator.getAccessToken()).toBeNull();
+	});
+
+	it("keeps the 401 error instead of surfacing an error thrown by onSessionReplaced", async () => {
+		vi.stubGlobal("navigator", {});
+		const coordinator = createSessionCoordinator({
+			refresh: async () => ({ accessToken: "user-b-access", sessionId: "sess-b" }),
+			onSessionReplaced: () => {
+				throw new Error("reload boom");
+			},
+		});
+		coordinator.setSession({ accessToken: "user-a-access", sessionId: "sess-a" });
+
+		const fetchMock = vi.fn(async () => errorResponse(401, "auth.token_expired"));
+		const client = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+
+		await expect(client.get("/protected")).rejects.toMatchObject({ status: 401 });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(coordinator.getAccessToken()).toBe("user-b-access");
+		expect(coordinator.getSessionId()).toBe("sess-b");
+	});
+
+	it("stops waiting on legacy auth.getAccessToken for initial and post-refresh token fetches when aborted", async () => {
+		const initialToken = deferred<string | null>();
+		const fetchMock = vi.fn(async () => errorResponse(401, "auth.token_expired"));
+		const legacyInitialClient = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			auth: {
+				getAccessToken: () => initialToken.promise,
+			},
+		});
+
+		const initialAbort = new AbortController();
+		const pendingInitial = legacyInitialClient.getWithMeta("/protected", undefined, {
+			signal: initialAbort.signal,
+		});
+		initialAbort.abort();
+
+		await expect(pendingInitial).rejects.toMatchObject({
+			status: 0,
+			envelope: { error: { code: "aborted" } },
+		});
+		expect(fetchMock).not.toHaveBeenCalled();
+		initialToken.resolve("too-late");
+
+		let getCount = 0;
+		const retryTokenRequested = deferred<void>();
+		const retryToken = deferred<string | null>();
+		const retryAbort = new AbortController();
+		const refreshMock = vi.fn(async () => ({ success: true, accessToken: "fresh" }));
+		const legacyRetryClient = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			auth: {
+				getAccessToken: () => {
+					getCount += 1;
+					if (getCount <= 2) return "old-token";
+					retryTokenRequested.resolve();
+					return retryToken.promise;
+				},
+				refresh: refreshMock,
+			},
+		});
+
+		const pendingRetry = legacyRetryClient.getWithMeta("/protected", undefined, {
+			signal: retryAbort.signal,
+		});
+		await retryTokenRequested.promise;
+		retryAbort.abort();
+
+		await expect(pendingRetry).rejects.toMatchObject({
+			status: 0,
+			envelope: { error: { code: "aborted" } },
+		});
+		expect(refreshMock).toHaveBeenCalledTimes(1);
+		expect(getCount).toBe(3);
+		retryToken.resolve("never-sent");
+	});
 });
