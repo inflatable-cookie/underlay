@@ -4,12 +4,28 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.21.4] - 2026-12-21
+
 ### Fixed
 
-- Preserve sessions on CSRF refresh refusals and retry once with a fresh CSRF token.
+- Keep the session when a refresh is refused with `403 auth.csrf.invalid`. That
+  refusal happens before the refresh token is checked, but it used to sign the
+  user out, for example when two apps sharing a login started at the same time
+  without a CSRF cookie. The session coordinator now retries once in the same
+  lock, and a second CSRF refusal is `temporary`. The direct HTTP client keeps
+  its tokens too, without a retry. Other 403 refusals still end the session.
+  Apps must drop their cached CSRF token on this error, or the retry sends the
+  same token again. Impact class: `additive`.
+
+### Added
+
+- Export `isCsrfInvalidError` from the client `http` and `session` modules, so
+  apps can tell when to drop a cached CSRF token. Impact class: `additive`.
 
 ### Changed
 
+- Additive release. Adopt `rust-v0.21.4` and `ts-v0.21.4` together. To roll
+  back, pin `rust-v0.21.3` and `ts-v0.21.3`.
 - Develop against `@inflatable-cookie/poodle-svelte` `0.8.3` and
   `@inflatable-cookie/nightfire` `0.7.7`. Poodle 0.8.3 fixes tables, text inputs
   with character counts, calendars and split buttons; Nightfire 0.7.7 is a
