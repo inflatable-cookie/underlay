@@ -255,7 +255,7 @@
     {#if loaded.errorMessage || loaded.lastError}
       <Card>
         <div class="underlay-system-job-detail-page__section underlay-system-job-detail-page__section--error">
-          <h3>{loaded.lastError ? "Last Error" : "Error"}</h3>
+          <h3>{loaded.lastError ? "Last error" : "Error"}</h3>
           <p class="underlay-system-job-detail-page__error">{loaded.lastError ?? loaded.errorMessage}</p>
         </div>
       </Card>
@@ -280,7 +280,7 @@
     {#if loaded.errorHistory}
       <Card>
         <div class="underlay-system-job-detail-page__section">
-          <h3>Error History</h3>
+          <h3>Error history</h3>
           <pre>{JSON.stringify(loaded.errorHistory, null, 2)}</pre>
         </div>
       </Card>

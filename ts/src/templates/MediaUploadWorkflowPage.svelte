@@ -452,7 +452,7 @@
         {#if uploadQueue.length > 0}
           <section class="underlay-media-upload-workflow__panel">
             <div class="underlay-media-upload-workflow__queue-header" data-underlay-list-batch>
-              <h2>Upload Queue ({uploadQueue.length} file{uploadQueue.length === 1 ? "" : "s"})</h2>
+              <h2>Upload queue ({uploadQueue.length} file{uploadQueue.length === 1 ? "" : "s"})</h2>
               {#if !uploading && !allDone}
                 <Button type="button" variant="ghost" size="sm" onClick={clearQueue}>
                   Clear All

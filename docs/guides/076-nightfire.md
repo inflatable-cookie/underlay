@@ -36,12 +36,14 @@ embed host outside its allow-list, and 0.6.2 adds interactive menu triggers and
 returns focus from menus and their dialogs. Apps that server-render pages
 should use Poodle 0.6.6 or later: earlier versions return a 500 under `vite dev`
 for a server-rendered page that passes elements into a Poodle component. Underlay
-develops against Poodle 0.7.0. Poodle 0.7.0 restyles ListCard, NavCard,
+develops against Poodle 0.7.1, which moves section titles, table headers and
+small labels to sentence case. Poodle 0.7.0 restyled ListCard, NavCard,
 SidebarNav, Callout, RemediationBanner, EmptyState, ToastStack and OrderBy, and
-retires 11 CSS recipe hooks. Underlay sets none of those hooks; its ListCard
+retired 11 CSS recipe hooks. Underlay sets none of those hooks; its ListCard
 min-width rule and OrderBy secondary placeholder text rule remain compatible
 with the new look. See the
-[Poodle 0.7.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.0.md).
+[Poodle 0.7.1 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.1.md)
+and the [Poodle 0.7.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.0.md).
 
 Nightfire 0.7.3 takes its editor colours from the Poodle theme around it and
 loads its own stylesheet. Apps need no `nightfire/styles.css` import and no

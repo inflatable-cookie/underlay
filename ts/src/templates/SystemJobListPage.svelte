@@ -84,7 +84,7 @@
   }
 
   const columns: TableColumn[] = [
-    { id: "jobType", label: "Job Type", width: "minmax(18rem, 2fr)" },
+    { id: "jobType", label: "Job type", width: "minmax(18rem, 2fr)" },
     { id: "status", label: "Status", width: "8rem" },
     { id: "attempts", label: "Attempts", width: "6rem", align: "center" },
     { id: "createdAt", label: "Created", width: "8rem", hideOnMobile: true },

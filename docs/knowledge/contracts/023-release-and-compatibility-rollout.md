@@ -214,11 +214,14 @@ Rules:
   The Rust `nightfire` tag stays at `v0.7.2`. Underlay shares Nightfire types
   with its consumers, so a direct Rust `nightfire` dependency must use the same
   tag as Underlay; moving the tag is breaking. Underlay develops against Poodle
-  0.7.0, which restyles ListCard, NavCard, SidebarNav, Callout,
-  RemediationBanner, EmptyState, ToastStack and OrderBy and retires 11 CSS
-  recipe hooks. Underlay sets none of the retired hooks; the `EntityListCard`
+  0.7.1, which moves section titles, table headers and small labels to sentence
+  case. Poodle 0.7.0 restyled ListCard, NavCard, SidebarNav, Callout,
+  RemediationBanner, EmptyState, ToastStack and OrderBy and retired 11 CSS recipe
+  hooks. Underlay sets none of the retired hooks; the `EntityListCard`
   min-width rule and `EntityListToolbar` OrderBy secondary placeholder text rule
-  remain compatible with the new look. See the [Poodle 0.7.0 release
+  remain compatible with the new look. See the [Poodle 0.7.1 release
+  notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.1.md)
+  and the [Poodle 0.7.0 release
   notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.0.md).
   Poodle 0.6.6 fixes pages that returned a 500 under `vite dev` when they were
   server-rendered and passed elements into a Poodle component; apps that

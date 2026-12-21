@@ -14,6 +14,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `variant="ghost"`, so it no longer reads as a solid button beside a link.
   Accessible names, data values and public props are unchanged. Impact class:
   `additive`.
+- Develop against `@inflatable-cookie/poodle-svelte` `0.7.1`, which moves
+  section titles, table headers and small labels to sentence case. Underlay
+  labels now match: "Display name", "Last updated", "Error code", "Total
+  errors" and similar, with acronyms such as ID unchanged. Apps whose tests
+  match the old Title Case label text, such as `getByLabelText(/^Display Name/)`
+  or a column header, need updating. The peer range is unchanged. Impact class:
+  `additive`.
 
 ## [0.21.1] - 2026-12-21
 

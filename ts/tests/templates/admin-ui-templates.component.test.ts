@@ -464,7 +464,7 @@ describe("templates/UserForm", () => {
 
 		const firstEmail = within(first.container).getByLabelText(/^Email/) as HTMLInputElement;
 		const firstDisplayName = within(first.container).getByLabelText(
-			/^Display Name/,
+			/^Display name/,
 		) as HTMLInputElement;
 		const secondEmail = within(second.container).getByLabelText(/^Email/) as HTMLInputElement;
 
@@ -480,7 +480,7 @@ describe("templates/UserForm", () => {
 		});
 
 		const emailInput = screen.getByLabelText(/^Email/) as HTMLInputElement;
-		const displayNameInput = screen.getByLabelText(/^Display Name/) as HTMLInputElement;
+		const displayNameInput = screen.getByLabelText(/^Display name/) as HTMLInputElement;
 		expect(emailInput.value).toBe("");
 		expect(displayNameInput.value).toBe("");
 

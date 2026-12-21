@@ -221,7 +221,7 @@
           </span>
           <div class="underlay-error-log-list-page__stat-content">
             <span class="underlay-error-log-list-page__stat-value">{stats.totalLast24h}</span>
-            <span class="underlay-error-log-list-page__stat-label">Total Errors</span>
+            <span class="underlay-error-log-list-page__stat-label">Total errors</span>
           </div>
         </div>
       </PoodleCard>
@@ -232,7 +232,7 @@
           </span>
           <div class="underlay-error-log-list-page__stat-content">
             <span class="underlay-error-log-list-page__stat-value">{stats.serverErrorsLast24h}</span>
-            <span class="underlay-error-log-list-page__stat-label">5xx Errors</span>
+            <span class="underlay-error-log-list-page__stat-label">5xx errors</span>
           </div>
         </div>
       </PoodleCard>
@@ -243,7 +243,7 @@
           </span>
           <div class="underlay-error-log-list-page__stat-content">
             <span class="underlay-error-log-list-page__stat-value">{stats.clientErrorsLast24h}</span>
-            <span class="underlay-error-log-list-page__stat-label">4xx Errors</span>
+            <span class="underlay-error-log-list-page__stat-label">4xx errors</span>
           </div>
         </div>
       </PoodleCard>
@@ -300,7 +300,7 @@
             <span class="underlay-error-log-list-page__detail-value">{expandedLogDetail.statusCode}</span>
           </div>
           <div class="underlay-error-log-list-page__detail-item">
-            <span class="underlay-error-log-list-page__detail-label">Full Timestamp</span>
+            <span class="underlay-error-log-list-page__detail-label">Full timestamp</span>
             <span class="underlay-error-log-list-page__detail-value">{formatDisplayDateTime(expandedLogDetail.occurredAt)}</span>
           </div>
           <div class="underlay-error-log-list-page__detail-item">
@@ -308,11 +308,11 @@
             <code class="underlay-error-log-list-page__detail-value underlay-error-log-list-page__correlation-id">{expandedLogDetail.correlationId}</code>
           </div>
           <div class="underlay-error-log-list-page__detail-item">
-            <span class="underlay-error-log-list-page__detail-label">Full Endpoint</span>
+            <span class="underlay-error-log-list-page__detail-label">Full endpoint</span>
             <code class="underlay-error-log-list-page__detail-value">{expandedLogDetail.method} {expandedLogDetail.endpoint}</code>
           </div>
           <div class="underlay-error-log-list-page__detail-item">
-            <span class="underlay-error-log-list-page__detail-label">Error Code</span>
+            <span class="underlay-error-log-list-page__detail-label">Error code</span>
             <code class="underlay-error-log-list-page__detail-value">{expandedLogDetail.errorCode}</code>
           </div>
         </div>
