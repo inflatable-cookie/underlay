@@ -18,7 +18,7 @@ consume a released tag.
 
 ## Install Nightfire
 
-Underlay develops against the Nightfire `0.7.7` npm package and the Rust
+Underlay develops against the Nightfire `0.7.8` npm package and the Rust
 `v0.7.2` tag. Apps share the Rust tag's types with Underlay, so the tag stays
 put.
 Underlay declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
@@ -26,8 +26,10 @@ Underlay declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
 Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
 Vimeo and Audioboom embeds, and does not support Poodle 0.6. Underlay develops
-against Nightfire 0.7.7, whose Poodle peer range (`>=0.4.4 <0.9`) accepts
-Poodle 0.8.3. It includes Nightfire 0.7.3's dark-theme text fix and 0.7.4's
+against Nightfire 0.7.8, whose Poodle peer range (`>=0.4.4 <0.9`) accepts
+Poodle 0.8.3. Nightfire 0.7.8 restyles the editors with framed blocks, tinted
+toolbars and a focus ring that matches Poodle's inputs; its API is unchanged.
+It includes Nightfire 0.7.3's dark-theme text fix and 0.7.4's
 outside-press palette dismissal and focus return after a cancelled table
 confirmation. Keep a direct Rust `nightfire` dependency on `v0.7.2`, the tag
 Underlay uses: Underlay shares Nightfire types with your app, and two tags will
@@ -56,7 +58,7 @@ those values are no longer defined on `:root`, so do not rely on them as
 defaults.
 
 Upgrading from Underlay 0.18 requires both new peer floors. Update the
-Nightfire (`>=0.7.1 <0.8`, developing against `0.7.7` / Rust tag `v0.7.2`) and
+Nightfire (`>=0.7.1 <0.8`, developing against `0.7.8` / Rust tag `v0.7.2`) and
 Poodle (`>=0.6.2 <0.9`) pins together, then reparse stored embed results from
 their original input and apply your allow-list again before rendering them;
 results parsed before Poodle 0.6.2 can carry an incorrect provider label.
@@ -76,14 +78,14 @@ nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag 
 ```json
 {
   "dependencies": {
-    "@inflatable-cookie/nightfire": "0.7.7"
+    "@inflatable-cookie/nightfire": "0.7.8"
   }
 }
 ```
 
 Use Nightfire's repository documentation for generic setup and APIs. The Rust
 crate uses the immutable `v0.7.2` Git tag; the TypeScript package uses the
-released npm version `0.7.7`. New code imports `nightfire` in Rust and
+released npm version `0.7.8`. New code imports `nightfire` in Rust and
 `@inflatable-cookie/nightfire/*` in TypeScript.
 
 The historical `underlay-nightfire` Rust facade and the 14 pass-through
@@ -125,7 +127,11 @@ Consume it from an app-owned block editor:
 </script>
 ```
 
-Apps own their domain block editors and registration. Underlay keeps a wildcard
+Apps own their domain block editors and registration. Under `vite dev`, apps
+must also exclude `@inflatable-cookie/nightfire` from dependency pre-bundling
+so those registrations reach Underlay's editor; see
+[100-frontend-web.md §5](./100-frontend-web.md#5-vite-dedupe--underlay-excludes-viteconfigts).
+Underlay keeps a wildcard
 `media` editor adapter because it binds the historical Nightfire block payload
 to the Underlay media-library picker. Strategy data still decides whether the
 block is available for a field.

@@ -152,6 +152,7 @@ export default defineConfig({
   },
   optimizeDeps: {
     exclude: [
+      "@inflatable-cookie/nightfire",
       "@inflatable-cookie/underlay",
       "@inflatable-cookie/underlay/nightfire",
       "@inflatable-cookie/underlay/patterns",
@@ -168,6 +169,11 @@ export default defineConfig({
 This setup avoids duplicate Underlay module instances and stale prebundled
 exports when using local `file:` dependencies. Apply the same dedupe discipline
 to local Poodle package usage in active workspace apps.
+
+Exclude `@inflatable-cookie/nightfire` too: if Vite pre-bundles Nightfire
+while Underlay is excluded, `vite dev` loads two copies of its registries, so
+the app's own blocks and schemas never reach Underlay's editor. Production
+builds are unaffected.
 
 ## App.d.ts (Locals Pattern)
 

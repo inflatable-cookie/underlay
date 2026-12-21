@@ -4,6 +4,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Develop against `@inflatable-cookie/nightfire` `0.7.8`. Nightfire 0.7.8
+  restyles the editors with framed blocks, tinted toolbars and a focus ring
+  that matches Poodle's inputs; its API is unchanged, and the existing peer
+  range (`>=0.7.1 <0.8`) already accepts it. The Rust `nightfire` tag stays
+  at `v0.7.2`, and consumers change nothing. Guide 100 now documents
+  excluding Nightfire from Vite pre-bundling in development. Impact class:
+  `additive`.
+
 ## [0.21.4] - 2026-12-21
 
 ### Fixed
