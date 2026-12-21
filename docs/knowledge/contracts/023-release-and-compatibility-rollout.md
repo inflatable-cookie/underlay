@@ -201,26 +201,33 @@ Rules:
 
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
-- the Poodle range is `>=0.6.2 <0.7` and the Nightfire range is
+- the Poodle range is `>=0.6.2 <0.8` and the Nightfire range is
   `>=0.7.1 <0.8`; both floors are breaking. Earlier Poodle versions can load
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
-  develops against the Nightfire 0.7.4 npm package, which fixes dark text in dark
-  themes (0.7.3), closes the slash command palette on an outside press, and
-  returns focus after a table confirmation is cancelled. The package styles its
-  editor colours from the surrounding Poodle theme, so apps import no Nightfire
-  stylesheet. The Rust `nightfire` tag stays at `v0.7.2`. Underlay shares Nightfire types with its consumers, so a
-  direct Rust `nightfire` dependency must use the same tag as Underlay; moving
-  the tag is breaking. Underlay develops against Poodle 0.6.6,
-  which makes muted text meet contrast at full opacity in every built-in theme
-  and returns focus from menus, popovers and pickers just after they close
-  (0.6.5, on top of 0.6.4's focus returns for removed dialogs and `ListCard`
-  menus), and fixes pages that returned a 500 under `vite dev` when they were
-  server-rendered and passed elements into a Poodle component. Apps that
-  server-render pages should use Poodle 0.6.6 or later for that fix. Underlay
-  does not dim Poodle text with its own opacity, and tests that expect focus
-  back after an overlay closes wait for it. `createRetainedDialog` stays
+  develops against the Nightfire 0.7.5 npm package, which widens its Poodle peer
+  range to include Poodle 0.7.0. Nightfire 0.7.3 fixes dark text in dark themes;
+  0.7.4 closes the slash command palette on an outside press and returns focus
+  after a table confirmation is cancelled. The package styles its editor colours
+  from the surrounding Poodle theme, so apps import no Nightfire stylesheet.
+  The Rust `nightfire` tag stays at `v0.7.2`. Underlay shares Nightfire types
+  with its consumers, so a direct Rust `nightfire` dependency must use the same
+  tag as Underlay; moving the tag is breaking. Underlay develops against Poodle
+  0.7.0, which restyles ListCard, NavCard, SidebarNav, Callout,
+  RemediationBanner, EmptyState, ToastStack and OrderBy and retires 11 CSS
+  recipe hooks. Underlay sets none of the retired hooks; the `EntityListCard`
+  min-width rule and `EntityListToolbar` OrderBy secondary placeholder text rule
+  remain compatible with the new look. See the [Poodle 0.7.0 release
+  notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.0.md).
+  Poodle 0.6.6 fixes pages that returned a 500 under `vite dev` when they were
+  server-rendered and passed elements into a Poodle component; apps that
+  server-render should use 0.6.6 or later. Poodle 0.6.6 also makes muted text
+  meet contrast at full opacity in every built-in theme. Focus returns from
+  menus, popovers and pickers just after they close in 0.6.5, on top of 0.6.4's
+  focus returns for removed dialogs and `ListCard` menus. Underlay does not dim
+  Poodle text with its own opacity, and tests that expect focus back after an
+  overlay closes wait for it. `createRetainedDialog` stays
   because Poodle 0.6.2 and 0.6.3 still need it. The Poodle peer floor stays at
   0.6.2, so `check:poodle-floor` runs against 0.6.2.
 - Underlay components read colours as
