@@ -76,14 +76,14 @@ nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag 
 ```json
 {
   "dependencies": {
-    "@inflatable-cookie/nightfire": "0.7.5"
+    "@inflatable-cookie/nightfire": "0.7.6"
   }
 }
 ```
 
 Use Nightfire's repository documentation for generic setup and APIs. The Rust
 crate uses the immutable `v0.7.2` Git tag; the TypeScript package uses the
-released npm version `0.7.5`. New code imports `nightfire` in Rust and
+released npm version `0.7.6`. New code imports `nightfire` in Rust and
 `@inflatable-cookie/nightfire/*` in TypeScript.
 
 The historical `underlay-nightfire` Rust facade and the 14 pass-through
