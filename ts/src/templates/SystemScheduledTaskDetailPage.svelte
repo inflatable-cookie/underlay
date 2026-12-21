@@ -80,7 +80,8 @@
   let jobsPage = $state(1);
   let jobsTotal = $state<number | undefined>(undefined);
   let jobsHasMore = $state(false);
-  const jobsTotalPages = $derived(jobsTotal !== undefined && jobRunsPageSize ? Math.max(1, Math.ceil(jobsTotal / jobRunsPageSize)) : jobsPage + (jobsHasMore ? 1 : 0));
+  let knownPages = $state(1);
+  const jobsTotalPages = $derived(jobsTotal !== undefined && jobRunsPageSize ? Math.max(1, Math.ceil(jobsTotal / jobRunsPageSize)) : Math.max(jobsPage, knownPages));
 
   async function loadTask(fetch: typeof globalThis.fetch, token: string | null) {
     if (!token) throw new Error("Not authenticated");
@@ -119,6 +120,7 @@
       jobs = Array.isArray(result) ? result : result.data;
       jobsTotal = total;
       jobsHasMore = Array.isArray(result) ? false : (result.hasMore ?? false);
+      knownPages = jobsPage + (jobsHasMore ? 1 : 0);
       jobsLoaded = true;
     } catch (error) {
       if (sequence !== jobsSequence) return;
@@ -137,6 +139,7 @@
       jobsPage = 1;
       jobsTotal = undefined;
       jobsHasMore = false;
+      knownPages = 1;
       jobsLoaded = false;
       jobsLoading = false;
       jobsError = null;
@@ -419,6 +422,7 @@
     <button type="button" onclick={() => loadJobRuns(true)}>Retry</button>
   {/if}
     <div class="underlay-system-scheduled-task-detail-page__jobs">
+      {#if !jobsError || jobs.length > 0}
       <DataTable
         rows={jobRows}
         columns={jobColumns}
@@ -445,13 +449,16 @@
           {/if}
         {/snippet}
       </DataTable>
+      {/if}
       {#if jobsTotal !== undefined}
-        <p>{!jobRunsPageSize && jobsTotal > jobs.length ? `Showing ${jobs.length} of ${jobsTotal}` : `${jobsTotal} job runs`}</p>
+        <p>{!jobRunsPageSize && jobsTotal > jobs.length ? `Showing ${jobs.length} of ${jobsTotal}` : `${jobsTotal} job ${jobsTotal === 1 ? "run" : "runs"}`}</p>
       {:else if !jobRunsPageSize && jobsHasMore}
         <p>More job runs are available.</p>
       {/if}
       {#if jobRunsPageSize && jobsTotalPages > 1}
+        <div class="underlay-system-scheduled-task-detail-page__pagination">
         <Pagination currentPage={jobsPage} totalPages={jobsTotalPages} showInfo={false} size="sm" compact variant="simple" ariaLabel="Job runs pagination" onPageChange={(page) => { jobsPage = page; void loadJobRuns(true); }} />
+        </div>
       {/if}
     </div>
 {/snippet}
@@ -486,6 +493,12 @@
 
   .underlay-system-scheduled-task-detail-page__section--error {
     color: var(--poodle-color-status-danger);
+  }
+
+  .underlay-system-scheduled-task-detail-page__pagination {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 1rem;
   }
 
   .underlay-system-scheduled-task-detail-page__jobs {

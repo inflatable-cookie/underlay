@@ -90,4 +90,69 @@ describe("scheduled task job runs", () => {
     expect(screen.queryByText("100 job runs")).toBeNull();
   });
 
+  it("does not show an empty state after an initial failure", async () => {
+    await openRuns({ jobRunsLoader: async () => { throw new Error("Unavailable"); } });
+    expect(await screen.findByText("Unavailable")).toBeTruthy();
+    expect(screen.queryByText("No job runs found for this task")).toBeNull();
+  });
+
+  it("keeps hasMore controls while returning to a failed previous page", async () => {
+    let rejectPage: (error: Error) => void = () => {};
+    const loader = vi.fn((_task, _fetch, _token, pagination) => {
+      if (loader.mock.calls.length === 3) return new Promise((_resolve, reject) => { rejectPage = reject; });
+      return Promise.resolve({ data: [job(String(pagination.page))], hasMore: pagination.page === 1 });
+    });
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await fireEvent.click(await screen.findByRole("button", { name: /next/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+    await fireEvent.click(screen.getByRole("button", { name: /previous/i }));
+    expect(screen.getByRole("navigation", { name: "Job runs pagination" })).toBeTruthy();
+    rejectPage(new Error("Failed previous"));
+    await screen.findByText("Failed previous");
+    expect(screen.getByRole("navigation", { name: "Job runs pagination" })).toBeTruthy();
+  });
+
+  it("uses total to go forward and back and ignores a late page", async () => {
+    let settle: (value: { data: ReturnType<typeof job>[]; total: number }) => void = () => {};
+    const loader = vi.fn((_task, _fetch, _token, pagination) => {
+      if (pagination.page === 2) return new Promise<{ data: ReturnType<typeof job>[]; total: number }>((resolve) => { settle = resolve; });
+      return Promise.resolve({ data: [job("first")], total: 2 });
+    });
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await screen.findByText("2 job runs");
+    await fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await fireEvent.click(screen.getByRole("button", { name: /previous/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
+    expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
+    settle({ data: [job("old")], total: 100 });
+    await waitFor(() => expect(screen.getByText("2 job runs")).toBeTruthy());
+    expect(screen.queryByText("100 job runs")).toBeNull();
+  });
+
+  it("refreshes the current page and falls back when it vanishes", async () => {
+    let total = 2;
+    const loader = vi.fn(async (_task, _fetch, _token, pagination) => ({ data: pagination.page <= total ? [job(String(pagination.page))] : [], total }));
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await screen.findByText("2 job runs");
+    await fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+    total = 1;
+    await fireEvent.click(screen.getByRole("button", { name: "Task actions" }));
+    await fireEvent.click(await screen.findByText("Refresh"));
+    await waitFor(() => expect(loader.mock.calls.some((call, index) => index >= 2 && call[3].page === 1)).toBe(true));
+    expect(loader.mock.calls[2][3]).toEqual({ page: 2, limit: 1 });
+    expect(await screen.findByText("1 job run")).toBeTruthy();
+  });
+
+  it("navigates both ways using a total", async () => {
+    const loader = vi.fn(async (_task, _fetch, _token, pagination) => ({ data: [job(String(pagination.page))], total: 2 }));
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await screen.findByText("2 job runs");
+    await fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+    await fireEvent.click(screen.getByRole("button", { name: /previous/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
+    expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
+  });
+
 });
