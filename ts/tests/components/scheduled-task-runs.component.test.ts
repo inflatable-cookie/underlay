@@ -155,4 +155,52 @@ describe("scheduled task job runs", () => {
     expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
   });
 
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const refresh = async () => {
+    await fireEvent.click(screen.getByRole("button", { name: "Task actions" }));
+    await fireEvent.click(await screen.findByText("Refresh"));
+  };
+
+  it("makes one request for a failing load until the user retries", async () => {
+    const loader = vi.fn(async () => { throw new Error("Forbidden"); });
+    await openRuns({ jobRunsLoader: loader });
+    await screen.findByText("Forbidden");
+    await settle();
+    expect(loader).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(loader).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Forbidden")).toBeTruthy();
+  });
+
+  it.each(["succeeds", "fails"])("reads the runs once per refresh when a slow task detail follows and the read %s", async (outcome) => {
+    let finishDetail: (() => void) | undefined;
+    let details = 0;
+    const dataLoader = (id: string) => ++details === 1 ? Promise.resolve(task(id)) : new Promise((resolve) => { finishDetail = () => resolve(task(id)); });
+    const loader = vi.fn(async () => {
+      if (loader.mock.calls.length > 1 && outcome === "fails") throw new Error("Forbidden");
+      return [job("a")];
+    });
+    await openRuns({ dataLoader, jobRunsLoader: loader });
+    await screen.findByText("succeeded");
+    await refresh();
+    await waitFor(() => expect(finishDetail).toBeDefined());
+    await settle();
+    finishDetail?.();
+    await settle();
+    expect(details).toBe(2);
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it("reloads the runs when the tab reopens after a refresh elsewhere", async () => {
+    const loader = vi.fn(async () => [job("a")]);
+    await openRuns({ jobRunsLoader: loader });
+    await screen.findByText("succeeded");
+    await fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    await refresh();
+    await settle();
+    expect(loader).toHaveBeenCalledTimes(1);
+    await fireEvent.click(screen.getByRole("tab", { name: "Job runs" }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+  });
 });

@@ -4,12 +4,28 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.21.5] - 2026-12-21
+
 ### Added
 
-- Configure scheduled task job links and opt into paged job runs. Impact class: `additive`.
+- `SystemScheduledTaskDetailPage` takes `jobHref`, for apps that mount jobs
+  somewhere other than `/system/jobs`. It is used after a trigger and for row
+  clicks, where `navigateToJob` still wins. Impact class: `additive`.
+- `SystemScheduledTaskDetailPage` takes `jobRunsPageSize`. When set,
+  `jobRunsLoader` receives `{ page, limit }` as a fourth argument and the tab
+  shows page controls. Without it, the loader is called as before. The tab now
+  shows the total whenever the loader returns one. Impact class: `additive`.
+
+### Fixed
+
+- A failed job runs load on `SystemScheduledTaskDetailPage` no longer repeats
+  itself in a loop. It shows the error with a Retry button. A refresh now loads
+  the runs once, even when the task detail is slow. Impact class: `additive`.
 
 ### Changed
 
+- Additive release. Adopt `rust-v0.21.5` and `ts-v0.21.5` together. To roll
+  back, pin `rust-v0.21.4` and `ts-v0.21.4`.
 - Develop against `@inflatable-cookie/nightfire` `0.7.8`. Nightfire 0.7.8
   restyles the editors with framed blocks, tinted toolbars and a focus ring
   that matches Poodle's inputs; its API is unchanged, and the existing peer

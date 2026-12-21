@@ -19,6 +19,18 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.21.5
+
+Additive. Pin `rust-v0.21.5` and `ts-v0.21.5` together.
+`SystemScheduledTaskDetailPage` can now link to jobs outside `/system/jobs`
+(`jobHref`) and page through job runs (`jobRunsPageSize`). Before setting
+`jobRunsPageSize`, make your `jobRunsLoader` use the `{ page, limit }` it receives
+as a fourth argument.
+
+If your app excludes Underlay from Vite's `optimizeDeps`, exclude
+`@inflatable-cookie/nightfire` too; see
+[Vite setup](./100-frontend-web.md#5-vite-dedupe--underlay-excludes-viteconfigts).
+
 ## Upgrading to 0.21.4
 
 Additive. Pin `rust-v0.21.4` and `ts-v0.21.4` together. A refresh refused with
