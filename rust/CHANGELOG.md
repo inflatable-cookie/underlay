@@ -2,6 +2,16 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
+## [0.21.1] - 2026-12-21
+
+### Changed
+
+- The Rust train has no API change. It moves to 0.21.1 in lockstep with the
+  TypeScript train, which is additive. Adopt `rust-v0.21.1` and `ts-v0.21.1`
+  together. The `nightfire` tag stays at `v0.7.2`. Wire 1.0 and config 3.0 are
+  unchanged. Impact class: `additive`. To roll back, pin `rust-v0.21.0` and
+  `ts-v0.21.0`.
+
 ## [0.21.0] - 2026-12-20
 
 ### Security

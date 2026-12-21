@@ -2,10 +2,13 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.21.1] - 2026-12-21
 
 ### Changed
 
+- Additive release. Adopt `rust-v0.21.1` and `ts-v0.21.1` together. Apps may
+  stay on Poodle 0.6.x or move to 0.7.x. To roll back, pin `rust-v0.21.0` and
+  `ts-v0.21.0`, with Poodle below 0.7.
 - Develop against `@inflatable-cookie/poodle-svelte` `0.7.0` and
   `@inflatable-cookie/nightfire` `0.7.5`. The Poodle peer range is now
   `>=0.6.2 <0.8`; the Nightfire peer range stays `>=0.7.1 <0.8`, and the Rust
@@ -15,7 +18,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `min-width: 0` rule and EntityListToolbar OrderBy placeholder text color still
   fit the new look. Nightfire 0.7.5 widens its Poodle peer range to include
   Poodle 0.7.0. `check:poodle-floor` still checks Poodle 0.6.2, and
-  `check:poodle-variables` needs no range-specific change.
+  `check:poodle-variables` needs no range-specific change. Apps that take
+  Poodle 0.7 need Nightfire 0.7.5 or later, whose peer range accepts it.
+  Impact class: `additive`.
 
 ### Fixed
 
@@ -29,8 +34,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   unchanged. This is a plain per-line test with no state between lines:
   a `//`-led line inside a template, string, or block comment opened on
   an earlier line can pass if it has none of those markers. Impact
-  class: `additive`; consumers need no code change. To roll back, pin
-  the previous `ts-v0.21.0`.
+  class: `additive`; consumers need no code change.
 
 ## [0.21.0] - 2026-12-20
 
