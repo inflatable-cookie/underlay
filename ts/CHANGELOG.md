@@ -4,8 +4,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-21
+
 ### Changed
 
+- Additive release. Adopt `rust-v0.21.3` and `ts-v0.21.3` together. Apps may
+  stay on Poodle 0.6.x or 0.7.x, or move to 0.8.x with npm Nightfire 0.7.6. To
+  roll back, pin `rust-v0.21.2` and `ts-v0.21.2`, with Poodle below 0.8.
 - Develop against `@inflatable-cookie/poodle-svelte` `0.8.0` and
   `@inflatable-cookie/nightfire` `0.7.6`, which accepts Poodle 0.8.0. The Poodle
   peer range widens to `>=0.6.2 <0.9`; the Nightfire peer range stays
@@ -16,6 +21,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   their look. The metadata dialog trigger now takes Poodle's ghost hover fill.
   Before taking Poodle 0.8, apps should set `variant="primary"` on any
   `IconButton` they want solid. Impact class: `additive`.
+- Flatten the entity list toolbar to match. The saved-view cards drop their
+  shadow and outline and use the same fill as the filter controls. The filter
+  summary pills use sentence case. Impact class: `additive`.
 
 ## [0.21.2] - 2026-12-21
 
