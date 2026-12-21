@@ -26,6 +26,7 @@ export type {
 export { MemoryTokenStore } from "./http-token-store.js";
 export {
 	isAuthTokenInvalidError,
+	isCsrfInvalidError,
 	isRefreshRateLimitedError,
 	isRefreshRevokedError,
 	isTransientRefreshError,

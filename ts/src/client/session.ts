@@ -1,11 +1,13 @@
 import {
 	isAuthTokenInvalidError,
+	isCsrfInvalidError,
 	isRefreshRateLimitedError,
 	isTransientRefreshError,
 } from "./refresh-errors";
 
 export {
 	isAuthTokenInvalidError,
+	isCsrfInvalidError,
 	isRefreshRateLimitedError,
 	isRefreshRevokedError,
 	isTransientRefreshError,
@@ -597,7 +599,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 							return result;
 						} catch (error) {
 							if (
-								isAuthTokenInvalidError(error) &&
+								(isAuthTokenInvalidError(error) || isCsrfInvalidError(error)) &&
 								generation === sessionGeneration &&
 								activeLogoutGeneration === null
 							) {

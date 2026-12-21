@@ -1034,7 +1034,10 @@ App flows use callbacks and keep their own types and loading/error state:
   provider callers) are rejected and not replayed, stores the new session's
   tokens (clearing an omitted body-mode refresh token), calls
   `onSessionReplaced`, and resolves `replaced`.
-- Only 400, 401, and 403 from the refresh endpoint mean `revoked`. Every other
+- A 403 `auth.csrf.invalid` is temporary: the coordinator retries once, sharing
+  the retry with `auth.token_invalid`. The app’s refresh function must drop its
+  cached CSRF token on this error so the next call fetches a fresh token.
+- 400, 401, and other 403 responses from the refresh endpoint mean `revoked`. Every other
   failure - statusless transport, abort, or app errors, plus network errors,
   5xx, and 429 - is `temporary`, keeps the session, and lets the caller retry.
   Read `outcome.rateLimited` or `session.getState().rateLimited` to show a 429
