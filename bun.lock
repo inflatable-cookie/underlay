@@ -11,7 +11,7 @@
         "smol-toml": "^1.9.1",
       },
       "devDependencies": {
-        "@inflatable-cookie/nightfire": "0.7.7",
+        "@inflatable-cookie/nightfire": "0.7.8",
         "@inflatable-cookie/poodle-svelte": "0.8.3",
         "@sveltejs/kit": "^3.4.1",
         "@sveltejs/vite-plugin-svelte": "^7.3.2",
@@ -142,7 +142,7 @@
 
     "@floating-ui/utils": ["@floating-ui/utils@0.2.12", "", {}, "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww=="],
 
-    "@inflatable-cookie/nightfire": ["@inflatable-cookie/nightfire@0.7.7", "", { "dependencies": { "isomorphic-dompurify": "4.9.0", "marked": "18.3.0" }, "peerDependencies": { "@inflatable-cookie/poodle-svelte": ">=0.4.4 <0.9", "svelte": ">=5.56.8 <6" }, "optionalPeers": ["@inflatable-cookie/poodle-svelte"] }, "sha512-mipT3GhXHRSoTL4Syz6XwnkUIG5Jm3iweGmwDA+CuWKl0TWkkFxpHyVuN+IW2LuqO8RvAci8yAPBQN3D3eKpPw=="],
+    "@inflatable-cookie/nightfire": ["@inflatable-cookie/nightfire@0.7.8", "", { "dependencies": { "isomorphic-dompurify": "4.9.0", "marked": "18.3.0" }, "peerDependencies": { "@inflatable-cookie/poodle-svelte": ">=0.4.4 <0.9", "svelte": ">=5.56.8 <6" }, "optionalPeers": ["@inflatable-cookie/poodle-svelte"] }, "sha512-+mV2bR3HEm9wczxkidk7Yzto3A7I62UhKwJjBYHdKp619/mfajwwR9rCHaA1lOBT7pH1Tp4pUJMgXDefZ2c82g=="],
 
     "@inflatable-cookie/poodle-core": ["@inflatable-cookie/poodle-core@0.8.3", "", { "bin": { "poodle-icons": "dist/icons/build.mjs" } }, "sha512-zox51di8kk1RooVWI7j0gQ2iDTcLUjYPBjrkkWv3RZrE2/g+LTiDxQximu2T2Tz8OrxOv3mIxtjpdbXarSE5uQ=="],
 

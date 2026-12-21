@@ -206,9 +206,11 @@ Rules:
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
-  develops against the Nightfire 0.7.7 npm package, whose Poodle peer range
-  `>=0.4.4 <0.9` accepts Poodle 0.8.3. Nightfire 0.7.7 and Poodle 0.8.3 are
-  small fixes. Nightfire 0.7.3 fixes dark text in dark themes;
+  develops against the Nightfire 0.7.8 npm package, whose Poodle peer range
+  `>=0.4.4 <0.9` accepts Poodle 0.8.3. Nightfire 0.7.8 restyles the editors
+  with framed blocks, tinted toolbars and a focus ring that matches Poodle's
+  inputs, with no API change; Poodle 0.8.3 is a small fix. Nightfire 0.7.3
+  fixes dark text in dark themes;
   0.7.4 closes the slash command palette on an outside press and returns focus
   after a table confirmation is cancelled. The package styles its editor colours
   from the surrounding Poodle theme, so apps import no Nightfire stylesheet.
