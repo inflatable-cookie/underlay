@@ -4,6 +4,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The job runs page number on `SystemScheduledTaskDetailPage` now changes only
+  when that page's rows arrive. While a page was loading, or after it failed, the
+  old rows were shown under the new page number. Retry still asks for the page
+  that failed. Impact class: `additive`.
+
 ## [0.21.5] - 2026-12-21
 
 ### Added

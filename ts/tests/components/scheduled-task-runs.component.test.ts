@@ -17,6 +17,12 @@ async function openRuns(props: Record<string, unknown>) {
 }
 
 describe("scheduled task job runs", () => {
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+  const refresh = async () => {
+    await fireEvent.click(screen.getByRole("button", { name: "Task actions" }));
+    await fireEvent.click(await screen.findByText("Refresh"));
+  };
+
   it("retains the three-argument loader contract and displays a total", async () => {
     const loader = vi.fn(async () => ({ data: [job("a")], total: 12 }));
     await openRuns({ jobRunsLoader: loader });
@@ -112,7 +118,7 @@ describe("scheduled task job runs", () => {
     expect(screen.getByRole("navigation", { name: "Job runs pagination" })).toBeTruthy();
   });
 
-  it("uses total to go forward and back and ignores a late page", async () => {
+  it("ignores a late page that a refresh has overtaken", async () => {
     let settle: (value: { data: ReturnType<typeof job>[]; total: number }) => void = () => {};
     const loader = vi.fn((_task, _fetch, _token, pagination) => {
       if (pagination.page === 2) return new Promise<{ data: ReturnType<typeof job>[]; total: number }>((resolve) => { settle = resolve; });
@@ -121,7 +127,7 @@ describe("scheduled task job runs", () => {
     await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
     await screen.findByText("2 job runs");
     await fireEvent.click(screen.getByRole("button", { name: /next/i }));
-    await fireEvent.click(screen.getByRole("button", { name: /previous/i }));
+    await refresh();
     await waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
     expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
     settle({ data: [job("old")], total: 100 });
@@ -155,20 +161,14 @@ describe("scheduled task job runs", () => {
     expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
   });
 
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
-  const refresh = async () => {
-    await fireEvent.click(screen.getByRole("button", { name: "Task actions" }));
-    await fireEvent.click(await screen.findByText("Refresh"));
-  };
-
   it("makes one request for a failing load until the user retries", async () => {
     const loader = vi.fn(async () => { throw new Error("Forbidden"); });
     await openRuns({ jobRunsLoader: loader });
     await screen.findByText("Forbidden");
-    await settle();
+    await pause();
     expect(loader).toHaveBeenCalledTimes(1);
     await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    await settle();
+    await pause();
     expect(loader).toHaveBeenCalledTimes(2);
     expect(screen.getByText("Forbidden")).toBeTruthy();
   });
@@ -185,9 +185,9 @@ describe("scheduled task job runs", () => {
     await screen.findByText("succeeded");
     await refresh();
     await waitFor(() => expect(finishDetail).toBeDefined());
-    await settle();
+    await pause();
     finishDetail?.();
-    await settle();
+    await pause();
     expect(details).toBe(2);
     expect(loader).toHaveBeenCalledTimes(2);
   });
@@ -198,9 +198,45 @@ describe("scheduled task job runs", () => {
     await screen.findByText("succeeded");
     await fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     await refresh();
-    await settle();
+    await pause();
     expect(loader).toHaveBeenCalledTimes(1);
     await fireEvent.click(screen.getByRole("tab", { name: "Job runs" }));
     await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps the page number with the rows while another page loads, fails and is retried", async () => {
+    const settlers: Array<{ resolve: (value: unknown) => void; reject: (error: Error) => void }> = [];
+    const page = (number: number) => ({ data: [job(`run-${number}`)], total: 2 });
+    const loader = vi.fn((_task, _fetch, _token, pagination) => pagination.page === 1
+      ? Promise.resolve(page(1))
+      : new Promise((resolve, reject) => settlers.push({ resolve, reject })));
+    const navigateToJob = vi.fn();
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1, navigateToJob });
+    await screen.findByText("2 job runs");
+
+    const previous = () => screen.getByRole<HTMLButtonElement>("button", { name: /previous/i });
+    const next = () => screen.getByRole<HTMLButtonElement>("button", { name: /next/i });
+    const expectPage = async (number: number) => {
+      expect([previous().disabled, next().disabled]).toEqual([number === 1, number === 2]);
+      navigateToJob.mockClear();
+      await fireEvent.click(screen.getByText("succeeded"));
+      expect(navigateToJob.mock.calls.map(([run]) => run.id)).toEqual([`run-${number}`]);
+    };
+
+    await expectPage(1);
+    await fireEvent.click(next());
+    await waitFor(() => expect(settlers).toHaveLength(1));
+    await expectPage(1);
+    settlers[0].reject(new Error("Forbidden"));
+    await screen.findByText("Forbidden");
+    await expectPage(1);
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(settlers).toHaveLength(2));
+    expect(loader.mock.calls.at(-1)?.[3]).toEqual({ page: 2, limit: 1 });
+    await expectPage(1);
+    settlers[1].resolve(page(2));
+    await waitFor(() => expect(next().disabled).toBe(true));
+    await expectPage(2);
+    expect(screen.queryByText("Forbidden")).toBeNull();
   });
 });
