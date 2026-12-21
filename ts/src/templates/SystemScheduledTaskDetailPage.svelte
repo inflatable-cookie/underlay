@@ -78,7 +78,10 @@
   let jobsLoading = $state(false);
   let jobsLoaded = $state(false);
   let jobsError = $state<string | null>(null);
+  /** The page the rows on screen belong to. */
   let jobsPage = $state(1);
+  /** The page last asked for, which Retry asks for again. */
+  let requestedPage = 1;
   let jobsTotal = $state<number | undefined>(undefined);
   let jobsHasMore = $state(false);
   let knownPages = $state(1);
@@ -95,28 +98,29 @@
     return result;
   }
 
-  async function loadJobRuns(force = false): Promise<void> {
+  async function loadJobRuns(force = false, page = jobsPage): Promise<void> {
     if (!task || !jobRunsLoader || (!force && (jobsLoaded || jobsLoading))) return;
 
     const token = authConfig?.getToken?.() ?? null;
     if (!token) return;
 
     const sequence = ++jobsSequence;
+    requestedPage = page;
     jobsLoading = true;
     jobsError = null;
     try {
       const result = jobRunsPageSize
-        ? await jobRunsLoader(task, fetch, token, { page: jobsPage, limit: jobRunsPageSize })
+        ? await jobRunsLoader(task, fetch, token, { page, limit: jobRunsPageSize })
         : await jobRunsLoader(task, fetch, token);
       if (sequence !== jobsSequence) return;
       const total = Array.isArray(result) ? undefined : (result.total ?? undefined);
-      const lastPage = total !== undefined && jobRunsPageSize ? Math.max(1, Math.ceil(total / jobRunsPageSize)) : jobsPage;
-      const emptyUnknownPage = total === undefined && jobsPage > 1 && (Array.isArray(result) ? result : result.data).length === 0;
-      if (jobsPage > lastPage || emptyUnknownPage) {
-        jobsPage = emptyUnknownPage ? jobsPage - 1 : lastPage;
-        void loadJobRuns(true);
+      const lastPage = total !== undefined && jobRunsPageSize ? Math.max(1, Math.ceil(total / jobRunsPageSize)) : page;
+      const emptyUnknownPage = total === undefined && page > 1 && (Array.isArray(result) ? result : result.data).length === 0;
+      if (page > lastPage || emptyUnknownPage) {
+        void loadJobRuns(true, emptyUnknownPage ? page - 1 : lastPage);
         return;
       }
+      jobsPage = page;
       jobs = Array.isArray(result) ? result : result.data;
       jobsTotal = total;
       jobsHasMore = Array.isArray(result) ? false : (result.hasMore ?? false);
@@ -428,11 +432,11 @@
     <Card>
       <div class="underlay-system-scheduled-task-detail-page__section underlay-system-scheduled-task-detail-page__section--error">
         <p>{jobsError}</p>
-        <Button variant="secondary" size="sm" onClick={() => void loadJobRuns(true)}>Retry</Button>
+        <Button variant="secondary" size="sm" onClick={() => void loadJobRuns(true, requestedPage)}>Retry</Button>
       </div>
     </Card>
   {/if}
-    <div class="underlay-system-scheduled-task-detail-page__jobs">
+    <div class="underlay-system-scheduled-task-detail-page__jobs" aria-busy={jobsLoading}>
       {#if !jobsError || jobs.length > 0}
       <DataTable
         rows={jobRows}
@@ -468,7 +472,7 @@
       {/if}
       {#if jobRunsPageSize && jobsTotalPages > 1}
         <div class="underlay-system-scheduled-task-detail-page__pagination">
-        <Pagination currentPage={jobsPage} totalPages={jobsTotalPages} showInfo={false} size="sm" compact variant="simple" ariaLabel="Job runs pagination" onPageChange={(page) => { jobsPage = page; void loadJobRuns(true); }} />
+        <Pagination currentPage={jobsPage} totalPages={jobsTotalPages} showInfo={false} size="sm" compact variant="simple" ariaLabel="Job runs pagination" onPageChange={(page) => void loadJobRuns(true, page)} />
         </div>
       {/if}
     </div>
