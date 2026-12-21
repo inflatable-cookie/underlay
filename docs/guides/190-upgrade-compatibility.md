@@ -19,6 +19,17 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.21.3
+
+Additive. Pin `rust-v0.21.3` and `ts-v0.21.3` together. Underlay now accepts
+Poodle `>=0.6.2 <0.9`, so apps may stay on their current version. To take Poodle
+0.8, also take Nightfire 0.7.6 or later from npm; the Rust `nightfire` tag stays
+at `v0.7.2`. Poodle 0.8 makes an `IconButton` with no `variant` plain instead of
+solid, so first set `variant="primary"` on any that should stay solid. It also
+flattens buttons, pills, switches, checkboxes, radios, tabs and toggle groups;
+see its
+[0.8.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.8.0.md).
+
 ## Upgrading to 0.21.2
 
 Additive. Pin `rust-v0.21.2` and `ts-v0.21.2` together. Underlay's section

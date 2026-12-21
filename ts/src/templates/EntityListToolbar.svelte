@@ -133,7 +133,7 @@
       {#if activeQueryVariant}
         <Pill
           tone={getVariantPillTone(activeQueryVariant.tone)}
-          appearance="badge"
+          appearance="tint"
           size="xs"
           typography="inherit"
         >
@@ -141,12 +141,12 @@
         </Pill>
       {/if}
       {#if activeAdHocFilterCount > 0}
-        <Pill tone="neutral" appearance="badge" size="xs" typography="inherit">
+        <Pill tone="neutral" appearance="tint" size="xs" typography="inherit">
           {activeAdHocFilterCount} filter{activeAdHocFilterCount === 1 ? "" : "s"}
         </Pill>
       {/if}
       {#if hasSort}
-        <Pill tone="neutral" appearance="badge" size="xs" typography="inherit">
+        <Pill tone="neutral" appearance="tint" size="xs" typography="inherit">
           Sorted
         </Pill>
       {/if}
@@ -271,33 +271,9 @@
     margin-bottom: 0.125rem;
   }
 
+  /* Flat, like the filter controls below, but still visible as a choice. */
   .underlay-entity-list__query-variants :global(.poodle-card) {
-    --poodle-recipe-card-fill: color-mix(
-      in srgb,
-      var(--poodle-color-background-elevated) 95%,
-      var(--poodle-color-text-primary)
-    );
-    --poodle-recipe-card-hover-fill: color-mix(
-      in srgb,
-      var(--poodle-color-background-elevated) 92%,
-      var(--poodle-color-text-primary)
-    );
-    --poodle-recipe-card-border: color-mix(
-      in srgb,
-      var(--poodle-color-border-default) 28%,
-      transparent
-    );
-    --poodle-recipe-card-shadow:
-      0 0.375rem 0.875rem var(--poodle-color-shadow-ambient),
-      inset 0 0 0 0.0625rem color-mix(in srgb, var(--poodle-color-border-default) 18%, transparent);
-  }
-
-  :global([data-theme="light"]) .underlay-entity-list__query-variants :global(.poodle-card) {
-    --poodle-recipe-card-fill: var(--poodle-color-background-elevated);
-    --poodle-recipe-card-hover-fill: color-mix(
-      in srgb,
-      var(--poodle-color-background-elevated) 92%,
-      var(--poodle-color-background-surface)
-    );
+    --poodle-recipe-card-fill: var(--poodle-color-fill-rest);
+    --poodle-recipe-card-hover-fill: var(--poodle-color-fill-hover);
   }
 </style>
