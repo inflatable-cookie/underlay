@@ -1,6 +1,6 @@
 {
 	"name": "@inflatable-cookie/underlay",
-	"version": "0.21.3",
+	"version": "0.21.4",
 	"underlay": {
 		"contracts": {
 			"wire": { "epoch": 1, "requires": 0 },

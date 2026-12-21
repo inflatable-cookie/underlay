@@ -19,6 +19,14 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.21.4
+
+Additive. Pin `rust-v0.21.4` and `ts-v0.21.4` together. A refresh refused with
+`403 auth.csrf.invalid` no longer signs the user out; the session coordinator
+retries it once. If your app caches its CSRF token, clear the cache on this error
+as well as on 401, or the retry sends the same token again.
+`isCsrfInvalidError` identifies it.
+
 ## Upgrading to 0.21.3
 
 Additive. Pin `rust-v0.21.3` and `ts-v0.21.3` together. Underlay now accepts
