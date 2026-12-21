@@ -183,6 +183,7 @@ export type SystemScheduledTaskJobRunsLoader<
   task: TTask,
   fetch: FetchFn,
   token: string,
+  pagination?: { page: number; limit: number },
 ) => Promise<PagedListResult<TJob> | TJob[]>;
 
 export interface SystemAuditActor {
