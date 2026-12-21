@@ -4,6 +4,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Develop against `@inflatable-cookie/poodle-svelte` `0.8.1` and
+  `@inflatable-cookie/nightfire` `0.7.7`. Both are small fixes that the
+  existing peer ranges (`>=0.6.2 <0.9` and `>=0.7.1 <0.8`) already accept; the
+  Rust `nightfire` tag stays at `v0.7.2`, and consumers change nothing. Impact
+  class: `additive`.
+
 ## [0.21.3] - 2026-12-21
 
 ### Changed

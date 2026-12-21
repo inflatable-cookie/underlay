@@ -206,15 +206,16 @@ Rules:
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
-  develops against the Nightfire 0.7.6 npm package, whose Poodle peer range
-  `>=0.4.4 <0.9` accepts Poodle 0.8.0. Nightfire 0.7.3 fixes dark text in dark themes;
+  develops against the Nightfire 0.7.7 npm package, whose Poodle peer range
+  `>=0.4.4 <0.9` accepts Poodle 0.8.1. Nightfire 0.7.7 and Poodle 0.8.1 are
+  small fixes. Nightfire 0.7.3 fixes dark text in dark themes;
   0.7.4 closes the slash command palette on an outside press and returns focus
   after a table confirmation is cancelled. The package styles its editor colours
   from the surrounding Poodle theme, so apps import no Nightfire stylesheet.
   The Rust `nightfire` tag stays at `v0.7.2`. Underlay shares Nightfire types
   with its consumers, so a direct Rust `nightfire` dependency must use the same
   tag as Underlay; moving the tag is breaking. Underlay develops against Poodle
-  0.8.0, which makes `IconButton` with no `variant` ghost instead of primary and
+  0.8.1, which makes `IconButton` with no `variant` ghost instead of primary and
   flattens buttons, pills, switches, checkboxes, radios, tabs and toggle groups.
   Poodle 0.8.0 removes no props or recipe hooks. Underlay sets an explicit
   `variant` on every `IconButton`, so the new default changes none of them. See
