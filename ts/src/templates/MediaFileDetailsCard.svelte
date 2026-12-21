@@ -32,7 +32,7 @@
     formatFileSize,
     originalFilenameLabel = "Original filename",
     fileSizeLabel = "File size",
-    mimeTypeLabel = "MIME Type",
+    mimeTypeLabel = "MIME type",
     timestampsTitle = "Timestamps",
     fileDetailsTitle = "File details"
   }: Props = $props();

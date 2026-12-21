@@ -232,7 +232,7 @@
           </span>
           <div class="underlay-error-log-list-page__stat-content">
             <span class="underlay-error-log-list-page__stat-value">{stats.serverErrorsLast24h}</span>
-            <span class="underlay-error-log-list-page__stat-label">5xx Errors</span>
+            <span class="underlay-error-log-list-page__stat-label">5xx errors</span>
           </div>
         </div>
       </PoodleCard>
@@ -243,7 +243,7 @@
           </span>
           <div class="underlay-error-log-list-page__stat-content">
             <span class="underlay-error-log-list-page__stat-value">{stats.clientErrorsLast24h}</span>
-            <span class="underlay-error-log-list-page__stat-label">4xx Errors</span>
+            <span class="underlay-error-log-list-page__stat-label">4xx errors</span>
           </div>
         </div>
       </PoodleCard>

@@ -50,7 +50,7 @@
 
   const columns: TableColumn[] = [
     { id: "status", label: "Status", width: "100px" },
-    { id: "ipAddress", label: "IP Address", width: "140px" },
+    { id: "ipAddress", label: "IP address", width: "140px" },
     { id: "userAgent", label: "User agent", width: "2fr", hideOnMobile: true },
     { id: "createdAt", label: "Created", width: "110px", hideOnMobile: true },
     { id: "lastUsedAt", label: "Last used", width: "110px" }
