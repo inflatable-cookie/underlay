@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { UnderlayHttpError } from "../../src/client/errors";
 import {
 	isAuthTokenInvalidError,
+	isCsrfInvalidError,
 	isRefreshRateLimitedError,
 	isRefreshRevokedError,
 	isTransientRefreshError,
@@ -40,6 +41,15 @@ describe("client refresh error classification", () => {
 
 	it("accepts error-like objects as well as UnderlayHttpError", () => {
 		expect(isRefreshRevokedError({ status: 403 })).toBe(true);
+		for (const error of [
+			httpError(403, "auth.csrf.invalid"),
+			{ status: 403, code: "auth.csrf.invalid" },
+			{ status: 403, envelope: { error: { code: "auth.csrf.invalid" } } },
+		]) {
+			expect(isCsrfInvalidError(error)).toBe(true);
+			expect(isTransientRefreshError(error)).toBe(true);
+		}
+		expect(isCsrfInvalidError({ status: 401, code: "auth.csrf.invalid" })).toBe(false);
 		expect(isTransientRefreshError({ status: 429 })).toBe(true);
 		expect(isRefreshRateLimitedError({ status: 429 })).toBe(true);
 		expect(isAuthTokenInvalidError({ status: 401, code: "auth.token_invalid" })).toBe(true);

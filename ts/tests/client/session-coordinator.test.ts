@@ -194,6 +194,64 @@ describe("client/session coordinator", () => {
 		expect(refresh).toHaveBeenCalledTimes(2);
 	});
 
+	it.each(["success", "csrf", "token"])("handles CSRF then %s with one retry", async (second) => {
+		const onLogout = vi.fn();
+		const refresh = vi.fn().mockRejectedValueOnce(httpError(403, "auth.csrf.invalid"));
+		if (second === "success") refresh.mockResolvedValueOnce({ accessToken: "new" });
+		else
+			refresh.mockRejectedValueOnce(
+				second === "csrf"
+					? httpError(403, "auth.csrf.invalid")
+					: httpError(401, "auth.token_invalid"),
+			);
+		const coordinator = createSessionCoordinator({ refresh, onLogout, transport: "body" });
+		coordinator.setSession(SESSION);
+		const outcome = await coordinator.refresh();
+		expect(outcome.status).toBe(
+			second === "success" ? "success" : second === "csrf" ? "temporary" : "revoked",
+		);
+		expect(refresh).toHaveBeenCalledTimes(2);
+		if (second !== "token") {
+			expect(coordinator.getAccessToken()).toBe(second === "success" ? "new" : "access-old");
+			expect(onLogout).not.toHaveBeenCalled();
+		}
+	});
+
+	it("does not retry a CSRF refusal after a token invalid retry", async () => {
+		const refresh = vi
+			.fn()
+			.mockRejectedValueOnce(httpError(401, "auth.token_invalid"))
+			.mockRejectedValueOnce(httpError(403, "auth.csrf.invalid"));
+		const coordinator = createSessionCoordinator({ refresh });
+		coordinator.setSession(SESSION);
+		expect((await coordinator.refresh()).status).toBe("temporary");
+		expect(refresh).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["login", "logout"])(
+		"returns stale when %s occurs during a CSRF retry",
+		async (action) => {
+			const started = deferred<void>();
+			const finish = deferred<SessionTokens>();
+			const refresh = vi
+				.fn()
+				.mockRejectedValueOnce(httpError(403, "auth.csrf.invalid"))
+				.mockImplementationOnce(() => {
+					started.resolve();
+					return finish.promise;
+				});
+			const coordinator = createSessionCoordinator({ refresh });
+			coordinator.setSession(SESSION);
+			const pending = coordinator.refresh();
+			await started.promise;
+			if (action === "login") coordinator.setSession({ accessToken: "new-session" });
+			else await coordinator.logout();
+			finish.resolve({ accessToken: "old-result" });
+			expect((await pending).status).toBe("stale");
+			expect(refresh).toHaveBeenCalledTimes(2);
+		},
+	);
+
 	it("treats a second auth.token_invalid as revoked rather than retrying again", async () => {
 		vi.stubGlobal("navigator", {});
 		const onLogout = vi.fn();

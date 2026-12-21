@@ -494,7 +494,8 @@ Rules:
 - one refresh promise is shared across every caller on the page; where Web
   Locks exist, tabs take turns under a configurable lock name that differs
   between apps on one origin
-- a refresh failure is `revoked` only for HTTP 400, 401, and 403; every other
+- a refresh failure is `revoked` only for HTTP 400, 401, and 403 except
+  `403 auth.csrf.invalid`; every other
   failure - including statusless transport, abort, or app errors as well as
   network/status 0, 5xx, 429, and other non-revoked statuses - is `temporary`,
   keeps the session, and lets the caller retry. `isTransientRefreshError()`
@@ -510,8 +511,10 @@ Rules:
 - a synchronously failed refresh (such as a missing refresh callback) cannot
   leave a settled promise cached; a later refresh with an explicit operation
   still runs
-- a cookie-mode refresh that fails with `401 auth.token_invalid` retries once
-  after losing a rotation race; a second refusal is revoked
+- a refresh that fails with `401 auth.token_invalid` or `403 auth.csrf.invalid`
+  retries once in the same lock. A second refusal is classified normally; CSRF
+  remains temporary. The app must discard its cached CSRF token on refusal so
+  the next refresh call fetches a fresh token
 - a refresh that finishes after login, logout, or session replacement resolves
   `stale` and must not mutate the new session or fire extra logout callbacks
 - `SessionTokens` may carry an optional stable `sessionId`. The first id seen

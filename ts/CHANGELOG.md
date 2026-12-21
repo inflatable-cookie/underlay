@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve sessions on CSRF refresh refusals and retry once with a fresh CSRF token.
+
 ### Changed
 
 - Develop against `@inflatable-cookie/poodle-svelte` `0.8.3` and

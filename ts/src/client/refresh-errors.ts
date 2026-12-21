@@ -22,13 +22,18 @@ function errorCode(error: unknown): string | undefined {
 }
 
 /**
- * A refresh endpoint refusal that ends the session: only 400, 401 and 403.
+ * A refresh endpoint refusal that ends the session: 400, 401 and 403 except CSRF refusals.
  * Other statuses (network/status 0, 429, 5xx) are temporary and keep the
  * stored session so a later attempt can recover.
  */
 export function isRefreshRevokedError(error: unknown): boolean {
 	const status = errorStatus(error);
-	return status === 400 || status === 401 || status === 403;
+	return status === 400 || status === 401 || (status === 403 && !isCsrfInvalidError(error));
+}
+
+/** A CSRF refusal occurs before the refresh token is checked. */
+export function isCsrfInvalidError(error: unknown): boolean {
+	return errorStatus(error) === 403 && errorCode(error) === "auth.csrf.invalid";
 }
 
 /** A refresh endpoint 429, exposed separately so an app can show its notice. */
@@ -46,8 +51,8 @@ export function isAuthTokenInvalidError(error: unknown): boolean {
 }
 
 /**
- * Refresh failures that may clear on their own. Only an HTTP 400, 401 or 403
- * refusal is revoked; every other failure - statusless transport, abort, or
+ * Refresh failures that may clear on their own. HTTP 400, 401 and 403 refusals
+ * are revoked except CSRF refusals; every other failure - statusless transport, abort, or
  * app errors as well as network/status 0, 429, 5xx, and other non-revoked
  * statuses - is temporary and preserves the stored session so a later attempt
  * can recover.
