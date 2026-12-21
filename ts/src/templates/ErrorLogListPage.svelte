@@ -398,8 +398,6 @@
   .underlay-error-log-list-page__stat-label {
     color: var(--poodle-color-text-secondary);
     font-size: 0.75rem;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
 
   .underlay-error-log-list-page__expand-btn {
@@ -503,8 +501,6 @@
   .underlay-error-log-list-page__detail-label {
     color: var(--poodle-color-text-secondary);
     font-size: 0.75rem;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
   }
 
   .underlay-error-log-list-page__detail-value {

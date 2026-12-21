@@ -571,8 +571,6 @@
     margin: 0;
     font-size: var(--poodle-typography-label-size);
     font-weight: var(--poodle-typography-label-weight);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
     color: var(--poodle-color-text-secondary);
   }
 

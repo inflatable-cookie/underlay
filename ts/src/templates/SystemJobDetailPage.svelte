@@ -307,8 +307,6 @@
     color: var(--poodle-color-text-secondary);
     font-size: 0.75rem;
     font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
   }
 
   .underlay-system-job-detail-page__section p {

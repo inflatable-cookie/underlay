@@ -102,6 +102,7 @@
         icon={copied ? "check" : "copy"}
         ariaLabel={copied ? "Copied ID" : copyLabel}
         tooltip={copied ? "Copied ID" : copyLabel}
+        variant="ghost"
         size="xs"
         sizeRole="chrome"
         onClick={handleCopy}
