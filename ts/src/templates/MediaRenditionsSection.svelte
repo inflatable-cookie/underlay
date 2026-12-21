@@ -166,6 +166,10 @@
     font-size: 0.75rem;
     font-weight: 600;
     color: var(--underlay-color-text, var(--poodle-color-text-primary));
+  }
+
+  /* Rendition kinds are raw lower-case values; show them in sentence case. */
+  .underlay-media-renditions__kind::first-letter {
     text-transform: uppercase;
   }
 

@@ -273,8 +273,6 @@ import {
   .admin-context-panel__title {
     font-size: 0.75rem;
     font-weight: 500;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
     color: var(--admin-color-text-muted);
     opacity: 0.6;
     margin: 0;

@@ -2,6 +2,19 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- Match Poodle's sentence-case labels. Section titles, table headers and small
+  labels in the entity inline list, error log, media renditions, system job and
+  scheduled task pages no longer use `text-transform: uppercase` or the letter
+  spacing that went with it. Media rendition kinds show their first letter in
+  upper case; the value itself is unchanged. The `RelationLink` copy button uses
+  `variant="ghost"`, so it no longer reads as a solid button beside a link.
+  Accessible names, data values and public props are unchanged. Impact class:
+  `additive`.
+
 ## [0.21.1] - 2026-12-21
 
 ### Changed
