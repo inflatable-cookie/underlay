@@ -19,6 +19,15 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.21.2
+
+Additive. Pin `rust-v0.21.2` and `ts-v0.21.2` together. Underlay's section
+titles, table headers and field labels are now in sentence case, such as
+"Display name" and "Last updated". Update any app test that matches the old
+text. Take Poodle 0.7.1 at the same time so its labels match. The
+`tracked-secrets` check now allows a tracked `.env.schema`, so remove any local
+patch or skip for it.
+
 ## Upgrading to 0.21.1
 
 Additive. Pin `rust-v0.21.1` and `ts-v0.21.1` together. Underlay now accepts

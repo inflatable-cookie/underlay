@@ -2,18 +2,20 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
-## [Unreleased]
+## [0.21.2] - 2026-12-21
 
 ### Changed
 
+- Additive release. Adopt `rust-v0.21.2` and `ts-v0.21.2` together. App tests
+  that match Underlay's old label text need updating. To roll back, pin
+  `rust-v0.21.1` and `ts-v0.21.1`.
 - Match Poodle's sentence-case labels. Section titles, table headers and small
   labels in the entity inline list, error log, media renditions, system job and
   scheduled task pages no longer use `text-transform: uppercase` or the letter
   spacing that went with it. Media rendition kinds show their first letter in
   upper case; the value itself is unchanged. The `RelationLink` copy button uses
   `variant="ghost"`, so it no longer reads as a solid button beside a link.
-  Accessible names, data values and public props are unchanged. Impact class:
-  `additive`.
+  Data values and public props are unchanged. Impact class: `additive`.
 - Develop against `@inflatable-cookie/poodle-svelte` `0.7.1`, which moves
   section titles, table headers and small labels to sentence case. Underlay
   labels now match: "Display name", "Last updated", "Error code", "Total
@@ -21,6 +23,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   match the old Title Case label text, such as `getByLabelText(/^Display Name/)`
   or a column header, need updating. The peer range is unchanged. Impact class:
   `additive`.
+
+### Fixed
 
 - The `tracked-secrets` consumer security check now allows a tracked file
   ending in `.schema` (such as `.env.schema`, which names keys and holds no
