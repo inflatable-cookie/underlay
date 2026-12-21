@@ -15,6 +15,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   Accessible names, data values and public props are unchanged. Impact class:
   `additive`.
 
+- The `tracked-secrets` consumer security check now allows a tracked file
+  ending in `.schema` (such as `.env.schema`, which names keys and holds no
+  secrets) the same way it already allowed one ending in `.example`. The
+  check still judges filenames only and does not inspect file contents.
+  Every other tracked name still fails, including `.env`, `.env.local`,
+  `.env.schema.local`, and `config/local.toml`. Impact class: `additive`;
+  consumers need no code change.
+
 ## [0.21.1] - 2026-12-21
 
 ### Changed
