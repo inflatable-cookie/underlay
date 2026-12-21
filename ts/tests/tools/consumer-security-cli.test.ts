@@ -32,6 +32,10 @@ const trackedSecretsOnlyEnv = {
 		.join(","),
 };
 
+// Every test in this file spawns bash/bun subprocesses; 30s keeps full-suite
+// load from flaking the 5s default.
+const SUBPROCESS_TIMEOUT_MS = 30_000;
+
 const tempDirs: string[] = [];
 
 async function makeTempDir(): Promise<string> {
@@ -57,30 +61,52 @@ afterEach(async () => {
 });
 
 describe("tools CLI entrypoints and security script", () => {
-	it.skipIf(!hasRg)("detects and allows borrowed row loop iterables", async () => {
-		const iterables = ["&changes", "&mut changes", "changes.iter()", "changes.iter_mut()"];
-		for (let index = 0; index < iterables.length; index += 1) {
-			const iterable = iterables[index]!;
-			const detected = await runRowEnrichment(
-				`pub async fn enrich(mut changes: Vec<Change>, pool: &PgPool) -> Result<()> {\n` +
-					`    for change in ${iterable} {\n` +
-					"        enrich_one(pool, change).await?;\n" +
-					"    }\n    Ok(())\n}\n",
-			);
-			expect(detected).toMatch(/rows\.rs:2: await inside a row loop/);
-
-			const reason = `borrowed iterable ${index}`;
-			const allowed = await runRowEnrichment(
-				`pub async fn enrich(mut changes: Vec<Change>, pool: &PgPool) -> Result<()> {\n` +
-					`    // conformance: allow row-enrichment-loop: ${reason}\n` +
-					`    for change in ${iterable} {\n` +
-					"        enrich_one(pool, change).await?;\n" +
-					"    }\n    Ok(())\n}\n",
-			);
-			expect(allowed).toContain(`ALLOW  row-enrichment-loop src/rows.rs:3: ${reason}`);
-			expect(allowed).not.toMatch(/FAIL\s+row-enrichment-loop/);
-		}
-	});
+	it.skipIf(!hasRg)(
+		"detects and allows borrowed row loop iterables",
+		async () => {
+			// All eight cases share one script run over one fixture: the analyzer
+			// reports every file in a single pass.
+			const iterables = ["&changes", "&mut changes", "changes.iter()", "changes.iter_mut()"];
+			const dir = await makeTempDir();
+			await mkdir(path.join(dir, "src"), { recursive: true });
+			for (let index = 0; index < iterables.length; index += 1) {
+				const iterable = iterables[index]!;
+				await writeFile(
+					path.join(dir, `src/detect-${index}.rs`),
+					`pub async fn enrich(mut changes: Vec<Change>, pool: &PgPool) -> Result<()> {\n` +
+						`    for change in ${iterable} {\n` +
+						"        enrich_one(pool, change).await?;\n" +
+						"    }\n    Ok(())\n}\n",
+				);
+				await writeFile(
+					path.join(dir, `src/allow-${index}.rs`),
+					`pub async fn enrich(mut changes: Vec<Change>, pool: &PgPool) -> Result<()> {\n` +
+						`    // conformance: allow row-enrichment-loop: borrowed iterable ${index}\n` +
+						`    for change in ${iterable} {\n` +
+						"        enrich_one(pool, change).await?;\n" +
+						"    }\n    Ok(())\n}\n",
+				);
+			}
+			let output: string;
+			try {
+				output = (
+					await execFileAsync("/bin/bash", [securityCli, dir], { env: rowEnrichmentOnlyEnv })
+				).stdout;
+			} catch (error) {
+				output = (error as { stdout?: string }).stdout ?? "";
+			}
+			for (let index = 0; index < iterables.length; index += 1) {
+				expect(output).toMatch(new RegExp(`detect-${index}\\.rs:2: await inside a row loop`));
+				const allowance = `ALLOW  row-enrichment-loop src/allow-${index}.rs:3: borrowed iterable ${index}`;
+				expect(output).toContain(allowance);
+				// The allowed file is reported only as an allowance, never as a finding.
+				expect(output.split("\n").filter((line) => line.includes(`allow-${index}.rs`))).toEqual([
+					`  ${allowance}`,
+				]);
+			}
+		},
+		SUBPROCESS_TIMEOUT_MS,
+	);
 
 	it.skipIf(!hasRg)(
 		"explains when an allowance has no row loop on the following statement",
@@ -94,83 +120,96 @@ describe("tools CLI entrypoints and security script", () => {
 				"rows.rs:2: row-enrichment-loop allowance on line 2: no row-enrichment loop was found on the following statement",
 			);
 		},
+		SUBPROCESS_TIMEOUT_MS,
 	);
 
-	it("fails explicitly when rg is missing from PATH in underlay-consumer-security.sh", async () => {
-		const dir = await makeTempDir();
-		let exitCode: number | undefined;
-		let stderr = "";
-
-		try {
-			await execFileAsync("/bin/bash", [securityCli, dir], {
-				env: { PATH: "" },
-			});
-		} catch (err) {
-			const error = err as { code?: number; stderr?: string };
-			exitCode = error.code;
-			stderr = error.stderr ?? "";
-		}
-
-		expect(exitCode).toBe(2);
-		expect(stderr).toMatch(/rg/i);
-	});
-
-	it("runs workspace-shape.ts and env-authority.ts via symlinks, relative paths, and paths with spaces", async () => {
-		const dir = await makeTempDir();
-		const targetDir = path.join(dir, "workspace with spaces");
-		await mkdir(targetDir, { recursive: true });
-		await writeFile(
-			path.join(targetDir, "package.json"),
-			JSON.stringify({
-				name: "@fixture/spaces",
-				private: true,
-				packageManager: "bun@1.3.14",
-				workspaces: [],
-			}),
-		);
-		await writeFile(path.join(targetDir, "bun.lock"), "# fixture\n");
-		await writeFile(path.join(targetDir, ".git"), "gitdir: fixture\n");
-
-		const linkDir = path.join(dir, "bin with spaces");
-		await mkdir(linkDir, { recursive: true });
-		const wsLink = path.join(linkDir, "ws-check.ts");
-		const envLink = path.join(linkDir, "env-check.ts");
-		await symlink(workspaceShapeTool, wsLink);
-		await symlink(envAuthorityTool, envLink);
-
-		const wsRelative = path.relative(repoRoot, workspaceShapeTool);
-		const envRelative = path.relative(repoRoot, envAuthorityTool);
-
-		const [wsRelOut, wsLinkOut, envRelOut, envLinkOut] = await Promise.all([
-			execFileAsync("bun", [wsRelative, targetDir], { cwd: repoRoot }),
-			execFileAsync("bun", [wsLink, targetDir], { cwd: repoRoot }),
-			execFileAsync("bun", [envRelative, targetDir], { cwd: repoRoot }),
-			execFileAsync("bun", [envLink, targetDir], { cwd: repoRoot }),
-		]);
-
-		expect(wsRelOut.stdout).toContain("All workspace shape checks passed.");
-		expect(wsLinkOut.stdout).toContain("All workspace shape checks passed.");
-		expect(envRelOut.stdout).toContain("All env authority checks passed.");
-		expect(envLinkOut.stdout).toContain("All env authority checks passed.");
-	});
-
-	it("exits non-zero with a clear message on unknown flags", async () => {
-		for (const tool of [workspaceShapeTool, envAuthorityTool]) {
+	it(
+		"fails explicitly when rg is missing from PATH in underlay-consumer-security.sh",
+		async () => {
+			const dir = await makeTempDir();
 			let exitCode: number | undefined;
 			let stderr = "";
 
 			try {
-				await execFileAsync("bun", [tool, "--unknown-flag"], { cwd: repoRoot });
+				await execFileAsync("/bin/bash", [securityCli, dir], {
+					env: { PATH: "" },
+				});
 			} catch (err) {
 				const error = err as { code?: number; stderr?: string };
 				exitCode = error.code;
 				stderr = error.stderr ?? "";
 			}
 
-			expect(exitCode).not.toBe(0);
-			expect(stderr).toContain("Unknown option: --unknown-flag");
-		}
-	});
+			expect(exitCode).toBe(2);
+			expect(stderr).toMatch(/rg/i);
+		},
+		SUBPROCESS_TIMEOUT_MS,
+	);
+
+	it(
+		"runs workspace-shape.ts and env-authority.ts via symlinks, relative paths, and paths with spaces",
+		async () => {
+			const dir = await makeTempDir();
+			const targetDir = path.join(dir, "workspace with spaces");
+			await mkdir(targetDir, { recursive: true });
+			await writeFile(
+				path.join(targetDir, "package.json"),
+				JSON.stringify({
+					name: "@fixture/spaces",
+					private: true,
+					packageManager: "bun@1.3.14",
+					workspaces: [],
+				}),
+			);
+			await writeFile(path.join(targetDir, "bun.lock"), "# fixture\n");
+			await writeFile(path.join(targetDir, ".git"), "gitdir: fixture\n");
+
+			const linkDir = path.join(dir, "bin with spaces");
+			await mkdir(linkDir, { recursive: true });
+			const wsLink = path.join(linkDir, "ws-check.ts");
+			const envLink = path.join(linkDir, "env-check.ts");
+			await symlink(workspaceShapeTool, wsLink);
+			await symlink(envAuthorityTool, envLink);
+
+			const wsRelative = path.relative(repoRoot, workspaceShapeTool);
+			const envRelative = path.relative(repoRoot, envAuthorityTool);
+
+			const [wsRelOut, wsLinkOut, envRelOut, envLinkOut] = await Promise.all([
+				execFileAsync("bun", [wsRelative, targetDir], { cwd: repoRoot }),
+				execFileAsync("bun", [wsLink, targetDir], { cwd: repoRoot }),
+				execFileAsync("bun", [envRelative, targetDir], { cwd: repoRoot }),
+				execFileAsync("bun", [envLink, targetDir], { cwd: repoRoot }),
+			]);
+
+			expect(wsRelOut.stdout).toContain("All workspace shape checks passed.");
+			expect(wsLinkOut.stdout).toContain("All workspace shape checks passed.");
+			expect(envRelOut.stdout).toContain("All env authority checks passed.");
+			expect(envLinkOut.stdout).toContain("All env authority checks passed.");
+		},
+		SUBPROCESS_TIMEOUT_MS,
+	);
+
+	it(
+		"exits non-zero with a clear message on unknown flags",
+		async () => {
+			for (const tool of [workspaceShapeTool, envAuthorityTool]) {
+				let exitCode: number | undefined;
+				let stderr = "";
+
+				try {
+					await execFileAsync("bun", [tool, "--unknown-flag"], { cwd: repoRoot });
+				} catch (err) {
+					const error = err as { code?: number; stderr?: string };
+					exitCode = error.code;
+					stderr = error.stderr ?? "";
+				}
+
+				expect(exitCode).not.toBe(0);
+				expect(stderr).toContain("Unknown option: --unknown-flag");
+			}
+		},
+		SUBPROCESS_TIMEOUT_MS,
+	);
 
 	it.skipIf(!hasRg)(
 		"accepts SvelteKit csp config as a serving-layer CSP source",
@@ -212,7 +251,7 @@ describe("tools CLI entrypoints and security script", () => {
 			expect(shorthand).toMatch(/PASS\s+csp-served/);
 			expect(none).toMatch(/FAIL\s+csp-served/);
 		},
-		30_000,
+		SUBPROCESS_TIMEOUT_MS,
 	);
 	it.skipIf(!hasRg)(
 		"checks CSP separately for each web app",
@@ -273,7 +312,7 @@ describe("tools CLI entrypoints and security script", () => {
 			});
 			expect(staticOnly).toMatch(/PASS\s+csp-served.*site/);
 		},
-		30_000,
+		SUBPROCESS_TIMEOUT_MS,
 	);
 	it.skipIf(!hasRg)(
 		"recognizes entry HTML, Tauri CSP and imported workspace helpers",
@@ -337,7 +376,7 @@ describe("tools CLI entrypoints and security script", () => {
 				}),
 			).toMatch(/PASS\s+csp-served/);
 		},
-		30_000,
+		SUBPROCESS_TIMEOUT_MS,
 	);
 
 	it.skipIf(!hasRg)(
@@ -359,7 +398,7 @@ describe("tools CLI entrypoints and security script", () => {
 				stdout: expect.stringMatching(/FAIL\s+svg-blacklist/),
 			});
 		},
-		30_000,
+		SUBPROCESS_TIMEOUT_MS,
 	);
 
 	it.skipIf(!hasRg || !hasGit)(
@@ -393,6 +432,6 @@ describe("tools CLI entrypoints and security script", () => {
 				expect(output).toContain(name);
 			}
 		},
-		30_000,
+		SUBPROCESS_TIMEOUT_MS,
 	);
 });
