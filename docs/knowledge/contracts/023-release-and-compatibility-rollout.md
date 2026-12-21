@@ -201,20 +201,25 @@ Rules:
 
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
-- the Poodle range is `>=0.6.2 <0.8` and the Nightfire range is
+- the Poodle range is `>=0.6.2 <0.9` and the Nightfire range is
   `>=0.7.1 <0.8`; both floors are breaking. Earlier Poodle versions can load
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
-  develops against the Nightfire 0.7.5 npm package, which widens its Poodle peer
-  range to include Poodle 0.7.0. Nightfire 0.7.3 fixes dark text in dark themes;
+  develops against the Nightfire 0.7.6 npm package, whose Poodle peer range
+  `>=0.4.4 <0.9` accepts Poodle 0.8.0. Nightfire 0.7.3 fixes dark text in dark themes;
   0.7.4 closes the slash command palette on an outside press and returns focus
   after a table confirmation is cancelled. The package styles its editor colours
   from the surrounding Poodle theme, so apps import no Nightfire stylesheet.
   The Rust `nightfire` tag stays at `v0.7.2`. Underlay shares Nightfire types
   with its consumers, so a direct Rust `nightfire` dependency must use the same
   tag as Underlay; moving the tag is breaking. Underlay develops against Poodle
-  0.7.1, which moves section titles, table headers and small labels to sentence
+  0.8.0, which makes `IconButton` with no `variant` ghost instead of primary and
+  flattens buttons, pills, switches, checkboxes, radios, tabs and toggle groups.
+  Poodle 0.8.0 removes no props or recipe hooks. Underlay sets an explicit
+  `variant` on every `IconButton`, so the new default changes none of them. See
+  the [Poodle 0.8.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.8.0.md).
+  Poodle 0.7.1 moved section titles, table headers and small labels to sentence
   case. Poodle 0.7.0 restyled ListCard, NavCard, SidebarNav, Callout,
   RemediationBanner, EmptyState, ToastStack and OrderBy and retired 11 CSS recipe
   hooks. Underlay sets none of the retired hooks; the `EntityListCard`

@@ -18,16 +18,16 @@ consume a released tag.
 
 ## Install Nightfire
 
-Underlay develops against the Nightfire `0.7.5` npm package and the Rust
+Underlay develops against the Nightfire `0.7.6` npm package and the Rust
 `v0.7.2` tag. Apps share the Rust tag's types with Underlay, so the tag stays
 put.
 Underlay declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
-`>=0.6.2 <0.8`). Consumers must provide versions within those ranges; see
+`>=0.6.2 <0.9`). Consumers must provide versions within those ranges; see
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
 Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
 Vimeo and Audioboom embeds, and does not support Poodle 0.6. Underlay develops
-against Nightfire 0.7.5, which widens its Poodle peer range to include Poodle
-0.7.0. It includes Nightfire 0.7.3's dark-theme text fix and 0.7.4's
+against Nightfire 0.7.6, whose Poodle peer range (`>=0.4.4 <0.9`) accepts
+Poodle 0.8.0. It includes Nightfire 0.7.3's dark-theme text fix and 0.7.4's
 outside-press palette dismissal and focus return after a cancelled table
 confirmation. Keep a direct Rust `nightfire` dependency on `v0.7.2`, the tag
 Underlay uses: Underlay shares Nightfire types with your app, and two tags will
@@ -36,12 +36,16 @@ embed host outside its allow-list, and 0.6.2 adds interactive menu triggers and
 returns focus from menus and their dialogs. Apps that server-render pages
 should use Poodle 0.6.6 or later: earlier versions return a 500 under `vite dev`
 for a server-rendered page that passes elements into a Poodle component. Underlay
-develops against Poodle 0.7.1, which moves section titles, table headers and
-small labels to sentence case. Poodle 0.7.0 restyled ListCard, NavCard,
-SidebarNav, Callout, RemediationBanner, EmptyState, ToastStack and OrderBy, and
-retired 11 CSS recipe hooks. Underlay sets none of those hooks; its ListCard
-min-width rule and OrderBy secondary placeholder text rule remain compatible
-with the new look. See the
+develops against Poodle 0.8.0. In 0.8.0, `IconButton` with no `variant` is ghost
+instead of primary, so pass `variant="primary"` to keep a solid icon button.
+Poodle 0.8.0 also flattens buttons, pills, switches, checkboxes, radios, tabs and
+toggle groups, and removes no props or recipe hooks. See the
+[Poodle 0.8.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.8.0.md).
+Poodle 0.7.1 moved section titles, table headers and small labels to sentence
+case. Poodle 0.7.0 restyled ListCard, NavCard, SidebarNav, Callout,
+RemediationBanner, EmptyState, ToastStack and OrderBy, and retired 11 CSS recipe
+hooks. Underlay sets none of those hooks; its ListCard min-width rule and OrderBy
+secondary placeholder text rule remain compatible with the new look. See the
 [Poodle 0.7.1 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.1.md)
 and the [Poodle 0.7.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.0.md).
 
@@ -52,8 +56,8 @@ those values are no longer defined on `:root`, so do not rely on them as
 defaults.
 
 Upgrading from Underlay 0.18 requires both new peer floors. Update the
-Nightfire (`>=0.7.1 <0.8`, developing against `0.7.5` / Rust tag `v0.7.2`) and
-Poodle (`>=0.6.2 <0.8`) pins together, then reparse stored embed results from
+Nightfire (`>=0.7.1 <0.8`, developing against `0.7.6` / Rust tag `v0.7.2`) and
+Poodle (`>=0.6.2 <0.9`) pins together, then reparse stored embed results from
 their original input and apply your allow-list again before rendering them;
 results parsed before Poodle 0.6.2 can carry an incorrect provider label.
 `originalEmbed` remains raw, untrusted input, and generic embed markup must be
@@ -72,14 +76,14 @@ nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag 
 ```json
 {
   "dependencies": {
-    "@inflatable-cookie/nightfire": "0.7.5"
+    "@inflatable-cookie/nightfire": "0.7.6"
   }
 }
 ```
 
 Use Nightfire's repository documentation for generic setup and APIs. The Rust
 crate uses the immutable `v0.7.2` Git tag; the TypeScript package uses the
-released npm version `0.7.5`. New code imports `nightfire` in Rust and
+released npm version `0.7.6`. New code imports `nightfire` in Rust and
 `@inflatable-cookie/nightfire/*` in TypeScript.
 
 The historical `underlay-nightfire` Rust facade and the 14 pass-through
