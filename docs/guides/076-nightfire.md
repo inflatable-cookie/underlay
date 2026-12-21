@@ -27,7 +27,7 @@ Underlay declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
 Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
 Vimeo and Audioboom embeds, and does not support Poodle 0.6. Underlay develops
 against Nightfire 0.7.7, whose Poodle peer range (`>=0.4.4 <0.9`) accepts
-Poodle 0.8.1. It includes Nightfire 0.7.3's dark-theme text fix and 0.7.4's
+Poodle 0.8.2. It includes Nightfire 0.7.3's dark-theme text fix and 0.7.4's
 outside-press palette dismissal and focus return after a cancelled table
 confirmation. Keep a direct Rust `nightfire` dependency on `v0.7.2`, the tag
 Underlay uses: Underlay shares Nightfire types with your app, and two tags will
@@ -36,7 +36,7 @@ embed host outside its allow-list, and 0.6.2 adds interactive menu triggers and
 returns focus from menus and their dialogs. Apps that server-render pages
 should use Poodle 0.6.6 or later: earlier versions return a 500 under `vite dev`
 for a server-rendered page that passes elements into a Poodle component. Underlay
-develops against Poodle 0.8.1. In 0.8.0, `IconButton` with no `variant` is ghost
+develops against Poodle 0.8.2. In 0.8.0, `IconButton` with no `variant` is ghost
 instead of primary, so pass `variant="primary"` to keep a solid icon button.
 Poodle 0.8.0 also flattens buttons, pills, switches, checkboxes, radios, tabs and
 toggle groups, and removes no props or recipe hooks. See the
