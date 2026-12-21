@@ -199,7 +199,7 @@
 
   <Field
     id={displayNameFieldId}
-    label="Display Name"
+    label="Display name"
     error={errors?.displayName ?? null}
     validationState={validationState(errors?.displayName)}
   >

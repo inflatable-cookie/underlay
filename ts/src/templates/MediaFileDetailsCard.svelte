@@ -30,11 +30,11 @@
   let {
     media,
     formatFileSize,
-    originalFilenameLabel = "Original Filename",
-    fileSizeLabel = "File Size",
+    originalFilenameLabel = "Original filename",
+    fileSizeLabel = "File size",
     mimeTypeLabel = "MIME Type",
     timestampsTitle = "Timestamps",
-    fileDetailsTitle = "File Details"
+    fileDetailsTitle = "File details"
   }: Props = $props();
 </script>
 
@@ -55,15 +55,15 @@
         <TimeAgo datetime={media.createdAt} short />
       </DetailItem>
       {#if media.createdBy}
-        <DetailItem label="Created By">
+        <DetailItem label="Created by">
           <Code source={media.createdBy} inline inlineVariant="plain" typography="inline" showCopyButton size="md" />
         </DetailItem>
       {/if}
-      <DetailItem label="Last Updated">
+      <DetailItem label="Last updated">
         <TimeAgo datetime={media.updatedAt} short />
       </DetailItem>
       {#if media.updatedBy}
-        <DetailItem label="Updated By">
+        <DetailItem label="Updated by">
           <Code source={media.updatedBy} inline inlineVariant="plain" typography="inline" showCopyButton size="md" />
         </DetailItem>
       {/if}
@@ -75,7 +75,7 @@
         </DetailItem>
       {/if}
       {#if media.deletedBy}
-        <DetailItem label="Deleted By">
+        <DetailItem label="Deleted by">
           <Code source={media.deletedBy} inline inlineVariant="plain" typography="inline" showCopyButton size="md" />
         </DetailItem>
       {/if}

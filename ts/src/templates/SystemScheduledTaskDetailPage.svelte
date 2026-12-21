@@ -251,7 +251,7 @@
   const tabs = $derived<DetailTabConfig<SystemScheduledTaskDetailItem>[]>(
     [
       { id: "details", label: "Details", content: detailsTab },
-      ...(jobRunsLoader ? [{ id: "job-runs", label: "Job Runs", content: jobRunsTab }] : [])
+      ...(jobRunsLoader ? [{ id: "job-runs", label: "Job runs", content: jobRunsTab }] : [])
     ]
   );
 
@@ -327,7 +327,7 @@
         <div class="underlay-system-scheduled-task-detail-page__section">
           <DetailSection columns={2} separated={false} ariaLabel="Configuration">
             <DetailItem presentation="surface" label="Name" value={formatName(loaded.name)} />
-            <DetailItem presentation="surface" label="Job Type" value={formatName(loaded.jobType)} />
+            <DetailItem presentation="surface" label="Job type" value={formatName(loaded.jobType)} />
             <DetailItem presentation="surface" label="Schedule">
               {#snippet valueContent()}
                 <Code inline inlineVariant="plain" typography="inline" size="md" source={loaded.schedule} />
@@ -337,13 +337,13 @@
               <DetailItem presentation="surface" label="Priority" value={String(loaded.priority)} />
             {/if}
             {#if loaded.maxAttempts !== undefined && loaded.maxAttempts !== null}
-              <DetailItem presentation="surface" label="Max Attempts" value={String(loaded.maxAttempts)} />
+              <DetailItem presentation="surface" label="Max attempts" value={String(loaded.maxAttempts)} />
             {/if}
             {#if loaded.timeoutSeconds !== undefined}
               <DetailItem presentation="surface" label="Timeout" value={loaded.timeoutSeconds ? `${loaded.timeoutSeconds}s` : "None"} />
             {/if}
             {#if loaded.allowOverlap !== undefined}
-              <DetailItem presentation="surface" label="Allow Overlap" value={loaded.allowOverlap ? "Yes" : "No"} />
+              <DetailItem presentation="surface" label="Allow overlap" value={loaded.allowOverlap ? "Yes" : "No"} />
             {/if}
           </DetailSection>
         </div>
@@ -352,15 +352,15 @@
       <Card>
         <div class="underlay-system-scheduled-task-detail-page__section">
           <DetailSection columns={2} separated={false} ariaLabel="Execution history">
-            <DetailItem presentation="surface" label="Last Scheduled" value={formatDisplayDateTime(loaded.lastScheduledAt) || "Never"} />
-            <DetailItem presentation="surface" label="Last Completed" value={formatDisplayDateTime(loaded.lastCompletedAt) || "Never"} />
+            <DetailItem presentation="surface" label="Last scheduled" value={formatDisplayDateTime(loaded.lastScheduledAt) || "Never"} />
+            <DetailItem presentation="surface" label="Last completed" value={formatDisplayDateTime(loaded.lastCompletedAt) || "Never"} />
             {#if loaded.createdAt}
               <DetailItem presentation="surface" label="Created">
                 <TimeAgo datetime={loaded.createdAt} />
               </DetailItem>
             {/if}
             {#if loaded.updatedAt}
-              <DetailItem presentation="surface" label="Last Updated">
+              <DetailItem presentation="surface" label="Last updated">
                 <TimeAgo datetime={loaded.updatedAt} />
               </DetailItem>
             {/if}

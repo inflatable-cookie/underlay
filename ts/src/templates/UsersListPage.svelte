@@ -88,7 +88,7 @@
 
   const columns: TableColumn[] = [
     { id: "email", label: "Email", width: "2fr" },
-    { id: "displayName", label: "Display Name", width: "1.5fr" },
+    { id: "displayName", label: "Display name", width: "1.5fr" },
     { id: "role", label: "Role", width: "120px" },
     { id: "status", label: "Status", width: "100px" },
     { id: "createdAt", label: "Created", width: "100px", hideOnMobile: true }
