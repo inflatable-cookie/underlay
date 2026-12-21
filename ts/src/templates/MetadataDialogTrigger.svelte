@@ -89,18 +89,11 @@
     align-items: center;
   }
 
+  /* Poodle 0.8 styles un-toned ghost hover and active fills with a selector
+     that outranks a bare .poodle-icon-button override, so this trigger takes
+     Poodle's ghost hover like other ghost IconButtons. */
   .underlay-metadata-dialog-trigger :global(.poodle-icon-button) {
     --poodle-icon-button-text: var(--poodle-color-text-secondary);
-    --poodle-icon-button-fill-hover: color-mix(
-      in srgb,
-      var(--poodle-color-background-panel) 70%,
-      var(--poodle-color-text-primary) 8%
-    );
-    --poodle-icon-button-fill-active: color-mix(
-      in srgb,
-      var(--poodle-color-background-panel) 58%,
-      var(--poodle-color-text-primary) 12%
-    );
   }
 
   .underlay-metadata-dialog-trigger :global(.poodle-icon-button:hover) {

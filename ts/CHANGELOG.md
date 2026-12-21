@@ -2,6 +2,21 @@
 
 Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
+## [Unreleased]
+
+### Changed
+
+- Develop against `@inflatable-cookie/poodle-svelte` `0.8.0` and
+  `@inflatable-cookie/nightfire` `0.7.6`, which accepts Poodle 0.8.0. The Poodle
+  peer range widens to `>=0.6.2 <0.9`; the Nightfire peer range stays
+  `>=0.7.1 <0.8`, and the Rust `nightfire` tag stays at `v0.7.2`. Poodle 0.8.0
+  makes `IconButton` with no `variant` ghost instead of primary, and flattens
+  buttons, pills, switches, checkboxes, radios, tabs and toggle groups. Every
+  `IconButton` in Underlay sets a `variant`, so Underlay's own icon buttons keep
+  their look. The metadata dialog trigger now takes Poodle's ghost hover fill.
+  Before taking Poodle 0.8, apps should set `variant="primary"` on any
+  `IconButton` they want solid. Impact class: `additive`.
+
 ## [0.21.2] - 2026-12-21
 
 ### Changed
