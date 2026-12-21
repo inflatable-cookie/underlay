@@ -16,6 +16,7 @@
     SystemScheduledTaskJobRunsLoader
   } from "./template.types";
   import {
+    Button,
     Card,
     Code,
     DataTable,
@@ -90,7 +91,6 @@
     const result = await dataLoader(requestedId, fetch, token);
     if (sequence === loadSequence) {
       loaded = { id: requestedId, task: result };
-      jobsLoaded = false;
     }
     return result;
   }
@@ -147,11 +147,25 @@
     });
   });
 
+  // Opening the tab loads the runs. Reloading the task must not: it replaces the
+  // task object, and a refresh has already asked for the runs.
+  const hasTask = $derived(task !== null);
   $effect(() => {
-    if (activeTab === "job-runs" && task) {
+    if (activeTab === "job-runs" && hasTask) {
       untrack(() => void loadJobRuns());
     }
   });
+
+  /** Reload the runs if they are showing; otherwise leave it to the tab. */
+  function reloadJobRuns(): void {
+    if (activeTab === "job-runs") {
+      void loadJobRuns(true);
+      return;
+    }
+    jobsSequence += 1;
+    jobsLoading = false;
+    jobsLoaded = false;
+  }
 
   function formatName(value: string): string {
     return value.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
@@ -218,7 +232,7 @@
     try {
       const result = await action(task, fetch, token);
       toastStore.push({ variant: "success", message: successMessage });
-      jobsLoaded = false;
+      reloadJobRuns();
       reloadKey += 1;
 
       if (navigateToCreatedJob && result && "jobId" in result && result.jobId) {
@@ -231,11 +245,8 @@
   }
 
   function refresh(): void {
-    jobsLoaded = false;
+    reloadJobRuns();
     reloadKey += 1;
-    if (activeTab === "job-runs") {
-      void loadJobRuns(true);
-    }
   }
 
   const actionItems = $derived.by(() => {
@@ -416,10 +427,10 @@
   {#if jobsError}
     <Card>
       <div class="underlay-system-scheduled-task-detail-page__section underlay-system-scheduled-task-detail-page__section--error">
-        {jobsError}
+        <p>{jobsError}</p>
+        <Button variant="secondary" size="sm" onClick={() => void loadJobRuns(true)}>Retry</Button>
       </div>
     </Card>
-    <button type="button" onclick={() => loadJobRuns(true)}>Retry</button>
   {/if}
     <div class="underlay-system-scheduled-task-detail-page__jobs">
       {#if !jobsError || jobs.length > 0}
@@ -492,6 +503,10 @@
   }
 
   .underlay-system-scheduled-task-detail-page__section--error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
     color: var(--poodle-color-status-danger);
   }
 
