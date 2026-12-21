@@ -107,7 +107,7 @@ Bring:
 
 ### 7. Scheduled task detail
 
-Use `SystemScheduledTaskDetailPage`.
+Use `SystemScheduledTaskDetailPage`. Set `jobHref` to route job links and triggered jobs to a custom path; `navigateToJob` takes precedence for row clicks. Set `jobRunsPageSize` to opt into paging and accept `{ page, limit }` as the loader’s fourth argument. Without it, loaders retain their existing three-argument call. Totals and additional results are displayed when supplied.
 
 Bring:
 

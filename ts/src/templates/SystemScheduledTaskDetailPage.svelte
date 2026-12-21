@@ -22,6 +22,7 @@
     DetailItem,
     DetailSection,
     TimeAgo,
+    Pagination,
     formatDisplayDateTime,
     type TableColumn,
     type TableRow
@@ -35,6 +36,8 @@
     backLabel?: string;
     dataLoader: SystemScheduledTaskDetailLoader;
     jobRunsLoader?: SystemScheduledTaskJobRunsLoader;
+    jobRunsPageSize?: number;
+    jobHref?: (jobId: string) => string;
     triggerAction?: SystemScheduledTaskAction<SystemScheduledTaskDetailItem>;
     toggleAction?: SystemScheduledTaskAction<SystemScheduledTaskDetailItem>;
     formatTitle?: (task: SystemScheduledTaskDetailItem) => string;
@@ -50,6 +53,8 @@
     backLabel = "Back to tasks",
     dataLoader,
     jobRunsLoader = undefined,
+    jobRunsPageSize = undefined,
+    jobHref = (jobId) => `/system/jobs/${encodeURIComponent(jobId)}`,
     triggerAction = undefined,
     toggleAction = undefined,
     formatTitle = defaultTitle,
@@ -72,6 +77,10 @@
   let jobsLoading = $state(false);
   let jobsLoaded = $state(false);
   let jobsError = $state<string | null>(null);
+  let jobsPage = $state(1);
+  let jobsTotal = $state<number | undefined>(undefined);
+  let jobsHasMore = $state(false);
+  const jobsTotalPages = $derived(jobsTotal !== undefined && jobRunsPageSize ? Math.max(1, Math.ceil(jobsTotal / jobRunsPageSize)) : jobsPage + (jobsHasMore ? 1 : 0));
 
   async function loadTask(fetch: typeof globalThis.fetch, token: string | null) {
     if (!token) throw new Error("Not authenticated");
@@ -86,7 +95,7 @@
   }
 
   async function loadJobRuns(force = false): Promise<void> {
-    if (!task || !jobRunsLoader || jobsLoading || (!force && jobsLoaded)) return;
+    if (!task || !jobRunsLoader || (!force && (jobsLoaded || jobsLoading))) return;
 
     const token = authConfig?.getToken?.() ?? null;
     if (!token) return;
@@ -95,9 +104,21 @@
     jobsLoading = true;
     jobsError = null;
     try {
-      const result = await jobRunsLoader(task, fetch, token);
+      const result = jobRunsPageSize
+        ? await jobRunsLoader(task, fetch, token, { page: jobsPage, limit: jobRunsPageSize })
+        : await jobRunsLoader(task, fetch, token);
       if (sequence !== jobsSequence) return;
+      const total = Array.isArray(result) ? undefined : (result.total ?? undefined);
+      const lastPage = total !== undefined && jobRunsPageSize ? Math.max(1, Math.ceil(total / jobRunsPageSize)) : jobsPage;
+      const emptyUnknownPage = total === undefined && jobsPage > 1 && (Array.isArray(result) ? result : result.data).length === 0;
+      if (jobsPage > lastPage || emptyUnknownPage) {
+        jobsPage = emptyUnknownPage ? jobsPage - 1 : lastPage;
+        void loadJobRuns(true);
+        return;
+      }
       jobs = Array.isArray(result) ? result : result.data;
+      jobsTotal = total;
+      jobsHasMore = Array.isArray(result) ? false : (result.hasMore ?? false);
       jobsLoaded = true;
     } catch (error) {
       if (sequence !== jobsSequence) return;
@@ -113,6 +134,9 @@
     untrack(() => {
       jobsSequence += 1;
       jobs = [];
+      jobsPage = 1;
+      jobsTotal = undefined;
+      jobsHasMore = false;
       jobsLoaded = false;
       jobsLoading = false;
       jobsError = null;
@@ -121,8 +145,8 @@
   });
 
   $effect(() => {
-    if (activeTab === "job-runs") {
-      void loadJobRuns();
+    if (activeTab === "job-runs" && task) {
+      untrack(() => void loadJobRuns());
     }
   });
 
@@ -140,7 +164,7 @@
       return;
     }
 
-    navigate(`/system/jobs/${encodeURIComponent(job.id)}`);
+    navigate(jobHref(job.id));
   }
 
   function rowJob(row: TableRow): SystemJobListItem | null {
@@ -195,7 +219,7 @@
       reloadKey += 1;
 
       if (navigateToCreatedJob && result && "jobId" in result && result.jobId) {
-        navigate(`/system/jobs/${encodeURIComponent(result.jobId)}`);
+        navigate(jobHref(result.jobId));
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : failureMessage;
@@ -392,12 +416,13 @@
         {jobsError}
       </div>
     </Card>
-  {:else}
+    <button type="button" onclick={() => loadJobRuns(true)}>Retry</button>
+  {/if}
     <div class="underlay-system-scheduled-task-detail-page__jobs">
       <DataTable
         rows={jobRows}
         columns={jobColumns}
-        loading={jobsLoading}
+        loading={jobsLoading && jobs.length === 0}
         emptyMessage="No job runs found for this task"
         showLimitSelector={false}
         showRowActions={false}
@@ -420,8 +445,15 @@
           {/if}
         {/snippet}
       </DataTable>
+      {#if jobsTotal !== undefined}
+        <p>{!jobRunsPageSize && jobsTotal > jobs.length ? `Showing ${jobs.length} of ${jobsTotal}` : `${jobsTotal} job runs`}</p>
+      {:else if !jobRunsPageSize && jobsHasMore}
+        <p>More job runs are available.</p>
+      {/if}
+      {#if jobRunsPageSize && jobsTotalPages > 1}
+        <Pagination currentPage={jobsPage} totalPages={jobsTotalPages} showInfo={false} size="sm" compact variant="simple" ariaLabel="Job runs pagination" onPageChange={(page) => { jobsPage = page; void loadJobRuns(true); }} />
+      {/if}
     </div>
-  {/if}
 {/snippet}
 
 <style>

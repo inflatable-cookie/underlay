@@ -4,6 +4,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- Configure scheduled task job links and opt into paged job runs. Impact class: `additive`.
+
 ### Changed
 
 - Develop against `@inflatable-cookie/nightfire` `0.7.8`. Nightfire 0.7.8

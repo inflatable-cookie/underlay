@@ -1,0 +1,93 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { configureAuth } from "../../src/patterns/auth";
+import Page from "../../src/templates/SystemScheduledTaskDetailPage.svelte";
+
+vi.mock("../../src/runtime/feedback", async (original) => ({ ...(await original()), useToasts: () => ({ push: vi.fn() }) }));
+
+const task = (id: string) => ({ id, name: `task_${id}`, schedule: "0 0 * * * *", jobType: "test", enabled: true });
+const job = (id: string) => ({ id, status: "succeeded", attempts: 1, maxAttempts: 3, createdAt: "2026-12-19T12:00:00Z" });
+
+beforeEach(() => configureAuth({ getToken: () => "token", onRefresh: async () => "token", getAuthLoading: () => false, getCurrentUser: () => ({ id: "admin" }) as never }));
+
+async function openRuns(props: Record<string, unknown>) {
+  const view = render(Page, { id: "a", dataLoader: async (id: string) => task(id), ...props } as never);
+  await fireEvent.click(await screen.findByRole("tab", { name: "Job runs" }));
+  return view;
+}
+
+describe("scheduled task job runs", () => {
+  it("retains the three-argument loader contract and displays a total", async () => {
+    const loader = vi.fn(async () => ({ data: [job("a")], total: 12 }));
+    await openRuns({ jobRunsLoader: loader });
+    expect(await screen.findByText("Showing 1 of 12")).toBeTruthy();
+    expect(loader.mock.calls[0]).toHaveLength(3);
+  });
+
+  it("uses the custom row href", async () => {
+    const navigate = vi.fn();
+    await openRuns({ jobRunsLoader: async () => [job("a/b")], jobHref: (id: string) => `/custom/${id}`, navigate });
+    await fireEvent.click(await screen.findByText("succeeded"));
+    expect(navigate).toHaveBeenCalledWith("/custom/a/b");
+  });
+
+  it("paginates and retries a failed page", async () => {
+    const loader = vi.fn(async (_task, _fetch, _token, pagination) => {
+      if (pagination.page === 2 && loader.mock.calls.length === 2) throw new Error("Page failed");
+      return { data: [job(String(pagination.page))], total: 2 };
+    });
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await screen.findByText("2 job runs");
+    await fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    expect(await screen.findByText("Page failed")).toBeTruthy();
+    await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
+    expect(loader.mock.calls[2][3]).toEqual({ page: 2, limit: 1 });
+  });
+  it("prefers navigateToJob over jobHref", async () => {
+    const navigate = vi.fn();
+    const navigateToJob = vi.fn();
+    await openRuns({ jobRunsLoader: async () => [job("a")], jobHref: () => "/custom", navigate, navigateToJob });
+    await fireEvent.click(await screen.findByText("succeeded"));
+    expect(navigateToJob).toHaveBeenCalledWith(job("a"));
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([[undefined, "/system/jobs/a%2Fb"], [(id: string) => `/custom/${id}`, "/custom/a/b"]])("routes triggered jobs", async (jobHref, expected) => {
+    const navigate = vi.fn();
+    render(Page, { id: "a", dataLoader: async (id: string) => task(id), triggerAction: async () => ({ jobId: "a/b" }), navigate, ...(jobHref ? { jobHref } : {}) } as never);
+    await fireEvent.click(await screen.findByRole("button", { name: "Task actions" }));
+    await fireEvent.click(await screen.findByText("Trigger now"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(expected));
+  });
+
+  it("uses hasMore to navigate forwards and back", async () => {
+    const loader = vi.fn(async (_task, _fetch, _token, pagination) => ({ data: [job(String(pagination.page))], hasMore: pagination.page === 1 }));
+    await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await fireEvent.click(await screen.findByRole("button", { name: /next/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(2));
+    await fireEvent.click(screen.getByRole("button", { name: /previous/i }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
+    expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
+  });
+
+  it("ignores a late page and resets paging on task change", async () => {
+    let settlePage: ((value: { data: ReturnType<typeof job>[]; total: number }) => void) | undefined;
+    const loader = vi.fn((currentTask, _fetch, _token, pagination) => {
+      if (currentTask.id === "a" && pagination.page === 2) return new Promise<{ data: ReturnType<typeof job>[]; total: number }>((resolve) => { settlePage = resolve; });
+      return Promise.resolve({ data: [job(currentTask.id)], total: 2 });
+    });
+    const view = await openRuns({ jobRunsLoader: loader, jobRunsPageSize: 1 });
+    await screen.findByText("2 job runs");
+    await fireEvent.click(screen.getByRole("button", { name: /next/i }));
+    await waitFor(() => expect(settlePage).toBeDefined());
+    await view.rerender({ id: "b" } as never);
+    await fireEvent.click(await screen.findByRole("tab", { name: "Job runs" }));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(3));
+    expect(loader.mock.calls[2][3]).toEqual({ page: 1, limit: 1 });
+    settlePage?.({ data: [job("old")], total: 100 });
+    await waitFor(() => expect(screen.getByText("2 job runs")).toBeTruthy());
+    expect(screen.queryByText("100 job runs")).toBeNull();
+  });
+
+});
