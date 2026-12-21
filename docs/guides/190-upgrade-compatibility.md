@@ -19,6 +19,17 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Upgrading to 0.21.1
+
+Additive. Pin `rust-v0.21.1` and `ts-v0.21.1` together. Underlay now accepts
+Poodle `>=0.6.2 <0.8`, so apps may stay on Poodle 0.6.x or move to 0.7.x. To
+take Poodle 0.7, also take Nightfire 0.7.5 or later from npm; the Rust
+`nightfire` tag stays at `v0.7.2`. Poodle 0.7.0 restyles ListCard, NavCard,
+SidebarNav, Callout, RemediationBanner, EmptyState, ToastStack and OrderBy and
+retires 11 CSS recipe hooks, listed in its
+[0.7.0 release notes](https://github.com/inflatable-cookie/poodle/blob/main/docs/release-notes/0.7.0.md).
+Underlay sets none of them; search your own styles for them before you move.
+
 ## Upgrading to 0.21.0
 
 Pin `rust-v0.21.0` and `ts-v0.21.0` together where both are used. The Rust
