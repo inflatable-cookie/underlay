@@ -226,7 +226,7 @@ fi
 if ! skip "tracked-secrets"; then
   bad=""
   if git -C "$ROOT" rev-parse --is-inside-work-tree &>/dev/null; then
-    tracked=$(git -C "$ROOT" ls-files | rg '(^|/)\.env($|\.)|(^|/)config/local\.toml$' | rg -v '\.example$' || true)
+    tracked=$(git -C "$ROOT" ls-files | rg '(^|/)\.env($|\.)|(^|/)config/local\.toml$' | rg -v '\.(example|schema)$' || true)
     if [[ -n "$tracked" ]]; then
       bad="$tracked"
     fi

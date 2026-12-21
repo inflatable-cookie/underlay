@@ -13,6 +13,7 @@ const workspaceShapeTool = path.join(repoRoot, "ts/src/tools/workspace-shape.ts"
 const envAuthorityTool = path.join(repoRoot, "ts/config/tools/env-authority.ts");
 
 const hasRg = spawnSync("rg", ["--version"]).status === 0;
+const hasGit = spawnSync("git", ["--version"]).status === 0;
 const cspOnlyEnv = {
 	...process.env,
 	CONFORMANCE_SKIP:
@@ -22,6 +23,12 @@ const rowEnrichmentOnlyEnv = {
 	...process.env,
 	CONFORMANCE_SKIP: cspOnlyEnv.CONFORMANCE_SKIP.split(",")
 		.filter((check) => check !== "row-enrichment-loop")
+		.join(","),
+};
+const trackedSecretsOnlyEnv = {
+	...process.env,
+	CONFORMANCE_SKIP: cspOnlyEnv.CONFORMANCE_SKIP.split(",")
+		.filter((check) => check !== "tracked-secrets")
 		.join(","),
 };
 
@@ -351,6 +358,40 @@ describe("tools CLI entrypoints and security script", () => {
 			await expect(execFileAsync("/bin/bash", [securityCli, dir], { env })).rejects.toMatchObject({
 				stdout: expect.stringMatching(/FAIL\s+svg-blacklist/),
 			});
+		},
+		30_000,
+	);
+
+	it.skipIf(!hasRg || !hasGit)(
+		"allows a tracked .env.schema but still fails other tracked env files",
+		async () => {
+			async function runTracked(files: string[]): Promise<string> {
+				const dir = await makeTempDir();
+				await execFileAsync("git", ["-C", dir, "init", "-q"]);
+				for (const name of files) {
+					const file = path.join(dir, name);
+					await mkdir(path.dirname(file), { recursive: true });
+					await writeFile(file, "# fixture\n");
+				}
+				await execFileAsync("git", ["-C", dir, "add", "--", ...files]);
+				try {
+					return (
+						await execFileAsync("/bin/bash", [securityCli, dir], {
+							env: trackedSecretsOnlyEnv,
+						})
+					).stdout;
+				} catch (error) {
+					return (error as { stdout?: string }).stdout ?? "";
+				}
+			}
+
+			expect(await runTracked([".env.schema"])).toMatch(/PASS\s+tracked-secrets/);
+			expect(await runTracked([".env.example"])).toMatch(/PASS\s+tracked-secrets/);
+			for (const name of [".env", ".env.local", ".env.schema.local", "config/local.toml"]) {
+				const output = await runTracked([name]);
+				expect(output).toMatch(/FAIL\s+tracked-secrets/);
+				expect(output).toContain(name);
+			}
 		},
 		30_000,
 	);
