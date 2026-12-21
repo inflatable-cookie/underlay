@@ -6,9 +6,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Changed
 
-- Develop against `@inflatable-cookie/poodle-svelte` `0.8.2` and
-  `@inflatable-cookie/nightfire` `0.7.7`. Poodle 0.8.2 changes visual defaults
-  only, and Nightfire 0.7.7 is a small fix. The existing peer ranges
+- Develop against `@inflatable-cookie/poodle-svelte` `0.8.3` and
+  `@inflatable-cookie/nightfire` `0.7.7`. Poodle 0.8.3 fixes tables, text inputs
+  with character counts, calendars and split buttons; Nightfire 0.7.7 is a
+  small fix. The existing peer ranges
   (`>=0.6.2 <0.9` and `>=0.7.1 <0.8`) already accept both; the
   Rust `nightfire` tag stays at `v0.7.2`, and consumers change nothing. Impact
   class: `additive`.
