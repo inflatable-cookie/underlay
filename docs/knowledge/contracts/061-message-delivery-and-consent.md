@@ -143,7 +143,7 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 | Reason | Scope | Lifted by |
 | --- | --- | --- |
 | `hard_bounce` | `all` | Support, with a reason |
-| `complaint` | `optional`, pending [Q-005](../questions.md) | Support, with a reason |
+| `complaint` | `optional` | Support, with a reason |
 | `operator_block` | `all` or `optional` | Support, with a reason |
 | `unsubscribed` | `purpose:<key>` or `optional` | The same person agreeing again |
 
@@ -484,6 +484,9 @@ no person or address, and no consent record. A provider lifting its own block is
 | Hard bounce | `bounced` | Stops everything, including codes |
 | Soft bounce | Status unchanged; the event is stored | Nothing |
 | Complaint | `complained` | Stops optional messages and, for an optional message, adds a `withdrawn` consent record for its purpose |
+
+A complaint never stops a service message, such as a code or receipt, even when the
+complaint was about one. (Tom, 2026-12-22.)
 
 A blocked code gets the same public answer as any other. Support sees the reason
 and can lift it. A person who is signed in can change address instead.
