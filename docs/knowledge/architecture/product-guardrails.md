@@ -36,6 +36,8 @@ same in an app with no learning in it. Products keep what makes them different.
   Underlay's to own.
 - Each mechanism moves under its own contract, which sets the seam and the steps.
   Sign-in is first: [Account Flows](../contracts/030-auth-and-session-systems.md#account-flows).
+  Message delivery and consent records are next:
+  [Message Delivery and Consent](../contracts/061-message-delivery-and-consent.md).
 - Until a mechanism has moved, its product keeps running it.
 
 ## Scan warnings
