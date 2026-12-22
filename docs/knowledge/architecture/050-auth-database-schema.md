@@ -16,6 +16,10 @@ is the matching application model.
 
 If this doc drifts from either of those, the migration and shared types win.
 
+The agreed next shape, including singular table names, is in
+[Stored Shapes](../contracts/030-auth-and-session-systems.md#stored-shapes). It
+moves here when its migration lands.
+
 ## Boundary
 
 `auth` owns authentication mechanics:
