@@ -4,6 +4,29 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- `createSerializedAutosave` in `@inflatable-cookie/underlay/patterns` saves
+  edits to a server one at a time. It retries failures, resends a save whose
+  outcome is unknown before anything newer, and stops on a conflict. Impact
+  class: `additive`. See the
+  [form helpers guide](../docs/guides/096-form-helpers.md#autosaving-to-a-server).
+
+  To adopt it in Acowtancy:
+
+  1. Import `createSerializedAutosave` from `@inflatable-cookie/underlay/patterns`
+     and delete the copy in `mock-exam.ts`. Keep `isDefinitiveRefusal`,
+     `provesNotCommitted` and `leavesDraftUnsettled`; they are now app rules.
+  2. Pass `provesNotCommitted` in the options of both callers. Without it, a
+     refused invalid answer is retried.
+  3. Replace `resume(null)` with `drop()`. Where the argument may be `null`, call
+     `resume(value)` or `drop()` to match.
+  4. Read `held()?.value` where the code read `held()`.
+  5. Expect `resume(value)` after `stop()` to send once. It used to discard the
+     value without an error.
+  6. Drop the tests that cover only the queue, and run the mock exam and
+     spreadsheet draft suites.
+
 ### Fixed
 
 - The job runs page number on `SystemScheduledTaskDetailPage` now changes only

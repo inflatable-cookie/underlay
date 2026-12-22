@@ -53,6 +53,7 @@ Primary:
 - [`ts/src/patterns/optimistic.ts`](../../../ts/src/patterns/optimistic.ts)
 - [`ts/src/patterns/navigation.ts`](../../../ts/src/patterns/navigation.ts)
 - [`ts/src/patterns/forms.ts`](../../../ts/src/patterns/forms.ts)
+- [`ts/src/patterns/forms/serialized-autosave.ts`](../../../ts/src/patterns/forms/serialized-autosave.ts)
 
 Supporting:
 
@@ -90,6 +91,7 @@ Current root exports:
 - `SpaFormShell`
 - SPA form result/submit/navigate types
 - contextual action controller/types
+- `createSerializedAutosave()` and its types
 
 Rule:
 
@@ -118,6 +120,45 @@ Rules:
 - `FormShell` is the lower framework-agnostic form host underneath
 - use this shell only when the page genuinely needs shared intent/result
   orchestration rather than just a styled form container
+
+### Serialized autosave
+
+Underlay retains a headless save queue for work that must not be lost, such as
+timed exam answers. It is separate from form drafts, which keep a local copy of
+a form and send nothing.
+
+Core pieces:
+
+- `createSerializedAutosave()`
+- `SerializedAutosave`
+- `SerializedAutosaveOptions`
+
+Rules:
+
+- saves run one at a time after a short delay; a newer value replaces one still
+  waiting
+- a failed save stays queued and retries with growing, capped delays; a new edit
+  or a success resets the delay; edits made during a slow save add no extra
+  retries
+- when `isUncertainFailure` says a save may have committed, the same value goes
+  again, and must settle, before anything newer; the value carries its request
+  key, so the key is reused
+- without `isUncertainFailure`, a newer value replaces any failed one; that is
+  safe only when each value is a whole snapshot
+- when `provesNotCommitted` accepts a refusal, that value is never resent and
+  `flush()` keeps failing until a newer value replaces it; without the rule, no
+  refusal counts as proof
+- when `haltsOn` accepts a failure, all saving stops; new edits are held until
+  the caller calls `resume(value)` or `drop()`
+- `stop()` ends timers and retries and ignores later edits; a save in flight
+  finishes, with any edit already queued behind it; a later `flush()` or
+  `resume(value)` still makes one attempt
+- a rule or `onError` hook that throws never loses the value or its retry
+- `null` and `undefined` are ordinary values; `held()` wraps the value it returns
+- apps own the save function, its timeout, request keys, failure rules, wording
+  and conflict UI; `save` must settle, because one that hangs blocks the queue
+- unsaved values live in memory only; storing them on the device is a privacy
+  decision for the app
 
 ### Auth-aware workflow helpers
 
