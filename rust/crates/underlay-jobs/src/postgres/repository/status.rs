@@ -291,6 +291,13 @@ impl JobRepository {
 
     /// Refresh `heartbeat_at` for this active claim, fencing on claim identity.
     pub async fn heartbeat_claimed(&self, job: &Job) -> Result<bool> {
+        #[cfg(test)]
+        {
+            let delay = *self.heartbeat_call_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let result = sqlx::query(
             r#"
             UPDATE platform.job
@@ -424,6 +431,13 @@ impl JobRepository {
     ///
     /// Fenced to the running claim so a stale worker cannot mark a replacement.
     pub async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
+        #[cfg(test)]
+        {
+            let delay = *self.shutdown_marker_commit_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let result = sqlx::query(
             r#"
             INSERT INTO platform.job_shutdown_marker (

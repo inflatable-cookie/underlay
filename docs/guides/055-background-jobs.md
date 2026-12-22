@@ -565,21 +565,23 @@ applies the completed outcome instead of rerunning it; if both primary and
 fallback fail, shutdown reports `OutcomeSettlementUnresolved`. Timed Postgres
 claims also record an atomic recoverable-claim marker, and the timed runner
 polls the claim heartbeat concurrently with handler progress, shutdown signal,
-marker persistence, and drain deadline, so a stalled heartbeat call cannot
-block a ready handler or shutdown observation. On the first signal the durable
-shutdown marker is persisted before the pre-release transaction; that
-transaction atomically moves the active claim to a fenced pending row with its
-original claim identity while the handler keeps the remaining drain window. A
-handler that finishes during drain resolves its completion against that
-identity, an unfinished handler at the deadline records the interruption
-reason, and a crash while pre-release is in flight still has the committed
-marker for recovery's shutdown grace (or leaves pending work directly once
-pre-release commits). Recovery still grants a one-shot grace for an ordinary
-final-attempt timed crash (and a separate marked-shutdown grace for callers
-using the marker API), while a second unmarked crash dead-letters normally.
-Recovery records claim identity and fences claims for the configured settlement
-window (or drain plus settlement for pre-release) so a late fallback applies to
-the recovered pending row instead of a replacement rerunning completed work. Repeated signals
+marker/pre-release, and drain deadline. Heartbeat calls are bounded per call and
+in total below recovery's freshness window; if ownership cannot be maintained,
+the live handler is cancelled and the claim is interrupted to pending before
+recovery can hand it to a replacement, so a stalled heartbeat call cannot block
+a ready handler or shutdown observation. On the first signal the shutdown
+marker and pre-release transaction start concurrently: the marker protects a
+crash while pre-release is in flight, while pre-release durably moves the
+active claim to a fenced pending row with its original identity so a crash
+while the marker response is delayed still leaves pending retryable work. The
+handler keeps the remaining drain window: completion resolves against that
+identity, and an unfinished handler at the deadline records the interruption
+reason. Recovery still grants a one-shot grace for an ordinary final-attempt
+timed crash (and a separate marked-shutdown grace for callers using the marker
+API), while a second unmarked crash dead-letters normally. Recovery records
+claim identity and fences claims for the configured settlement window (or drain
+plus settlement for pre-release) so a late fallback applies to the recovered
+pending row instead of a replacement rerunning completed work. Repeated signals
 keep the original deadlines and cannot duplicate disposition work. Use the
 `*_with_timing` variants when you need to configure the settlement window
 explicitly with `ShutdownTiming`; timed claim fetching requires a store with

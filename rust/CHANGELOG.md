@@ -24,19 +24,20 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   fallback, serialized with recovery/claiming and fenced to the claim identity,
   so recovery applies them without duplicate retries. Timed Postgres claims
   atomically record a recoverable-claim marker and poll claim heartbeats
-  concurrently with handler and shutdown progress so a stalled heartbeat calls
-  cannot block a ready handler or shutdown signal, while fresh heartbeats stop
-  recovery from releasing an active timed claim. On the first signal Postgres
-  persists the shutdown marker independently, then atomically moves the active
-  claim to a fenced pending row with its original identity while the handler
-  keeps the drain window; completion resolves against that identity (including
-  ambiguous/delayed pre-release responses), a crash while pre-release is in
-  flight retains the shutdown marker for recovery grace, a second unmarked
-  ordinary crash still dead-letters normally, and outcome resolution reporting
-  ignores stale lost-ownership claims. Recovery records claim identity and
-  fences claims for the configured settlement window (or drain plus settlement
-  for pre-release) so late resolutions still apply after recovery wins, and a
-  forced
+  concurrently with handler and shutdown progress, bounding each call and the
+  total heartbeat outage below recovery's freshness window; an unmaintainable
+  heartbeat cancels the live handler and interrupts the claim to pending before
+  recovery can release it to a replacement, while fresh heartbeats stop recovery
+  from releasing an active timed claim. On the first signal Postgres starts the
+  shutdown marker and atomic pre-release transaction concurrently, so a crash
+  while either write is in flight or delayed leaves either the marker for
+  shutdown grace or a fenced pending row for direct retry; completion resolves
+  against the preserved identity (including ambiguous/delayed pre-release
+  responses), a second unmarked ordinary crash still dead-letters normally, and
+  outcome resolution reporting ignores stale lost-ownership claims. Recovery
+  records claim identity and fences claims for the configured settlement window
+  (or drain plus settlement for pre-release) so late resolutions still apply
+  after recovery wins, and a forced
   recovery-first race still applies the completed outcome instead of rerunning,
   and outbox claims recheck completion with a fresh snapshot after row lock. Unresolved stages or failed fallback writes
   report explicit `JobRunnerShutdownError` / `OutboxShutdownError` errors, while

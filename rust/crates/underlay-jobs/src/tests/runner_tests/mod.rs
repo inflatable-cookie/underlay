@@ -41,6 +41,7 @@ struct MemStore {
     marker_delay: Mutex<Option<Duration>>,
     heartbeat_stalled: bool,
     heartbeat_lost: bool,
+    heartbeat_errors: bool,
     reconcile_calls: Mutex<Vec<String>>,
     outcome_resolutions: Mutex<Vec<(JobId, JobOutcomeResolution)>>,
     successes: Mutex<Vec<JobId>>,
@@ -98,6 +99,9 @@ impl JobStore for Arc<MemStore> {
     async fn heartbeat_claimed(&self, _job: &Job) -> Result<bool, Self::Error> {
         if self.heartbeat_stalled {
             std::future::pending::<()>().await;
+        }
+        if self.heartbeat_errors {
+            return Err(MemError);
         }
         Ok(!self.heartbeat_lost)
     }

@@ -691,3 +691,93 @@ async fn lost_claim_heartbeat_aborts_handler_and_reports_lost_ownership() {
     assert!(store.interruptions.lock().unwrap().is_empty());
     let _ = job_id;
 }
+
+#[tokio::test(start_paused = true)]
+async fn unavailable_heartbeat_interrupts_handler_before_stale_recovery() {
+    struct HangingHandler;
+
+    #[async_trait]
+    impl JobHandler for HangingHandler {
+        fn job_type(&self) -> &'static str {
+            "test.heartbeat_unavailable"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        heartbeat_stalled: true,
+        ..Default::default()
+    });
+    let job = make_test_job("test.heartbeat_unavailable");
+    let job_id = job.id;
+    let mut registry = JobRegistry::new();
+    registry.register(HangingHandler);
+    let runner = JobRunner::new(store.clone(), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.process_claimed_job_until_shutdown(
+            &job,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(10)),
+        ),
+    )
+    .await
+    .expect("unavailable heartbeat must be bounded")
+    .expect("unavailable heartbeat should interrupt without a store error");
+    assert_eq!(outcome, crate::runner::ClaimedShutdownOutcome::Interrupted);
+    let interruptions = store.interruptions.lock().unwrap();
+    assert_eq!(interruptions.len(), 1);
+    assert_eq!(interruptions[0].job_id, job_id);
+    assert!(interruptions[0].reason.contains("heartbeat"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failing_heartbeat_interrupts_handler_before_stale_recovery() {
+    struct HangingHandler;
+
+    #[async_trait]
+    impl JobHandler for HangingHandler {
+        fn job_type(&self) -> &'static str {
+            "test.heartbeat_failing"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        heartbeat_errors: true,
+        ..Default::default()
+    });
+    let job = make_test_job("test.heartbeat_failing");
+    let job_id = job.id;
+    let mut registry = JobRegistry::new();
+    registry.register(HangingHandler);
+    let runner = JobRunner::new(store.clone(), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(5),
+        runner.process_claimed_job_until_shutdown(
+            &job,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(10)),
+        ),
+    )
+    .await
+    .expect("failing heartbeat must be bounded")
+    .expect("failing heartbeat should interrupt without a store error");
+    assert_eq!(outcome, crate::runner::ClaimedShutdownOutcome::Interrupted);
+    let interruptions = store.interruptions.lock().unwrap();
+    assert_eq!(interruptions.len(), 1);
+    assert_eq!(interruptions[0].job_id, job_id);
+    assert!(interruptions[0].reason.contains("heartbeat"));
+}

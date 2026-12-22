@@ -126,26 +126,32 @@ Rules:
 - shutdown stops new claims immediately, lets an in-flight job finish normally
   before the drain deadline, and otherwise cancels it and records durable
   interruption evidence through `JobStore::interrupt_claimed`
-- the first signal persists the durable shutdown marker independently and
-  immediately, then—when the store supports pre-release—atomically moves the
-  active timed claim to a fenced pending row with its original claim identity
-  while the handler keeps the rest of the drain window. A crash while the
-  pre-release transaction is in flight leaves the committed shutdown marker for
-  recovery's shutdown grace; after pre-release commits, a crash leaves pending
-  retryable work directly. A handler that completes during drain records its
+- the first signal starts both durable shutdown paths concurrently: the
+  shutdown marker write and—when the store supports pre-release—the pre-release
+  transaction that moves the active timed claim to a fenced pending row with
+  its original claim identity. The handler keeps the rest of the drain window.
+  A crash while pre-release is in flight can still find the committed marker
+  for recovery's shutdown grace, while a crash while the marker response is
+  delayed can still find pending work from the committed pre-release. After
+  either write commits, the work is recoverable for retry without an extra
+  unmarked crash grace. A handler that completes during drain records its
   outcome resolution against the preserved identity (applied immediately), and
   an unfinished handler at the drain deadline updates that pending interruption
-  reason. If the marker write fails, the unfinished claim is interrupted
-  immediately so the work is durable for retry
+  reason. If both writes fail or lose ownership, the unfinished claim is
+  interrupted immediately so the work is durable for retry
 - the timed runner polls the claim heartbeat concurrently with handler
-  progress, marker/pre-release, shutdown signal, and drain deadline; a stalled
-  heartbeat store call never blocks a ready handler or shutdown observation.
+  progress, marker/pre-release, shutdown signal, and drain deadline. Each
+  heartbeat call is bounded (1s) and the total time without a successful
+  heartbeat is bounded to 3s, below the 5s recovery freshness window: if calls
+  fail or hang for that budget, the live handler is cancelled and the claim is
+  interrupted to pending before recovery can release it to a replacement. A
+  stalled heartbeat call never blocks a ready handler or shutdown observation.
   Lost heartbeat ownership before shutdown aborts the handler and returns the
-  claim to polling, while during drain it stops heartbeat polling and lets
-  settlement reconcile any committed pre-release. Recovery refuses to release
-  a timed claim while its heartbeat is fresh, so a recovery pass during an
-  original handler before any shutdown signal cannot reset it or let a
-  replacement claim while the original is still running
+  claim to polling; during drain an unresolved pre-release fence protects the
+  handler until settlement. Recovery also refuses to release a timed claim
+  while its heartbeat is fresh, so a recovery pass during an original handler
+  before any shutdown signal cannot reset it or let a replacement claim while
+  the original is still running
 - once a handler completes, its success/failure outcome write gets a bounded
   primary settlement cutoff; on timeout or write error it falls back to
   `JobStore::record_outcome_resolution`, which records the final outcome in a
