@@ -563,15 +563,20 @@ handler completes, its outcome gets a bounded primary write with a durable
 outcome-resolution fallback (`platform.job_outcome_resolution`) so recovery
 applies the completed outcome instead of rerunning it; if both primary and
 fallback fail, shutdown reports `OutcomeSettlementUnresolved`. Timed Postgres
-claims also record an atomic recoverable-claim marker; shutdown writes a
-separate durable marker concurrently with handler progress so a slow/failed
-marker neither stalls a finishing handler nor drops unfinished work without
-retry disposition. Recovery grants distinct one-shot graces for ordinary,
-pre-marker shutdown-window, and marked shutdown final-attempt crashes, while
-repeated ordinary crashes still consume attempts and dead-letter normally.
-Recovery records the claim identity and fences claims for the configured
-settlement window so a late fallback applies to the recovered pending row
-instead of a replacement rerunning completed work. Repeated signals
+claims also record an atomic recoverable-claim marker, and the timed runner
+refreshes the claim heartbeat while its handler is alive so recovery skips an
+actively heartbeating claim. On the first signal, Postgres atomically moves the
+active claim to a fenced pending row with its original claim identity and
+shutdown marker while the handler keeps the remaining drain window: a handler
+that finishes during drain resolves its completion against that identity, an
+unfinished handler at the deadline records the interruption reason, and a crash
+leaves pending retryable work without needing post-crash grace. Recovery still
+grants a one-shot grace for an ordinary final-attempt timed crash (and a
+separate marked-shutdown grace for callers using the marker API), while a
+second unmarked crash dead-letters normally. Recovery records claim identity
+and fences claims for the configured settlement window (or drain plus
+settlement for pre-release) so a late fallback applies to the recovered pending
+row instead of a replacement rerunning completed work. Repeated signals
 keep the original deadlines and cannot duplicate disposition work. Use the
 `*_with_timing` variants when you need to configure the settlement window
 explicitly with `ShutdownTiming`; timed claim fetching requires a store with

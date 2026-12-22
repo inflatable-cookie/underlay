@@ -213,6 +213,22 @@ impl JobStore for JobRepository {
         JobRepository::interrupt_claimed(self, job, reason).await
     }
 
+    async fn heartbeat_claimed(&self, job: &Job) -> Result<bool> {
+        JobRepository::heartbeat_claimed(self, job).await
+    }
+
+    fn supports_shutdown_pre_release(&self) -> bool {
+        true
+    }
+
+    async fn begin_shutdown_drain(
+        &self,
+        job: &Job,
+        fence_timeout: std::time::Duration,
+    ) -> Result<bool> {
+        JobRepository::begin_shutdown_drain(self, job, fence_timeout).await
+    }
+
     async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
         JobRepository::mark_shutdown_requested(self, job).await
     }

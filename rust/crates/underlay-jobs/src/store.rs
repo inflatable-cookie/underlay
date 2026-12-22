@@ -161,6 +161,37 @@ pub trait JobStore: Send + Sync {
         Ok(JobInterruptionOutcome::Unsupported)
     }
 
+    /// Refresh the lease/heartbeat for an actively running claim.
+    ///
+    /// Returns `false` when the claim no longer owns the running row. The
+    /// default is a no-op returning `true` for stores without lease tracking.
+    async fn heartbeat_claimed(&self, job: &Job) -> Result<bool, Self::Error> {
+        let _ = job;
+        Ok(true)
+    }
+
+    /// Whether this store atomically releases a draining claim to a fenced
+    /// pending row while keeping the active handler eligible to finish.
+    fn supports_shutdown_pre_release(&self) -> bool {
+        false
+    }
+
+    /// Atomically persist shutdown evidence, restore the unfinished claim to a
+    /// fenced pending row, and preserve its identity so a handler that finishes
+    /// during the drain can still apply its outcome. The claim fence lasts for
+    /// `fence_timeout`.
+    ///
+    /// Returns `true` when the active claim was released; `false` when this
+    /// store does not support pre-release or ownership was already lost.
+    async fn begin_shutdown_drain(
+        &self,
+        job: &Job,
+        fence_timeout: Duration,
+    ) -> Result<bool, Self::Error> {
+        let _ = (job, fence_timeout);
+        Ok(false)
+    }
+
     /// Persist a durable marker that shutdown was observed while this claimed
     /// job was in flight, allowing recovery to grant a separate shutdown crash
     /// grace even after an ordinary crash used the ordinary grace.

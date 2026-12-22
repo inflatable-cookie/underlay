@@ -262,6 +262,20 @@ impl JobRepository {
         }
 
         let is_timed_marker = row.last_error.as_deref() == Some(SHUTDOWN_DRAIN_MARKER);
+        if is_timed_marker {
+            let fresh_heartbeat = row.heartbeat_at.is_some_and(|heartbeat| {
+                chrono::Utc::now()
+                    .signed_duration_since(heartbeat)
+                    .to_std()
+                    .is_ok_and(|age| age < std::time::Duration::from_secs(5))
+            });
+            if fresh_heartbeat {
+                // The original timed worker is still actively heartbeating;
+                // recovery must not release its claim to a replacement.
+                tx.commit().await?;
+                return Ok(());
+            }
+        }
         let final_attempt = row.attempts >= row.max_attempts;
         let mut marker_consumed = false;
         if is_timed_marker && final_attempt && has_recovery_table {
@@ -277,14 +291,10 @@ impl JobRepository {
             .bind(to_raw(job_id))
             .execute(&mut *tx)
             .await?;
-            let (ordinary_used, shutdown_window_used, shutdown_used, _fence_timeout_ms): (
-                bool,
-                bool,
-                bool,
-                i64,
-            ) = sqlx::query_as(
-                "SELECT ordinary_used, shutdown_window_used, shutdown_used, fence_timeout_ms FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
-            )
+            let (ordinary_used, shutdown_used, _fence_timeout_ms): (bool, bool, i64) =
+                sqlx::query_as(
+                    "SELECT ordinary_used, shutdown_used, fence_timeout_ms FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
+                )
             .bind(to_raw(job_id))
             .fetch_one(&mut *tx)
             .await?;
@@ -313,9 +323,7 @@ impl JobRepository {
 
             let use_shutdown_grace = shutdown_marker_matches && !shutdown_used;
             let use_ordinary_grace = !shutdown_marker_matches && !ordinary_used;
-            let use_shutdown_window_grace =
-                !shutdown_marker_matches && ordinary_used && !shutdown_window_used;
-            if use_shutdown_grace || use_ordinary_grace || use_shutdown_window_grace {
+            if use_shutdown_grace || use_ordinary_grace {
                 if use_shutdown_grace {
                     sqlx::query(
                         "UPDATE platform.job_claim_recovery SET shutdown_used = TRUE, updated_at = NOW() WHERE job_id = $1",
@@ -323,16 +331,9 @@ impl JobRepository {
                     .bind(to_raw(job_id))
                     .execute(&mut *tx)
                     .await?;
-                } else if use_ordinary_grace {
-                    sqlx::query(
-                        "UPDATE platform.job_claim_recovery SET ordinary_used = TRUE, updated_at = NOW() WHERE job_id = $1",
-                    )
-                    .bind(to_raw(job_id))
-                    .execute(&mut *tx)
-                    .await?;
                 } else {
                     sqlx::query(
-                        "UPDATE platform.job_claim_recovery SET shutdown_window_used = TRUE, updated_at = NOW() WHERE job_id = $1",
+                        "UPDATE platform.job_claim_recovery SET ordinary_used = TRUE, updated_at = NOW() WHERE job_id = $1",
                     )
                     .bind(to_raw(job_id))
                     .execute(&mut *tx)
@@ -434,13 +435,13 @@ impl JobRepository {
             sqlx::query(
                 r#"
                 INSERT INTO platform.job_claim_recovery (
-                    job_id, ordinary_used, shutdown_window_used, shutdown_used,
+                    job_id, ordinary_used, shutdown_used,
                     fence_timeout_ms, claim_fence_until,
                     recovered_attempts, recovered_claimed_by, recovered_claimed_at,
                     updated_at
                 )
                 VALUES (
-                    $1, FALSE, FALSE, FALSE, $2,
+                    $1, FALSE, FALSE, $2,
                     NOW() + ($2 || ' milliseconds')::interval,
                     $3, $4, $5, NOW()
                 )

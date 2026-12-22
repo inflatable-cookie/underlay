@@ -125,7 +125,19 @@ Rules:
   attempt, or reconciling an ambiguous claim
 - shutdown stops new claims immediately, lets an in-flight job finish normally
   before the drain deadline, and otherwise cancels it and records durable
-  interruption evidence through `JobStore::interrupt_claimed`
+  interruption evidence through `JobStore::interrupt_claimed`; when the store
+  supports pre-release, the first signal atomically moves the active timed
+  claim to a fenced pending row with its original claim identity and shutdown
+  marker while the handler keeps the rest of the drain window. A handler that
+  completes during that window records its outcome resolution against the
+  preserved identity (applied immediately); a process crash leaves pending,
+  retryable work without depending on post-crash grace, and an unfinished
+  handler at the drain deadline updates that pending interruption reason
+- the timed runner refreshes the claim heartbeat while a handler is active.
+  Recovery refuses to release a timed claim while its heartbeat is fresh, so
+  a recovery pass that runs during an original handler (before any shutdown
+  signal) cannot reset it or let a replacement claim while the original is
+  still running
 - once a handler completes, its success/failure outcome write gets a bounded
   primary settlement cutoff; on timeout or write error it falls back to
   `JobStore::record_outcome_resolution`, which records the final outcome in a
@@ -136,10 +148,13 @@ Rules:
 - a timed Postgres claim atomically records a recoverable-claim marker in the
   same claim UPDATE; if the worker crashes before writing an outcome or
   interruption, `reset_stalled` recognizes the marker on the final permitted
-  attempt and grants one durable per-job grace retry (restoring the attempt)
-  rather than dead-lettering it. Ordinary earlier crashes still consume
-  attempts, and a repeated crash after the grace is used dead-letters normally
-  so a consistently crashing handler cannot retry forever
+  attempt and grants one durable per-job shadow retry (restoring the attempt)
+  rather than dead-lettering it. A separate marked-shutdown grace applies only
+  when a shutdown marker matches the running claim (for callers using the
+  marker API without atomic pre-release). Unmarked ordinary crashes consume
+  ordinary attempts and a second unmarked crash after the one-shot grace
+  dead-letters normally, so a consistently crashing handler cannot retry
+  forever
 - timed claim fetch requires `supports_claim_reconciliation`: stores that
   support it use a unique claim id and reconcile a potentially committed claim
   after a cancelled fetch, while unsupported stores fail immediately with
@@ -165,6 +180,7 @@ Core pieces:
 - `mark_succeeded()`
 - `mark_failed()`
 - `interrupt_claimed()`
+- `begin_shutdown_drain()`
 - `interrupt_claimed_in_tx()`
 - `reconcile_claim()`
 - job migration SQL exposed from the module
@@ -190,7 +206,12 @@ Rules:
 - timed claims set the recoverable-claim marker in that same claim UPDATE;
   `mark_succeeded` clears it, `mark_failed`/`interrupt_claimed` replace it with
   the durable outcome reason, and `reset_stalled` restores the claimed attempt
-  for retry instead of consuming or dead-lettering the last attempt
+  for retry instead of consuming or dead-lettering the last attempt. Timed
+  runner claims refresh `heartbeat_at` through `JobStore::heartbeat_claimed`;
+  `reset_stalled` does not reset a timed running claim whose heartbeat is fresh
+- `begin_shutdown_drain` atomically restores a running timed claim to a fenced
+  pending row, records its recovered claim identity/configured fence timeout,
+  and writes the durable shutdown marker in one transaction
 - `record_outcome_resolution` writes `platform.job_outcome_resolution`
   independently of the locked job row, serialized per job with `reset_stalled`
   via a transaction advisory lock and fenced to the exact claim identity
@@ -200,15 +221,17 @@ Rules:
   arrives after recovery returned the job to pending is applied to that pending
   row immediately. Recovery records the original claim identity and sets a
   durable claim fence sized to the timed claim's configured settlement window
-  (not a fixed constant); claim queries exclude jobs with a pending resolution
+  (not a fixed constant), while atomic drain pre-release sets the fence to the
+  configured drain plus settlement window; claim queries exclude jobs with a
+  pending resolution
   or active fence, and pending-resolution application requires the recovered
   claim identity to match. A replacement therefore cannot claim during a valid
   late-fallback window, and stale resolutions cannot affect a replacement claim
   that reuses an attempt number
 - untimed job/outbox paths guard the optional resolution tables with
   `to_regclass` checks so existing callers can upgrade without applying
-  `SHUTDOWN_RESOLUTION_SQL` first; adopting timed outcome resolution or the
-  one-shot crash grace requires migration 0005
+  `SHUTDOWN_RESOLUTION_SQL` first; adopting timed outcome resolution,
+  pre-release, or the one-shot crash grace requires migration 0005
 - LISTEN/NOTIFY is an optimization layer over a durable queue, not the source
   of truth
 

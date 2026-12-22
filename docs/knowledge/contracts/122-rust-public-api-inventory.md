@@ -82,12 +82,13 @@ The tables identify previous crates by their Cargo package names.
 - Job repository methods preserve the job-store contract, dead-letter
   insertion, and SQL semantics. `JobStore`, `DeadLetterStore`, and
   `DomainEventWriter` are app-facing contracts. `JobStore` includes additive
-  defaulted `interrupt_claimed`, `fetch_next_with_claim_id`,
+  defaulted `interrupt_claimed`, `heartbeat_claimed`, `begin_shutdown_drain`,
+  `supports_shutdown_pre_release`, `fetch_next_with_claim_id`,
   `supports_claim_reconciliation`, `record_outcome_resolution`, and
   `reconcile_claim` methods used by timed graceful shutdown; Postgres
   implements them with `JobRepository::interrupt_claimed`,
-  `interrupt_claimed_in_tx`, `record_outcome_resolution`, and
-  `reconcile_claim`. `SHUTDOWN_RESOLUTION_SQL` adds the resolution tables used
+  `interrupt_claimed_in_tx`, `heartbeat_claimed`, `begin_shutdown_drain`,
+  `record_outcome_resolution`, and `reconcile_claim`. `SHUTDOWN_RESOLUTION_SQL` adds the resolution tables used
   by bounded settlement and stalled recovery. Timed shutdown entry points are additive:
   `JobRunner::run_until_shutdown_with_timeout` / `_with_timing`,
   `PostgresJobRunnerShutdownExt::run_with_notifier_until_shutdown_with_timeout` /

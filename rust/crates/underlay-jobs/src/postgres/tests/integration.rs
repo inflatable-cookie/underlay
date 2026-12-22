@@ -69,6 +69,14 @@ async fn setup() -> (TestDb, PgPool) {
     (db, pool)
 }
 
+async fn age_heartbeat(pool: &PgPool, job_id: crate::JobId) {
+    sqlx::query("UPDATE platform.job SET heartbeat_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
+        .bind(job_id.into_inner())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn job_lifecycle_create_claim_succeed_fail_cancel() {
@@ -178,6 +186,7 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     concurrent_recovery_and_completion_resolution_is_safe(&pool).await;
     recovery_forced_before_late_fallback_applies_completed_outcome(&pool).await;
     repeated_timed_claim_crashes_still_dead_letter(&pool).await;
+    active_timed_handler_beyond_fence_blocks_recovery(&pool).await;
     runner_cancelled_fetch_reconciles_ambiguous_claim(&pool).await;
     crash_during_shutdown_recovers_and_retries(&pool).await;
     scheduler_transactions(&pool, &repo).await;
@@ -458,6 +467,7 @@ async fn concurrent_recovery_and_completion_resolution_is_safe(pool: &PgPool) {
         .unwrap()
         .unwrap();
 
+    age_heartbeat(pool, job_id).await;
     // Hold the per-job serialization lock so both operations start and then
     // race for the lock in either order once released.
     let mut gate = pool.begin().await.unwrap();
@@ -506,6 +516,7 @@ async fn recovery_forced_before_late_fallback_applies_completed_outcome(pool: &P
         .unwrap();
 
     // Recovery wins the race before the fallback insert.
+    age_heartbeat(pool, job_id).await;
     repo.reset_stalled(job_id).await.unwrap();
     let recovered = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(recovered.status, JobStatus::Pending);
@@ -543,6 +554,7 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
         .unwrap();
     assert_eq!(first.attempts, 1);
     // First crash on final attempt consumes the one-shot timed-shutdown grace.
+    age_heartbeat(pool, job_id).await;
     repo.reset_stalled(job_id).await.unwrap();
     let recovered = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(recovered.status, JobStatus::Pending);
@@ -556,21 +568,9 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(second.attempts, 1);
-    // Second unmarked crash consumes the shutdown-window grace but preserves
-    // recovery for a crash before shutdown marker persistence.
-    repo.reset_stalled(job_id).await.unwrap();
-    let after_window_grace = repo.get(job_id).await.unwrap().unwrap();
-    assert_eq!(after_window_grace.status, JobStatus::Pending);
-    assert_eq!(after_window_grace.attempts, 0);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-
-    let third = repo
-        .fetch_next_with_claim_id(&types, "worker-repeat-3")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(third.attempts, 1);
-    // Repeated crash without shutdown must now dead-letter rather than retry forever.
+    // Repeated crash without shutdown must dead-letter rather than retry
+    // forever; there is no extra unmarked crash window to exhaust.
+    age_heartbeat(pool, job_id).await;
     repo.reset_stalled(job_id).await.unwrap();
     let failed = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(failed.status, JobStatus::Failed);
@@ -584,6 +584,78 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
         .await
         .unwrap();
     assert_eq!(dead_letters.len(), 1);
+}
+
+async fn active_timed_handler_beyond_fence_blocks_recovery(pool: &PgPool) {
+    struct LongHandler {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        finished: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for LongHandler {
+        fn job_type(&self) -> &'static str {
+            "recovery.active.handler"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            if let Some(tx) = self.finished.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        }
+    }
+
+    let repo = JobRepository::new(pool.clone());
+    let job_type = "recovery.active.handler";
+    let types = [job_type.to_string()];
+    let job_id = repo
+        .create(job_type, json!({}), &JobConfig::new().with_max_attempts(1))
+        .await
+        .unwrap();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (finished_tx, finished_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(LongHandler {
+        started: std::sync::Mutex::new(Some(started_tx)),
+        finished: std::sync::Mutex::new(Some(finished_tx)),
+    });
+    let runner = JobRunner::new(JobRepository::new(pool.clone()), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let runner_task = tokio::spawn(async move {
+        runner
+            .run_until_shutdown_with_timing(
+                &receiver,
+                ShutdownTiming::new(Duration::from_secs(5))
+                    .with_settlement_timeout(Duration::from_secs(1)),
+            )
+            .await
+    });
+
+    started_rx.await.expect("handler should start");
+    // Recovery runs after the configured fence would have elapsed, while the
+    // original handler is still alive and before any shutdown signal.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    repo.reset_stalled(job_id).await.unwrap();
+    let active = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(active.status, JobStatus::Running);
+    assert_eq!(active.attempts, 1);
+    assert!(
+        repo.fetch_next(&types).await.unwrap().is_none(),
+        "recovery must not release an actively heartbeating timed handler"
+    );
+
+    finished_rx.await.expect("handler should finish");
+    controller.signal();
+    runner_task.await.unwrap().unwrap();
+    let completed = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(completed.status, JobStatus::Succeeded);
+    assert_eq!(completed.attempts, 1);
 }
 
 async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgPool) {
@@ -950,6 +1022,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(first_claim.attempts, 1);
+    age_heartbeat(pool, job_id).await;
     repo.reset_stalled(job_id).await.unwrap();
     let recovered = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(recovered.status, JobStatus::Pending);
@@ -965,23 +1038,9 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     assert!(dead_letters.is_empty());
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
-    // Second crash happens before any shutdown marker can be persisted; it
-    // consumes the shutdown-window grace so the unfinished job still retries.
-    let pre_marker_claim = repo
-        .fetch_next_with_claim_id(&types, "worker-before-marker-crash")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(pre_marker_claim.attempts, 1);
-    repo.reset_stalled(job_id).await.unwrap();
-    let after_pre_marker = repo.get(job_id).await.unwrap().unwrap();
-    assert_eq!(after_pre_marker.status, JobStatus::Pending);
-    assert_eq!(after_pre_marker.attempts, 0);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-
-    // Replacement claim now crashes during an actual shutdown on its final
-    // permitted attempt; shutdown grace is separate from the spent ordinary
-    // window graces and must still restore it for retry.
+    // Find another claim in the runner and interrupt it during an actual
+    // shutdown. The drain transition and shutdown marker are one durable
+    // transaction, so a crash before handler completion leaves pending work.
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let mut registry = JobRegistry::new();
     registry.register(HangsDuringShutdown {
@@ -993,7 +1052,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     let receiver = controller.receiver();
     let runner_task = tokio::spawn(async move {
         runner
-            .run_until_shutdown_with_timeout(&receiver, Duration::from_secs(5))
+            .run_until_shutdown_with_timeout(&receiver, Duration::from_millis(100))
             .await
     });
 
@@ -1021,28 +1080,23 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     assert!(runner_task.await.unwrap_err().is_cancelled());
 
     let crashed = repo.get(job_id).await.unwrap().unwrap();
-    assert_eq!(crashed.status, JobStatus::Running);
-    assert_eq!(crashed.attempts, 1);
-    assert!(crashed
-        .last_error
-        .as_deref()
-        .is_some_and(|error| error.contains("timed worker claim; recoverable if interrupted")));
-    assert!(crashed.claimed_by.is_some());
+    assert_eq!(
+        crashed.status,
+        JobStatus::Pending,
+        "shutdown drain release must be durable before handler completion or process crash"
+    );
+    assert_eq!(crashed.attempts, 0);
+    assert!(crashed.claimed_by.is_none());
 
-    sqlx::query("UPDATE platform.job SET heartbeat_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
-        .bind(job_id.into_inner())
-        .execute(pool)
-        .await
-        .unwrap();
     let stalled = repo.find_stalled(3600).await.unwrap();
-    assert!(stalled.iter().any(|job| job.id == job_id));
+    assert!(!stalled.iter().any(|job| job.id == job_id));
     repo.reset_stalled(job_id).await.unwrap();
 
     let pending = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(
         pending.status,
         JobStatus::Pending,
-        "shutdown grace must retry the final attempt even after a prior ordinary crash"
+        "shutdown drain release must retry the final attempt even after a prior ordinary crash"
     );
     assert_eq!(pending.attempts, 0);
     let dead_letters = PgDeadLetterRepository::new(pool.clone())

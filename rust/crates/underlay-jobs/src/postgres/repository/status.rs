@@ -247,8 +247,163 @@ impl JobRepository {
     ) -> Result<JobInterruptionOutcome> {
         let mut tx = self.pool.begin().await?;
         let outcome = Self::interrupt_claimed_in_tx(&mut tx, job, reason).await?;
+        if outcome == JobInterruptionOutcome::Interrupted {
+            tx.commit().await?;
+            return Ok(outcome);
+        }
+        // A timed drain already durably moved the claim to a fenced pending
+        // row. Record the final interruption reason against that same claim
+        // without letting a stale claim touch a replacement.
+        let has_recovery: bool =
+            sqlx::query_scalar("SELECT to_regclass('platform.job_claim_recovery') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await?;
+        if has_recovery {
+            let result = sqlx::query(
+                r#"
+                UPDATE platform.job j
+                SET last_error = $2,
+                    updated_at = NOW()
+                FROM platform.job_claim_recovery r
+                WHERE j.id = $1
+                  AND r.job_id = j.id
+                  AND j.status = 'pending'
+                  AND r.recovered_attempts = $3
+                  AND r.recovered_claimed_by IS NOT DISTINCT FROM $4
+                  AND r.recovered_claimed_at IS NOT DISTINCT FROM $5
+                "#,
+            )
+            .bind(to_raw(job.id))
+            .bind(reason)
+            .bind(job.attempts)
+            .bind(&job.claimed_by)
+            .bind(job.claimed_at)
+            .execute(&mut *tx)
+            .await?;
+            if result.rows_affected() == 1 {
+                tx.commit().await?;
+                return Ok(JobInterruptionOutcome::Interrupted);
+            }
+        }
         tx.commit().await?;
         Ok(outcome)
+    }
+
+    /// Refresh `heartbeat_at` for this active claim, fencing on claim identity.
+    pub async fn heartbeat_claimed(&self, job: &Job) -> Result<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE platform.job
+            SET heartbeat_at = NOW(), updated_at = NOW()
+            WHERE id = $1
+              AND status = 'running'
+              AND attempts = $2
+              AND claimed_by IS NOT DISTINCT FROM $3
+              AND claimed_at IS NOT DISTINCT FROM $4
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Atomically release a running claim into a fenced pending row while the
+    /// original handler keeps its drain window, and persist its shutdown marker.
+    pub async fn begin_shutdown_drain(
+        &self,
+        job: &Job,
+        fence_timeout: std::time::Duration,
+    ) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(job.id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let result = sqlx::query(
+            r#"
+            UPDATE platform.job
+            SET status = 'pending',
+                attempts = GREATEST(0, attempts - 1),
+                claimed_at = NULL,
+                claimed_by = NULL,
+                started_at = NULL,
+                heartbeat_at = NULL,
+                last_error = $2,
+                updated_at = NOW()
+            WHERE id = $1
+              AND status = 'running'
+              AND attempts = $3
+              AND claimed_by IS NOT DISTINCT FROM $4
+              AND claimed_at IS NOT DISTINCT FROM $5
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind("worker shutdown drain in progress; preserved for retry")
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+
+        let fence_ms = i64::try_from(fence_timeout.as_millis())
+            .unwrap_or(i64::MAX)
+            .max(1000);
+        sqlx::query(
+            r#"
+            INSERT INTO platform.job_claim_recovery (
+                job_id, fence_timeout_ms, claim_fence_until,
+                recovered_attempts, recovered_claimed_by, recovered_claimed_at, updated_at
+            )
+            VALUES (
+                $1, $2, NOW() + ($2 || ' milliseconds')::interval,
+                $3, $4, $5, NOW()
+            )
+            ON CONFLICT (job_id) DO UPDATE SET
+                fence_timeout_ms = EXCLUDED.fence_timeout_ms,
+                claim_fence_until = NOW() + (EXCLUDED.fence_timeout_ms || ' milliseconds')::interval,
+                recovered_attempts = EXCLUDED.recovered_attempts,
+                recovered_claimed_by = EXCLUDED.recovered_claimed_by,
+                recovered_claimed_at = EXCLUDED.recovered_claimed_at,
+                updated_at = NOW()
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind(fence_ms)
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO platform.job_shutdown_marker (
+                job_id, attempts, claimed_by, claimed_at, marked_at
+            )
+            VALUES ($1, $2, $3, $4, NOW())
+            ON CONFLICT (job_id) DO UPDATE SET
+                attempts = EXCLUDED.attempts,
+                claimed_by = EXCLUDED.claimed_by,
+                claimed_at = EXCLUDED.claimed_at,
+                marked_at = EXCLUDED.marked_at
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// Record durable evidence that shutdown was observed for this active claim.
