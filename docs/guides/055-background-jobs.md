@@ -589,6 +589,13 @@ explicitly with `ShutdownTiming`; timed claim fetching requires a store with
 0005) before adopting timed outcome resolution; untimed paths stay compatible
 without it.
 
+Crash recovery is guaranteed once either durable shutdown write commits: a
+crash after the shutdown marker or pre-release commits retries without losing
+the job. A crash before either commits leaves no durable shutdown evidence and
+is treated as an unmarked ordinary crash, so it can dead-letter after the
+ordinary limit; dead-lettered jobs are visible in the dead-letter listing and
+can be requeued by an operator.
+
 ```rust
 use std::time::Duration;
 use underlay_jobs::{JobRunner, ShutdownController};

@@ -180,6 +180,15 @@ Rules:
 - a panicking or failing job during drain records its normal failure outcome;
   it is not also treated as an interruption
 
+Crash recovery is guaranteed once either durable shutdown write commits: a
+crash after the shutdown marker or pre-release commits retries without losing
+the job. A crash before either commits leaves no durable shutdown evidence and
+is indistinguishable from an unmarked ordinary crash: it consumes ordinary
+attempt/grace accounting and may dead-letter after the ordinary limit (a
+consistently crashing handler must not retry forever). Dead-lettered jobs remain
+visible through the dead-letter listing/`platform.job_dead_letter`, and an
+operator can requeue them.
+
 ### Job persistence and Postgres implementation
 
 The job contract lives at the `underlay-jobs` root. Enable `postgres` for
