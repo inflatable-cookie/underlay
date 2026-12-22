@@ -7,7 +7,7 @@ use tracing::{debug, error, info};
 
 use crate::postgres::{PgJobNotifier, RepoError};
 use crate::runner::ClaimedShutdownOutcome;
-use crate::{JobRunner, JobRunnerShutdownError, JobStore, ShutdownReceiver};
+use crate::{JobRunner, JobRunnerShutdownError, JobStore, ShutdownReceiver, ShutdownTiming};
 
 const MAX_COALESCED_NOTIFICATIONS: usize = 64;
 const COALESCE_SOCKET_TIMEOUT: Duration = Duration::from_millis(2);
@@ -48,6 +48,21 @@ pub trait PostgresJobRunnerShutdownExt {
         notifier: &mut PgJobNotifier,
         shutdown: &ShutdownReceiver,
         shutdown_timeout: Duration,
+    ) -> Result<(), JobRunnerShutdownError<RepoError>> {
+        self.run_with_notifier_until_shutdown_with_timing(
+            notifier,
+            shutdown,
+            ShutdownTiming::new(shutdown_timeout),
+        )
+        .await
+    }
+
+    /// Run the LISTEN/NOTIFY loop with explicit drain and settlement windows.
+    async fn run_with_notifier_until_shutdown_with_timing(
+        &self,
+        notifier: &mut PgJobNotifier,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
     ) -> Result<(), JobRunnerShutdownError<RepoError>>;
 }
 
@@ -158,11 +173,11 @@ where
         }
     }
 
-    async fn run_with_notifier_until_shutdown_with_timeout(
+    async fn run_with_notifier_until_shutdown_with_timing(
         &self,
         notifier: &mut PgJobNotifier,
         shutdown: &ShutdownReceiver,
-        shutdown_timeout: Duration,
+        timing: ShutdownTiming,
     ) -> Result<(), JobRunnerShutdownError<RepoError>> {
         let poll_interval = self.config().poll_interval();
         let batch_size = self.config().batch_size();
@@ -170,7 +185,8 @@ where
 
         info!(
             fallback_interval_secs = poll_interval.as_secs(),
-            timeout_secs = shutdown_timeout.as_secs(),
+            drain_timeout_secs = timing.drain_timeout().as_secs(),
+            settlement_timeout_ms = timing.settlement_timeout().as_millis(),
             batch_size,
             "Starting job runner with LISTEN/NOTIFY and timed graceful shutdown"
         );
@@ -184,32 +200,12 @@ where
                     return Ok(());
                 }
 
-                let mut fetch_wait = shutdown.clone();
-                let fetch = self.fetch_next_claimable();
-                tokio::pin!(fetch);
-                let fetched = tokio::select! {
-                    biased;
-                    result = &mut fetch => result.map_err(JobRunnerShutdownError::Store)?,
-                    _ = fetch_wait.wait_deadline(shutdown_timeout) => return Ok(()),
-                };
-
-                let Some(job) = fetched else {
+                let Some(job) = self.fetch_claim_until_shutdown(shutdown, timing).await? else {
                     break;
                 };
 
-                if let Some(signal_at) = shutdown.signal_time() {
-                    let global_deadline = signal_at + shutdown_timeout;
-                    self.interrupt_claimed_job_at_deadline(
-                        &job,
-                        "worker shutdown observed after claim: handler was not started; preserved for retry",
-                        global_deadline,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-
                 match self
-                    .process_claimed_job_until_shutdown(&job, shutdown, shutdown_timeout)
+                    .process_claimed_job_until_shutdown(&job, shutdown, timing)
                     .await?
                 {
                     ClaimedShutdownOutcome::Interrupted => return Ok(()),

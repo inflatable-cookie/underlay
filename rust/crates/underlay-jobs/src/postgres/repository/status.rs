@@ -247,6 +247,56 @@ impl JobRepository {
         Ok(outcome)
     }
 
+    /// Reconcile a claim identified by its unique claiming worker id after a
+    /// cancelled fetch response.
+    ///
+    /// Acquires the same transaction-scoped advisory lock as the original
+    /// claim, so it waits for an in-flight claim transaction to commit or roll
+    /// back before inspecting the row. A committed running claim is restored to
+    /// `pending` with its attempt increment undone and active claim fields
+    /// cleared; no matching running claim returns `LostOwnership`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the lock or update fails.
+    pub async fn reconcile_claim(
+        &self,
+        claim_id: &str,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(claim_id)
+            .execute(&mut *tx)
+            .await?;
+        let result = sqlx::query(
+            r#"
+            UPDATE platform.job
+            SET status = 'pending',
+                attempts = GREATEST(0, attempts - 1),
+                claimed_at = NULL,
+                claimed_by = NULL,
+                started_at = NULL,
+                heartbeat_at = NULL,
+                last_error = $2,
+                updated_at = NOW()
+            WHERE claimed_by = $1
+              AND status = 'running'
+            "#,
+        )
+        .bind(claim_id)
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        if result.rows_affected() == 1 {
+            Ok(JobInterruptionOutcome::Interrupted)
+        } else {
+            Ok(JobInterruptionOutcome::LostOwnership)
+        }
+    }
+
     /// Cancel a job.
     #[instrument(skip(self))]
     pub async fn cancel(&self, job_id: Uuid) -> Result<()> {

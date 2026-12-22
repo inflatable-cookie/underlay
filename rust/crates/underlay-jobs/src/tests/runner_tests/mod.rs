@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -33,6 +34,7 @@ struct MemStore {
     interrupt_unsupported: Mutex<bool>,
     interrupt_errors: Mutex<bool>,
     interruptions: Mutex<Vec<InterruptionCall>>,
+    mark_success_delay: Mutex<Option<Duration>>,
     successes: Mutex<Vec<JobId>>,
     failures: Mutex<Vec<JobId>>,
     failure_calls: Mutex<Vec<FailureCall>>,
@@ -71,6 +73,10 @@ impl JobStore for Arc<MemStore> {
     }
 
     async fn mark_success(&self, job: &Job) -> Result<JobCompletionOutcome, Self::Error> {
+        let delay = *self.mark_success_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         if self.stale_completion_ids.lock().unwrap().contains(&job.id) {
             return Ok(JobCompletionOutcome::LostOwnership);
         }

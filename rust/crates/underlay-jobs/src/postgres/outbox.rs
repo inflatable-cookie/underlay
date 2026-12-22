@@ -37,7 +37,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::events::NewDomainEvent;
-use crate::shutdown::{drain_deadline, ShutdownReceiver};
+use crate::shutdown::{ShutdownReceiver, ShutdownTiming};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::Value;
@@ -321,6 +321,96 @@ enum ProcessOneOutcome {
     Interrupted,
 }
 
+/// Failure while running a timed outbox shutdown.
+#[derive(Debug)]
+pub enum OutboxShutdownError {
+    /// A database operation failed.
+    Database(sqlx::Error),
+    /// A shutdown-bounded stage did not resolve before its deadline, so the
+    /// event disposition is unresolved and must be reported to the caller.
+    UnresolvedDisposition { stage: &'static str },
+}
+
+impl std::fmt::Display for OutboxShutdownError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(error) => write!(f, "{error}"),
+            Self::UnresolvedDisposition { stage } => write!(
+                f,
+                "shutdown deadline expired with unresolved outbox disposition during {stage}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OutboxShutdownError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::UnresolvedDisposition { .. } => None,
+        }
+    }
+}
+
+impl From<sqlx::Error> for OutboxShutdownError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[derive(Debug)]
+enum OutboxProcessError<E> {
+    Backend(E),
+    UnresolvedDisposition { stage: &'static str },
+}
+
+fn map_shutdown_error(error: OutboxProcessError<sqlx::Error>) -> OutboxShutdownError {
+    match error {
+        OutboxProcessError::Backend(error) => OutboxShutdownError::Database(error),
+        OutboxProcessError::UnresolvedDisposition { stage } => {
+            OutboxShutdownError::UnresolvedDisposition { stage }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StageDeadline {
+    Drain,
+    Settlement,
+}
+
+async fn await_stage<F, T, E>(
+    future: F,
+    drain: Option<(&ShutdownReceiver, ShutdownTiming)>,
+    phase: StageDeadline,
+    stage: &'static str,
+) -> Result<T, OutboxProcessError<E>>
+where
+    F: Future<Output = Result<T, E>>,
+{
+    match drain {
+        None => future.await.map_err(OutboxProcessError::Backend),
+        Some((shutdown, timing)) => {
+            let mut receiver = shutdown.clone();
+            let deadline = async move {
+                let signal_at = receiver.wait().await;
+                let deadline = match phase {
+                    StageDeadline::Drain => timing.drain_deadline(signal_at),
+                    StageDeadline::Settlement => timing.settlement_deadline(signal_at),
+                };
+                tokio::time::sleep_until(deadline).await;
+            };
+            tokio::pin!(future);
+            tokio::pin!(deadline);
+            tokio::select! {
+                biased;
+                result = &mut future => result.map_err(OutboxProcessError::Backend),
+                () = &mut deadline => Err(OutboxProcessError::UnresolvedDisposition { stage }),
+            }
+        }
+    }
+}
+
 trait OutboxBackend: Sync {
     type Error;
 
@@ -329,9 +419,9 @@ trait OutboxBackend: Sync {
         skip_ids: &'a [uuid::Uuid],
         after: Option<DrainCursor>,
         timeout: Duration,
-        drain: Option<(&'a ShutdownReceiver, Duration)>,
+        drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
-    ) -> impl Future<Output = Result<ProcessOneOutcome, Self::Error>> + Send + 'a
+    ) -> impl Future<Output = Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>> + Send + 'a
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a;
@@ -345,9 +435,9 @@ impl OutboxBackend for PgPool {
         skip_ids: &'a [uuid::Uuid],
         after: Option<DrainCursor>,
         timeout: Duration,
-        drain: Option<(&'a ShutdownReceiver, Duration)>,
+        drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
-    ) -> Result<ProcessOneOutcome, Self::Error>
+    ) -> Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a,
@@ -356,36 +446,60 @@ impl OutboxBackend for PgPool {
             return Ok(ProcessOneOutcome::Interrupted);
         }
 
-        let mut tx = self.begin().await?;
+        let mut tx = await_stage(
+            self.begin(),
+            drain,
+            StageDeadline::Drain,
+            "acquire claim connection",
+        )
+        .await?;
 
         // Claim the next unprocessed event that is not currently skipped/backed off
         // and lies strictly after the current drain-pass cursor.
         let after_occurred_at = after.map(|cursor| cursor.occurred_at);
         let after_id = after.map(|cursor| cursor.id);
-        let row = sqlx::query(
-            r#"
-            SELECT id, event_type, payload, occurred_at
-            FROM platform.domain_events
-            WHERE processed_at IS NULL
-              AND NOT (id = ANY($1))
-              AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
-            ORDER BY occurred_at ASC, id ASC
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-            "#,
+        let row = await_stage(
+            sqlx::query(
+                r#"
+                SELECT id, event_type, payload, occurred_at
+                FROM platform.domain_events
+                WHERE processed_at IS NULL
+                  AND NOT (id = ANY($1))
+                  AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
+                ORDER BY occurred_at ASC, id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                "#,
+            )
+            .bind(skip_ids)
+            .bind(after_occurred_at)
+            .bind(after_id)
+            .fetch_optional(&mut *tx),
+            drain,
+            StageDeadline::Drain,
+            "claim outbox event",
         )
-        .bind(skip_ids)
-        .bind(after_occurred_at)
-        .bind(after_id)
-        .fetch_optional(&mut *tx)
         .await?;
 
         let Some(row) = row else {
+            await_stage(
+                tx.rollback(),
+                drain,
+                StageDeadline::Settlement,
+                "rollback empty claim",
+            )
+            .await?;
             return Ok(ProcessOneOutcome::Empty);
         };
 
         if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
-            tx.rollback().await?;
+            await_stage(
+                tx.rollback(),
+                drain,
+                StageDeadline::Settlement,
+                "rollback interrupted claim",
+            )
+            .await?;
             return Ok(ProcessOneOutcome::Interrupted);
         }
 
@@ -407,20 +521,29 @@ impl OutboxBackend for PgPool {
         let occurred_at = event.occurred_at;
         match invoke_handler_with_shutdown(timeout, drain, handler, event).await {
             HandlerCallOutcome::Completed(Ok(())) => {
-                // Mark as processed
-                sqlx::query(
-                    r#"
-                    UPDATE platform.domain_events
-                    SET processed_at = $1
-                    WHERE id = $2
-                    "#,
+                await_stage(
+                    sqlx::query(
+                        r#"
+                        UPDATE platform.domain_events
+                        SET processed_at = $1
+                        WHERE id = $2
+                        "#,
+                    )
+                    .bind(Utc::now())
+                    .bind(event_id)
+                    .execute(&mut *tx),
+                    drain,
+                    StageDeadline::Settlement,
+                    "mark outbox event processed",
                 )
-                .bind(Utc::now())
-                .bind(event_id)
-                .execute(&mut *tx)
                 .await?;
-
-                tx.commit().await?;
+                await_stage(
+                    tx.commit(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "commit processed event",
+                )
+                .await?;
                 info!(
                     %event_id,
                     %event_type,
@@ -429,7 +552,13 @@ impl OutboxBackend for PgPool {
                 Ok(ProcessOneOutcome::Succeeded(event_id))
             }
             HandlerCallOutcome::Completed(Err(error)) => {
-                tx.rollback().await?;
+                await_stage(
+                    tx.rollback(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "rollback failed event",
+                )
+                .await?;
                 Ok(ProcessOneOutcome::Failed {
                     event_id,
                     event_type,
@@ -437,8 +566,14 @@ impl OutboxBackend for PgPool {
                     error,
                 })
             }
-            HandlerCallOutcome::Interrupted => {
-                tx.rollback().await?;
+            HandlerCallOutcome::Interrupted(_signal_at) => {
+                await_stage(
+                    tx.rollback(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "rollback interrupted event",
+                )
+                .await?;
                 Ok(ProcessOneOutcome::Interrupted)
             }
         }
@@ -550,10 +685,11 @@ impl OutboxProcessor {
     /// Process pending events using LISTEN/NOTIFY with a bounded graceful drain.
     ///
     /// The first shutdown signal stops new claims immediately and anchors a
-    /// single deadline at `signal_time + shutdown_timeout`. An in-flight event
-    /// handler may finish and commit before the drain deadline; otherwise its
-    /// transaction is rolled back without marking the event processed and its
-    /// handler future is cancelled. Repeated signals are ignored.
+    /// single drain deadline at `signal_time + drain_timeout`. An in-flight
+    /// event handler may finish and commit before the drain deadline; otherwise
+    /// its handler future is cancelled and the claim transaction is rolled back
+    /// under the separate settlement window without marking the event
+    /// processed. Repeated signals are ignored.
     pub async fn run_with_notifier_until_shutdown_with_timeout<F, Fut>(
         &self,
         pool: &PgPool,
@@ -561,29 +697,50 @@ impl OutboxProcessor {
         handler: F,
         shutdown: &ShutdownReceiver,
         shutdown_timeout: Duration,
-    ) -> Result<(), sqlx::Error>
+    ) -> Result<(), OutboxShutdownError>
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
     {
-        self.run_with_notifier_backend_until_shutdown_with_timeout(
+        self.run_with_notifier_until_shutdown_with_timing(
             pool,
             notifier,
             handler,
             shutdown,
-            shutdown_timeout,
+            ShutdownTiming::new(shutdown_timeout),
         )
         .await
     }
 
-    async fn run_with_notifier_backend_until_shutdown_with_timeout<B, N, F, Fut>(
+    /// Process pending events using LISTEN/NOTIFY with explicit drain and
+    /// settlement timing budgets.
+    pub async fn run_with_notifier_until_shutdown_with_timing<F, Fut>(
+        &self,
+        pool: &PgPool,
+        notifier: &mut OutboxNotifier,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxShutdownError>
+    where
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        self.run_with_notifier_backend_until_shutdown_with_timing(
+            pool, notifier, handler, shutdown, timing,
+        )
+        .await
+        .map_err(map_shutdown_error)
+    }
+
+    async fn run_with_notifier_backend_until_shutdown_with_timing<B, N, F, Fut>(
         &self,
         backend: &B,
         notifier: &mut N,
         handler: F,
         shutdown: &ShutdownReceiver,
-        shutdown_timeout: Duration,
-    ) -> Result<(), B::Error>
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxProcessError<B::Error>>
     where
         B: OutboxBackend,
         N: OutboxWakeup,
@@ -592,7 +749,8 @@ impl OutboxProcessor {
     {
         info!(
             fallback_interval_secs = self.config.fallback_interval().as_secs(),
-            timeout_secs = shutdown_timeout.as_secs(),
+            drain_timeout_secs = timing.drain_timeout().as_secs(),
+            settlement_timeout_ms = timing.settlement_timeout().as_millis(),
             batch_size = self.config.batch_size(),
             "Starting outbox processor with LISTEN/NOTIFY and timed graceful shutdown"
         );
@@ -638,7 +796,7 @@ impl OutboxProcessor {
                     backend,
                     &handler,
                     pending_shutdown.as_mut(),
-                    Some((shutdown, shutdown_timeout)),
+                    Some((shutdown, timing)),
                     &mut drain_cursor,
                 )
                 .await?;
@@ -759,6 +917,14 @@ impl OutboxProcessor {
     {
         self.process_batch_with_drain(backend, handler, shutdown, None, drain_cursor)
             .await
+            .map_err(|error| match error {
+                OutboxProcessError::Backend(error) => error,
+                OutboxProcessError::UnresolvedDisposition { .. } => {
+                    unreachable!(
+                        "untimed outbox batch cannot report a shutdown disposition timeout"
+                    )
+                }
+            })
     }
 
     async fn process_batch_with_drain<B, F, Fut, S>(
@@ -766,9 +932,9 @@ impl OutboxProcessor {
         backend: &B,
         handler: &F,
         mut shutdown: Pin<&mut S>,
-        drain: Option<(&ShutdownReceiver, Duration)>,
+        drain: Option<(&ShutdownReceiver, ShutdownTiming)>,
         drain_cursor: &mut Option<DrainCursor>,
-    ) -> Result<BatchReport, B::Error>
+    ) -> Result<BatchReport, OutboxProcessError<B::Error>>
     where
         B: OutboxBackend,
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
@@ -923,37 +1089,56 @@ impl OutboxProcessor {
     /// Run the processor in polling mode with a bounded graceful drain.
     ///
     /// The first shutdown signal stops new claims immediately and anchors a
-    /// single deadline at `signal_time + shutdown_timeout`. An in-flight event
-    /// handler may finish and commit before the drain deadline; otherwise its
-    /// transaction is rolled back without marking the event processed and its
-    /// handler future is cancelled. Repeated signals are ignored.
+    /// single drain deadline at `signal_time + drain_timeout`. An in-flight
+    /// event handler may finish and commit before the drain deadline; otherwise
+    /// its handler future is cancelled and the claim transaction is rolled back
+    /// under the separate settlement window without marking the event
+    /// processed. Repeated signals are ignored.
     pub async fn run_polling_until_shutdown_with_timeout<F, Fut>(
         &self,
         pool: &PgPool,
         handler: F,
         shutdown: &ShutdownReceiver,
         shutdown_timeout: Duration,
-    ) -> Result<(), sqlx::Error>
+    ) -> Result<(), OutboxShutdownError>
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
     {
-        self.run_polling_backend_until_shutdown_with_timeout(
+        self.run_polling_until_shutdown_with_timing(
             pool,
             handler,
             shutdown,
-            shutdown_timeout,
+            ShutdownTiming::new(shutdown_timeout),
         )
         .await
     }
 
-    async fn run_polling_backend_until_shutdown_with_timeout<B, F, Fut>(
+    /// Run the processor in polling mode with explicit drain and settlement
+    /// timing budgets.
+    pub async fn run_polling_until_shutdown_with_timing<F, Fut>(
+        &self,
+        pool: &PgPool,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxShutdownError>
+    where
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        self.run_polling_backend_until_shutdown_with_timing(pool, handler, shutdown, timing)
+            .await
+            .map_err(map_shutdown_error)
+    }
+
+    async fn run_polling_backend_until_shutdown_with_timing<B, F, Fut>(
         &self,
         backend: &B,
         handler: F,
         shutdown: &ShutdownReceiver,
-        shutdown_timeout: Duration,
-    ) -> Result<(), B::Error>
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxProcessError<B::Error>>
     where
         B: OutboxBackend,
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
@@ -961,7 +1146,8 @@ impl OutboxProcessor {
     {
         info!(
             poll_interval_secs = self.config.fallback_interval().as_secs(),
-            timeout_secs = shutdown_timeout.as_secs(),
+            drain_timeout_secs = timing.drain_timeout().as_secs(),
+            settlement_timeout_ms = timing.settlement_timeout().as_millis(),
             batch_size = self.config.batch_size(),
             "Starting outbox processor in polling mode with timed graceful shutdown"
         );
@@ -988,7 +1174,7 @@ impl OutboxProcessor {
                     backend,
                     &handler,
                     pending_shutdown.as_mut(),
-                    Some((shutdown, shutdown_timeout)),
+                    Some((shutdown, timing)),
                     &mut drain_cursor,
                 )
                 .await?;
@@ -1052,12 +1238,12 @@ impl OutboxProcessor {
 
 enum HandlerCallOutcome {
     Completed(Result<(), String>),
-    Interrupted,
+    Interrupted(Instant),
 }
 
 async fn invoke_handler_with_shutdown<F, Fut>(
     timeout: Duration,
-    drain: Option<(&ShutdownReceiver, Duration)>,
+    drain: Option<(&ShutdownReceiver, ShutdownTiming)>,
     handler: &F,
     event: OutboxEvent,
 ) -> HandlerCallOutcome
@@ -1065,21 +1251,20 @@ where
     F: Fn(OutboxEvent) -> Fut + Send + Sync,
     Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
 {
-    let Some((shutdown, shutdown_timeout)) = drain else {
+    let Some((shutdown, timing)) = drain else {
         return HandlerCallOutcome::Completed(
             invoke_handler_guarded(timeout, handler, event).await,
         );
     };
-    if shutdown.is_signaled() {
-        return HandlerCallOutcome::Interrupted;
+    if let Some(signal_at) = shutdown.signal_time() {
+        return HandlerCallOutcome::Interrupted(signal_at);
     }
 
     let mut shutdown_wait = shutdown.clone();
     let interrupted = async move {
         let signal_at = shutdown_wait.wait().await;
-        let global_deadline = signal_at + shutdown_timeout;
-        let drain_at = drain_deadline(global_deadline);
-        tokio::time::sleep_until(drain_at).await;
+        tokio::time::sleep_until(timing.drain_deadline(signal_at)).await;
+        signal_at
     };
     let guarded = invoke_handler_guarded(timeout, handler, event);
     tokio::pin!(interrupted);
@@ -1088,7 +1273,7 @@ where
     tokio::select! {
         biased;
         result = &mut guarded => HandlerCallOutcome::Completed(result),
-        () = &mut interrupted => HandlerCallOutcome::Interrupted,
+        signal_at = &mut interrupted => HandlerCallOutcome::Interrupted(signal_at),
     }
 }
 

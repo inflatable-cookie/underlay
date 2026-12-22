@@ -557,9 +557,13 @@ async fn main() -> Result<()> {
 
 Use `ShutdownController` from your signal handler and hand its receiver to the
 runner with a shutdown timeout. The first signal stops new claims immediately;
-in-flight work may finish before the drain deadline, and unfinished jobs are
-restored to `pending` for retry through `JobStore::interrupt_claimed`. Repeated
-signals keep the original deadline and cannot duplicate disposition work.
+in-flight work gets the full drain window to finish, and unfinished jobs are
+restored to `pending` for retry through `JobStore::interrupt_claimed`. Once a
+handler completes, its outcome write is awaited under a separate bounded
+settlement window rather than resetting the completed work. Repeated signals
+keep the original deadlines and cannot duplicate disposition work. Use the
+`*_with_timing` variants when you need to configure the settlement window
+explicitly with `ShutdownTiming`.
 
 ```rust
 use std::time::Duration;
@@ -581,8 +585,10 @@ runner
 
 Outbox loops expose the same timed contract:
 `run_with_notifier_until_shutdown_with_timeout` and
-`run_polling_until_shutdown_with_timeout`. An interrupted outbox handler rolls
-back its transaction so the event stays unprocessed for retry.
+`run_polling_until_shutdown_with_timeout` (plus `*_with_timing` variants). An
+interrupted outbox handler rolls back its transaction under the settlement
+window so the event stays unprocessed for retry; a stalled database stage
+surfaces `OutboxShutdownError::UnresolvedDisposition` instead of hanging.
 
 ### Monitoring
 

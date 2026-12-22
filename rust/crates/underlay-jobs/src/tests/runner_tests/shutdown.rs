@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::{JobRunnerShutdownError, ShutdownController};
+use crate::{JobRunnerShutdownError, ShutdownController, ShutdownTiming};
 
 use super::*;
 
@@ -48,9 +48,8 @@ async fn job_finishing_before_drain_deadline_succeeds_and_stops_claims() {
             if let Some(tx) = self.started_tx.lock().unwrap().take() {
                 let _ = tx.send(());
             }
-            // The 1s shutdown reserves 200ms for interruption disposition, so
-            // the drain deadline is 800ms after the signal.
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            // Finishes immediately before the full 1s drain deadline.
+            tokio::time::sleep(Duration::from_millis(990)).await;
             Ok(())
         }
     }
@@ -100,8 +99,8 @@ async fn job_finishing_before_drain_deadline_succeeds_and_stops_claims() {
         "shutdown must stop claiming after the in-flight job settles"
     );
     assert!(
-        elapsed >= Duration::from_millis(700) && elapsed < Duration::from_secs(1),
-        "job finishing before the drain deadline should return before the full timeout, elapsed={elapsed:?}"
+        elapsed >= Duration::from_millis(990) && elapsed <= Duration::from_secs(1),
+        "job finishing immediately before the drain deadline must succeed, elapsed={elapsed:?}"
     );
 }
 
@@ -159,8 +158,8 @@ async fn unfinished_job_is_interrupted_and_retried_without_claiming_next() {
         "the shutdown must not claim another job after interrupting"
     );
     assert!(
-        elapsed < Duration::from_secs(1),
-        "interruption should reserve part of the shutdown window, elapsed={elapsed:?}"
+        elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(2),
+        "unfinished work gets the full drain window before interruption, elapsed={elapsed:?}"
     );
 }
 
@@ -200,8 +199,8 @@ async fn second_shutdown_signal_does_not_reset_deadline_or_duplicate_disposition
     assert_eq!(interruptions.len(), 1);
     assert_eq!(interruptions[0].job_id, job_id);
     assert!(
-        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(5),
-        "second signal must not extend the original deadline (4s drain + completed work), elapsed={elapsed:?}"
+        elapsed >= Duration::from_secs(5) && elapsed < Duration::from_secs(6),
+        "second signal must not extend the original deadline (5s drain + immediate disposition), elapsed={elapsed:?}"
     );
 }
 
@@ -290,6 +289,135 @@ async fn interruption_write_failure_is_reported_during_shutdown() {
     assert!(store.successes.lock().unwrap().is_empty());
     assert!(store.failures.lock().unwrap().is_empty());
     assert!(store.interruptions.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_handler_with_delayed_outcome_write_succeeds_without_duplicate_retry() {
+    struct FinishesNearDeadline {
+        started_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for FinishesNearDeadline {
+        fn job_type(&self) -> &'static str {
+            "test.delayed_outcome_write"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(950)).await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        mark_success_delay: Mutex::new(Some(Duration::from_millis(500))),
+        ..Default::default()
+    });
+    let job = make_test_job("test.delayed_outcome_write");
+    let job_id = job.id;
+    store.queue.lock().unwrap().push(job);
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(FinishesNearDeadline {
+        started_tx: Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(store.clone(), registry);
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal_controller = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal_controller.signal();
+    });
+
+    let started = Instant::now();
+    runner
+        .run_until_shutdown_with_timing(
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(1))
+                .with_settlement_timeout(Duration::from_secs(1)),
+        )
+        .await
+        .expect("completed handler outcome write must settle even past the drain deadline");
+
+    assert_eq!(store.successes.lock().unwrap().as_slice(), &[job_id]);
+    assert!(store.interruptions.lock().unwrap().is_empty());
+    assert!(store.failures.lock().unwrap().is_empty());
+    assert!(
+        started.elapsed() >= Duration::from_millis(1400),
+        "delayed outcome write should be awaited, elapsed={:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_outcome_write_past_settlement_deadline_surfaces_error_without_resetting() {
+    struct FinishesBeforeDeadline {
+        started_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for FinishesBeforeDeadline {
+        fn job_type(&self) -> &'static str {
+            "test.stalled_outcome_write"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        mark_success_delay: Mutex::new(Some(Duration::from_secs(5))),
+        ..Default::default()
+    });
+    let job = make_test_job("test.stalled_outcome_write");
+    let job_id = job.id;
+    store.queue.lock().unwrap().push(job);
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(FinishesBeforeDeadline {
+        started_tx: Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(store.clone(), registry);
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal_controller = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal_controller.signal();
+    });
+
+    let result = runner
+        .run_until_shutdown_with_timing(
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(1))
+                .with_settlement_timeout(Duration::from_millis(100)),
+        )
+        .await;
+
+    assert!(
+        matches!(
+            result,
+            Err(JobRunnerShutdownError::OutcomeSettlementTimedOut { job_id: id })
+                if id == job_id
+        ),
+        "stalled outcome settlement must surface explicitly, got {result:?}"
+    );
+    assert!(store.successes.lock().unwrap().is_empty());
+    assert!(store.interruptions.lock().unwrap().is_empty());
+    assert!(store.failures.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

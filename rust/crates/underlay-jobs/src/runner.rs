@@ -27,7 +27,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::job_events::{JobEvent, JobEventHub, JobEventSink};
 use crate::registry::JobRegistry;
-use crate::shutdown::{drain_deadline, ShutdownReceiver};
+use crate::shutdown::{ShutdownReceiver, ShutdownTiming};
 use crate::store::{
     JobCompletionOutcome, JobFailureRecordOutcome, JobInterruptionOutcome, JobStore,
 };
@@ -84,14 +84,25 @@ impl JobRunnerConfig {
 /// Failure while draining a runner under a timed graceful shutdown.
 #[derive(Debug)]
 pub enum JobRunnerShutdownError<E> {
-    /// The job store failed while fetching, recording a result, or interrupting.
+    /// The job store failed while fetching, recording a result, interrupting,
+    /// or reconciling a claim.
     Store(E),
     /// An unfinished claimed job could not be restored because the store does
     /// not implement durable interruption disposition.
     InterruptionUnsupported { job_id: JobId },
-    /// The global shutdown deadline expired before the interruption disposition
+    /// The settlement deadline expired before the interruption disposition
     /// could be recorded.
     InterruptionTimedOut { job_id: JobId },
+    /// The settlement deadline expired before a completed handler's outcome
+    /// write finished. The claim is left untouched rather than resetting
+    /// completed work for a duplicate run.
+    OutcomeSettlementTimedOut { job_id: JobId },
+    /// Cancelling an in-flight fetch required claim reconciliation, but the
+    /// store does not implement it.
+    ClaimReconciliationUnsupported { claim_id: String },
+    /// The settlement deadline expired while reconciling an ambiguous claim
+    /// after a cancelled fetch response.
+    ClaimReconciliationTimedOut { claim_id: String },
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for JobRunnerShutdownError<E> {
@@ -104,7 +115,19 @@ impl<E: std::fmt::Display> std::fmt::Display for JobRunnerShutdownError<E> {
             ),
             Self::InterruptionTimedOut { job_id } => write!(
                 f,
-                "global shutdown deadline expired before interrupted job {job_id} was preserved for retry"
+                "shutdown settlement deadline expired before interrupted job {job_id} was preserved for retry"
+            ),
+            Self::OutcomeSettlementTimedOut { job_id } => write!(
+                f,
+                "shutdown settlement deadline expired before completed job {job_id}'s outcome was recorded"
+            ),
+            Self::ClaimReconciliationUnsupported { claim_id } => write!(
+                f,
+                "job store cannot reconcile cancelled claim {claim_id}"
+            ),
+            Self::ClaimReconciliationTimedOut { claim_id } => write!(
+                f,
+                "shutdown settlement deadline expired before cancelled claim {claim_id} was reconciled"
             ),
         }
     }
@@ -114,7 +137,11 @@ impl<E: std::error::Error + 'static> std::error::Error for JobRunnerShutdownErro
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Store(error) => Some(error),
-            Self::InterruptionUnsupported { .. } | Self::InterruptionTimedOut { .. } => None,
+            Self::InterruptionUnsupported { .. }
+            | Self::InterruptionTimedOut { .. }
+            | Self::OutcomeSettlementTimedOut { .. }
+            | Self::ClaimReconciliationUnsupported { .. }
+            | Self::ClaimReconciliationTimedOut { .. } => None,
         }
     }
 }
@@ -123,6 +150,16 @@ impl<E: std::error::Error + 'static> std::error::Error for JobRunnerShutdownErro
 pub(crate) enum ClaimedShutdownOutcome {
     Completed,
     Interrupted,
+}
+
+enum ClaimedHandlerOutcome {
+    Unregistered {
+        error: JobHandlerError,
+    },
+    Executed {
+        result: Result<(), JobHandlerError>,
+        config: JobConfig,
+    },
 }
 
 /// Job runner that processes jobs from a store using registered handlers.
@@ -181,18 +218,23 @@ where
     }
 
     async fn execute_claimed_job(&self, job: &Job) -> Result<(), S::Error> {
+        let outcome = self.dispatch_claimed_job(job).await;
+        self.settle_claimed_job(job, outcome).await
+    }
+
+    async fn dispatch_claimed_job(&self, job: &Job) -> ClaimedHandlerOutcome {
         let Some(handler) = self.registry.handler(&job.job_type) else {
             warn!(
                 job_type = %job.job_type,
                 job_id = %job.id,
                 "No handler registered for job type; failing claimed job"
             );
-            let err = JobHandlerError::permanent(format!(
-                "no handler registered for job type `{}`",
-                job.job_type
-            ));
-            self.record_failure(job, err, &JobConfig::default()).await?;
-            return Ok(());
+            return ClaimedHandlerOutcome::Unregistered {
+                error: JobHandlerError::permanent(format!(
+                    "no handler registered for job type `{}`",
+                    job.job_type
+                )),
+            };
         };
 
         debug!(
@@ -216,9 +258,7 @@ where
 
         let handler_config = handler.config();
 
-        let handle_result = match panic::catch_unwind(AssertUnwindSafe(|| {
-            handler.handle(job.clone())
-        })) {
+        let result = match panic::catch_unwind(AssertUnwindSafe(|| handler.handle(job.clone()))) {
             Err(payload) => Err(JobHandlerError::new(format!(
                 "job handler panicked: {}",
                 panic_payload_to_string(payload)
@@ -247,40 +287,58 @@ where
             }
         };
 
-        match handle_result {
-            Ok(()) => {
-                match self.store.mark_success(job).await? {
-                    JobCompletionOutcome::Succeeded => {
-                        let duration = job
-                            .started_at
-                            .or(job.claimed_at)
-                            .and_then(|started_at| (chrono::Utc::now() - started_at).to_std().ok());
-                        self.events.emit(JobEvent::Completed {
-                            job_id: job.id,
-                            job_type: job.job_type.clone(),
-                            attempt: job.attempts,
-                            duration,
-                        });
-                        info!(
-                            job_type = %job.job_type,
-                            job_id = %job.id,
-                            "Job completed successfully"
-                        );
-                    }
-                    JobCompletionOutcome::LostOwnership => {
-                        warn!(
-                            job_type = %job.job_type,
-                            job_id = %job.id,
-                            attempt = job.attempts,
-                            "Job completion ignored because attempt no longer owns the running claim"
-                        );
-                    }
-                }
-                Ok(())
+        ClaimedHandlerOutcome::Executed {
+            result,
+            config: handler_config,
+        }
+    }
+
+    async fn settle_claimed_job(
+        &self,
+        job: &Job,
+        outcome: ClaimedHandlerOutcome,
+    ) -> Result<(), S::Error> {
+        match outcome {
+            ClaimedHandlerOutcome::Unregistered { error } => {
+                self.record_failure(job, error, &JobConfig::default())
+                    .await?;
             }
-            Err(err) => {
+            ClaimedHandlerOutcome::Executed {
+                result: Ok(()),
+                config: _,
+            } => match self.store.mark_success(job).await? {
+                JobCompletionOutcome::Succeeded => {
+                    let duration = job
+                        .started_at
+                        .or(job.claimed_at)
+                        .and_then(|started_at| (chrono::Utc::now() - started_at).to_std().ok());
+                    self.events.emit(JobEvent::Completed {
+                        job_id: job.id,
+                        job_type: job.job_type.clone(),
+                        attempt: job.attempts,
+                        duration,
+                    });
+                    info!(
+                        job_type = %job.job_type,
+                        job_id = %job.id,
+                        "Job completed successfully"
+                    );
+                }
+                JobCompletionOutcome::LostOwnership => {
+                    warn!(
+                        job_type = %job.job_type,
+                        job_id = %job.id,
+                        attempt = job.attempts,
+                        "Job completion ignored because attempt no longer owns the running claim"
+                    );
+                }
+            },
+            ClaimedHandlerOutcome::Executed {
+                result: Err(err),
+                config,
+            } => {
                 let is_permanent = err.is_permanent;
-                if self.record_failure(job, err, &handler_config).await? {
+                if self.record_failure(job, err, &config).await? {
                     if is_permanent {
                         error!(
                             job_type = %job.job_type,
@@ -295,9 +353,9 @@ where
                         );
                     }
                 }
-                Ok(())
             }
         }
+        Ok(())
     }
 
     async fn record_failure(
@@ -395,12 +453,12 @@ where
     /// Poll for jobs with a bounded graceful drain.
     ///
     /// The first shutdown signal stops new claims immediately and anchors a
-    /// single deadline at `signal_time + shutdown_timeout`. A job already in
-    /// flight may finish normally before the drain deadline, reserving part of
-    /// the window to persist an interruption disposition if it does not.
-    /// Unfinished claimed jobs are returned to the store via
-    /// [`JobStore::interrupt_claimed`] with their claim attempt restored, so
-    /// the shutdown itself neither loses nor double-runs the job.
+    /// single drain deadline at `signal_time + drain_timeout`. A job already in
+    /// flight gets the full drain window to finish; once its handler completes,
+    /// its outcome write is awaited under the separate settlement window rather
+    /// than cancelled and reset for a duplicate run. Unfinished claimed jobs are
+    /// restored through [`JobStore::interrupt_claimed`], and an ambiguous
+    /// cancelled fetch is reconciled through [`JobStore::reconcile_claim`].
     ///
     /// Repeated shutdown signals are ignored. A job that panics or returns a
     /// failure while draining records its normal failure outcome instead of an
@@ -408,19 +466,28 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`JobRunnerShutdownError::Store`] for store failures,
-    /// [`JobRunnerShutdownError::InterruptionUnsupported`] when the store has
-    /// no durable interruption disposition, or
-    /// [`JobRunnerShutdownError::InterruptionTimedOut`] when the disposition
-    /// cannot be recorded before the deadline.
+    /// Returns [`JobRunnerShutdownError`] when a store operation fails, the
+    /// store cannot record a safe disposition/reconciliation, or the bounded
+    /// settlement window expires before the outcome or claim is resolved.
     pub async fn run_until_shutdown_with_timeout(
         &self,
         shutdown: &ShutdownReceiver,
         shutdown_timeout: Duration,
     ) -> Result<(), JobRunnerShutdownError<S::Error>> {
+        self.run_until_shutdown_with_timing(shutdown, ShutdownTiming::new(shutdown_timeout))
+            .await
+    }
+
+    /// Poll for jobs with an explicit drain and settlement timing budget.
+    pub async fn run_until_shutdown_with_timing(
+        &self,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), JobRunnerShutdownError<S::Error>> {
         info!(
             poll_interval_ms = self.config.poll_interval().as_millis(),
-            timeout_secs = shutdown_timeout.as_secs(),
+            drain_timeout_secs = timing.drain_timeout().as_secs(),
+            settlement_timeout_ms = timing.settlement_timeout().as_millis(),
             "Starting job runner with timed graceful shutdown"
         );
 
@@ -442,16 +509,7 @@ where
                 }
             }
 
-            let mut fetch_wait = shutdown.clone();
-            let fetch = self.fetch_next_claimable();
-            tokio::pin!(fetch);
-            let fetched = tokio::select! {
-                biased;
-                result = &mut fetch => result.map_err(JobRunnerShutdownError::Store)?,
-                _ = fetch_wait.wait_deadline(shutdown_timeout) => return Ok(()),
-            };
-
-            let Some(job) = fetched else {
+            let Some(job) = self.fetch_claim_until_shutdown(shutdown, timing).await? else {
                 if shutdown.is_signaled() {
                     return Ok(());
                 }
@@ -460,19 +518,8 @@ where
                 continue;
             };
 
-            if let Some(signal_at) = shutdown.signal_time() {
-                let global_deadline = signal_at + shutdown_timeout;
-                self.interrupt_claimed_job_at_deadline(
-                    &job,
-                    "worker shutdown observed after claim: handler was not started; preserved for retry",
-                    global_deadline,
-                )
-                .await?;
-                return Ok(());
-            }
-
             match self
-                .process_claimed_job_until_shutdown(&job, shutdown, shutdown_timeout)
+                .process_claimed_job_until_shutdown(&job, shutdown, timing)
                 .await?
             {
                 ClaimedShutdownOutcome::Interrupted => return Ok(()),
@@ -494,50 +541,213 @@ where
         Ok(())
     }
 
-    pub(crate) async fn process_claimed_job_until_shutdown(
+    pub(crate) async fn fetch_claim_until_shutdown(
         &self,
-        job: &Job,
         shutdown: &ShutdownReceiver,
-        shutdown_timeout: Duration,
-    ) -> Result<ClaimedShutdownOutcome, JobRunnerShutdownError<S::Error>> {
-        let mut receiver = shutdown.clone();
-        let drain = async move {
-            let signal_at = receiver.wait().await;
-            let global_deadline = signal_at + shutdown_timeout;
-            let drain_at = drain_deadline(global_deadline);
-            tokio::time::sleep_until(drain_at).await;
-            global_deadline
-        };
-
-        enum WaitOutcome<E> {
-            Completed(Result<(), E>),
-            Interrupted(Instant),
+        timing: ShutdownTiming,
+    ) -> Result<Option<Job>, JobRunnerShutdownError<S::Error>> {
+        if shutdown.is_signaled() {
+            return Ok(None);
         }
 
-        let outcome = {
-            let execution = self.execute_claimed_job(job);
-            tokio::pin!(execution);
-            tokio::pin!(drain);
-            tokio::select! {
-                biased;
-                result = &mut execution => WaitOutcome::Completed(result),
-                global_deadline = &mut drain => WaitOutcome::Interrupted(global_deadline),
+        let allowed = self.registry.job_types();
+        let claim_id = format!("worker-{}", underlay_core::Uuid::new_v7());
+        let fetched = if self.store.supports_claim_reconciliation() {
+            enum FetchOutcome<E> {
+                Completed(Box<Result<Option<Job>, E>>),
+                Deadline(Instant),
+            }
+
+            let outcome = {
+                let fetch = self.store.fetch_next_with_claim_id(&allowed, &claim_id);
+                let mut receiver = shutdown.clone();
+                let drain = async move {
+                    let signal_at = receiver.wait().await;
+                    tokio::time::sleep_until(timing.drain_deadline(signal_at)).await;
+                    signal_at
+                };
+                tokio::pin!(fetch);
+                tokio::pin!(drain);
+                tokio::select! {
+                    biased;
+                    result = &mut fetch => FetchOutcome::Completed(Box::new(result)),
+                    signal_at = &mut drain => FetchOutcome::Deadline(signal_at),
+                }
+            };
+
+            match outcome {
+                FetchOutcome::Completed(result) => result.map_err(JobRunnerShutdownError::Store)?,
+                FetchOutcome::Deadline(signal_at) => {
+                    let settlement_deadline = timing.settlement_deadline(signal_at);
+                    self.reconcile_claim_at_deadline(
+                        &claim_id,
+                        "worker shutdown deadline exceeded while claiming: ambiguous claim preserved for retry",
+                        settlement_deadline,
+                    )
+                    .await?;
+                    return Ok(None);
+                }
+            }
+        } else {
+            // Cancelling an un-reconcilable claim could leave a committed
+            // running row without a job id. Let the fetch settle first; if it
+            // returns a job after shutdown was signaled, it is interrupted
+            // below before any handler starts.
+            self.store
+                .fetch_next(&allowed)
+                .await
+                .map_err(JobRunnerShutdownError::Store)?
+        };
+
+        let Some(job) = fetched else {
+            return Ok(None);
+        };
+
+        if let Some(signal_at) = shutdown.signal_time() {
+            let settlement_deadline = timing.settlement_deadline(signal_at);
+            self.interrupt_claimed_job_at_deadline(
+                &job,
+                "worker shutdown observed after claim: handler was not started; preserved for retry",
+                settlement_deadline,
+            )
+            .await?;
+            return Ok(None);
+        }
+
+        Ok(Some(job))
+    }
+
+    pub(crate) async fn reconcile_claim_at_deadline(
+        &self,
+        claim_id: &str,
+        reason: &str,
+        settlement_deadline: Instant,
+    ) -> Result<(), JobRunnerShutdownError<S::Error>> {
+        let reconcile = self.store.reconcile_claim(claim_id, reason);
+        tokio::pin!(reconcile);
+        let outcome = tokio::select! {
+            biased;
+            result = &mut reconcile => result.map_err(JobRunnerShutdownError::Store)?,
+            _ = tokio::time::sleep_until(settlement_deadline) => {
+                return Err(JobRunnerShutdownError::ClaimReconciliationTimedOut {
+                    claim_id: claim_id.to_string(),
+                });
             }
         };
 
         match outcome {
-            WaitOutcome::Completed(result) => {
-                result.map_err(JobRunnerShutdownError::Store)?;
+            JobInterruptionOutcome::Interrupted => {
+                info!(
+                    claim_id,
+                    error_message = reason,
+                    "Reconciled ambiguous claim durably as pending for retry"
+                );
+            }
+            JobInterruptionOutcome::LostOwnership => {
+                info!(
+                    claim_id,
+                    "Pending claim reconciliation found no committed running claim"
+                );
+            }
+            JobInterruptionOutcome::Unsupported => {
+                return Err(JobRunnerShutdownError::ClaimReconciliationUnsupported {
+                    claim_id: claim_id.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn process_claimed_job_until_shutdown(
+        &self,
+        job: &Job,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<ClaimedShutdownOutcome, JobRunnerShutdownError<S::Error>> {
+        if let Some(signal_at) = shutdown.signal_time() {
+            let settlement_deadline = timing.settlement_deadline(signal_at);
+            self.interrupt_claimed_job_at_deadline(
+                job,
+                "worker shutdown observed before handler start: preserved for retry",
+                settlement_deadline,
+            )
+            .await?;
+            return Ok(ClaimedShutdownOutcome::Interrupted);
+        }
+
+        enum WaitOutcome {
+            HandlerCompleted(ClaimedHandlerOutcome),
+            DrainDeadline(Instant),
+        }
+
+        let outcome = {
+            let dispatch = self.dispatch_claimed_job(job);
+            let mut receiver = shutdown.clone();
+            let drain = async move {
+                let signal_at = receiver.wait().await;
+                tokio::time::sleep_until(timing.drain_deadline(signal_at)).await;
+                signal_at
+            };
+            tokio::pin!(dispatch);
+            tokio::pin!(drain);
+            tokio::select! {
+                biased;
+                handler_outcome = &mut dispatch => WaitOutcome::HandlerCompleted(handler_outcome),
+                signal_at = &mut drain => WaitOutcome::DrainDeadline(signal_at),
+            }
+        };
+
+        match outcome {
+            WaitOutcome::HandlerCompleted(handler_outcome) => {
+                self.settle_handled_job_until_deadline(job, handler_outcome, shutdown, timing)
+                    .await?;
                 Ok(ClaimedShutdownOutcome::Completed)
             }
-            WaitOutcome::Interrupted(global_deadline) => {
+            WaitOutcome::DrainDeadline(signal_at) => {
+                let settlement_deadline = timing.settlement_deadline(signal_at);
                 self.interrupt_claimed_job_at_deadline(
                     job,
                     "worker shutdown deadline exceeded: interrupted during graceful drain; preserved for retry",
-                    global_deadline,
+                    settlement_deadline,
                 )
                 .await?;
                 Ok(ClaimedShutdownOutcome::Interrupted)
+            }
+        }
+    }
+
+    async fn settle_handled_job_until_deadline(
+        &self,
+        job: &Job,
+        handler_outcome: ClaimedHandlerOutcome,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), JobRunnerShutdownError<S::Error>> {
+        enum SettleWait<E> {
+            Settled(Result<(), E>),
+            Deadline,
+        }
+
+        let outcome = {
+            let settle = self.settle_claimed_job(job, handler_outcome);
+            let mut receiver = shutdown.clone();
+            let settlement_deadline = async move {
+                let signal_at = receiver.wait().await;
+                tokio::time::sleep_until(timing.settlement_deadline(signal_at)).await;
+            };
+            tokio::pin!(settle);
+            tokio::pin!(settlement_deadline);
+            tokio::select! {
+                biased;
+                result = &mut settle => SettleWait::Settled(result),
+                () = &mut settlement_deadline => SettleWait::Deadline,
+            }
+        };
+
+        match outcome {
+            SettleWait::Settled(result) => result.map_err(JobRunnerShutdownError::Store),
+            SettleWait::Deadline => {
+                Err(JobRunnerShutdownError::OutcomeSettlementTimedOut { job_id: job.id })
             }
         }
     }
@@ -546,14 +756,14 @@ where
         &self,
         job: &Job,
         reason: &str,
-        global_deadline: Instant,
+        settlement_deadline: Instant,
     ) -> Result<(), JobRunnerShutdownError<S::Error>> {
         let write = self.store.interrupt_claimed(job, reason);
         tokio::pin!(write);
         let outcome = tokio::select! {
             biased;
             result = &mut write => result.map_err(JobRunnerShutdownError::Store)?,
-            _ = tokio::time::sleep_until(global_deadline) => {
+            _ = tokio::time::sleep_until(settlement_deadline) => {
                 return Err(JobRunnerShutdownError::InterruptionTimedOut { job_id: job.id });
             }
         };

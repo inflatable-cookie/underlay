@@ -48,6 +48,33 @@ pub trait JobStore: Send + Sync {
     /// Fetch the next available job that matches one of the allowed types.
     async fn fetch_next(&self, allowed_types: &[String]) -> Result<Option<Job>, Self::Error>;
 
+    /// Fetch the next job using a caller-supplied unique claim id.
+    ///
+    /// Timed graceful shutdown uses this together with
+    /// [`reconcile_claim`](Self::reconcile_claim) so cancelling an in-flight
+    /// fetch cannot strand a committed claim when the response is lost. The
+    /// default delegates to [`fetch_next`](Self::fetch_next) for existing
+    /// stores that do not opt into cancellation-safe claims.
+    async fn fetch_next_with_claim_id(
+        &self,
+        allowed_types: &[String],
+        claim_id: &str,
+    ) -> Result<Option<Job>, Self::Error> {
+        let _ = claim_id;
+        self.fetch_next(allowed_types).await
+    }
+
+    /// Whether this store implements cancellation-safe claims through
+    /// [`fetch_next_with_claim_id`](Self::fetch_next_with_claim_id) and
+    /// [`reconcile_claim`](Self::reconcile_claim).
+    ///
+    /// Timed shutdown only cancels an in-flight fetch when this returns true.
+    /// Stores that leave the default `false` finish the fetch first so a
+    /// cancelled UPDATE RETURNING cannot strand a claim.
+    fn supports_claim_reconciliation(&self) -> bool {
+        false
+    }
+
     /// Mark a claimed job as successfully completed, fencing on its attempt count.
     ///
     /// Returns [`JobCompletionOutcome::LostOwnership`] when the claimed attempt
@@ -102,6 +129,26 @@ pub trait JobStore: Send + Sync {
         reason: &str,
     ) -> Result<JobInterruptionOutcome, Self::Error> {
         let _ = (job, reason);
+        Ok(JobInterruptionOutcome::Unsupported)
+    }
+
+    /// Reconcile a claim made under `claim_id` whose fetch future was
+    /// cancelled before its response was observed.
+    ///
+    /// Implementations must serialize with the original claim so they can
+    /// distinguish an in-flight claim from one that committed or rolled back,
+    /// then restore any committed running row to `pending` with its attempt
+    /// restored and clear claim fields. Return
+    /// [`JobInterruptionOutcome::LostOwnership`] when no running row owned by
+    /// `claim_id` exists after the original claim settles.
+    ///
+    /// The default reports [`JobInterruptionOutcome::Unsupported`].
+    async fn reconcile_claim(
+        &self,
+        claim_id: &str,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome, Self::Error> {
+        let _ = (claim_id, reason);
         Ok(JobInterruptionOutcome::Unsupported)
     }
 }

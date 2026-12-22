@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::ShutdownController;
+use crate::{ShutdownController, ShutdownTiming};
 
 #[derive(Default)]
 struct MemOutbox {
@@ -42,9 +42,9 @@ impl OutboxBackend for MemOutbox {
         skip_ids: &'a [uuid::Uuid],
         after: Option<DrainCursor>,
         timeout: Duration,
-        drain: Option<(&'a ShutdownReceiver, Duration)>,
+        drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
-    ) -> Result<ProcessOneOutcome, Self::Error>
+    ) -> Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a,
@@ -95,7 +95,7 @@ impl OutboxBackend for MemOutbox {
                 occurred_at,
                 error,
             }),
-            HandlerCallOutcome::Interrupted => Ok(ProcessOneOutcome::Interrupted),
+            HandlerCallOutcome::Interrupted(_) => Ok(ProcessOneOutcome::Interrupted),
         }
     }
 }
@@ -587,16 +587,16 @@ async fn timed_shutdown_interrupts_hanging_handler_and_leaves_event_unprocessed(
 
     let started = Instant::now();
     processor
-        .run_polling_backend_until_shutdown_with_timeout(
+        .run_polling_backend_until_shutdown_with_timing(
             &outbox,
             handler,
             &receiver,
-            Duration::from_secs(1),
+            ShutdownTiming::new(Duration::from_secs(1)),
         )
         .await
         .unwrap();
 
-    assert_eq!(started.elapsed(), Duration::from_millis(800));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
     assert!(outbox.processed_ids().is_empty());
     assert_eq!(outbox.events.lock().unwrap()[0].0.id, event_id);
 }
@@ -617,7 +617,7 @@ async fn timed_shutdown_allows_handler_finishing_before_deadline_to_mark_process
             if let Some(tx) = tx {
                 let _ = tx.send(());
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(950)).await;
             Ok(())
         }
     };
@@ -631,11 +631,11 @@ async fn timed_shutdown_allows_handler_finishing_before_deadline_to_mark_process
     });
 
     processor
-        .run_polling_backend_until_shutdown_with_timeout(
+        .run_polling_backend_until_shutdown_with_timing(
             &outbox,
             handler,
             &receiver,
-            Duration::from_secs(1),
+            ShutdownTiming::new(Duration::from_secs(1)),
         )
         .await
         .unwrap();
@@ -679,17 +679,16 @@ async fn timed_shutdown_second_signal_keeps_original_deadline() {
 
     let started = Instant::now();
     processor
-        .run_polling_backend_until_shutdown_with_timeout(
+        .run_polling_backend_until_shutdown_with_timing(
             &outbox,
             handler,
             &receiver,
-            Duration::from_secs(5),
+            ShutdownTiming::new(Duration::from_secs(5)),
         )
         .await
         .unwrap();
 
-    assert!(started.elapsed() >= Duration::from_secs(4));
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
     assert!(outbox.processed_ids().is_empty());
 }
 
@@ -723,11 +722,11 @@ async fn timed_shutdown_panicking_handler_leaves_event_unprocessed() {
     });
 
     processor
-        .run_polling_backend_until_shutdown_with_timeout(
+        .run_polling_backend_until_shutdown_with_timing(
             &outbox,
             handler,
             &receiver,
-            Duration::from_secs(1),
+            ShutdownTiming::new(Duration::from_secs(1)),
         )
         .await
         .unwrap();

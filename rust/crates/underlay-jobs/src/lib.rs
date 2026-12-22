@@ -84,7 +84,7 @@ pub use crate::types::{
 // Core exports
 pub use crate::registry::JobRegistry;
 pub use crate::runner::{JobRunner, JobRunnerConfig, JobRunnerShutdownError};
-pub use crate::shutdown::{ShutdownController, ShutdownReceiver};
+pub use crate::shutdown::{ShutdownController, ShutdownReceiver, ShutdownTiming};
 pub use crate::store::{
     JobCompletionOutcome, JobFailureRecordOutcome, JobInterruptionOutcome, JobStore,
 };

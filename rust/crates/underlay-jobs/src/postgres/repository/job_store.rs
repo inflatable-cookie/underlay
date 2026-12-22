@@ -16,13 +16,30 @@ impl JobStore for JobRepository {
     type Error = RepoError;
 
     async fn fetch_next(&self, allowed_types: &[String]) -> Result<Option<Job>> {
+        let claim_id = format!("worker-{}", Uuid::new_v7());
+        self.fetch_next_with_claim_id(allowed_types, &claim_id)
+            .await
+    }
+
+    async fn fetch_next_with_claim_id(
+        &self,
+        allowed_types: &[String],
+        claim_id: &str,
+    ) -> Result<Option<Job>> {
         if allowed_types.is_empty() {
             return Ok(None);
         }
 
         let now = Utc::now();
-        let worker_id = format!("worker-{}", Uuid::new_v7());
-
+        let mut tx = self.pool.begin().await?;
+        // Serialize this claim with reconciliation for the same claim id. If
+        // the client loses the response mid-commit, the transaction still
+        // holds this advisory lock until PostgreSQL finishes commit/rollback,
+        // so a later reconciliation observes the final row state.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(claim_id)
+            .execute(&mut *tx)
+            .await?;
         let row = sqlx::query_as::<_, JobRow>(
             r#"
             WITH claimable AS (
@@ -49,11 +66,20 @@ impl JobStore for JobRepository {
         )
         .bind(allowed_types)
         .bind(now)
-        .bind(&worker_id)
-        .fetch_optional(&self.pool)
+        .bind(claim_id)
+        .fetch_optional(&mut *tx)
         .await?;
 
+        if row.is_some() {
+            tx.commit().await?;
+        } else {
+            tx.rollback().await?;
+        }
         Ok(row.map(Job::from))
+    }
+
+    fn supports_claim_reconciliation(&self) -> bool {
+        true
     }
 
     async fn mark_success(&self, job: &Job) -> Result<JobCompletionOutcome> {
@@ -92,5 +118,13 @@ impl JobStore for JobRepository {
 
     async fn interrupt_claimed(&self, job: &Job, reason: &str) -> Result<JobInterruptionOutcome> {
         JobRepository::interrupt_claimed(self, job, reason).await
+    }
+
+    async fn reconcile_claim(
+        &self,
+        claim_id: &str,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome> {
+        JobRepository::reconcile_claim(self, claim_id, reason).await
     }
 }

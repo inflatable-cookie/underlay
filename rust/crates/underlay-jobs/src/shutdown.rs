@@ -1,4 +1,4 @@
-//! Shared graceful-shutdown signal and drain-deadline helpers.
+//! Shared graceful-shutdown signal and drain-timing helpers.
 //!
 //! A worker records the first shutdown request with [`ShutdownController`].
 //! Repeated signals are ignored so the drain deadline stays anchored to the
@@ -10,6 +10,61 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 use tokio::time::Instant;
+
+/// Timing for a timed graceful shutdown.
+///
+/// `drain_timeout` is the full window granted to in-flight work after the first
+/// signal. After that window expires, unfinished work is cancelled and
+/// `settlement_timeout` bounds the follow-up disposition write or transaction
+/// rollback. Keeping the settlement window explicit means in-flight work gets
+/// the promised drain limit without letting a stalled database hold shutdown
+/// indefinitely.
+#[derive(Debug, Clone, Copy)]
+pub struct ShutdownTiming {
+    drain_timeout: Duration,
+    settlement_timeout: Duration,
+}
+
+impl ShutdownTiming {
+    /// Default bounded window for recording an interruption or outcome after
+    /// the drain deadline.
+    pub const DEFAULT_SETTLEMENT_TIMEOUT: Duration = Duration::from_secs(1);
+
+    /// Create timing with `drain_timeout` and the default settlement window.
+    pub fn new(drain_timeout: Duration) -> Self {
+        Self {
+            drain_timeout,
+            settlement_timeout: Self::DEFAULT_SETTLEMENT_TIMEOUT,
+        }
+    }
+
+    /// Set the bounded window for interruption/outcome settlement after drain.
+    #[must_use]
+    pub fn with_settlement_timeout(mut self, settlement_timeout: Duration) -> Self {
+        self.settlement_timeout = settlement_timeout;
+        self
+    }
+
+    /// Full window granted to in-flight work after the first shutdown signal.
+    pub fn drain_timeout(&self) -> Duration {
+        self.drain_timeout
+    }
+
+    /// Bounded window for settlement after the drain deadline expires.
+    pub fn settlement_timeout(&self) -> Duration {
+        self.settlement_timeout
+    }
+
+    /// Timestamp when in-flight work must stop.
+    pub fn drain_deadline(&self, signal_at: Instant) -> Instant {
+        signal_at + self.drain_timeout
+    }
+
+    /// Timestamp when post-drain disposition/rollback must resolve.
+    pub fn settlement_deadline(&self, signal_at: Instant) -> Instant {
+        signal_at + self.drain_timeout + self.settlement_timeout
+    }
+}
 
 /// Records the first graceful-shutdown request for one or more worker loops.
 ///
@@ -92,9 +147,14 @@ impl ShutdownReceiver {
         *self.rx.borrow()
     }
 
-    /// Return the drain deadline for `timeout`, anchored to the first signal.
-    pub fn deadline(&self, timeout: Duration) -> Option<Instant> {
-        self.signal_time().map(|at| at + timeout)
+    /// Return the drain deadline for `timing`, anchored to the first signal.
+    pub fn drain_deadline(&self, timing: ShutdownTiming) -> Option<Instant> {
+        self.signal_time().map(|at| timing.drain_deadline(at))
+    }
+
+    /// Return the settlement deadline for `timing`, anchored to the first signal.
+    pub fn settlement_deadline(&self, timing: ShutdownTiming) -> Option<Instant> {
+        self.signal_time().map(|at| timing.settlement_deadline(at))
     }
 
     /// Wait until the first shutdown signal is recorded and return its instant.
@@ -115,25 +175,21 @@ impl ShutdownReceiver {
         }
     }
 
-    /// Wait until `timeout` has elapsed after the first shutdown signal.
-    pub async fn wait_deadline(&mut self, timeout: Duration) -> Instant {
+    /// Wait until the drain deadline after the first shutdown signal and return
+    /// the original signal instant.
+    pub async fn wait_drain_deadline(&mut self, timing: ShutdownTiming) -> Instant {
         let at = self.wait().await;
-        let deadline = at + timeout;
-        tokio::time::sleep_until(deadline).await;
-        deadline
+        tokio::time::sleep_until(timing.drain_deadline(at)).await;
+        at
     }
-}
 
-/// Reserve part of a drain window for recording an interrupted job and
-/// returning to the caller before the global shutdown deadline.
-pub(crate) fn drain_deadline(global_deadline: Instant) -> Instant {
-    let now = Instant::now();
-    let remaining = global_deadline.saturating_duration_since(now);
-    let reserve_ms = (remaining.as_millis() / 5).clamp(20, 1000) as u64;
-    let reserve = Duration::from_millis(reserve_ms).min(remaining);
-    global_deadline
-        .checked_sub(reserve)
-        .unwrap_or(global_deadline)
+    /// Wait until the settlement deadline after the first shutdown signal and
+    /// return the original signal instant.
+    pub async fn wait_settlement_deadline(&mut self, timing: ShutdownTiming) -> Instant {
+        let at = self.wait().await;
+        tokio::time::sleep_until(timing.settlement_deadline(at)).await;
+        at
+    }
 }
 
 #[cfg(test)]
@@ -151,10 +207,16 @@ mod tests {
         assert!(!controller.signal());
 
         let receiver = controller.receiver();
+        let timing = ShutdownTiming::new(Duration::from_secs(3))
+            .with_settlement_timeout(Duration::from_secs(2));
         assert_eq!(receiver.signal_time(), Some(first));
         assert_eq!(
-            receiver.deadline(Duration::from_secs(3)),
+            receiver.drain_deadline(timing),
             Some(first + Duration::from_secs(3))
+        );
+        assert_eq!(
+            receiver.settlement_deadline(timing),
+            Some(first + Duration::from_secs(5))
         );
     }
 }
