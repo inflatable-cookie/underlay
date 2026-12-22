@@ -34,6 +34,8 @@ not in this public file.
 | Suppression | A stop on an address |
 | Group | Messages that belong together, such as one campaign |
 | Unknown | We called the provider and cannot tell whether it took the message |
+| Erasure | One request to delete someone's delivery records. It may take several calls |
+| Held | Part of an erasure, but not cleared yet, for example because of a legal hold |
 
 ## Rules
 
@@ -53,8 +55,10 @@ not in this public file.
    someone in, stores no inputs either.
 7. **Consent is added to, never edited.** A change is a new row.
 8. **A GET changes nothing** except a click count.
-9. **Unknown means stop.** An unregistered purpose, an unreadable check or a
-   missing sender setting does not send.
+9. **Held data never sends.** Once an erasure starts, nothing kept about that
+   person can cause or allow a message. A stop still stops.
+10. **Unknown means stop.** An unregistered purpose, an unreadable check or a
+    missing sender setting does not send.
 
 ## Stored Shapes
 
@@ -68,6 +72,9 @@ address folded as contract 030 folds it. Every `address_hash` has an
 `address_key_id` beside it, naming the key used. Deleting a person clears the address
 and keeps the hash.
 
+**Row IDs.** Every table below has a UUID `id`, so a receipt can name a row without
+naming a person.
+
 **Changing the hash key.** Every lookup by address tries the hash under each kept key,
 not only the current one. A job rehashes rows that still hold an address. Forgotten
 rows cannot be rehashed, so a key is kept for as long as any row names it.
@@ -77,7 +84,7 @@ rows cannot be rehashed, so a key is kept for as long as any row names it.
 | Column | Use |
 | --- | --- |
 | `id` | Also sent to the provider, so its events find their way back |
-| `dedupe_key` | Unique. The product's name for "this message to this person" |
+| `dedupe_key` | Unique. The product's name for "this message to this person". IDs only, never a name or address |
 | `channel` | `email` or `in_app` |
 | `kind`, `purpose` | `service` or `optional`, and which one |
 | `template_key`, `template_version`, `inputs` | What to render. `inputs` is null for code messages |
@@ -87,7 +94,8 @@ rows cannot be rehashed, so a key is kept for as long as any row names it.
 | `not_before`, `expires_at` | When it may go, and when it is no longer worth sending |
 | `status`, `reason`, `status_at` | See below |
 | `read_at`, `created_at` | In-app read time; creation |
-| `forgotten_at` | Set when the person is deleted. Nothing may put an address back |
+| `erasure_id` | The [erasure](#deleting-a-person) this row is part of. Set when it starts, even if the row is held |
+| `forgotten_at` | Set when the row is cleared. Nothing may put an address back |
 
 | Status | Meaning |
 | --- | --- |
@@ -120,7 +128,8 @@ Grows by: nullable columns, such as cost or a provider region.
 ### Provider event: `delivery.provider_event`
 
 `provider`, `event_key` (unique together), `content_hash`, `kind`, `message_id`,
-`provider_message_id`, `address_hash`, `occurred_at`, `received_at`, `applied_at`.
+`provider_message_id`, `address_hash`, `occurred_at`, `received_at`, `applied_at`,
+`erasure_id`.
 The raw body is not stored, because it holds addresses and sometimes text.
 
 Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
@@ -128,7 +137,8 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 ### Suppression: `delivery.suppression`
 
 `id`, `address`, `address_hash`, `scope`, `reason`, `source`, `person_id`,
-`message_id`, `created_at`, `released_at`, `released_by`, `release_reason`.
+`message_id`, `created_at`, `released_at`, `released_by`, `release_reason`,
+`erasure_id`. A row in an erasure still stops messages.
 
 | Reason | Scope | Lifted by |
 | --- | --- | --- |
@@ -161,12 +171,13 @@ Grows by: a new scope or reason is text.
 | `place` | Where, such as `web:sign_up` or `email:one_click` |
 | `action` | How, such as `ticked`, `switched_off`, `one_click`, `operator` or `import` |
 | `actor`, `evidence` | Who did it, if not the person. `evidence` is a message or import ID, never free text |
-| `forgotten_at` | Set when the person is deleted and the row is kept as evidence |
+| `erasure_id` | The erasure this row is part of. Set when it starts, even if the row is held |
+| `forgotten_at`, `keep_until` | Set when the row is cleared but kept as evidence, and when it then goes |
 
-The latest row by `sequence` with no `forgotten_at` is the current answer. That is what
+The latest row by `sequence` with no `erasure_id` is the current answer. That is what
 separates a deleted person's row from a live contact who never had an account: both
 have no `person_id`. The database refuses updates and deletes, except through the
-[deletion function](#deleting-a-person).
+[erasure functions](#deleting-a-person) and the clean-up of rows past `keep_until`.
 
 Grows by: nullable columns. Consent given to one employer rather than the whole
 app would add `on_behalf_of`.
@@ -174,7 +185,7 @@ app would add `on_behalf_of`.
 ### Unsubscribe token: `delivery.unsubscribe_token`
 
 `token_hash` (unique), `message_id`, `person_id`, `address`, `address_hash`,
-`purpose`, `created_at`, `expires_at`, `first_used_at`.
+`purpose`, `created_at`, `expires_at`, `first_used_at`, `erasure_id`.
 
 The token is derived from a secret and the message ID, so rendering again gives the
 same link and only the hash is stored. It names the person and the address it was
@@ -188,33 +199,152 @@ Grows by: a wider choice, such as "stop everything", is a new `purpose` value.
 | Table | Holds |
 | --- | --- |
 | `delivery.click` | One row per message and link: first time, last time, count |
-| `delivery.throttle_claim` | Person or address hash, throttle key, message, `reserved`, `used` or `released`, end time |
+| `delivery.throttle_claim` | Person or address hash, throttle key, message, `reserved`, `used` or `released`, end time, `erasure_id` |
 
 Clicks are noisy because scanners follow links. They are never proof of consent,
 reading or identity. There is no open tracking.
 
+### Erasure: `delivery.erasure` and `delivery.erasure_address`
+
+`erasure` holds `id`, `person_id` (unique, null for someone with no account),
+`started_at`, and each kind cleared with its time. `erasure_address` holds
+`erasure_id`, `address_hash` and `address_key_id` for each address given.
+
+The person and hashes stay until every kind is cleared and the message history time
+has passed since the last one. Then only the ID, kinds and times stay, so a very late
+repeat still does nothing.
+
+Grows by: a new kind is text.
+
 ### Deleting a person
 
-Underlay supplies one function that runs in the product's transaction. The product
-decides when to call it and how long legal periods are. The privacy design relies
-on this table.
+The product decides when to delete, which kinds to hold and how long legal periods
+are. Underlay does the work inside the product's transaction and returns proof. The
+privacy design relies on this section.
 
-| Record | What happens |
+**1. Start.** `start_erasure` takes an erasure ID chosen by the product, the person and
+their addresses. In one transaction, under the same locks as the
+[check](#check), it:
+
+- marks all of their rows with the erasure ID, so later calls need only that ID
+- cancels queued messages; a code between tries stops at its next check
+- adds an `unsubscribed` stop, by hash, for every purpose whose current answer is
+  `withdrawn` and which has none. It covers each address given and any on the consent
+  row
+
+**2. Clear.** `erase` clears one kind. Kinds can go in any order and in separate
+transactions, days or years apart. It refuses with `erasure_not_started` if step 1 has
+not happened.
+
+`forget_person` is the one-call form. It runs step 1, then `erase` for every kind, in
+one transaction. It has no rules of its own.
+
+An erasure cannot be undone. A product with a cooling-off period waits before starting
+one. Someone who comes back is a new person or contact, with new consent.
+
+#### Whose rows
+
+A row belongs to the erasure if it names the person, or if it names nobody and its
+address or hash matches one given, under any kept key. Attempts, clicks and matched
+events follow their message. A row that names someone else is never touched, even at
+the same address. A row already in another erasure stays with that one.
+
+The product passes every address it knows is theirs. `subject_addresses` lists those
+on the person's own rows, so call it before starting. They are not added automatically,
+because one may be a typing mistake that belongs to someone else.
+
+#### Kinds
+
+| Kind | Record | What happens when it is cleared |
+| --- | --- | --- |
+| `Messages` | Message | `forgotten_at` set. `person_id`, `address` and `inputs` cleared. Hash, dedupe key, kind, purpose, status and times stay until normal clean-up |
+| | Attempt | Address, both hashes and provider ID cleared |
+| | Open attempt | The call cannot be recalled. Its result is still recorded, without an address or provider ID |
+| | Provider event | Provider message ID and address hash cleared. The event key stays, so a repeat is still a repeat |
+| | Click | Deleted |
+| `InApp` | In-app message and its clicks | Deleted |
+| `Stops` | Suppression | Person, address and message link cleared. Hash, scope and reason stay, or we would mail someone who told us to stop |
+| `Consent` | Consent record | With a keep date: `forgotten_at` and `keep_until` set. Person, address and evidence cleared. Hash, purpose, wording, time, place and action stay until that date ([Q-006](../questions.md)), then the row goes. With no date: deleted now |
+| `Tokens` | Unsubscribe token | Person and address cleared. Hashes stay, so an old email's link still works |
+| `Throttles` | Throttle claim | Deleted. A "once ever" throttle does not outlive the person |
+
+What must go together, and how that is enforced:
+
+| Together | Why |
 | --- | --- |
-| Queued message | Cancelled. A code between tries stops at its next check |
-| Message | `forgotten_at` set. `person_id`, `address` and `inputs` cleared. Kind, purpose, status and times stay for counts until normal clean-up |
-| Attempt | Address, both hashes and provider ID cleared |
-| Open attempt | The call cannot be recalled. Its result is still recorded, without an address |
-| Provider event | Provider message ID and address hash cleared. The event key stays, so a repeat is still a repeat |
-| Suppression | Person, address and message link cleared. Hash, scope and reason stay, or we would mail someone who told us to stop |
-| Consent record | `forgotten_at` set. Person, address and evidence cleared. Hash, purpose, wording, time, place and action stay until the date the product gives ([Q-006](../questions.md)), then the row goes |
-| Unsubscribe token | Person and address cleared. Hashes stay, so an old email's link still works |
-| Click, in-app message, throttle claim | Deleted. A "once ever" throttle does not outlive the person |
+| The start, before any kind | Otherwise a half-deleted person could still be sent to |
+| A withdrawal and its stop | For an `AllowedUntilStopped` purpose, no record means yes. The start writes the stop first, so clearing `Consent` cannot lose it |
+| A message, its attempts, events and clicks | They are found through the message, and a late result or event could put an address back. They are one kind and cannot be split |
+
+A stop covers the address, so it also stops someone else sharing that inbox. We accept
+that rather than lose it.
+
+#### While a kind is held
+
+- **Nothing sends.** The check stops any message that is part of an erasure. An open
+  attempt that ends in `try_later` or `not_ready` becomes `cancelled`, not `queued`.
+- **Nothing new starts.** `queue` and agreeing to a purpose refuse the person with
+  `person_erased`. Using an erased message's dedupe key again returns that message and
+  queues nothing. Someone with no account cannot be told from a contact who came back,
+  so for them the product's own check decides.
+- **Consent does not count.** A held `granted` never allows a message, and never
+  answers for a new account or contact at the same address.
+- **Stops still work.** Held or cleared, a suppression stops messages to that address.
+- **Late news adds only a stop.** A bounce, complaint or unsubscribe adds its stop by
+  hash, with no person, address or consent record, whichever kinds are held. If
+  `Messages` is already cleared, the late event is stored without its provider message
+  ID or hash.
+- **Held rows stay.** Normal clean-up skips them until their kind is cleared.
+
+**A message queued in another transaction** may commit just after the start. The minute
+sweep and the check both look for the person's erasure, or, for a message with no
+person, one for that address which started at or after the message's `created_at`. They
+cancel the message and mark it. If its kind is already cleared, they clear it too, and
+`changed` gets a receipt for it. The product's own check is the second guard.
+
+#### Receipt
+
+Each call returns one receipt per kind; the start returns its own. It holds the
+erasure ID, the kind, the time and, for each table, how many rows were cancelled,
+marked, added, cleared or deleted, with their row IDs. It holds no address, person,
+hash or token. The product saves it in the same transaction, so the proof and the
+deletion commit together. A held kind has no receipt.
+
+**A repeat is safe.** Calls for one erasure wait for each other. The same ID and kind
+changes nothing and returns empty lists with the time it was first done. The same ID
+never reaches rows made by someone who came back later. If the first call rolled back, the repeat does the whole job. The same ID with a
+different person or addresses is refused with `erasure_differs`. A second ID for the
+same person is refused with `erasure_exists`, which names the first. An address found
+later gets its own erasure.
 
 A keyed hash is still personal data: anyone with the key and an address can test
-it. A kept consent record never answers for a new account or contact at the same
-address. Copies at the provider are outside this function and belong to the privacy
+it. Copies at the provider are outside these functions and belong to the privacy
 design.
+
+### Exporting what is held
+
+`export_subject` takes a person, addresses or both, and returns everything held about
+them in every delivery table. It changes nothing, and needs a repeatable-read
+transaction so that all the rows are from one moment. It works during an erasure and
+returns what is still held.
+
+- **Which rows.** The same as [whose rows](#whose-rows), plus rows already in an
+  erasure. Rows with only a hash are found by hashing each address given under every
+  kept key. This includes stops, events with no message, and rows kept from a deleted
+  account.
+- **How each was found.** Every row says `person`, `address` or `hash`. An address can
+  change hands, so a row found only by address or hash may be about someone else. The
+  product decides whether to pass it on.
+- **Other people.** Rows that name someone else are left out. A flag tells staff that
+  there are some. It is not for the person asking.
+- **Consent** comes with the exact words shown.
+- **Left out:** tokens, every hash, key IDs, link signatures and staff IDs. A row that
+  has a hash says "kept as a hash", and a staff action says "support".
+
+A code message shows that a code was sent, never the code. `inputs` are returned as
+stored, so the product checks them for other people's details. The result cannot be
+printed or logged. The product proves who is asking, chooses the format and adds its
+own tables, including old delivery tables during a [move](#moving-without-losing-or-repeating).
 
 ## Flows
 
@@ -232,7 +362,7 @@ therefore cannot hold up a receipt.
 | | |
 | --- | --- |
 | States | None → `queued` |
-| Refusals | `purpose_unknown`, `template_unknown`, `expired`. The same `dedupe_key` returns the first message and queues nothing |
+| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`. A group leaves out an erased person and counts them. The same `dedupe_key` returns the first message and queues nothing |
 | Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one. Code messages are never `queued`, so it never picks one up |
 
 **Code messages** are not queued. `send_code` takes the finished message in memory and
@@ -260,7 +390,7 @@ transaction with the message row locked:
 
 | Order | Check | If it fails |
 | --- | --- | --- |
-| 1 | Still `queued`, or a code this process holds; not forgotten, group not cancelled, no open attempt | Stop. Someone else has it |
+| 1 | Still `queued`, or a code this process holds; not part of an [erasure](#while-a-kind-is-held), group not cancelled, no open attempt | Stop. Someone else has it |
 | 2 | Past `expires_at` | `expired` |
 | 3 | The product: does the person still exist, at what address, and does this still matter? | `skipped`, with the product's reason |
 | 4 | Suppression for this address and kind | `skipped: suppressed` |
@@ -344,8 +474,8 @@ again.
 
 An event with no match still suppresses its address after a hard bounce or
 complaint. Only the hash is stored, because the person may have been deleted. The same
-holds for an event that matches a forgotten message: it adds the stop by hash, with no
-person or address, and no consent record. A provider lifting its own block is recorded but never renews consent or lifts ours.
+holds for an event that matches a message in an erasure: it adds the stop by hash, with
+no person or address, and no consent record. A provider lifting its own block is recorded but never renews consent or lifts ours.
 
 ### Bounce and complaint
 
@@ -374,8 +504,8 @@ is missing. The provider's DKIM signature must cover both headers
 | Any other `POST` | 400, nothing changes |
 
 In one transaction: add a `withdrawn` record and the suppression. Queued messages are
-left alone and stop at their own check. A forgotten person's token adds only the stop,
-by hash.
+left alone and stop at their own check. A token in an erasure adds only the stop, by
+hash.
 
 | | |
 | --- | --- |
@@ -394,10 +524,10 @@ supplies a checker for its old signed ones until the last has expired.
 | --- | --- |
 | Input | Purpose, decision, place, action. The server fills in the wording it offered, and refuses a version that is not current |
 | States | No record, `granted`, `withdrawn` |
-| Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional` |
+| Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional`, `person_erased` |
 | Same answer again | Agreeing to new wording adds a row. An exact repeat adds nothing |
 | Agreeing | Lifts an `unsubscribed` stop made by the same person for that purpose. Never a bounce, complaint or operator block |
-| Withdrawing | Always works, whatever the wording version |
+| Withdrawing | Always works, whatever the wording version. During an erasure it adds only the stop, by hash |
 | Crash | All or nothing |
 
 Each optional purpose has one rule, chosen by the product: `NeedsConsent`, or
@@ -405,7 +535,8 @@ Each optional purpose has one rule, chosen by the product: `NeedsConsent`, or
 second, no record means yes and `withdrawn` means no.
 
 Cookie choices and acceptance of terms are not message consent and stay where they
-are.
+are. Permission to share data with another service is not message consent either.
+Neither one implies the other, and it is never stored as a delivery purpose.
 
 ### Clicks
 
@@ -439,7 +570,9 @@ codes have no tracked links.
 | Unsubscribe tokens, headers and handling | The page, its words and the footer |
 | Quiet hours, throttles, groups | Their values, audiences, approval, automations |
 | Click counting | Which links count, and reports |
-| Clean-up and the deletion function | How long to keep things, and when to delete |
+| Clean-up, erasure by kind, receipts | How long to keep things, when to delete, what to hold and why, and saving receipts |
+| Export of everything held | Who may ask, the format, and its own tables |
+| The test-account check | Whether to require it |
 
 It lives in a new crate, `underlay-delivery`, because consent and in-app messages
 are not email. Provider adapters stay in `underlay-email`. Names may be tidied
@@ -461,7 +594,8 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef)
         -> DeliveryResult<Check>;
 
-    /// A message changed status. For counts and campaign screens.
+    /// A message changed status. For counts and campaign screens. Carries a
+    /// receipt when a late message was cleared for an erasure.
     async fn changed(&self, conn: &mut PgConnection, change: &MessageChange)
         -> DeliveryResult<()> { Ok(()) }
 }
@@ -498,9 +632,35 @@ impl Delivery {
         -> DeliveryResult<()>;
     pub async fn release(&self, conn: &mut PgConnection, id: Uuid,
         by: Actor, reason: &str) -> DeliveryResult<()>;
-    pub async fn forget_person(&self, conn: &mut PgConnection, person: Uuid,
-        address: Option<&str>, keep_consent_until: Option<DateTime<Utc>>)
-        -> DeliveryResult<Forgotten>;
+
+    /// Addresses on this person's own rows. Call before starting an erasure.
+    pub async fn subject_addresses(&self, conn: &mut PgConnection, person: Uuid)
+        -> DeliveryResult<Vec<EmailAddress>>;
+    /// Stops all sending and marks the rows. Must come before `erase`.
+    pub async fn start_erasure(&self, conn: &mut PgConnection, id: ErasureId,
+        subject: &Subject) -> DeliveryResult<ErasureReceipt>;
+    /// Clears one kind.
+    pub async fn erase(&self, conn: &mut PgConnection, id: ErasureId,
+        kind: EraseKind) -> DeliveryResult<ErasureReceipt>;
+    /// `start_erasure`, then `erase` for every kind.
+    pub async fn forget_person(&self, conn: &mut PgConnection, id: ErasureId,
+        subject: &Subject, keep_consent_until: Option<DateTime<Utc>>)
+        -> DeliveryResult<Vec<ErasureReceipt>>;
+    /// Read only. Everything held, without secrets, tokens or hashes.
+    pub async fn export_subject(&self, conn: &mut PgConnection, subject: &Subject)
+        -> DeliveryResult<SubjectExport>;
+}
+
+/// At least one of the two. Cannot be printed.
+pub struct Subject { /* person: Option<Uuid>, addresses: Vec<EmailAddress> */ }
+
+pub enum EraseKind {
+    Messages,
+    InApp,
+    Stops,
+    Consent { keep_until: Option<DateTime<Utc>> }, // None: delete now
+    Tokens,
+    Throttles,
 }
 ```
 
@@ -526,6 +686,7 @@ preference switches are a button and a list, so there is nothing worth sharing.
 | Keep streams apart | Service and optional use different streams or senders. A missing one stops start-up and never falls back to the other |
 | Check and translate events | To `delivered`, `hard_bounce`, `soft_bounce`, `complaint` or `unsubscribed`, with a stable event key |
 | Keep secrets out | No token, address or body in errors, logs or debug output |
+| Say what its account is | `test`, `live` or `unknown`, by asking the provider. See [the test-mail guard](#test-mail-guard) |
 
 | Adapter | Work |
 | --- | --- |
@@ -539,6 +700,31 @@ changes have none, so their key is built from stream, recipient hash, time and n
 state. On broadcast streams Postmark manages unsubscribing unless the account is
 approved to use its own links. Either way its subscription change lands in our
 consent record. An unsubscribe that Postmark reports before we do is the same change.
+
+### Test-mail guard
+
+This stops a test system from mailing real people. For each provider, the product says
+whether a test account is required. It should say yes everywhere outside production.
+Underlay does not guess which environment it is in.
+
+When required, every credential for that provider is checked at start-up, before any
+worker runs, and again before a changed one is used:
+
+| Adapter says | Start-up |
+| --- | --- |
+| `test` | Continues |
+| `live` | Fails with `mail_account_live` |
+| `unknown`, an error, a timeout or an unreadable reply | Fails with `mail_account_unchecked` |
+
+The error names the provider and stream, never the credential. `test` means the
+provider has confirmed that the account delivers to nobody. A setting, host name or
+token prefix is not proof.
+
+| Adapter | Can it prove it? |
+| --- | --- |
+| Postmark | Yes. The server details give a delivery type: `Sandbox` is `test`, `Live` is `live`, anything else is `unknown`. The adapter moving in at step 1 already does this. Keep it, with its test |
+| SES | No, so `unknown`. A sandboxed account still delivers to verified addresses |
+| SMTP | No, so `unknown`. A product using a local mail catcher does not require the check for it |
 
 ## Three Unlike Apps
 
@@ -555,6 +741,7 @@ All three are invented to test the seam. They are not planned products.
 | Limits | Quiet hours, once ever, every few days | None | Working hours in the site's time zone, one a week |
 | Groups | Campaigns, automations | Newsletters | One per employer per week |
 | In-app | Yes | No | No |
+| Deletion | One call | One call | By kind: holds `Messages` and `Consent` during a dispute, clears the rest |
 
 What this shaped:
 
@@ -565,6 +752,8 @@ What this shaped:
   include the employer. Stopping is per purpose, so it covers both.
 - **A shared inbox**, such as an employer's office, has one address stop. One person
   agreeing again does not lift another's.
+- **A hold on some records** is why deletion works by kind, and why stopping all sending
+  comes first.
 - **Calling a message "service", or a purpose `AllowedUntilStopped`, is a legal choice.** Types stop accidents; they do
   not make the choice right. The review reads the list of purposes.
 
@@ -579,6 +768,7 @@ What this shaped:
 | Optional message end | 72 hours | 14 days at most |
 | Unsubscribe token life | 2 years | 1 year at least |
 | Click link life | 90 days | 1 year at most |
+| Require a test account | None. The product must say yes or no for each provider | [Test-mail guard](#test-mail-guard) |
 | Message and attempt history | Product sets it | 30 days at least, so a replayed event still finds its key |
 
 Bad settings stop start-up. Token, click and address-hash secrets are separate, and
@@ -617,8 +807,11 @@ Each product adopts a sending step in two builds:
 
 Ready also copies in both directions each time it starts, so what Switch recorded
 reaches the old tables. The newer change wins, so a stop lifted since is not brought
-back. Deleting a person clears old and new tables in both builds, so a copy cannot
-restore them.
+back. In both builds, starting an erasure also stops the old code sending to that
+person, and clearing a kind clears it in old and new tables in the same transaction.
+A copy skips every kind an erasure has cleared, and marks rows it copies for a held
+kind, so it cannot restore an address or make a held row live. Until step 6, erasure rows
+keep their person and hashes so that the copy can tell.
 
 **The way back** from Switch is to redeploy Ready, which sends what Switch queued.
 Never go from Switch straight to the previous build. Going from Ready to the previous
@@ -635,17 +828,21 @@ stay until step 6.
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
-| 1. Shapes and adapters | `underlay-delivery` with tables, types and schema check. Adapter outcomes. Postmark adapter | The migration, and the Postmark adapter if it uses one | Its own provider adapter |
-| 2. Service mail and suppression | `queue`, `send_code`, attempts, retry, recovery sweep, provider events, suppression | Codes, receipts, account notices, provider events | Its service-mail outbox, sending helpers and webhook handling |
-| 3. Consent and unsubscribe | Wording, consent record, tokens, headers, handlers, deletion function | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
-| 4. Campaigns | Groups, cancel, counts, clicks | Campaigns and newsletters | Its campaign sender and per-recipient claims |
-| 5. Automations and in-app | Quiet hours, throttles, in-app messages | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
+| 1. Shapes and adapters | `underlay-delivery` with tables, types and schema check, including erasure. Adapter outcomes. Postmark adapter. Test-mail guard | The migration, the test-mail guard, and the Postmark adapter if it uses one | Its own provider adapter |
+| 2. Service mail and suppression | `queue`, `send_code`, attempts, retry, recovery sweep, provider events, suppression. Erasure, `forget_person` and export, for `Messages` and `Stops` | Codes, receipts, account notices, provider events, deletion | Its service-mail outbox, sending helpers and webhook handling |
+| 3. Consent and unsubscribe | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
+| 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
+| 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
 | 6. Clean up | Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | A last comparison of old and new tables | Old outbox, event, suppression, consent and delivery tables; double writes |
 
 Notes:
 
 - **Step 1** changes no queue, so it has one build. Way back: the previous build,
   leaving the empty tables.
+- **Steps 2 to 5, deletion and export.** A record kind never ships without its erasure
+  and export. `forget_person` covers the kinds built so far; until the last one lands,
+  the product still deletes and exports the rest itself. From step 3, starting an erasure
+  also turns withdrawals into stops. Before that, the product adds them with `suppress`.
 - **Step 2 and contract 030.** Its step 3 introduces `AccountMailer`. Either may land
   first: the mailer calls whatever sender the product has, and this step changes that
   one call. Codes in flight are not carried across; the person asks again.
@@ -719,8 +916,27 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - quiet hours across midnight and clock changes, and expiry inside them
 - throttle kept on unknown and released on refusal
 - no code, body, token or address in job rows, logs, errors or debug output
-- the deletion table, row by row, and mailing the same address afterwards
-- a late bounce, complaint or unsubscribe for a forgotten message puts no address back
+- the kinds table, row by row, and mailing the same address afterwards
+- each kind held alone, and each cleared alone, in every order: nothing sends, no stop
+  is lost and no address comes back
+- a `withdrawn` answer with no stop, for an `AllowedUntilStopped` purpose: clearing
+  `Consent` still leaves that address stopped
+- an erasure started while a message is being queued, checked, sent or retried
+- every erasure call repeated, run twice at once, and rolled back then repeated; a
+  repeat leaves a returning contact at the same address alone
+- receipts match the rows changed, and hold no address, person, hash or token
+- `forget_person` leaves the same rows as the separate calls
+- two people at one address: deleting or exporting one does not touch or show the other
+- clean-up leaves held rows, and works again once their kind is cleared
+- a late bounce, complaint or unsubscribe for an erased or held message puts no address
+  back
+- export finds rows by person, address and hash alone, including under an old key
+- every column in the `delivery` schema is either exported or on a short list with a
+  reason, and every table with personal data belongs to a kind or is an erasure table, so a
+  new one cannot be missed
+- the test-mail guard: `test` starts; `live`, `unknown`, an error, a timeout and an
+  unreadable reply do not; the error holds no credential. For Postmark, from recorded
+  server details
 - a kept consent row does not answer for a new contact with no account
 - a stop made under an old hash key still blocks, and is not added twice
 - the three apps above as test products
@@ -735,9 +951,11 @@ as unknown.
 A reviewer who did not write the code does both parts. Findings are fixed or accepted
 by Tom. A serious finding stops the next step.
 
-**Review A, before step 1 is merged.** Stored shapes, the deletion table, consent
-evidence, address hashing and the seam. The same reviewer then checks the check and
-attempt transaction in step 2's change before it is merged.
+**Review A, before step 1 is merged.** Stored shapes, consent evidence, address hashing,
+the seam and the test-mail guard. For deletion: the kinds, what must go together, holds,
+receipts and repeats. For export: whose rows are returned and what is left out. The same
+reviewer then checks the check and attempt transaction, and the first erasure and export
+code, in step 2's change before it is merged.
 
 **Review B, after step 5 and before step 6 and full launch.** On the local stack:
 
@@ -752,7 +970,8 @@ attempt transaction in step 2's change before it is merged.
 - each product's purposes: is each one service or optional, and is its rule lawful?
 - consent wording and evidence for each place it is asked
 - the copy of old consent and stops: counts match and nobody is opted back in
-- deletion, retention and what the provider keeps
+- deletion, holds, receipts, retention and what the provider keeps
+- export: nothing missing, nobody else's data, no secrets, and who can run it
 
 Out of scope: the providers themselves, the hosting platform and the later privacy
 design.
