@@ -629,41 +629,103 @@ with the build tasks, not in this public file.
 
 One condition has one shared code:
 
-1. If `AuthError` already has a code for it, that is the code.
+1. If `AuthError` already has a code for it, that is the code. So every limit,
+   whatever it counts, is `auth.rate_limited`.
 2. If not, the code Acowtancy already sends becomes the shared one.
 3. If neither has one, the code is new. These are `auth.recent_sign_in_required`,
-   `auth.email_not_verified`, `auth.challenge_invalid`, `auth.session_not_found`
-   and `auth.email_change.not_allowed`.
+   `auth.email_not_verified`, `auth.challenge_invalid` and
+   `auth.email_change.not_allowed`.
 
-Existing shared codes do not change. A few Acowtancy routes already send a
-different code for a condition in the first group. Those routes keep it. The
-handler takes a small per-route rename table, which only changes the code in the
-reply. Flows, logs and `client/accounts` types use the shared code, and
-`client/accounts` accepts the renamed one as the same refusal. New products have
+Three refusals hide the exact reason on purpose, and count as conditions of their
+own:
+
+| Refusal | Covers |
+| --- | --- |
+| `auth.email_entry.invalid` | Every email entry finish that fails, except a limit, a storage failure, a needed second factor or a product refusal |
+| `auth.password_reset.invalid_code` | Every reset code that fails, and an account that may not reset |
+| `auth.2fa_invalid` | A wrong authenticator, recovery or emailed code at the second step of sign-in |
+
+Existing shared codes do not change. Some Acowtancy routes already send a
+different code or status for a shared condition, and they keep it. Each refusal
+carries a reason that is logged but never sent. A small per-route rename table
+matches on code and reason and changes only the code and status in the reply.
+Until step 10 Acowtancy's own handlers do this; from step 10 the shared ones do.
+`client/accounts` accepts a renamed code as the same refusal. New products have
 no renames.
 
-| Acowtancy route | Shared code | Code it keeps sending |
-| --- | --- | --- |
-| `passkeys/verify/start` | `auth.2fa_not_set_up` | `auth.passkey.not_configured` |
-| `passkeys/verify/finish` | `auth.passkey_authentication_failed` | `auth.passkey.verification_failed` |
-| `passkeys/verify/finish` | `auth.passkey_credential_not_found` | `auth.passkey.not_found` |
-| Passkey list and add, unreadable stored data | `auth.internal` (500) | `auth.passkey.metadata_invalid` (500) |
-| `totp/verify` | `auth.2fa_not_set_up` | `auth.totp.not_configured` |
-| `totp/verify` | `auth.2fa_invalid` | `auth.totp.invalid_code` |
-| `password/change-2fa` | `auth.sensitive_action.proof_invalid` | `auth.password.invalid_verification_session` (403) |
-| `password/reset/verify` | Any `auth.email_totp.*` refusal | `auth.password_reset.invalid_code` |
-| `password/reset/complete` | `auth.sensitive_action.proof_invalid` | `auth.password_reset.invalid_token` |
-| `password/reset/complete` | `auth.password_weak` | `auth.password_reset.weak_password` |
-| `email-change/request`, `confirm` | `auth.recent_sign_in_required` | `auth.email_change.recent_sign_in_required` |
-| `email-change/request`, `confirm` | `auth.email_change.not_allowed` | `auth.email_change.staff_refused` |
-| Every route with a sign-in, passkey or set-up challenge | `auth.challenge_invalid` | `auth.bad_request` |
+This table is complete for the cited commit. Routes are under `/v1/auth/`.
 
-Passkey sign-in and add already send the shared `auth.passkey_*` codes.
+| Acowtancy route | Shared code | When | It keeps sending |
+| --- | --- | --- | --- |
+| `email-totp/request`, `login/start`, `login/email-fallback` | `auth.rate_limited` | Over the send limit | `auth.email_totp.rate_limited` |
+| `email-change/request` | `auth.rate_limited` | Over the send limit | `auth.email_change.rate_limited` |
+| `email-totp/request` | `auth.email_send_failed`, `auth.internal` | Any | `auth.email_totp.request_failed` (500) |
+| `email-totp/verify` | `auth.internal` | Any | `auth.email_totp.verify_failed` (500) |
+| `email-change/request` | `auth.email_send_failed` | Any | `auth.email_change.delivery_failed` (503) |
+| `email-change/request` | `auth.internal` | Any | `auth.email_change.check_failed` (500) |
+| `email-change/confirm` | `auth.internal` | Any | `auth.email_change.confirm_failed` (500) |
+| `email-change/confirm` | `auth.email_totp.invalid_code` | Any | `auth.email_change.invalid_code` |
+| `email-change/confirm` | `auth.email_totp.no_active_code`, `.code_expired`, `.too_many_attempts` | Any | `auth.email_change.code_unavailable` |
+| `email-change/request`, `confirm` | `auth.recent_sign_in_required` | Any | `auth.email_change.recent_sign_in_required` |
+| `email-change/request`, `confirm` | `auth.email_change.not_allowed` | Any | `auth.email_change.staff_refused` |
+| `email-change/request`, `confirm` | `auth.user_not_found` | Any | Same code, 404 |
+| `email-entry/finish` | `auth.2fa_required` | Any | `auth.email_entry.two_factor_required` |
+| `passkeys/verify/start` | `auth.2fa_not_set_up` | Any | `auth.passkey.not_configured` |
+| `passkeys/verify/finish` | `auth.passkey_authentication_failed` | Any | `auth.passkey.verification_failed` |
+| `passkeys/verify/finish` | `auth.passkey_credential_not_found` | Any | `auth.passkey.not_found` |
+| `passkeys`, `passkeys/register/finish` | `auth.internal` | Stored passkey data is unreadable | `auth.passkey.metadata_invalid` (500) |
+| `totp/verify` | `auth.2fa_not_set_up` | Any | `auth.totp.not_configured` |
+| `totp/verify` | `auth.2fa_invalid` | Any | `auth.totp.invalid_code` |
+| `password/change`, `change-2fa`, `create` | `auth.password_weak` | Common or empty password | `auth.bad_request` |
+| `password/change-2fa` | `auth.sensitive_action.proof_invalid` | Any | `auth.password.invalid_verification_session` (403) |
+| `password/reset/complete` | `auth.password_weak` | Common or empty password | `auth.password_reset.failed` |
+| `password/reset/complete` | `auth.password_weak` | Any other weak password | `auth.password_reset.weak_password` |
+| `password/reset/complete` | `auth.sensitive_action.proof_invalid` | Any | `auth.password_reset.invalid_token` |
+| `logout` | Session and token refusals | Any | Same code, 400 |
+| Every route with a sign-in, passkey, authenticator set-up or Google challenge | `auth.challenge_invalid` | Any | `auth.bad_request` |
 
-HTTP status: limits and lockout 429; session and token refusals 401; disallowed
-actions 403; `auth.password.exists` and `auth.sign_in_method.last_method` 409;
-storage failure 500; everything else 400. A rename keeps the status its route
-sends today.
+`auth.missing_refresh_token`, `auth.session_not_found` and
+`auth.email_send_failed` need no row: they are shared codes under rule 2, sent as
+they are today. Passkey sign-in and add already send the shared `auth.passkey_*`
+codes.
+
+Apart from the new refusals that stricter rules here need, three replies change
+on purpose. Neither web app branches on any of them:
+
+- Removing or renaming someone else's passkey gets the same success as one that
+  is not there, and changes nothing. It is `auth.forbidden` today.
+- Failing to store a new code, at `login/start`, `login/email-fallback` and
+  `email-change/request`, gets that route's storage reply, not its failed-send
+  reply.
+- Every storage failure at `email-change/confirm` is `confirm_failed`. Some are
+  `check_failed` today, with the same status and message.
+
+Two kinds of reply are not flow refusals and stay as they are. Checks on the
+request itself are `auth.validation_failed`, `validation.*`, `auth.csrf.invalid`
+and `resource.precondition_*`. The age refusals at email entry and Google are
+Acowtancy's own, sent from `may_create`, which can see the proof used.
+
+Shared HTTP status:
+
+| Status | For |
+| --- | --- |
+| 429, with `Retry-After` | `auth.rate_limited`, including lockout |
+| 401 | Session and token refusals, `auth.missing_refresh_token`, `auth.unauthorized` (unknown account status) |
+| 403 | `auth.forbidden`, `auth.recent_sign_in_required`, `auth.email_not_verified`, `auth.email_change.not_allowed` |
+| 404 | `auth.session_not_found` |
+| 409 | `auth.password.exists`, `auth.sign_in_method.last_method`, `auth.email_change.address_unavailable` |
+| 500 | `auth.internal`, `auth.email_send_failed` |
+| 400 | Everything else |
+
+A renamed 429 keeps its `Retry-After`.
+
+**Failed sends.** The send still counts, and the code stays live in case the
+message arrives. What the person sees depends on who may be asking:
+
+- Email entry start, reset request and sign-in resend are public. They give their
+  usual success reply, and the failure is only logged.
+- After a correct password, or inside a session, the reply is
+  `auth.email_send_failed`. Acowtancy's address change keeps its 503.
 
 ### Which proofs start a session
 
@@ -698,8 +760,7 @@ States: `none` → `code sent` → `signed in` (new or existing account), or
 
 Refusals: `auth.email_entry.invalid` for a wrong, expired or used code, a
 disallowed role, and a suspended or deleted account;
-`auth.email_entry.two_factor_required`; `auth.rate_limited`; the product's own
-creation refusals.
+`auth.2fa_required`; `auth.rate_limited`; the product's own creation refusals.
 
 | Attack | Stopped by |
 | --- | --- |
@@ -714,15 +775,21 @@ creation refusals.
 - An account is created only after a code or Google proves the address. A
   password is added afterwards. There is no other self-service registration.
 - No method can be added until the address is verified.
-- When email entry or a reset verifies an existing account's address for the
-  first time, older passwords, passkeys, Google links and sessions are removed in
-  that transaction, and the reply says so.
+- **First proof of an existing account's address.** Email entry, a reset or a
+  Google sign-in can be that proof. The same transaction removes everything added
+  before it: passwords, passkeys, Google links and sessions. The reply says so. A
+  Google sign-in then adds, or keeps, only the link it just proved.
+- One function does this, and every flow that can verify an address calls it. A
+  new sign-in method cannot skip it.
 - A code used after a correct password verifies the address and removes nothing,
   because the same person has shown both.
-- An authenticator is never removed this way. Email entry is refused as usual,
-  and a reset leaves it on. Support sorts out the rest.
+- An authenticator is never removed this way. Email entry and Google are refused
+  as usual, so nothing is verified, joined or removed. A reset leaves the
+  authenticator on. Support sorts out the rest.
 
-Verified means proved by a code or by Google for the address now on the account.
+Verified means proved by a code, or by Google for that same address, for the
+address now on the account. A Google sign-in whose address differs from the
+account's proves nothing about the account's address.
 Before adopting this, a product counts older accounts with a password or passkey
 and no verified address. Those people may have to set them up again once.
 
@@ -737,9 +804,16 @@ purpose and subject. The subject is the address for `entry` and the account for
 everything else. A code records the address it went to and works only while that
 address is still the right one.
 
-Refusals: `auth.email_totp.no_active_code`, `.code_expired`, `.invalid_code`,
-`.too_many_attempts`, `.rate_limited`. They are visible only to someone already
-signed in or past the password step. Public flows fold them into one refusal.
+| Refusal | When |
+| --- | --- |
+| `auth.email_totp.invalid_code` | Wrong code |
+| `auth.email_totp.no_active_code`, `.code_expired` | None sent, already used or replaced; too old |
+| `auth.email_totp.too_many_attempts` | 5 wrong guesses used up this code. Asking for a new one is the way on, so it is not a limit |
+| `auth.rate_limited` | Over the hourly send limit |
+| `auth.email_send_failed` | See [failed sends](#refusal-codes) |
+
+The first three rows are shown only inside a session. Sign-in, email entry and
+reset [hide the reason](#refusal-codes).
 
 | Attack | Stopped by |
 | --- | --- |
@@ -773,13 +847,14 @@ write.
 | `auth.account_suspended`, `auth.account_deleted` | Correct password only |
 | `auth.rate_limited` | A limit, or a correct password during [lockout](#flow-lockout) |
 | `auth.wrong_password` | Change: current password is wrong |
+| `auth.wrong_credentials` | Change: the account has no password |
 | `auth.password_weak`, `auth.password_compromised`, `auth.password_same_as_current` | New password breaks a rule |
 | `auth.password.exists` | First password when there is one |
 | `auth.email_not_verified`, `auth.recent_sign_in_required` | First password without what it needs |
 | `auth.sensitive_action.proof_invalid` | Missing, old, used or wrong proof |
 
-A reset request always gets the same success reply. A wrong reset code gets one
-refusal, whatever the reason.
+A reset request always gets the same success reply. A reset code that fails gets
+`auth.password_reset.invalid_code`, whatever the reason.
 
 | Attack | Stopped by |
 | --- | --- |
@@ -842,9 +917,10 @@ sign-in: `password proved` → `waiting for code` → `signed in`, or `expired`,
 | Refusal | When |
 | --- | --- |
 | `auth.2fa_required` | A one-request sign-in without the second factor, or one that cannot carry it |
-| `auth.2fa_invalid` | Wrong, old or replayed code, or a wrong or used recovery code |
+| `auth.2fa_invalid` | Wrong, old or replayed code, including an emailed one, or a wrong or used recovery code |
 | `auth.challenge_invalid` | Challenge is missing, old, used or from another browser; set-up when already on |
-| `auth.rate_limited` | 5 attempts used, or the hourly cap |
+| `auth.rate_limited` | 5 attempts used, or an hourly cap on guesses or sends |
+| `auth.email_send_failed` | The sign-in code could not be sent |
 | `auth.2fa_not_set_up` | Asking to confirm with an authenticator that is off |
 | `auth.forbidden` | Email fallback the policy does not allow |
 | `auth.email_not_verified`, `auth.recent_sign_in_required` | Setting up without what it needs |
@@ -871,17 +947,24 @@ Finish claims the challenge, swaps the code with Google and reads the profile.
 A known Google ID signs in to its account. An unknown one joins the account with
 the same Google-verified address, or creates one through the product's gate.
 
+If that address was not yet verified on the account, this is its first proof, and
+the [unproved-address rule](#flow-email-entry-with-or-without-an-account) applies
+before the link is checked or added. It all happens in the sign-in transaction,
+so a refusal joins, verifies and removes nothing.
+
 Refusals: `auth.challenge_invalid`, `auth.oauth_error`,
 `auth.oauth_access_denied`, `auth.oauth_already_connected`, `auth.2fa_required`
 (authenticator enrolled, or the policy needs more), `auth.account_suspended`,
-`auth.account_deleted`, `auth.rate_limited`, and the product's creation refusals.
+`auth.account_deleted`, `auth.rate_limited`, `auth.bad_request` (Google is not set
+up), and the product's creation refusals.
 
 | Attack | Stopped by |
 | --- | --- |
 | Feeding someone another person's Google reply | One-use state value and PKCE, checked before anything else |
 | Joining an account through an unverified Google address | Only an address Google marks verified can join or create |
+| Setting up an account on someone's address, then waiting for them to use Google | First proof of the address removes the older password, passkeys, links and sessions |
 | One Google account on two accounts | Google ID is unique across the product |
-| Swapping the linked Google account | An existing link must match the Google ID |
+| Swapping the linked Google account | On a verified address, an existing link must match the Google ID |
 
 ### Flow: recovery
 
@@ -951,12 +1034,15 @@ the session that earned them. A password reset proof has no session.
 | `auth.sensitive_action.proof_invalid` | A proof was sent, or is required, and is missing, old, used, or for another account, purpose or session |
 | `auth.email_not_verified` | Adding a method before the address is verified |
 | `auth.sign_in_method.last_method` | Removing the last way in |
-| `auth.passkey_credential_not_found`, `auth.oauth_not_connected`, `auth.2fa_not_set_up` | Nothing there to remove. Another person's passkey gets the same reply |
+| `auth.oauth_not_connected` | No Google link to remove |
 | `auth.email_change.not_allowed` | The policy says no |
 | `auth.email_change.same_address`, `.address_unavailable` | New address is the current one, or cannot be used |
-| `auth.email_change.invalid_code`, `.code_unavailable`, `.rate_limited` | Code is wrong; missing, old or used up; or over the send limit |
+| The [one-time code](#flow-one-time-codes) refusals | Address change: code is wrong, missing, old or used up, over the send limit, or not sent |
 
-A stale `If-Match` gets the product's usual 412 reply.
+Removing a passkey or authenticator that is not there succeeds, changes nothing
+and leaves the proof usable. Someone else's passkey gets the same reply.
+
+A missing `If-Match` gets the product's usual 428 reply, and a stale one 412.
 
 | Attack | Stopped by |
 | --- | --- |
@@ -999,6 +1085,7 @@ States: `live` → `expired` or `ended` (with a reason). Neither comes back.
 | `auth.session_revoked` | The session was ended, by anyone or by the limit |
 | `auth.token_invalid`, `auth.token_fingerprint_mismatch` | Bad, reused or mismatched token |
 | `auth.account_suspended`, `auth.account_deleted` | Refresh on such an account |
+| `auth.missing_refresh_token` | Refresh with no token in the cookie or body |
 | `auth.session_not_found` | Ending a session that is not there or not yours |
 
 Going over the limit is not a refusal. The new sign-in succeeds.
@@ -1257,8 +1344,9 @@ pub enum SignIn {
 }
 
 pub enum FlowError {
-    Refused(Refusal),         // fixed list: code, HTTP status, retry time
+    Refused(Refusal),         // fixed list: code, reason, HTTP status, retry time
     Product(ProductRefusal),  // the product's code, status and message
+    NotSent,                  // the message could not be sent
     Unavailable(AuthError),   // storage or provider failure
 }
 ```
@@ -1287,8 +1375,8 @@ Rules:
   to `Never`.
 - `Refusal` is non-exhaustive and carries a code, so nothing sorts errors by
   message text.
-- `AccountMessage` hides the code when printed for debugging. A failed send is
-  logged and does not change a public reply.
+- `AccountMessage` hides the code when printed for debugging. A public flow never
+  returns `NotSent`; see [failed sends](#refusal-codes).
 
 #### Web
 
@@ -1298,8 +1386,9 @@ handler around the same method. Acowtancy keeps its `/v1/auth/*` paths, field
 names and error codes (see [Refusal codes](#refusal-codes)), so its web apps work
 before and after each step. `POST /v1/auth/register` is the one exception: it
 closes in step 4. Neither web app calls it, since both sign people up through
-email entry, so no page changes. The typed `register` call in `cattle-grid` goes
-in the same step.
+email entry, so no page changes. Its other callers move first; see
+[step 4](#build-steps). The few reply changes are listed under
+[Refusal codes](#refusal-codes).
 
 What a browser gets:
 
@@ -1405,16 +1494,22 @@ change:
   and two-factor reset are proved by the new Underlay tests below
 - `legacy_claim`, `auth_maintenance`, and the Cream and Dairy auth tests
 
-The registration tests are the exception: in step 4 they are pointed at email
-entry followed by a first password.
+Tests of `/v1/auth/register` itself are the exception: in step 4 they are pointed
+at email entry followed by a first password. Tests that only use it for set-up
+change their set-up; see [step 4](#build-steps).
 
 New tests, in Underlay, on real Postgres:
 
 - every row of the proofs table, for every policy value and enrolled method
 - each product step failing: nothing is left behind and the code still works
 - role change and suspension racing a sign-in and a refresh
-- first verification of an address removes older credentials and sessions; with
-  an authenticator enrolled, email entry is refused and a reset leaves it on
+- first proof of an address, by each of email entry, reset and Google: an older
+  password, passkey, Google link and session are all gone, and none of them signs
+  in again
+- the same with an authenticator enrolled: email entry and Google are refused and
+  nothing is verified, joined or removed; a reset leaves the authenticator on
+- Google joining an account whose address is already verified removes nothing. A
+  Google address that differs from the account's verifies nothing
 - an action proof from another session, account or purpose is refused
 - adding each method without a fresh sign-in is refused
 - latest end and idle time on refresh, including the replay window
@@ -1435,7 +1530,10 @@ New tests, in Underlay, on real Postgres:
   is enrolled
 - a staff invitation from creation to first session, and staff refused by email
   entry, Google and address change
-- each refusal's shared code and status, and each Acowtancy rename
+- each refusal's shared code and status, and every row of the rename table, code
+  and status, including two reasons on one route
+- a failed send: public flows look the same as a good one; signed-in and
+  after-password flows say so; the send counts and the code still works
 - known and unknown addresses: same status, body shape and headers
 - limits refuse when their storage fails
 - no code, password, token or secret in logs or debug output
@@ -1449,8 +1547,10 @@ New tests, in Underlay, on real Postgres:
 A reviewer who did not write the code does both reviews. Findings are fixed or
 accepted by Tom. A serious finding stops the next step.
 
-**Review A, before step 2 is merged.** Stored shapes, the proofs table, the
-one session function, the seam and lock order.
+**Review A, before step 1 is merged.** Stored shapes, the proofs table, the seam
+and lock order, read from step 1's change and this contract. Step 1 is not merged,
+and no consumer pins it, until its serious findings are closed. The same reviewer
+then checks the one session function in step 2's change before that is merged.
 
 **Review B, after step 10 and before step 11 and full launch.** It needs the
 shared handlers and web code from step 10 in place. In scope:
@@ -1488,6 +1588,8 @@ survive in both directions. No second code path or switch is kept in the product
 **Watch after each step:** sign-ins and refusals by method, server errors on auth
 routes, sessions ended by reason, codes sent against codes used.
 
+**Before step 1 is merged,** [Review A](#security-review) closes.
+
 Files are in Acowtancy's `auth` crate unless named. Line counts are at the cited
 commit and include unit tests inside the file.
 
@@ -1512,8 +1614,27 @@ Notes:
 - **Steps 3 and 4:** codes sent by one build are unknown to the other. Around a
   release or a way back, a person may need a new code. Hourly counts restart
   once.
-- **Step 4** applies the unproved-address rule to email entry. The reset half
-  comes with step 8.
+- **Step 4** adds the unproved-address rule and applies it to email entry. Reset
+  joins it in step 8 and Google in step 9.
+- **Step 4, closing `/v1/auth/register`.** At the cited commit these also call it.
+  They move in a change of their own, which passes before the route closes:
+  - `register_test_learner` in the API crate's `test_support.rs` and
+    `user_with_role` in `tests/support/admin_session.rs`. Both create the account
+    and first password through the shared account functions, then sign in. Suites
+    using these helpers need no edits.
+  - 14 API test files that post to the route for set-up: `flashcard_deck`, eight
+    `assessment_*` and `learning_*` suites, `front_blog_articles`,
+    `front_content_access`, `learner_access_resolver`, `learner_media_access` and
+    `front_engagement_rate_limit`. They use the helper. The last one also checks
+    the route's own limit, which moves to email entry.
+  - the five `auth_*` HTTP suites that test the route, as described under
+    [Proof](#proof).
+  - `scripts/tasks/commerce-fake-checkout.ts`, which signs in as a seeded local
+    learner instead.
+
+  The closing change then removes the route, its CSRF exemption, its OpenAPI path,
+  the typed `register` call in `cattle-grid` and the line in Acowtancy's
+  authentication contract. A search for the path must find nothing.
 - **Step 6, way back:** the previous build needs the encryption key, which step 1
   confirms.
 - **Step 8** needs both web apps able to ask for a proof before the server moves.
