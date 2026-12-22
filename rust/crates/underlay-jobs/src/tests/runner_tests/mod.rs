@@ -37,6 +37,7 @@ struct MemStore {
     mark_success_delay: Mutex<Option<Duration>>,
     unsupported_claim_fetch: bool,
     hang_fetch: bool,
+    marker_fails: bool,
     reconcile_calls: Mutex<Vec<String>>,
     outcome_resolutions: Mutex<Vec<(JobId, JobOutcomeResolution)>>,
     successes: Mutex<Vec<JobId>>,
@@ -89,6 +90,10 @@ impl JobStore for Arc<MemStore> {
 
     fn supports_claim_reconciliation(&self) -> bool {
         !self.unsupported_claim_fetch
+    }
+
+    async fn mark_shutdown_requested(&self, _job: &Job) -> Result<bool, Self::Error> {
+        Ok(!self.marker_fails)
     }
 
     async fn record_outcome_resolution(

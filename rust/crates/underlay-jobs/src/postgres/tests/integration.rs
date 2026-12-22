@@ -176,6 +176,7 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     runner_completed_handler_delayed_outcome_write_does_not_reset(&pool).await;
     runner_failed_outcome_write_resolves_on_recovery(&pool).await;
     concurrent_recovery_and_completion_resolution_is_safe(&pool).await;
+    recovery_forced_before_late_fallback_applies_completed_outcome(&pool).await;
     repeated_timed_claim_crashes_still_dead_letter(&pool).await;
     runner_cancelled_fetch_reconciles_ambiguous_claim(&pool).await;
     crash_during_shutdown_recovers_and_retries(&pool).await;
@@ -185,6 +186,7 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     outbox_shutdown_stage_timeouts_report_unresolved(&pool).await;
     outbox_failed_commit_falls_back_to_resolution(&pool).await;
     competing_outbox_processors_do_not_redeliver_completed_event(&pool).await;
+    stale_snapshot_claim_fresh_recheck_reconciles_completion(&pool).await;
     untimed_paths_work_without_resolution_migration(&pool).await;
 }
 
@@ -482,24 +484,49 @@ async fn concurrent_recovery_and_completion_resolution_is_safe(pool: &PgPool) {
     reset_task.await.unwrap().unwrap();
     resolution_task.await.unwrap().unwrap();
 
+    // Recovery may win the lock first, resetting to pending, then the late
+    // fallback must apply to that pending row and win over any replacement
+    // claim (claim fence + resolution exclusion). Either ordering ends with
+    // the completed outcome durably applied, never a rerun.
     let after_race = repo.get(job_id).await.unwrap().unwrap();
-    if after_race.status == JobStatus::Pending {
-        // Reset won first; the later resolution belongs to the old claim and
-        // must not be applied to the replacement claim that reuses attempts.
-        let replacement = repo.fetch_next(&types).await.unwrap().unwrap();
-        assert_eq!(replacement.id, job_id);
-        assert_eq!(replacement.attempts, 1);
-        repo.reset_stalled(job_id).await.unwrap();
-        let after_second_recovery = repo.get(job_id).await.unwrap().unwrap();
-        assert_ne!(
-            after_second_recovery.status,
-            JobStatus::Succeeded,
-            "stale resolution from old claim must not succeed the new claim"
-        );
-    } else {
-        assert_eq!(after_race.status, JobStatus::Succeeded);
-        assert_eq!(after_race.attempts, 1);
-    }
+    assert_eq!(after_race.status, JobStatus::Succeeded);
+    assert_eq!(after_race.attempts, 1);
+    assert!(repo.fetch_next(&types).await.unwrap().is_none());
+}
+
+async fn recovery_forced_before_late_fallback_applies_completed_outcome(pool: &PgPool) {
+    let repo = JobRepository::new(pool.clone());
+    let types = ["recovery.forced_before_fallback".to_string()];
+    let config = JobConfig::new().with_max_attempts(1);
+    let job_id = repo.create(&types[0], json!({}), &config).await.unwrap();
+    let claimed = repo
+        .fetch_next_with_claim_id(&types, "worker-forced-order")
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Recovery wins the race before the fallback insert.
+    repo.reset_stalled(job_id).await.unwrap();
+    let recovered = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, JobStatus::Pending);
+    assert_eq!(recovered.attempts, 0);
+    // The claim fence prevents a replacement from claiming during the late
+    // fallback window.
+    assert!(
+        repo.fetch_next(&types).await.unwrap().is_none(),
+        "recovered claim must stay fenced until late completion resolves or window expires"
+    );
+
+    // Late fallback arrives after recovery and must apply to the pending row,
+    // not be discarded for a replacement to rerun.
+    assert!(repo
+        .record_outcome_resolution(&claimed, &JobOutcomeResolution::Succeeded)
+        .await
+        .unwrap());
+    let final_job = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(final_job.status, JobStatus::Succeeded);
+    assert_eq!(final_job.attempts, 1);
+    assert!(repo.fetch_next(&types).await.unwrap().is_none());
 }
 
 async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
@@ -519,6 +546,8 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
     let recovered = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(recovered.status, JobStatus::Pending);
     assert_eq!(recovered.attempts, 0);
+    // Respect the recovered-claim fence before replacement claim.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
 
     let second = repo
         .fetch_next_with_claim_id(&types, "worker-repeat-2")
@@ -660,11 +689,94 @@ async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgP
     assert!(processed_at.is_some());
 }
 
+async fn stale_snapshot_claim_fresh_recheck_reconciles_completion(pool: &PgPool) {
+    sqlx::query("DELETE FROM platform.domain_events")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM platform.domain_event_completion")
+        .execute(pool)
+        .await
+        .unwrap();
+    let event_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), 'test.stale_snapshot', '{}', now()) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM platform.domain_events WHERE id = $1 FOR UPDATE")
+        .bind(event_id)
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+
+    // Competing claim takes its statement snapshot while the holder owns the
+    // row, then sleeps before evaluating the row lock. The holder inserts a
+    // completion row and commits/releases while that older snapshot is in use.
+    let competitor_pool = pool.clone();
+    let competitor = tokio::spawn(async move {
+        let mut tx = competitor_pool.begin().await.unwrap();
+        let locked_row: Option<uuid::Uuid> = sqlx::query_scalar(
+            r#"
+            SELECT id
+            FROM platform.domain_events
+            WHERE id = $1
+              AND (SELECT 1 FROM pg_sleep(0.3) LIMIT 1) = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform.domain_event_completion c WHERE c.event_id = $1
+              )
+            FOR UPDATE SKIP LOCKED
+            "#,
+        )
+        .bind(event_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap();
+        // The old snapshot sees no completion row yet still obtains the row
+        // after the holder releases it; fresh recheck must reconcile it.
+        assert_eq!(locked_row, Some(event_id));
+        let reconciled = super::outbox::reconcile_locked_completion(&mut tx, event_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        reconciled
+    });
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    sqlx::query(
+        "INSERT INTO platform.domain_event_completion (event_id, completed_at) VALUES ($1, NOW())",
+    )
+    .bind(event_id)
+    .execute(&mut *holder)
+    .await
+    .unwrap();
+    holder.commit().await.unwrap();
+
+    assert!(competitor.await.unwrap());
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_some());
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM platform.domain_event_completion")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+}
+
 async fn untimed_paths_work_without_resolution_migration(pool: &PgPool) {
     pool.execute(sqlx::raw_sql(
         "DROP TABLE IF EXISTS platform.domain_event_completion;
          DROP TABLE IF EXISTS platform.job_outcome_resolution;
-         DROP TABLE IF EXISTS platform.job_claim_recovery;",
+         DROP TABLE IF EXISTS platform.job_claim_recovery;
+         DROP TABLE IF EXISTS platform.job_shutdown_marker;",
     ))
     .await
     .unwrap();
@@ -811,12 +923,36 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
 
     let repo = JobRepository::new(pool.clone());
     let job_type = "crash.shutdown";
-    // Claiming this job consumes the final permitted attempt (attempts 0 -> 1
-    // with max_attempts 1). Recovery must still retry rather than dead-letter.
+    let types = [job_type.to_string()];
+    // Prior ordinary crash consumes the ordinary grace on the final attempt.
     let job_id = repo
         .create(job_type, json!({}), &JobConfig::new().with_max_attempts(1))
         .await
         .unwrap();
+    let first_claim = repo
+        .fetch_next_with_claim_id(&types, "worker-ordinary-crash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_claim.attempts, 1);
+    repo.reset_stalled(job_id).await.unwrap();
+    let recovered = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, JobStatus::Pending);
+    assert_eq!(recovered.attempts, 0);
+    let dead_letters = PgDeadLetterRepository::new(pool.clone())
+        .list(DeadLetterFilters {
+            job_type: Some(job_type.to_string()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(dead_letters.is_empty());
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // Replacement claim now crashes during an actual shutdown on its final
+    // permitted attempt; shutdown grace is separate from the spent ordinary
+    // grace and must still restore it for retry.
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let mut registry = JobRegistry::new();
     registry.register(HangsDuringShutdown {
@@ -834,9 +970,24 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
 
     started_rx.await.expect("handler should start");
     controller.signal();
-    // The timed claim marker was committed atomically with the claim; abort
-    // before the 5s drain deadline triggers disposition, simulating a hard
-    // process crash after shutdown was requested on the final attempt.
+    let marker_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let marked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM platform.job_shutdown_marker WHERE job_id = $1)",
+        )
+        .bind(job_id.into_inner())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if marked {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < marker_deadline,
+            "runner must persist durable shutdown marker before drain deadline"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     runner_task.abort();
     assert!(runner_task.await.unwrap_err().is_cancelled());
 
@@ -862,7 +1013,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     assert_eq!(
         pending.status,
         JobStatus::Pending,
-        "final permitted attempt interrupted during shutdown must retry, not dead-letter"
+        "shutdown grace must retry the final attempt even after a prior ordinary crash"
     );
     assert_eq!(pending.attempts, 0);
     let dead_letters = PgDeadLetterRepository::new(pool.clone())
@@ -874,9 +1025,10 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
         .await
         .unwrap();
     assert!(dead_letters.is_empty());
+    tokio::time::sleep(Duration::from_millis(1100)).await;
 
     let replacement = repo
-        .fetch_next(&[job_type.to_string()])
+        .fetch_next(&types)
         .await
         .unwrap()
         .expect("recovered final-attempt job should be claimable");

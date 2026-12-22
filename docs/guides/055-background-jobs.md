@@ -563,9 +563,12 @@ handler completes, its outcome gets a bounded primary write with a durable
 outcome-resolution fallback (`platform.job_outcome_resolution`) so recovery
 applies the completed outcome instead of rerunning it; if both primary and
 fallback fail, shutdown reports `OutcomeSettlementUnresolved`. Timed Postgres
-claims also record an atomic recoverable-claim marker so crash recovery grants
-one durable grace retry on the final permitted attempt; repeated crashes without
-that grace still consume attempts and dead-letter normally. Repeated signals
+claims also record an atomic recoverable-claim marker; shutdown writes a
+separate durable marker so recovery grants distinct one-shot graces for an
+ordinary final-attempt crash and a shutdown-interrupted final-attempt crash,
+while repeated ordinary crashes still consume attempts and dead-letter normally.
+Recovery sets a short claim fence so a late fallback applies to the recovered
+pending row instead of a replacement rerunning the completed work. Repeated signals
 keep the original deadlines and cannot duplicate disposition work. Use the
 `*_with_timing` variants when you need to configure the settlement window
 explicitly with `ShutdownTiming`; timed claim fetching requires a store with

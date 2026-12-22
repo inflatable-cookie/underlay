@@ -23,8 +23,18 @@ CREATE TABLE platform.job_outcome_resolution (
 
 CREATE TABLE platform.job_claim_recovery (
     job_id UUID PRIMARY KEY,
-    used BOOLEAN NOT NULL DEFAULT FALSE,
+    ordinary_used BOOLEAN NOT NULL DEFAULT FALSE,
+    shutdown_used BOOLEAN NOT NULL DEFAULT FALSE,
+    claim_fence_until TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE platform.job_shutdown_marker (
+    job_id UUID PRIMARY KEY,
+    attempts INT NOT NULL,
+    claimed_by TEXT,
+    claimed_at TIMESTAMPTZ,
+    marked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE platform.domain_event_completion (
@@ -33,5 +43,6 @@ CREATE TABLE platform.domain_event_completion (
 );
 
 COMMENT ON TABLE platform.job_outcome_resolution IS 'Completed job outcomes awaiting application to the job row during recovery';
-COMMENT ON TABLE platform.job_claim_recovery IS 'Per-job one-shot grace for retrying a final attempt interrupted by timed shutdown';
+COMMENT ON TABLE platform.job_claim_recovery IS 'Per-job separate one-shot ordinary-crash and shutdown grace flags plus recovered-claim claim fence';
+COMMENT ON TABLE platform.job_shutdown_marker IS 'Durable shutdown request marker for the active timed job claim';
 COMMENT ON TABLE platform.domain_event_completion IS 'Completed outbox events awaiting processed_at reconciliation';

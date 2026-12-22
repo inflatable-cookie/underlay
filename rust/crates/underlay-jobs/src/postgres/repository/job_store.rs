@@ -31,39 +31,40 @@ async fn claim_next(
         .bind(claim_id)
         .execute(&mut *tx)
         .await?;
-    let query = if recoverable_marker.is_some() {
-        r#"
-        WITH claimable AS (
-            SELECT id
-            FROM platform.job
-            WHERE status = 'pending'
-              AND job_type = ANY($1)
-              AND (scheduled_for IS NULL OR scheduled_for <= $2)
-            ORDER BY priority DESC, scheduled_for NULLS FIRST, created_at
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-        )
-        UPDATE platform.job j
-        SET status = 'running',
-            claimed_at = $2,
-            claimed_by = $3,
-            started_at = $2,
-            heartbeat_at = $2,
-            last_error = $4,
-            attempts = attempts + 1
-        FROM claimable c
-        WHERE j.id = c.id
-        RETURNING j.*
-        "#
+    let has_resolution_table: bool =
+        sqlx::query_scalar("SELECT to_regclass('platform.job_outcome_resolution') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    let has_recovery_table: bool =
+        sqlx::query_scalar("SELECT to_regclass('platform.job_claim_recovery') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    let resolution_guard = if has_resolution_table {
+        "AND NOT EXISTS (SELECT 1 FROM platform.job_outcome_resolution r WHERE r.job_id = j.id)"
     } else {
+        ""
+    };
+    let fence_guard = if has_recovery_table {
+        "AND NOT EXISTS (SELECT 1 FROM platform.job_claim_recovery r WHERE r.job_id = j.id AND r.claim_fence_until > NOW())"
+    } else {
+        ""
+    };
+    let marker_assignment = if recoverable_marker.is_some() {
+        ", last_error = $4"
+    } else {
+        ""
+    };
+    let query = format!(
         r#"
         WITH claimable AS (
-            SELECT id
-            FROM platform.job
-            WHERE status = 'pending'
-              AND job_type = ANY($1)
-              AND (scheduled_for IS NULL OR scheduled_for <= $2)
-            ORDER BY priority DESC, scheduled_for NULLS FIRST, created_at
+            SELECT j.id
+            FROM platform.job j
+            WHERE j.status = 'pending'
+              AND j.job_type = ANY($1)
+              AND (j.scheduled_for IS NULL OR j.scheduled_for <= $2)
+              {resolution_guard}
+              {fence_guard}
+            ORDER BY j.priority DESC, j.scheduled_for NULLS FIRST, j.created_at
             LIMIT 1
             FOR UPDATE SKIP LOCKED
         )
@@ -74,12 +75,13 @@ async fn claim_next(
             started_at = $2,
             heartbeat_at = $2,
             attempts = attempts + 1
+            {marker_assignment}
         FROM claimable c
         WHERE j.id = c.id
         RETURNING j.*
         "#
-    };
-    let mut request = sqlx::query_as::<_, JobRow>(query)
+    );
+    let mut request = sqlx::query_as::<_, JobRow>(sqlx::AssertSqlSafe(query))
         .bind(allowed_types)
         .bind(now)
         .bind(claim_id);
@@ -160,6 +162,10 @@ impl JobStore for JobRepository {
 
     async fn interrupt_claimed(&self, job: &Job, reason: &str) -> Result<JobInterruptionOutcome> {
         JobRepository::interrupt_claimed(self, job, reason).await
+    }
+
+    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
+        JobRepository::mark_shutdown_requested(self, job).await
     }
 
     async fn record_outcome_resolution(

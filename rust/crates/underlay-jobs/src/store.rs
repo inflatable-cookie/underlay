@@ -149,6 +149,14 @@ pub trait JobStore: Send + Sync {
         Ok(JobInterruptionOutcome::Unsupported)
     }
 
+    /// Persist a durable marker that shutdown was observed while this claimed
+    /// job was in flight, allowing recovery to grant a separate shutdown crash
+    /// grace even after an ordinary crash used the ordinary grace.
+    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool, Self::Error> {
+        let _ = job;
+        Ok(false)
+    }
+
     /// Persist a completed outcome to a separate durable resolution record
     /// when the normal settlement write fails or misses its shutdown deadline.
     ///

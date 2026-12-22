@@ -251,6 +251,40 @@ impl JobRepository {
         Ok(outcome)
     }
 
+    /// Record durable evidence that shutdown was observed for this active claim.
+    ///
+    /// Fenced to the running claim so a stale worker cannot mark a replacement.
+    pub async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
+        let result = sqlx::query(
+            r#"
+            INSERT INTO platform.job_shutdown_marker (
+                job_id, attempts, claimed_by, claimed_at, marked_at
+            )
+            SELECT $1, $2, $3, $4, NOW()
+            WHERE EXISTS (
+                SELECT 1 FROM platform.job
+                WHERE id = $1
+                  AND status = 'running'
+                  AND attempts = $2
+                  AND claimed_by IS NOT DISTINCT FROM $3
+                  AND claimed_at IS NOT DISTINCT FROM $4
+            )
+            ON CONFLICT (job_id) DO UPDATE SET
+                attempts = EXCLUDED.attempts,
+                claimed_by = EXCLUDED.claimed_by,
+                claimed_at = EXCLUDED.claimed_at,
+                marked_at = EXCLUDED.marked_at
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Persist a completed outcome resolution without touching the job row.
     ///
     /// Used as the bounded settlement fallback when the normal outcome write
@@ -285,6 +319,11 @@ impl JobRepository {
             .bind(job.id.to_string())
             .execute(&mut *tx)
             .await?;
+        let job_status: Option<String> =
+            sqlx::query_scalar("SELECT status FROM platform.job WHERE id = $1")
+                .bind(to_raw(job.id))
+                .fetch_optional(&mut *tx)
+                .await?;
         sqlx::query(
             r#"
             INSERT INTO platform.job_outcome_resolution (
@@ -316,6 +355,12 @@ impl JobRepository {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        if job_status.as_deref() == Some("pending") {
+            // Recovery already returned this job to the queue before the
+            // completed outcome arrived. Apply the resolution immediately while
+            // the claim-exclusion fence keeps replacements from claiming it.
+            self.reset_stalled(job.id).await?;
+        }
         Ok(true)
     }
 

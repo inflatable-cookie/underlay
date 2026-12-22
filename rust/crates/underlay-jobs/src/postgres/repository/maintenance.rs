@@ -69,6 +69,10 @@ impl JobRepository {
             sqlx::query_scalar("SELECT to_regclass('platform.job_claim_recovery') IS NOT NULL")
                 .fetch_one(&mut *tx)
                 .await?;
+        let has_marker_table: bool =
+            sqlx::query_scalar("SELECT to_regclass('platform.job_shutdown_marker') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await?;
 
         if has_resolution_table {
             let resolution = sqlx::query_as::<_, OutcomeResolutionRow>(
@@ -103,9 +107,12 @@ impl JobRepository {
                         && row.claimed_by == resolution.claimed_by
                         && row.claimed_at == resolution.claimed_at
                 });
+                let applies_to_pending = row.as_ref().is_some_and(|row| row.status == "pending");
 
-                if matches_claim {
-                    let row = row.expect("matches_claim checked Some");
+                if matches_claim || applies_to_pending {
+                    let mut row = row.expect("matches_claim/applies_to_pending checked Some");
+                    let effective_attempts = resolution.attempts;
+                    row.attempts = effective_attempts;
                     let error_history: Value =
                         sqlx::query_scalar("SELECT error_history FROM platform.job WHERE id = $1")
                             .bind(to_raw(job_id))
@@ -118,6 +125,7 @@ impl JobRepository {
                             UPDATE platform.job
                             SET status = 'succeeded',
                                 finished_at = $2,
+                                attempts = $3,
                                 last_error = NULL,
                                 updated_at = NOW()
                             WHERE id = $1
@@ -125,6 +133,7 @@ impl JobRepository {
                         )
                         .bind(to_raw(job_id))
                         .bind(resolution.recorded_at)
+                        .bind(effective_attempts)
                         .execute(&mut *tx)
                         .await?;
                     } else {
@@ -132,13 +141,13 @@ impl JobRepository {
                         let mut history = error_history;
                         if let Value::Array(ref mut entries) = history {
                             entries.push(serde_json::to_value(JobErrorRecord {
-                                attempt: row.attempts,
+                                attempt: effective_attempts,
                                 error: error_message.clone(),
                                 at: resolution.recorded_at,
                             })?);
                         }
-                        let should_retry =
-                            !resolution.is_permanent && row.attempts < resolution.max_attempts;
+                        let should_retry = !resolution.is_permanent
+                            && effective_attempts < resolution.max_attempts;
                         if should_retry {
                             let retry_at = resolution.recorded_at
                                 + chrono::Duration::milliseconds(resolution.retry_delay_ms);
@@ -231,30 +240,79 @@ impl JobRepository {
 
         let is_timed_marker = row.last_error.as_deref() == Some(SHUTDOWN_DRAIN_MARKER);
         let final_attempt = row.attempts >= row.max_attempts;
+        let mut marker_consumed = false;
         if is_timed_marker && final_attempt && has_recovery_table {
             sqlx::query(
                 r#"
-                INSERT INTO platform.job_claim_recovery (job_id, used, updated_at)
-                VALUES ($1, FALSE, NOW())
+                INSERT INTO platform.job_claim_recovery (
+                    job_id, ordinary_used, shutdown_used, updated_at
+                )
+                VALUES ($1, FALSE, FALSE, NOW())
                 ON CONFLICT (job_id) DO NOTHING
                 "#,
             )
             .bind(to_raw(job_id))
             .execute(&mut *tx)
             .await?;
-            let used: bool = sqlx::query_scalar(
-                "SELECT used FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
+            let (ordinary_used, shutdown_used): (bool, bool) = sqlx::query_as(
+                "SELECT ordinary_used, shutdown_used FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
             )
             .bind(to_raw(job_id))
             .fetch_one(&mut *tx)
             .await?;
-            if !used {
+
+            let shutdown_marker_matches = if has_marker_table {
+                sqlx::query_scalar(
+                    r#"
+                    SELECT EXISTS (
+                        SELECT 1 FROM platform.job_shutdown_marker
+                        WHERE job_id = $1
+                          AND attempts = $2
+                          AND claimed_by IS NOT DISTINCT FROM $3
+                          AND claimed_at IS NOT DISTINCT FROM $4
+                    )
+                    "#,
+                )
+                .bind(to_raw(job_id))
+                .bind(row.attempts)
+                .bind(&row.claimed_by)
+                .bind(row.claimed_at)
+                .fetch_one(&mut *tx)
+                .await?
+            } else {
+                false
+            };
+
+            let use_shutdown_grace = shutdown_marker_matches && !shutdown_used;
+            let use_ordinary_grace = !shutdown_marker_matches && !ordinary_used;
+            if use_shutdown_grace || use_ordinary_grace {
+                if use_shutdown_grace {
+                    sqlx::query(
+                        "UPDATE platform.job_claim_recovery SET shutdown_used = TRUE, updated_at = NOW() WHERE job_id = $1",
+                    )
+                    .bind(to_raw(job_id))
+                    .execute(&mut *tx)
+                    .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE platform.job_claim_recovery SET ordinary_used = TRUE, updated_at = NOW() WHERE job_id = $1",
+                    )
+                    .bind(to_raw(job_id))
+                    .execute(&mut *tx)
+                    .await?;
+                }
                 sqlx::query(
-                    "UPDATE platform.job_claim_recovery SET used = TRUE, updated_at = NOW() WHERE job_id = $1",
+                    "UPDATE platform.job_claim_recovery SET claim_fence_until = NOW() + INTERVAL '1 second', updated_at = NOW() WHERE job_id = $1",
                 )
                 .bind(to_raw(job_id))
                 .execute(&mut *tx)
                 .await?;
+                if has_marker_table {
+                    sqlx::query("DELETE FROM platform.job_shutdown_marker WHERE job_id = $1")
+                        .bind(to_raw(job_id))
+                        .execute(&mut *tx)
+                        .await?;
+                }
                 sqlx::query(
                     r#"
                     UPDATE platform.job
@@ -272,9 +330,18 @@ impl JobRepository {
                 .bind(to_raw(job_id))
                 .execute(&mut *tx)
                 .await?;
-                tx.commit().await?;
-                return Ok(());
+                marker_consumed = true;
             }
+        }
+        if marker_consumed {
+            tx.commit().await?;
+            return Ok(());
+        }
+        if has_marker_table {
+            sqlx::query("DELETE FROM platform.job_shutdown_marker WHERE job_id = $1")
+                .bind(to_raw(job_id))
+                .execute(&mut *tx)
+                .await?;
         }
 
         sqlx::query(
@@ -307,6 +374,22 @@ impl JobRepository {
         .bind(to_raw(job_id))
         .execute(&mut *tx)
         .await?;
+        if is_timed_marker && has_recovery_table && row.attempts < row.max_attempts {
+            sqlx::query(
+                r#"
+                INSERT INTO platform.job_claim_recovery (
+                    job_id, ordinary_used, shutdown_used, claim_fence_until, updated_at
+                )
+                VALUES ($1, FALSE, FALSE, NOW() + INTERVAL '1 second', NOW())
+                ON CONFLICT (job_id) DO UPDATE SET
+                    claim_fence_until = NOW() + INTERVAL '1 second',
+                    updated_at = NOW()
+                "#,
+            )
+            .bind(to_raw(job_id))
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
 
         Ok(())

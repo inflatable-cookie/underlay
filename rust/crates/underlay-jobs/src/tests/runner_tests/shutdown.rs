@@ -425,6 +425,40 @@ async fn permanently_stalled_outcome_write_is_bounded_and_records_resolution() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn shutdown_marker_failure_is_reported_and_stops_settlement() {
+    let store = Arc::new(MemStore {
+        marker_fails: true,
+        ..Default::default()
+    });
+    let job = make_test_job("test.hanging");
+    let job_id = job.id;
+    store.queue.lock().unwrap().push(job);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(hanging_handler(started_tx));
+    let runner = JobRunner::new(store.clone(), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal.signal();
+    });
+    let result = runner
+        .run_until_shutdown_with_timing(&receiver, ShutdownTiming::new(Duration::from_secs(1)))
+        .await;
+    assert!(
+        matches!(
+            result,
+            Err(JobRunnerShutdownError::ShutdownMarkerFailed { job_id: id }) if id == job_id
+        ),
+        "failed shutdown marker must fail explicitly, got {result:?}"
+    );
+    assert!(store.successes.lock().unwrap().is_empty());
+    assert!(store.interruptions.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn hanging_fetch_is_bounded_and_reconciled_at_drain_deadline() {
     let store = Arc::new(MemStore {
         hang_fetch: true,

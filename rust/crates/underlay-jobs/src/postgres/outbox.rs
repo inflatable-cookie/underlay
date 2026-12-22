@@ -578,6 +578,32 @@ impl OutboxBackend for PgPool {
             return Ok(ProcessOneOutcome::Empty);
         };
 
+        // Recheck completion with a fresh statement snapshot after acquiring
+        // the row lock. A concurrent claim statement can have taken an older
+        // snapshot before the completion insert committed and still reach this
+        // row after the prior owner released its lock; this fresh check fences
+        // that ordering and applies the completion without delivering the event.
+        if has_completion_table {
+            let row_id: uuid::Uuid = row.get("id");
+            let completed = await_stage(
+                reconcile_locked_completion(&mut tx, row_id),
+                drain,
+                StageDeadline::Settlement,
+                "apply locked completed event resolution",
+            )
+            .await?;
+            if completed {
+                await_stage(
+                    tx.commit(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "commit locked completed event resolution",
+                )
+                .await?;
+                return Ok(ProcessOneOutcome::Empty);
+            }
+        }
+
         if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
             await_stage(
                 tx.rollback(),
@@ -1439,6 +1465,39 @@ where
         result = &mut guarded => HandlerCallOutcome::Completed(result),
         signal_at = &mut interrupted => HandlerCallOutcome::Interrupted(signal_at),
     }
+}
+
+pub(super) async fn reconcile_locked_completion(
+    conn: &mut sqlx::PgConnection,
+    event_id: uuid::Uuid,
+) -> Result<bool, sqlx::Error> {
+    let completed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM platform.domain_event_completion WHERE event_id = $1)",
+    )
+    .bind(event_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !completed {
+        return Ok(false);
+    }
+    sqlx::query(
+        r#"
+        UPDATE platform.domain_events e
+        SET processed_at = COALESCE(
+            e.processed_at,
+            (SELECT c.completed_at FROM platform.domain_event_completion c WHERE c.event_id = e.id)
+        )
+        WHERE e.id = $1
+        "#,
+    )
+    .bind(event_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM platform.domain_event_completion WHERE event_id = $1")
+        .bind(event_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(true)
 }
 
 async fn record_event_completion_resolution(

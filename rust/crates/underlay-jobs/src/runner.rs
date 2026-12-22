@@ -97,6 +97,8 @@ pub enum JobRunnerShutdownError<E> {
     /// Both the normal outcome write and durable outcome resolution fallback
     /// failed or missed the settlement deadline.
     OutcomeSettlementUnresolved { job_id: JobId },
+    /// The durable shutdown marker could not be recorded for the active claim.
+    ShutdownMarkerFailed { job_id: JobId },
     /// Cancelling an in-flight fetch required claim reconciliation, but the
     /// store does not implement it.
     ClaimReconciliationUnsupported { claim_id: String },
@@ -121,6 +123,10 @@ impl<E: std::fmt::Display> std::fmt::Display for JobRunnerShutdownError<E> {
                 f,
                 "completed job {job_id} outcome could not be durably resolved before the settlement deadline"
             ),
+            Self::ShutdownMarkerFailed { job_id } => write!(
+                f,
+                "shutdown marker could not be recorded for active job {job_id}"
+            ),
             Self::ClaimReconciliationUnsupported { claim_id } => write!(
                 f,
                 "job store cannot reconcile cancelled claim {claim_id}"
@@ -140,6 +146,7 @@ impl<E: std::error::Error + 'static> std::error::Error for JobRunnerShutdownErro
             Self::InterruptionUnsupported { .. }
             | Self::InterruptionTimedOut { .. }
             | Self::OutcomeSettlementUnresolved { .. }
+            | Self::ShutdownMarkerFailed { .. }
             | Self::ClaimReconciliationUnsupported { .. }
             | Self::ClaimReconciliationTimedOut { .. } => None,
         }
@@ -681,7 +688,25 @@ where
                 }
                 signal_at = receiver.wait() => signal_at,
             };
-            timing.drain_deadline(signal_at)
+            let drain_deadline = timing.drain_deadline(signal_at);
+            match tokio::time::timeout_at(drain_deadline, self.store.mark_shutdown_requested(job))
+                .await
+            {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => {
+                    drop(dispatch);
+                    return Err(JobRunnerShutdownError::ShutdownMarkerFailed { job_id: job.id });
+                }
+                Ok(Err(error)) => {
+                    drop(dispatch);
+                    return Err(JobRunnerShutdownError::Store(error));
+                }
+                Err(_) => {
+                    drop(dispatch);
+                    return Err(JobRunnerShutdownError::ShutdownMarkerFailed { job_id: job.id });
+                }
+            }
+            drain_deadline
         };
 
         enum WaitOutcome {
