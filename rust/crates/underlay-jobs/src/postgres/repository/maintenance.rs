@@ -4,6 +4,7 @@ use crate::postgres::postgres_rows::JobRow;
 use crate::Job;
 use underlay_core::Uuid;
 
+use super::status::SHUTDOWN_DRAIN_MARKER;
 use super::{to_raw, JobRepository, Result};
 
 impl JobRepository {
@@ -35,13 +36,24 @@ impl JobRepository {
             r#"
             WITH reset AS (
                 UPDATE platform.job
-                SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
+                SET status = CASE
+                        WHEN attempts < max_attempts OR last_error = $2 THEN 'pending'
+                        ELSE 'failed'
+                    END,
+                    attempts = CASE
+                        WHEN last_error = $2 THEN GREATEST(0, attempts - 1)
+                        ELSE attempts
+                    END,
                     claimed_at = NULL,
                     claimed_by = NULL,
                     started_at = NULL,
                     heartbeat_at = NULL,
-                    finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE NOW() END,
+                    finished_at = CASE
+                        WHEN attempts < max_attempts OR last_error = $2 THEN NULL
+                        ELSE NOW()
+                    END,
                     last_error = CASE
+                        WHEN last_error = $2 THEN 'Job interrupted by worker shutdown and recovered after stall'
                         WHEN attempts < max_attempts THEN 'Job stalled and was reset'
                         ELSE 'Job stalled and exceeded max_attempts'
                     END
@@ -59,6 +71,7 @@ impl JobRepository {
             "#,
         )
         .bind(to_raw(job_id))
+        .bind(SHUTDOWN_DRAIN_MARKER)
         .execute(&self.pool)
         .await?;
 

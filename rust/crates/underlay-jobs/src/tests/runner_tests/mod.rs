@@ -35,6 +35,10 @@ struct MemStore {
     interrupt_errors: Mutex<bool>,
     interruptions: Mutex<Vec<InterruptionCall>>,
     mark_success_delay: Mutex<Option<Duration>>,
+    unsupported_claim_fetch: bool,
+    hang_fetch: bool,
+    reconcile_calls: Mutex<Vec<String>>,
+    marker_calls: Mutex<Vec<JobId>>,
     successes: Mutex<Vec<JobId>>,
     failures: Mutex<Vec<JobId>>,
     failure_calls: Mutex<Vec<FailureCall>>,
@@ -70,6 +74,38 @@ impl JobStore for Arc<MemStore> {
             .iter()
             .position(|j| self.ignore_allowed_types || allowed_types.contains(&j.job_type));
         Ok(idx.map(|i| q.remove(i)))
+    }
+
+    async fn fetch_next_with_claim_id(
+        &self,
+        allowed_types: &[String],
+        _claim_id: &str,
+    ) -> Result<Option<Job>, Self::Error> {
+        if self.hang_fetch {
+            std::future::pending::<()>().await;
+        }
+        self.fetch_next(allowed_types).await
+    }
+
+    fn supports_claim_reconciliation(&self) -> bool {
+        !self.unsupported_claim_fetch
+    }
+
+    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool, Self::Error> {
+        self.marker_calls.lock().unwrap().push(job.id);
+        Ok(true)
+    }
+
+    async fn reconcile_claim(
+        &self,
+        claim_id: &str,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome, Self::Error> {
+        self.reconcile_calls
+            .lock()
+            .unwrap()
+            .push(format!("{claim_id}:{reason}"));
+        Ok(JobInterruptionOutcome::LostOwnership)
     }
 
     async fn mark_success(&self, job: &Job) -> Result<JobCompletionOutcome, Self::Error> {

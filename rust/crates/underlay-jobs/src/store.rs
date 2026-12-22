@@ -132,6 +132,18 @@ pub trait JobStore: Send + Sync {
         Ok(JobInterruptionOutcome::Unsupported)
     }
 
+    /// Record durable evidence that shutdown was requested while this claimed
+    /// job is in flight, before it has an outcome or interruption disposition.
+    ///
+    /// Recovery can use this marker to restore the claimed attempt for retry
+    /// instead of consuming or dead-lettering the final permitted attempt if
+    /// the worker crashes before disposition is written. The default is a
+    /// no-op returning `false` for stores that cannot persist the marker.
+    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool, Self::Error> {
+        let _ = job;
+        Ok(false)
+    }
+
     /// Reconcile a claim made under `claim_id` whose fetch future was
     /// cancelled before its response was observed.
     ///

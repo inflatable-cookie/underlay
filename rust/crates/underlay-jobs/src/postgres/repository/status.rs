@@ -7,6 +7,8 @@ use underlay_core::Uuid;
 
 use super::{to_raw, JobRepository, RepoError, Result};
 
+pub(super) const SHUTDOWN_DRAIN_MARKER: &str = "worker shutdown requested; drain in progress";
+
 impl JobRepository {
     /// Mark a job as running (called when execution starts).
     #[instrument(skip(self))]
@@ -158,7 +160,8 @@ impl JobRepository {
             WITH updated_job AS (
                 UPDATE platform.job
                 SET status = 'succeeded',
-                    finished_at = $2
+                    finished_at = $2,
+                    last_error = CASE WHEN last_error = $4 THEN NULL ELSE last_error END
                 WHERE id = $1 AND status = 'running' AND attempts = $3
                 RETURNING job_type
             )
@@ -170,6 +173,7 @@ impl JobRepository {
         .bind(to_raw(job_id))
         .bind(now)
         .bind(expected_attempts)
+        .bind(SHUTDOWN_DRAIN_MARKER)
         .execute(conn)
         .await?;
 
@@ -245,6 +249,40 @@ impl JobRepository {
         let outcome = Self::interrupt_claimed_in_tx(&mut tx, job, reason).await?;
         tx.commit().await?;
         Ok(outcome)
+    }
+
+    /// Persist durable evidence that shutdown was requested while this claimed
+    /// job is still running.
+    ///
+    /// Fences on the running claim. If the worker later crashes before writing
+    /// an outcome or interruption disposition, stalled-job recovery can use this
+    /// marker to restore the attempt increment and retry instead of consuming
+    /// or dead-lettering the final permitted attempt.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the update fails.
+    pub async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE platform.job
+            SET last_error = $2,
+                updated_at = NOW()
+            WHERE id = $1
+              AND status = 'running'
+              AND attempts = $3
+              AND claimed_by IS NOT DISTINCT FROM $4
+              AND claimed_at IS NOT DISTINCT FROM $5
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind(SHUTDOWN_DRAIN_MARKER)
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// Reconcile a claim identified by its unique claiming worker id after a

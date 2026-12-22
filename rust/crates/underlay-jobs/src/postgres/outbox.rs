@@ -521,29 +521,23 @@ impl OutboxBackend for PgPool {
         let occurred_at = event.occurred_at;
         match invoke_handler_with_shutdown(timeout, drain, handler, event).await {
             HandlerCallOutcome::Completed(Ok(())) => {
-                await_stage(
-                    sqlx::query(
-                        r#"
-                        UPDATE platform.domain_events
-                        SET processed_at = $1
-                        WHERE id = $2
-                        "#,
-                    )
-                    .bind(Utc::now())
-                    .bind(event_id)
-                    .execute(&mut *tx),
-                    drain,
-                    StageDeadline::Settlement,
-                    "mark outbox event processed",
+                // Once the handler has completed its side effect, durably mark
+                // and commit the event. This outcome settlement is never
+                // cancelled by shutdown, because rolling it back would deliver
+                // the already-completed event again.
+                sqlx::query(
+                    r#"
+                    UPDATE platform.domain_events
+                    SET processed_at = $1
+                    WHERE id = $2
+                    "#,
                 )
-                .await?;
-                await_stage(
-                    tx.commit(),
-                    drain,
-                    StageDeadline::Settlement,
-                    "commit processed event",
-                )
-                .await?;
+                .bind(Utc::now())
+                .bind(event_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(OutboxProcessError::Backend)?;
+                tx.commit().await.map_err(OutboxProcessError::Backend)?;
                 info!(
                     %event_id,
                     %event_type,

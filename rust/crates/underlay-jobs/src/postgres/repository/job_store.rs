@@ -120,6 +120,10 @@ impl JobStore for JobRepository {
         JobRepository::interrupt_claimed(self, job, reason).await
     }
 
+    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
+        JobRepository::mark_shutdown_requested(self, job).await
+    }
+
     async fn reconcile_claim(
         &self,
         claim_id: &str,

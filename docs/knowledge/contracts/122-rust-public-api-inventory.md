@@ -83,16 +83,18 @@ The tables identify previous crates by their Cargo package names.
   insertion, and SQL semantics. `JobStore`, `DeadLetterStore`, and
   `DomainEventWriter` are app-facing contracts. `JobStore` includes additive
   defaulted `interrupt_claimed`, `fetch_next_with_claim_id`,
-  `supports_claim_reconciliation`, and `reconcile_claim` methods used by timed
-  graceful shutdown; Postgres implements them with
-  `JobRepository::interrupt_claimed`, `interrupt_claimed_in_tx`, and
-  `reconcile_claim`. Timed shutdown entry points are additive:
+  `supports_claim_reconciliation`, `mark_shutdown_requested`, and
+  `reconcile_claim` methods used by timed graceful shutdown; Postgres
+  implements them with `JobRepository::interrupt_claimed`,
+  `interrupt_claimed_in_tx`, `mark_shutdown_requested`, and `reconcile_claim`. Timed shutdown entry points are additive:
   `JobRunner::run_until_shutdown_with_timeout` / `_with_timing`,
   `PostgresJobRunnerShutdownExt::run_with_notifier_until_shutdown_with_timeout` /
   `_with_timing`, and the matching outbox `*_until_shutdown_with_timeout` /
-  `*_with_timing` methods. Outbox timed shutdown reports unresolved database
-  stages through `OutboxShutdownError`. Existing untimed shutdown signatures and
-  table name `platform.domain_events` stay unchanged.
+  `*_with_timing` methods. Outbox timed shutdown reports unresolved pre-handler
+  or rollback database stages through `OutboxShutdownError`; completed
+  success updates/commits persist without being cancelled by shutdown. Existing
+  untimed shutdown signatures and table name `platform.domain_events` stay
+  unchanged.
 - Devtools retains bundle refs, build/publish/pull/run options and reports, and
   serialized package shapes. Replay refs require a pinned SHA-256 digest.
   `MigrationOrchestrator`, plugin traits, verification rules, and persisted

@@ -559,11 +559,14 @@ Use `ShutdownController` from your signal handler and hand its receiver to the
 runner with a shutdown timeout. The first signal stops new claims immediately;
 in-flight work gets the full drain window to finish, and unfinished jobs are
 restored to `pending` for retry through `JobStore::interrupt_claimed`. Once a
-handler completes, its outcome write is awaited under a separate bounded
-settlement window rather than resetting the completed work. Repeated signals
+handler completes, its outcome write is always awaited to durable settlement
+rather than resetting the completed work, even if it outlives the nominal
+settlement window. While draining, Postgres records a durable shutdown marker
+so crash recovery retries even on the final permitted attempt. Repeated signals
 keep the original deadlines and cannot duplicate disposition work. Use the
 `*_with_timing` variants when you need to configure the settlement window
-explicitly with `ShutdownTiming`.
+explicitly with `ShutdownTiming`; timed claim fetching requires a store with
+`supports_claim_reconciliation`.
 
 ```rust
 use std::time::Duration;
@@ -587,8 +590,10 @@ Outbox loops expose the same timed contract:
 `run_with_notifier_until_shutdown_with_timeout` and
 `run_polling_until_shutdown_with_timeout` (plus `*_with_timing` variants). An
 interrupted outbox handler rolls back its transaction under the settlement
-window so the event stays unprocessed for retry; a stalled database stage
-surfaces `OutboxShutdownError::UnresolvedDisposition` instead of hanging.
+window so the event stays unprocessed for retry; a stalled pre-handler or
+rollback stage surfaces `OutboxShutdownError::UnresolvedDisposition` instead of
+hanging, while a completed handler's processed update/commit is always allowed
+to persist so another processor does not redeliver it.
 
 ### Monitoring
 

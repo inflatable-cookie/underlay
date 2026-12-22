@@ -11,16 +11,19 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   shutdown variants for `JobRunner`, the Postgres notification runner, and
   `OutboxProcessor`, durable `JobStore::interrupt_claimed` disposition, and
   claim reconciliation (`JobRepository::interrupt_claimed`,
-  `interrupt_claimed_in_tx`, and `reconcile_claim`). The first shutdown signal
-  stops new claims and anchors a full drain window; a separate settlement window
-  bounds outcome writes, interruption evidence, claim reconciliation, and
-  outbox rollback/commit. Unfinished claimed jobs are restored to `pending`
-  without dead-lettering or attempt inflation, completed handler outcomes are
-  never reset into duplicate retries, and an interrupted outbox event rolls
-  back unprocessed or reports `OutboxShutdownError` when a database stage
-  stalls. Repeated signals are ignored and existing untimed shutdown entry
-  points are unchanged. Impact class: `additive`; consumers change nothing
-  until they adopt the new entry points. See
+  `interrupt_claimed_in_tx`, `mark_shutdown_requested`, and `reconcile_claim`).
+  The first shutdown signal stops new claims and anchors a full drain window; a
+  separate settlement window bounds interruption evidence, claim reconciliation,
+  and outbox rollback. Unfinished claimed jobs are restored to `pending`
+  without dead-lettering or attempt inflation, completed handler outcomes and
+  completed outbox processed updates/commits always persist without being
+  reset into duplicate retries, and a durable shutdown marker lets crash
+  recovery retry even on the final permitted attempt. Pre-handler and rollback
+  outbox stalls report `OutboxShutdownError`, while timed claim fetching
+  requires a store with reconciliation support and fails explicitly otherwise.
+  Repeated signals are ignored and existing untimed shutdown entry points are
+  unchanged. Impact class: `additive`; consumers change nothing until they
+  adopt the new entry points. See
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
 

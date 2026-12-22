@@ -356,7 +356,7 @@ async fn completed_handler_with_delayed_outcome_write_succeeds_without_duplicate
 }
 
 #[tokio::test(start_paused = true)]
-async fn delayed_outcome_write_past_settlement_deadline_surfaces_error_without_resetting() {
+async fn completed_outcome_persists_after_settlement_deadline_and_recovery_skips_it() {
     struct FinishesBeforeDeadline {
         started_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     }
@@ -377,7 +377,7 @@ async fn delayed_outcome_write_past_settlement_deadline_surfaces_error_without_r
     }
 
     let store = Arc::new(MemStore {
-        mark_success_delay: Mutex::new(Some(Duration::from_secs(5))),
+        mark_success_delay: Mutex::new(Some(Duration::from_millis(500))),
         ..Default::default()
     });
     let job = make_test_job("test.stalled_outcome_write");
@@ -399,25 +399,91 @@ async fn delayed_outcome_write_past_settlement_deadline_surfaces_error_without_r
         signal_controller.signal();
     });
 
-    let result = runner
+    let started = Instant::now();
+    runner
         .run_until_shutdown_with_timing(
             &receiver,
             ShutdownTiming::new(Duration::from_secs(1))
                 .with_settlement_timeout(Duration::from_millis(100)),
         )
-        .await;
+        .await
+        .expect("completed outcome must persist even after settlement deadline");
 
+    // Nominal settlement deadline was signal + 1s drain + 100ms settlement,
+    // while the delayed outcome write completes after that at ~1.4s.
+    assert!(
+        started.elapsed() > Duration::from_millis(1100),
+        "outcome write should have outlived the nominal settlement deadline, elapsed={:?}",
+        started.elapsed()
+    );
+    assert_eq!(store.successes.lock().unwrap().as_slice(), &[job_id]);
+    assert!(store.interruptions.lock().unwrap().is_empty());
+    assert!(store.failures.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn hanging_fetch_is_bounded_and_reconciled_at_drain_deadline() {
+    let store = Arc::new(MemStore {
+        hang_fetch: true,
+        ..Default::default()
+    });
+    let mut registry = JobRegistry::new();
+    registry.register(TestHandler);
+    let runner = JobRunner::new(store.clone(), registry);
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        signal.signal();
+    });
+
+    let started = Instant::now();
+    runner
+        .run_until_shutdown_with_timing(
+            &receiver,
+            ShutdownTiming::new(Duration::from_millis(100))
+                .with_settlement_timeout(Duration::from_millis(100)),
+        )
+        .await
+        .expect("hanging fetch should reconcile and stop at the deadline");
+    assert_eq!(started.elapsed(), Duration::from_millis(120));
+    let calls = store.reconcile_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].contains("ambiguous claim preserved for retry"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unsupported_claim_reconciliation_fails_bounded_without_fetching() {
+    let store = Arc::new(MemStore {
+        hang_fetch: true,
+        unsupported_claim_fetch: true,
+        ..Default::default()
+    });
+    let job = make_test_job("test");
+    let job_id = job.id;
+    store.queue.lock().unwrap().push(job);
+    let mut registry = JobRegistry::new();
+    registry.register(TestHandler);
+    let runner = JobRunner::new(store.clone(), registry);
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let started = Instant::now();
+    let result = runner
+        .run_until_shutdown_with_timing(&receiver, ShutdownTiming::new(Duration::from_secs(30)))
+        .await;
     assert!(
         matches!(
             result,
-            Err(JobRunnerShutdownError::OutcomeSettlementTimedOut { job_id: id })
-                if id == job_id
+            Err(JobRunnerShutdownError::ClaimReconciliationUnsupported { .. })
         ),
-        "stalled outcome settlement must surface explicitly, got {result:?}"
+        "unsupported reconciliation must fail explicitly, got {result:?}"
     );
-    assert!(store.successes.lock().unwrap().is_empty());
-    assert!(store.interruptions.lock().unwrap().is_empty());
-    assert!(store.failures.lock().unwrap().is_empty());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(store.queue.lock().unwrap()[0].id, job_id);
+    assert!(store.reconcile_calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
