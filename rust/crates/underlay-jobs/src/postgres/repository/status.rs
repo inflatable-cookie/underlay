@@ -2,7 +2,7 @@ use chrono::Utc;
 use sqlx::PgConnection;
 use tracing::instrument;
 
-use crate::{Job, JobProgress};
+use crate::{Job, JobInterruptionOutcome, JobProgress};
 use underlay_core::Uuid;
 
 use super::{to_raw, JobRepository, RepoError, Result};
@@ -174,6 +174,77 @@ impl JobRepository {
         .await?;
 
         Ok(())
+    }
+
+    /// Restore an unfinished claimed job to pending for retry within an
+    /// existing transaction.
+    ///
+    /// Fences on the running claim (attempt count, claiming worker, and claim
+    /// timestamp), restores the attempt increment taken by the claim, clears
+    /// active claim timestamps, and records `reason` in `last_error` without
+    /// dead-lettering the job. Row locks last until the caller's transaction
+    /// ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the update fails.
+    pub async fn interrupt_claimed_in_tx(
+        conn: &mut PgConnection,
+        job: &Job,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome> {
+        let result = sqlx::query(
+            r#"
+            UPDATE platform.job
+            SET status = 'pending',
+                attempts = GREATEST(0, attempts - 1),
+                claimed_at = NULL,
+                claimed_by = NULL,
+                started_at = NULL,
+                heartbeat_at = NULL,
+                last_error = $2,
+                updated_at = NOW()
+            WHERE id = $1
+              AND status = 'running'
+              AND attempts = $3
+              AND claimed_by IS NOT DISTINCT FROM $4
+              AND claimed_at IS NOT DISTINCT FROM $5
+            "#,
+        )
+        .bind(to_raw(job.id))
+        .bind(reason)
+        .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
+        .execute(conn)
+        .await?;
+
+        if result.rows_affected() == 1 {
+            Ok(JobInterruptionOutcome::Interrupted)
+        } else {
+            Ok(JobInterruptionOutcome::LostOwnership)
+        }
+    }
+
+    /// Restore an unfinished claimed job to pending for retry.
+    ///
+    /// Fences on the running claim (attempt count, claiming worker, and claim
+    /// timestamp), restores the attempt increment taken by the claim, clears
+    /// active claim timestamps, and records `reason` in `last_error` without
+    /// dead-lettering the job.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the update fails.
+    pub async fn interrupt_claimed(
+        &self,
+        job: &Job,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome> {
+        let mut tx = self.pool.begin().await?;
+        let outcome = Self::interrupt_claimed_in_tx(&mut tx, job, reason).await?;
+        tx.commit().await?;
+        Ok(outcome)
     }
 
     /// Cancel a job.

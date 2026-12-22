@@ -20,18 +20,21 @@
 
 use std::{future, time::Duration};
 
+use async_trait::async_trait;
 use serde_json::json;
 use sqlx::{Executor, PgPool};
 
 use crate::{
-    DeadLetterFilters, JobCompletionOutcome, JobConfig, JobFilters, JobHandlerError, JobStatus,
-    JobStore, ScheduledTaskDefinition,
+    DeadLetterFilters, Job, JobCompletionOutcome, JobConfig, JobFilters, JobHandler,
+    JobHandlerError, JobInterruptionOutcome, JobRegistry, JobRunner, JobRunnerConfig, JobStatus,
+    JobStore, ScheduledTaskDefinition, ShutdownController,
 };
 use underlay_testing::TestDb;
 
 use crate::postgres::outbox::{OutboxConfig, OutboxProcessor};
 use crate::postgres::{
-    JobRepository, PgDeadLetterRepository, RepoError, ScheduledTaskRepository, Scheduler,
+    JobRepository, PgDeadLetterRepository, PgJobNotifier, PostgresJobRunnerShutdownExt, RepoError,
+    ScheduledTaskRepository, Scheduler,
 };
 
 // 0003 (domain-event notify) is intentionally omitted: it targets an app-owned
@@ -166,8 +169,11 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
 
     stalled_job_dead_lettering(&pool, &repo).await;
     stale_failure_cannot_change_reclaimed_job(&repo).await;
+    interrupted_claim_restores_retry_state(&repo).await;
+    notification_runner_timed_shutdown_interrupts_job(&pool).await;
     scheduler_transactions(&pool, &repo).await;
     outbox_timeout_leaves_event_available(&pool).await;
+    outbox_timed_shutdown_leaves_event_available(&pool).await;
 }
 
 async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
@@ -209,6 +215,177 @@ async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
         .await
         .unwrap();
     assert_eq!(processed, 1);
+}
+
+async fn outbox_timed_shutdown_leaves_event_available(pool: &PgPool) {
+    let event_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), 'test.timed_shutdown', '{}', now()) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let processor = OutboxProcessor::new(
+        OutboxConfig::default()
+            .with_fallback_interval(Duration::from_millis(25))
+            .with_handler_timeout(Duration::from_secs(30)),
+    );
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = std::sync::Mutex::new(Some(started_tx));
+    let signal_task = tokio::spawn(async move {
+        started_rx.await.expect("outbox handler should start");
+        signal.signal();
+    });
+
+    processor
+        .run_polling_until_shutdown_with_timeout(
+            pool,
+            move |_event| {
+                let tx = started_tx.lock().unwrap().take();
+                async move {
+                    if let Some(tx) = tx {
+                        let _ = tx.send(());
+                    }
+                    std::future::pending::<()>().await;
+                    Ok(())
+                }
+            },
+            &receiver,
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap();
+    signal_task.await.unwrap();
+
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_none());
+}
+
+async fn notification_runner_timed_shutdown_interrupts_job(pool: &PgPool) {
+    struct HangingHandler {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for HangingHandler {
+        fn job_type(&self) -> &'static str {
+            "runner.timed_shutdown"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    let repo = JobRepository::new(pool.clone());
+    let job_type = "runner.timed_shutdown";
+    let job_id = repo
+        .create(job_type, json!({}), &JobConfig::new().with_max_attempts(3))
+        .await
+        .unwrap();
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(HangingHandler {
+        started: std::sync::Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(JobRepository::new(pool.clone()), registry)
+        .with_config(JobRunnerConfig::default().with_poll_interval(Duration::from_millis(25)));
+    let mut notifier = PgJobNotifier::connect(pool).await.unwrap();
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    let signal_task = tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal.signal();
+    });
+
+    runner
+        .run_with_notifier_until_shutdown_with_timeout(
+            &mut notifier,
+            &receiver,
+            Duration::from_millis(400),
+        )
+        .await
+        .unwrap();
+    signal_task.await.unwrap();
+
+    let job = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Pending);
+    assert_eq!(job.attempts, 0);
+    assert!(job.claimed_at.is_none());
+    assert!(job.claimed_by.is_none());
+    assert!(job
+        .last_error
+        .unwrap_or_default()
+        .contains("interrupted during graceful drain"));
+}
+
+async fn interrupted_claim_restores_retry_state(repo: &JobRepository) {
+    let config = JobConfig::new().with_max_attempts(3);
+    let types = ["interrupt.test".to_string()];
+    let id = repo.create(&types[0], json!({}), &config).await.unwrap();
+    let first = repo.fetch_next(&types).await.unwrap().unwrap();
+    assert_eq!(first.attempts, 1);
+
+    assert_eq!(
+        repo.interrupt_claimed(&first, "shutdown drain interrupted")
+            .await
+            .unwrap(),
+        JobInterruptionOutcome::Interrupted
+    );
+    let pending = repo.get(id).await.unwrap().unwrap();
+    assert_eq!(pending.status, JobStatus::Pending);
+    assert_eq!(pending.attempts, 0);
+    assert!(pending.claimed_at.is_none());
+    assert!(pending.claimed_by.is_none());
+    assert!(pending.started_at.is_none());
+    assert!(pending.heartbeat_at.is_none());
+    assert_eq!(
+        pending.last_error.as_deref(),
+        Some("shutdown drain interrupted")
+    );
+
+    let second = repo.fetch_next(&types).await.unwrap().unwrap();
+    assert_eq!(second.id, id);
+    assert_eq!(second.attempts, 1);
+    assert_eq!(
+        repo.interrupt_claimed(&first, "stale shutdown disposition")
+            .await
+            .unwrap(),
+        JobInterruptionOutcome::LostOwnership
+    );
+    let still_running = repo.get(id).await.unwrap().unwrap();
+    assert_eq!(still_running.status, JobStatus::Running);
+    assert_eq!(still_running.attempts, 1);
+
+    assert_eq!(
+        repo.interrupt_claimed(&second, "second interruption")
+            .await
+            .unwrap(),
+        JobInterruptionOutcome::Interrupted
+    );
+    let pending_again = repo.get(id).await.unwrap().unwrap();
+    assert_eq!(pending_again.status, JobStatus::Pending);
+    assert_eq!(pending_again.attempts, 0);
+    assert_eq!(
+        pending_again.last_error.as_deref(),
+        Some("second interruption")
+    );
 }
 
 async fn stale_failure_cannot_change_reclaimed_job(repo: &JobRepository) {

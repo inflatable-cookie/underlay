@@ -65,6 +65,7 @@ pub mod postgres;
 mod registry;
 mod runner;
 mod scheduler;
+mod shutdown;
 mod store;
 pub mod types;
 
@@ -82,5 +83,8 @@ pub use crate::types::{
 
 // Core exports
 pub use crate::registry::JobRegistry;
-pub use crate::runner::{JobRunner, JobRunnerConfig};
-pub use crate::store::{JobCompletionOutcome, JobFailureRecordOutcome, JobStore};
+pub use crate::runner::{JobRunner, JobRunnerConfig, JobRunnerShutdownError};
+pub use crate::shutdown::{ShutdownController, ShutdownReceiver};
+pub use crate::store::{
+    JobCompletionOutcome, JobFailureRecordOutcome, JobInterruptionOutcome, JobStore,
+};

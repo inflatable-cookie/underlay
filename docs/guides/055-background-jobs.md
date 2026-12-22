@@ -555,19 +555,34 @@ async fn main() -> Result<()> {
 
 ### Graceful Shutdown
 
-```rust
-let runner = JobRunner::new(job_repo, registry);
-let mut notifier = PgJobNotifier::connect(&pool).await?;
+Use `ShutdownController` from your signal handler and hand its receiver to the
+runner with a shutdown timeout. The first signal stops new claims immediately;
+in-flight work may finish before the drain deadline, and unfinished jobs are
+restored to `pending` for retry through `JobStore::interrupt_claimed`. Repeated
+signals keep the original deadline and cannot duplicate disposition work.
 
-tokio::select! {
-    result = runner.run_with_notifier(&mut notifier) => {
-        tracing::info!("Runner stopped: {result:?}");
-    }
-    _ = shutdown_signal() => {
-        tracing::info!("Shutdown requested");
-    }
-}
+```rust
+use std::time::Duration;
+use underlay_jobs::{JobRunner, ShutdownController};
+
+let controller = ShutdownController::new();
+let receiver = controller.receiver();
+let signal_controller = controller.clone();
+tokio::spawn(async move {
+    shutdown_signal().await;
+    signal_controller.signal();
+});
+
+let runner = JobRunner::new(job_repo, registry);
+runner
+    .run_until_shutdown_with_timeout(&receiver, Duration::from_secs(15))
+    .await?;
 ```
+
+Outbox loops expose the same timed contract:
+`run_with_notifier_until_shutdown_with_timeout` and
+`run_polling_until_shutdown_with_timeout`. An interrupted outbox handler rolls
+back its transaction so the event stays unprocessed for retry.
 
 ### Monitoring
 

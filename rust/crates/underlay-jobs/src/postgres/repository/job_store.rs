@@ -4,7 +4,7 @@ use chrono::Utc;
 use crate::postgres::postgres_rows::JobRow;
 use crate::{
     Job, JobCompletionOutcome, JobConfig, JobFailureOutcome, JobFailureRecordOutcome,
-    JobHandlerError, JobStore,
+    JobHandlerError, JobInterruptionOutcome, JobStore,
 };
 use underlay_core::Uuid;
 
@@ -88,5 +88,9 @@ impl JobStore for JobRepository {
             Err(RepoError::Conflict(_)) => Ok(JobFailureRecordOutcome::LostOwnership),
             Err(err) => Err(err),
         }
+    }
+
+    async fn interrupt_claimed(&self, job: &Job, reason: &str) -> Result<JobInterruptionOutcome> {
+        JobRepository::interrupt_claimed(self, job, reason).await
     }
 }

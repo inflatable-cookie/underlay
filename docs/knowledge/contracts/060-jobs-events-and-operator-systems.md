@@ -96,6 +96,10 @@ Core pieces:
 - `JobRegistry`
 - `JobRunner`
 - `JobRunnerConfig`
+- `JobRunnerShutdownError`
+- `ShutdownController`
+- `ShutdownReceiver`
+- `JobInterruptionOutcome`
 
 Rules:
 
@@ -107,6 +111,18 @@ Rules:
   logic
 - polling mode is the generic baseline; notification mode is the production
   recommendation when supported
+- timed graceful shutdown uses one stable deadline anchored to the first
+  shutdown signal (`signal_time + shutdown_timeout`); repeated signals are
+  ignored and cannot extend, shorten, or duplicate drain work
+- shutdown stops new claims immediately, lets an in-flight job finish normally
+  before the drain deadline, and otherwise cancels it and records durable
+  interruption evidence through `JobStore::interrupt_claimed`
+- `underlay-jobs` reserves part of the drain window for interruption
+  disposition; an unsupported store or a disposition that misses the global
+  deadline fails the timed shutdown via `JobRunnerShutdownError` instead of
+  silently losing the claim
+- a panicking or failing job during drain records its normal failure outcome;
+  it is not also treated as an interruption
 
 ### Job persistence and Postgres implementation
 
@@ -121,6 +137,8 @@ Core pieces:
 - `mark_running()`
 - `mark_succeeded()`
 - `mark_failed()`
+- `interrupt_claimed()`
+- `interrupt_claimed_in_tx()`
 - job migration SQL exposed from the module
 
 Rules:
@@ -130,6 +148,13 @@ Rules:
 - claim semantics rely on `FOR UPDATE SKIP LOCKED`
 - retry and failure storage semantics belong in the shared repo implementation,
   not in each app’s handlers
+- interruption disposition atomically fences the running claim (attempt count,
+  claiming worker, and claim timestamp), restores the attempt increment taken
+  at claim, clears active claim fields, records the interruption reason in
+  `last_error`, and returns the row to `pending` so a replacement worker can
+  retry it without dead-lettering or attempt inflation
+- a stale interruption against a reclaimed or completed attempt is fenced as
+  `LostOwnership` and cannot modify the new owner
 - LISTEN/NOTIFY is an optimization layer over a durable queue, not the source
   of truth
 
@@ -229,8 +254,18 @@ Rules:
   best-effort dispatch
 - the Postgres jobs adapter owns the durable claim/process/mark-processed model
   and LISTEN/NOTIFY wake-up path
-- LISTEN/NOTIFY is a wake-up mechanism layered on top of durable outbox rows
+- LISTEN/NOTIFY is a wake-up mechanism layered on top of durable outbox rows;
+  `OutboxNotifier` needs a session-mode connection, and transaction-pooled
+  deployments run polling without it
 - outbox handlers mark events processed only after successful handling
+- outbox loops expose timed graceful shutdown alongside the untimed shutdown
+  future variants: the first signal stops new claims, an in-flight handler may
+  commit before the drain deadline, and a deadline interruption rolls back the
+  claim transaction so the event stays unprocessed and retryable
+- timed outbox shutdown never marks an interrupted event processed and keeps
+  the same first-signal deadline across repeated signals
+- the outbox table name stays `platform.domain_events`; apps with another
+  schema rename their table rather than adding a table-name setting
 
 ### Audit log contract
 

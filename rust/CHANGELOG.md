@@ -4,6 +4,21 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
+  now exposes `ShutdownController`/`ShutdownReceiver`, timed shutdown variants
+  for `JobRunner`, the Postgres notification runner, and `OutboxProcessor`, plus
+  durable `JobStore::interrupt_claimed` disposition (implemented by
+  `JobRepository::interrupt_claimed` and `interrupt_claimed_in_tx`). The first
+  shutdown signal stops new claims and anchors one drain deadline; unfinished
+  claimed jobs are restored to `pending` without dead-lettering or attempt
+  inflation, and an interrupted outbox event rolls back unprocessed. Repeated
+  signals are ignored and existing untimed shutdown entry points are unchanged.
+  Impact class: `additive`; consumers change nothing until they adopt the new
+  entry points. See [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
+  and the [jobs guide](../docs/guides/055-background-jobs.md).
+
 ## [0.21.5] - 2026-12-21
 
 ### Changed

@@ -25,6 +25,18 @@ pub enum JobFailureRecordOutcome {
     LostOwnership,
 }
 
+/// Result of returning an unfinished claimed job to the queue for retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobInterruptionOutcome {
+    /// The claim still owned the running row and was restored to pending.
+    Interrupted,
+    /// Another worker reclaimed or finalized the job before this attempt could
+    /// record its interruption.
+    LostOwnership,
+    /// The store does not implement durable interruption disposition.
+    Unsupported,
+}
+
 /// Abstract storage backend for jobs.
 ///
 /// Implement this trait to provide custom storage for the job queue.
@@ -71,5 +83,25 @@ pub trait JobStore: Send + Sync {
         self.mark_failure(job, error, config)
             .await
             .map(JobFailureRecordOutcome::Recorded)
+    }
+
+    /// Restore an unfinished claimed job to pending for retry.
+    ///
+    /// The transition must fence on the supplied claim (attempt count and
+    /// running state), restore the attempt increment taken when the job was
+    /// claimed, clear active claim fields, and record `reason` without
+    /// dead-lettering the job or inflating its attempt count.
+    ///
+    /// Implement this for stores that support timed graceful shutdown. The
+    /// default reports [`JobInterruptionOutcome::Unsupported`] so existing
+    /// stores remain source-compatible and timed shutdown fails loudly instead
+    /// of silently dropping a claimed job.
+    async fn interrupt_claimed(
+        &self,
+        job: &Job,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome, Self::Error> {
+        let _ = (job, reason);
+        Ok(JobInterruptionOutcome::Unsupported)
     }
 }

@@ -8,13 +8,20 @@ use crate::types::{
     Job, JobConfig, JobFailureOutcome, JobHandler, JobHandlerError, JobId, JobStatus,
 };
 use crate::{
-    JobCompletionOutcome, JobEvent, JobEventSink, JobFailureRecordOutcome, JobRegistry, JobRunner,
-    JobRunnerConfig, JobStore,
+    JobCompletionOutcome, JobEvent, JobEventSink, JobFailureRecordOutcome, JobInterruptionOutcome,
+    JobRegistry, JobRunner, JobRunnerConfig, JobStore,
 };
 
 mod batch;
 mod dispatch;
 mod failures;
+mod shutdown;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InterruptionCall {
+    job_id: JobId,
+    reason: String,
+}
 
 #[derive(Debug, Default)]
 struct MemStore {
@@ -22,6 +29,10 @@ struct MemStore {
     ignore_allowed_types: bool,
     stale_completion_ids: Mutex<Vec<JobId>>,
     stale_failure_ids: Mutex<Vec<JobId>>,
+    stale_interrupt_ids: Mutex<Vec<JobId>>,
+    interrupt_unsupported: Mutex<bool>,
+    interrupt_errors: Mutex<bool>,
+    interruptions: Mutex<Vec<InterruptionCall>>,
     successes: Mutex<Vec<JobId>>,
     failures: Mutex<Vec<JobId>>,
     failure_calls: Mutex<Vec<FailureCall>>,
@@ -107,6 +118,27 @@ impl JobStore for Arc<MemStore> {
         self.mark_failure(job, error, config)
             .await
             .map(JobFailureRecordOutcome::Recorded)
+    }
+
+    async fn interrupt_claimed(
+        &self,
+        job: &Job,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome, Self::Error> {
+        if *self.interrupt_unsupported.lock().unwrap() {
+            return Ok(JobInterruptionOutcome::Unsupported);
+        }
+        if self.stale_interrupt_ids.lock().unwrap().contains(&job.id) {
+            return Ok(JobInterruptionOutcome::LostOwnership);
+        }
+        if *self.interrupt_errors.lock().unwrap() {
+            return Err(MemError);
+        }
+        self.interruptions.lock().unwrap().push(InterruptionCall {
+            job_id: job.id,
+            reason: reason.to_string(),
+        });
+        Ok(JobInterruptionOutcome::Interrupted)
     }
 }
 
