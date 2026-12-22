@@ -4,6 +4,19 @@ This log tracks shared contract changes and cross-cutting notes. See the
 [Rust](rust/CHANGELOG.md) and [TypeScript](ts/CHANGELOG.md) changelogs for
 release notes after 0.13.x.
 
+## [Unreleased]
+
+### Changed
+
+- Consumers may pin an Underlay commit instead of waiting for a release per
+  piece while the app-plumbing work lands (lane `app-plumbing-before-launch`).
+  The commit must be on `main` with its CI green, written as a full hash on
+  both the Rust (`rev`) and TypeScript (`#<hash>`) surfaces; the exception ends
+  with the closing release, after which consumers return to the tags. See the
+  [temporary commit pin](docs/knowledge/contracts/023-release-and-compatibility-rollout.md#temporary-commit-pin)
+  in contract 023, which also covers the `underlay-storage` redirect a consumer
+  using both must apply.
+
 ## [0.21.0] - 2026-12-20
 
 ### Breaking

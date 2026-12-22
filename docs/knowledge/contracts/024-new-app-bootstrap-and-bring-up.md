@@ -183,8 +183,9 @@ Rules:
   `[patch]` links written by `effigy deps link`, but they must never be the
   committed application dependency shape, and the generated `.cargo/config.toml`
   must stay untracked;
-- pin the release tag everywhere it is declared so `bun.lock` and `Cargo.lock`
-  stay reproducible.
+- pin Underlay everywhere it is declared — the release tag, or a temporary
+  commit pin under [contract 023](023-release-and-compatibility-rollout.md#temporary-commit-pin) —
+  so `bun.lock` and `Cargo.lock` stay reproducible.
 
 ### Docs authority rule
 
