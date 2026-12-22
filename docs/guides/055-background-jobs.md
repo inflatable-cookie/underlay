@@ -555,19 +555,77 @@ async fn main() -> Result<()> {
 
 ### Graceful Shutdown
 
-```rust
-let runner = JobRunner::new(job_repo, registry);
-let mut notifier = PgJobNotifier::connect(&pool).await?;
+Use `ShutdownController` from your signal handler and hand its receiver to the
+runner with a shutdown timeout. The first signal stops new claims immediately;
+in-flight work gets the full drain window to finish, and unfinished jobs are
+restored to `pending` for retry through `JobStore::interrupt_claimed`. Once a
+handler completes, its outcome gets a bounded primary write with a durable
+outcome-resolution fallback (`platform.job_outcome_resolution`) so recovery
+applies the completed outcome instead of rerunning it; if both primary and
+fallback fail, shutdown reports `OutcomeSettlementUnresolved`. Timed Postgres
+claims also record an atomic recoverable-claim marker, and the timed runner
+polls the claim heartbeat concurrently with handler progress, shutdown signal,
+marker/pre-release, and drain deadline. Heartbeat calls are bounded per call and
+in total below recovery's freshness window; if ownership cannot be maintained,
+the live handler is cancelled and the claim is interrupted to pending before
+recovery can hand it to a replacement, so a stalled heartbeat call cannot block
+a ready handler or shutdown observation. On the first signal the shutdown
+marker and pre-release transaction start concurrently: the marker protects a
+crash while pre-release is in flight, while pre-release durably moves the
+active claim to a fenced pending row with its original identity so a crash
+while the marker response is delayed still leaves pending retryable work. The
+handler keeps the remaining drain window: completion resolves against that
+identity, and an unfinished handler at the deadline records the interruption
+reason. Recovery still grants a one-shot grace for an ordinary final-attempt
+timed crash, while a committed shutdown marker matching the active claim always
+preserves retry (including repeated marked shutdown crashes and after the
+ordinary grace was spent). A second unmarked ordinary crash dead-letters
+normally. Recovery records
+claim identity and fences claims for the configured settlement window (or drain
+plus settlement for pre-release) so a late fallback applies to the recovered
+pending row instead of a replacement rerunning completed work. Repeated signals
+keep the original deadlines and cannot duplicate disposition work. Use the
+`*_with_timing` variants when you need to configure the settlement window
+explicitly with `ShutdownTiming`; timed claim fetching requires a store with
+`supports_claim_reconciliation`. Apply `SHUTDOWN_RESOLUTION_SQL` (migration
+0005) before adopting timed outcome resolution; untimed paths stay compatible
+without it.
 
-tokio::select! {
-    result = runner.run_with_notifier(&mut notifier) => {
-        tracing::info!("Runner stopped: {result:?}");
-    }
-    _ = shutdown_signal() => {
-        tracing::info!("Shutdown requested");
-    }
-}
+Crash recovery is guaranteed once either durable shutdown write commits: a
+crash after the shutdown marker or pre-release commits retries without losing
+the job. A crash before either commits leaves no durable shutdown evidence and
+is treated as an unmarked ordinary crash, so it can dead-letter after the
+ordinary limit; dead-lettered jobs are visible in the dead-letter listing and
+can be requeued by an operator.
+
+```rust
+use std::time::Duration;
+use underlay_jobs::{JobRunner, ShutdownController};
+
+let controller = ShutdownController::new();
+let receiver = controller.receiver();
+let signal_controller = controller.clone();
+tokio::spawn(async move {
+    shutdown_signal().await;
+    signal_controller.signal();
+});
+
+let runner = JobRunner::new(job_repo, registry);
+runner
+    .run_until_shutdown_with_timeout(&receiver, Duration::from_secs(15))
+    .await?;
 ```
+
+Outbox loops expose the same timed contract:
+`run_with_notifier_until_shutdown_with_timeout` and
+`run_polling_until_shutdown_with_timeout` (plus `*_with_timing` variants). An
+interrupted outbox handler rolls back its transaction under the settlement
+window so the event stays unprocessed for retry; a stalled pre-handler or
+rollback stage surfaces `OutboxShutdownError::UnresolvedDisposition` instead of
+hanging. A completed handler's processed update/commit gets a bounded primary
+attempt with a durable completion-resolution fallback so the next processor
+reconciles it without redelivery; failure of both surfaces
+`OutboxShutdownError::UnresolvedDisposition`.
 
 ### Monitoring
 

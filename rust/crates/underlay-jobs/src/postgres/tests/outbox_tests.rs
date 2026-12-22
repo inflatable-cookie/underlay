@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::{ShutdownController, ShutdownTiming};
 
 #[derive(Default)]
 struct MemOutbox {
@@ -41,12 +42,17 @@ impl OutboxBackend for MemOutbox {
         skip_ids: &'a [uuid::Uuid],
         after: Option<DrainCursor>,
         timeout: Duration,
+        drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
-    ) -> Result<ProcessOneOutcome, Self::Error>
+    ) -> Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a,
     {
+        if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
+            return Ok(ProcessOneOutcome::Interrupted);
+        }
+
         let next = {
             let guard = self.events.lock().unwrap();
             let mut candidates: Vec<OutboxEvent> = guard
@@ -68,23 +74,28 @@ impl OutboxBackend for MemOutbox {
             return Ok(ProcessOneOutcome::Empty);
         };
 
+        if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
+            return Ok(ProcessOneOutcome::Interrupted);
+        }
+
         let event_id = event.id;
         let event_type = event.event_type.clone();
         let occurred_at = event.occurred_at;
-        match invoke_handler_guarded(timeout, handler, event).await {
-            Ok(()) => {
+        match invoke_handler_with_shutdown(timeout, drain, handler, event).await {
+            HandlerCallOutcome::Completed(Ok(())) => {
                 let mut guard = self.events.lock().unwrap();
                 if let Some((_, processed)) = guard.iter_mut().find(|(e, _)| e.id == event_id) {
                     *processed = true;
                 }
                 Ok(ProcessOneOutcome::Succeeded(event_id))
             }
-            Err(error) => Ok(ProcessOneOutcome::Failed {
+            HandlerCallOutcome::Completed(Err(error)) => Ok(ProcessOneOutcome::Failed {
                 event_id,
                 event_type,
                 occurred_at,
                 error,
             }),
+            HandlerCallOutcome::Interrupted(_) => Ok(ProcessOneOutcome::Interrupted),
         }
     }
 }
@@ -543,6 +554,184 @@ async fn panicking_outbox_handler_is_isolated_backed_off_and_does_not_kill_proce
         outbox.processed_ids(),
         vec![sync_panic_id, async_panic_id, healthy_id]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_shutdown_interrupts_hanging_handler_and_leaves_event_unprocessed() {
+    let outbox = MemOutbox::default();
+    let event_id = outbox.push("timed.hanging");
+    let processor = OutboxProcessor::new(
+        OutboxConfig::default().with_fallback_interval(Duration::from_millis(50)),
+    );
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = Mutex::new(Some(started_tx));
+    let handler = move |_event: OutboxEvent| {
+        let tx = started_tx.lock().unwrap().take();
+        async move {
+            if let Some(tx) = tx {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Ok(())
+        }
+    };
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal.signal();
+    });
+
+    let started = Instant::now();
+    processor
+        .run_polling_backend_until_shutdown_with_timing(
+            &outbox,
+            handler,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
+    assert!(outbox.processed_ids().is_empty());
+    assert_eq!(outbox.events.lock().unwrap()[0].0.id, event_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_shutdown_allows_handler_finishing_before_deadline_to_mark_processed() {
+    let outbox = MemOutbox::default();
+    let event_id = outbox.push("timed.finish");
+    let processor = OutboxProcessor::new(
+        OutboxConfig::default().with_fallback_interval(Duration::from_millis(50)),
+    );
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = Mutex::new(Some(started_tx));
+    let handler = move |_event: OutboxEvent| {
+        let tx = started_tx.lock().unwrap().take();
+        async move {
+            if let Some(tx) = tx {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(950)).await;
+            Ok(())
+        }
+    };
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal.signal();
+    });
+
+    processor
+        .run_polling_backend_until_shutdown_with_timing(
+            &outbox,
+            handler,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outbox.processed_ids(), vec![event_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_shutdown_second_signal_keeps_original_deadline() {
+    let outbox = MemOutbox::default();
+    outbox.push("timed.second_signal");
+    let processor = OutboxProcessor::new(
+        OutboxConfig::default().with_fallback_interval(Duration::from_millis(50)),
+    );
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = Mutex::new(Some(started_tx));
+    let handler = move |_event: OutboxEvent| {
+        let tx = started_tx.lock().unwrap().take();
+        async move {
+            if let Some(tx) = tx {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            Ok(())
+        }
+    };
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let first = controller.clone();
+    let second = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        first.signal();
+    });
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        second.signal();
+    });
+
+    let started = Instant::now();
+    processor
+        .run_polling_backend_until_shutdown_with_timing(
+            &outbox,
+            handler,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(5)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+    assert!(outbox.processed_ids().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_shutdown_panicking_handler_leaves_event_unprocessed() {
+    let outbox = MemOutbox::default();
+    outbox.push("timed.panic");
+    let processor = OutboxProcessor::new(
+        OutboxConfig::default().with_fallback_interval(Duration::from_millis(50)),
+    );
+
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = Mutex::new(Some(started_tx));
+    let handler = move |_event: OutboxEvent| {
+        let tx = started_tx.lock().unwrap().take();
+        async move {
+            if let Some(tx) = tx {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            panic!("outbox handler crashed during shutdown");
+        }
+    };
+
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal.signal();
+    });
+
+    processor
+        .run_polling_backend_until_shutdown_with_timing(
+            &outbox,
+            handler,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(1)),
+        )
+        .await
+        .unwrap();
+
+    assert!(outbox.processed_ids().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

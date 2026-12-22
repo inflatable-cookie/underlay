@@ -4,6 +4,52 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
+  now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
+  shutdown variants for `JobRunner`, the Postgres notification runner, and
+  `OutboxProcessor`, durable `JobStore::interrupt_claimed` disposition, and
+  claim reconciliation (`JobRepository::interrupt_claimed`,
+  `interrupt_claimed_in_tx`, `record_outcome_resolution`, and
+  `reconcile_claim`). `SHUTDOWN_RESOLUTION_SQL` (migration 0005) adds separate
+  outcome/completion resolution and one-shot crash-grace tables; it is required
+  only when adopting timed outcome resolution/grace, while untimed job/outbox
+  paths guard the tables and remain additive without it. The first shutdown
+  signal stops new claims and anchors a full drain window; a separate
+  settlement window bounds interruption evidence, claim reconciliation, outcome
+  resolution, and outbox rollback. Unfinished claimed jobs are restored to
+  `pending` without dead-lettering or attempt inflation; completed job outcomes
+  and outbox completions use a bounded primary write plus durable resolution
+  fallback, serialized with recovery/claiming and fenced to the claim identity,
+  so recovery applies them without duplicate retries. Timed Postgres claims
+  atomically record a recoverable-claim marker and poll claim heartbeats
+  concurrently with handler and shutdown progress, bounding each call and the
+  total heartbeat outage below recovery's freshness window; an unmaintainable
+  heartbeat cancels the live handler and interrupts the claim to pending before
+  recovery can release it to a replacement, while fresh heartbeats stop recovery
+  from releasing an active timed claim. On the first signal Postgres starts the
+  shutdown marker and atomic pre-release transaction concurrently, so a crash
+  while either write is in flight or delayed leaves either the marker for
+  shutdown grace or a fenced pending row for direct retry; completion resolves
+  against the preserved identity (including ambiguous/delayed pre-release
+  responses), a committed shutdown marker matching the active claim always
+  preserves retry while a second unmarked ordinary crash still dead-letters
+  normally, and outcome resolution reporting ignores stale lost-ownership
+  claims. Recovery
+  records claim identity and fences claims for the configured settlement window
+  (or drain plus settlement for pre-release) so late resolutions still apply
+  after recovery wins, and a forced
+  recovery-first race still applies the completed outcome instead of rerunning,
+  and outbox claims recheck completion with a fresh snapshot after row lock. Unresolved stages or failed fallback writes
+  report explicit `JobRunnerShutdownError` / `OutboxShutdownError` errors, while
+  timed claim fetching requires a store with reconciliation support and fails
+  explicitly otherwise. Repeated signals are ignored and existing untimed
+  shutdown entry points are unchanged. Impact class: `additive`; consumers
+  change nothing until they adopt the new entry points. See
+  [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
+  and the [jobs guide](../docs/guides/055-background-jobs.md).
+
 ## [0.21.5] - 2026-12-21
 
 ### Changed

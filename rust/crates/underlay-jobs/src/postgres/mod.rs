@@ -41,3 +41,10 @@ pub const JOB_NOTIFY_SQL: &str = include_str!("../../migrations/0002_add_job_not
 /// This migration adds `platform.job_dead_letter` for failed job inspection and retry.
 pub const JOB_DEAD_LETTERS_SQL: &str =
     include_str!("../../migrations/0004_add_job_dead_letters.sql");
+
+/// SQL for durable timed-shutdown outcome resolution tables.
+///
+/// Adds `platform.job_outcome_resolution` and
+/// `platform.domain_event_completion` for bounded settlement fallback.
+pub const SHUTDOWN_RESOLUTION_SQL: &str =
+    include_str!("../../migrations/0005_add_shutdown_resolution.sql");

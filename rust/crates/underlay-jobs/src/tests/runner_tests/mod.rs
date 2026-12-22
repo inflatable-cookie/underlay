@@ -1,4 +1,5 @@
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -8,13 +9,20 @@ use crate::types::{
     Job, JobConfig, JobFailureOutcome, JobHandler, JobHandlerError, JobId, JobStatus,
 };
 use crate::{
-    JobCompletionOutcome, JobEvent, JobEventSink, JobFailureRecordOutcome, JobRegistry, JobRunner,
-    JobRunnerConfig, JobStore,
+    JobCompletionOutcome, JobEvent, JobEventSink, JobFailureRecordOutcome, JobInterruptionOutcome,
+    JobOutcomeResolution, JobRegistry, JobRunner, JobRunnerConfig, JobStore,
 };
 
 mod batch;
 mod dispatch;
 mod failures;
+mod shutdown;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InterruptionCall {
+    job_id: JobId,
+    reason: String,
+}
 
 #[derive(Debug, Default)]
 struct MemStore {
@@ -22,6 +30,20 @@ struct MemStore {
     ignore_allowed_types: bool,
     stale_completion_ids: Mutex<Vec<JobId>>,
     stale_failure_ids: Mutex<Vec<JobId>>,
+    stale_interrupt_ids: Mutex<Vec<JobId>>,
+    interrupt_unsupported: Mutex<bool>,
+    interrupt_errors: Mutex<bool>,
+    interruptions: Mutex<Vec<InterruptionCall>>,
+    mark_success_delay: Mutex<Option<Duration>>,
+    unsupported_claim_fetch: bool,
+    hang_fetch: bool,
+    marker_fails: bool,
+    marker_delay: Mutex<Option<Duration>>,
+    heartbeat_stalled: bool,
+    heartbeat_lost: bool,
+    heartbeat_errors: bool,
+    reconcile_calls: Mutex<Vec<String>>,
+    outcome_resolutions: Mutex<Vec<(JobId, JobOutcomeResolution)>>,
     successes: Mutex<Vec<JobId>>,
     failures: Mutex<Vec<JobId>>,
     failure_calls: Mutex<Vec<FailureCall>>,
@@ -59,7 +81,68 @@ impl JobStore for Arc<MemStore> {
         Ok(idx.map(|i| q.remove(i)))
     }
 
+    async fn fetch_next_with_claim_id(
+        &self,
+        allowed_types: &[String],
+        _claim_id: &str,
+    ) -> Result<Option<Job>, Self::Error> {
+        if self.hang_fetch {
+            std::future::pending::<()>().await;
+        }
+        self.fetch_next(allowed_types).await
+    }
+
+    fn supports_claim_reconciliation(&self) -> bool {
+        !self.unsupported_claim_fetch
+    }
+
+    async fn heartbeat_claimed(&self, _job: &Job) -> Result<bool, Self::Error> {
+        if self.heartbeat_stalled {
+            std::future::pending::<()>().await;
+        }
+        if self.heartbeat_errors {
+            return Err(MemError);
+        }
+        Ok(!self.heartbeat_lost)
+    }
+
+    async fn mark_shutdown_requested(&self, _job: &Job) -> Result<bool, Self::Error> {
+        let delay = *self.marker_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        Ok(!self.marker_fails)
+    }
+
+    async fn record_outcome_resolution(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+    ) -> Result<bool, Self::Error> {
+        self.outcome_resolutions
+            .lock()
+            .unwrap()
+            .push((job.id, resolution.clone()));
+        Ok(true)
+    }
+
+    async fn reconcile_claim(
+        &self,
+        claim_id: &str,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome, Self::Error> {
+        self.reconcile_calls
+            .lock()
+            .unwrap()
+            .push(format!("{claim_id}:{reason}"));
+        Ok(JobInterruptionOutcome::LostOwnership)
+    }
+
     async fn mark_success(&self, job: &Job) -> Result<JobCompletionOutcome, Self::Error> {
+        let delay = *self.mark_success_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         if self.stale_completion_ids.lock().unwrap().contains(&job.id) {
             return Ok(JobCompletionOutcome::LostOwnership);
         }
@@ -107,6 +190,27 @@ impl JobStore for Arc<MemStore> {
         self.mark_failure(job, error, config)
             .await
             .map(JobFailureRecordOutcome::Recorded)
+    }
+
+    async fn interrupt_claimed(
+        &self,
+        job: &Job,
+        reason: &str,
+    ) -> Result<JobInterruptionOutcome, Self::Error> {
+        if *self.interrupt_unsupported.lock().unwrap() {
+            return Ok(JobInterruptionOutcome::Unsupported);
+        }
+        if self.stale_interrupt_ids.lock().unwrap().contains(&job.id) {
+            return Ok(JobInterruptionOutcome::LostOwnership);
+        }
+        if *self.interrupt_errors.lock().unwrap() {
+            return Err(MemError);
+        }
+        self.interruptions.lock().unwrap().push(InterruptionCall {
+            job_id: job.id,
+            reason: reason.to_string(),
+        });
+        Ok(JobInterruptionOutcome::Interrupted)
     }
 }
 

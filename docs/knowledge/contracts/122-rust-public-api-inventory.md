@@ -27,7 +27,7 @@ The tables identify previous crates by their Cargo package names.
 | `underlay-http` | Axum response, error, query, pagination, context, CORS, cookie, caching, and request ID APIs. Optional features expose tracing, W3C trace context, Prometheus metrics, request validation, OpenAPI types, and database-backed error logging. |
 | `underlay-db` | Pools, migration runners, schema helpers, typed identifiers and existence checks, pagination, and feature-gated audit, soft-delete, and security-alert APIs. |
 | `underlay-auth` | Auth provider, principals, roles, repositories, and domain rows. Feature-gated modules expose JWT, session rotation, credentials, auth state, and rate-limit adapters. App schemas implement the repository traits. |
-| `underlay-jobs` | Job types, handler/store traits, registry, runner, event hooks, dead letters, and scheduler config. `events` provides event shapes and the writer seam. `postgres` provides concrete repositories, notifications, scheduling, outbox, and SQL. |
+| `underlay-jobs` | Job types, handler/store traits, registry, runner, event hooks, dead letters, scheduler config, and timed graceful shutdown (`ShutdownController`, `ShutdownReceiver`, `ShutdownTiming`, interruption disposition, outcome resolution, and claim reconciliation). `events` provides event shapes and the writer seam. `postgres` provides concrete repositories, notifications, scheduling, outbox, and SQL. |
 | `underlay-storage` | Blob adapter contract and object keys, optional S3 and local adapters, and opt-in media traits and types, storage keys, renditions, and Nightfire integration. Media persistence is app-owned. |
 | `underlay-email` | Email manager, configuration and sending contracts, with SMTP and SES adapters and optional templates. |
 | `underlay-ai-runtime` | Provider-agnostic AI contracts, OpenAI-compatible adapter, routing, retry, and circuit breaker configuration. See [Contract 080](080-ai-runtime-and-suggestions.md). |
@@ -81,7 +81,23 @@ The tables identify previous crates by their Cargo package names.
   service.
 - Job repository methods preserve the job-store contract, dead-letter
   insertion, and SQL semantics. `JobStore`, `DeadLetterStore`, and
-  `DomainEventWriter` are app-facing contracts.
+  `DomainEventWriter` are app-facing contracts. `JobStore` includes additive
+  defaulted `interrupt_claimed`, `heartbeat_claimed`, `begin_shutdown_drain`,
+  `supports_shutdown_pre_release`, `fetch_next_with_claim_id`,
+  `supports_claim_reconciliation`, `record_outcome_resolution`, and
+  `reconcile_claim` methods used by timed graceful shutdown; Postgres
+  implements them with `JobRepository::interrupt_claimed`,
+  `interrupt_claimed_in_tx`, `heartbeat_claimed`, `begin_shutdown_drain`,
+  `record_outcome_resolution`, and `reconcile_claim`. `SHUTDOWN_RESOLUTION_SQL` adds the resolution tables used
+  by bounded settlement and stalled recovery. Timed shutdown entry points are additive:
+  `JobRunner::run_until_shutdown_with_timeout` / `_with_timing`,
+  `PostgresJobRunnerShutdownExt::run_with_notifier_until_shutdown_with_timeout` /
+  `_with_timing`, and the matching outbox `*_until_shutdown_with_timeout` /
+  `*_with_timing` methods. Outbox timed shutdown reports unresolved stages or
+  a failed completion-resolution fallback through `OutboxShutdownError`;
+  completed success updates/commits use a bounded primary attempt plus durable
+  completion resolution when the primary stalls or errors. Existing untimed
+  shutdown signatures and table name `platform.domain_events` stay unchanged.
 - Devtools retains bundle refs, build/publish/pull/run options and reports, and
   serialized package shapes. Replay refs require a pinned SHA-256 digest.
   `MigrationOrchestrator`, plugin traits, verification rules, and persisted

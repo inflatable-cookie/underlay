@@ -37,6 +37,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::events::NewDomainEvent;
+use crate::shutdown::{ShutdownReceiver, ShutdownTiming};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::Value;
@@ -183,6 +184,9 @@ pub struct OutboxEvent {
 }
 
 /// Listens for domain event notifications via PostgreSQL LISTEN/NOTIFY.
+///
+/// Needs a session-mode connection, so transaction-pooled deployments run
+/// without it and rely on [`OutboxProcessor::run_polling`].
 pub struct OutboxNotifier {
     listener: PgListener,
 }
@@ -314,6 +318,97 @@ enum ProcessOneOutcome {
         occurred_at: chrono::DateTime<Utc>,
         error: String,
     },
+    Interrupted,
+}
+
+/// Failure while running a timed outbox shutdown.
+#[derive(Debug)]
+pub enum OutboxShutdownError {
+    /// A database operation failed.
+    Database(sqlx::Error),
+    /// A shutdown-bounded stage did not resolve before its deadline, so the
+    /// event disposition is unresolved and must be reported to the caller.
+    UnresolvedDisposition { stage: &'static str },
+}
+
+impl std::fmt::Display for OutboxShutdownError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(error) => write!(f, "{error}"),
+            Self::UnresolvedDisposition { stage } => write!(
+                f,
+                "shutdown deadline expired with unresolved outbox disposition during {stage}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OutboxShutdownError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Database(error) => Some(error),
+            Self::UnresolvedDisposition { .. } => None,
+        }
+    }
+}
+
+impl From<sqlx::Error> for OutboxShutdownError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+#[derive(Debug)]
+enum OutboxProcessError<E> {
+    Backend(E),
+    UnresolvedDisposition { stage: &'static str },
+}
+
+fn map_shutdown_error(error: OutboxProcessError<sqlx::Error>) -> OutboxShutdownError {
+    match error {
+        OutboxProcessError::Backend(error) => OutboxShutdownError::Database(error),
+        OutboxProcessError::UnresolvedDisposition { stage } => {
+            OutboxShutdownError::UnresolvedDisposition { stage }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum StageDeadline {
+    Drain,
+    Settlement,
+}
+
+async fn await_stage<F, T, E>(
+    future: F,
+    drain: Option<(&ShutdownReceiver, ShutdownTiming)>,
+    phase: StageDeadline,
+    stage: &'static str,
+) -> Result<T, OutboxProcessError<E>>
+where
+    F: Future<Output = Result<T, E>>,
+{
+    match drain {
+        None => future.await.map_err(OutboxProcessError::Backend),
+        Some((shutdown, timing)) => {
+            let mut receiver = shutdown.clone();
+            let deadline = async move {
+                let signal_at = receiver.wait().await;
+                let deadline = match phase {
+                    StageDeadline::Drain => timing.drain_deadline(signal_at),
+                    StageDeadline::Settlement => timing.settlement_deadline(signal_at),
+                };
+                tokio::time::sleep_until(deadline).await;
+            };
+            tokio::pin!(future);
+            tokio::pin!(deadline);
+            tokio::select! {
+                biased;
+                result = &mut future => result.map_err(OutboxProcessError::Backend),
+                () = &mut deadline => Err(OutboxProcessError::UnresolvedDisposition { stage }),
+            }
+        }
+    }
 }
 
 trait OutboxBackend: Sync {
@@ -324,8 +419,9 @@ trait OutboxBackend: Sync {
         skip_ids: &'a [uuid::Uuid],
         after: Option<DrainCursor>,
         timeout: Duration,
+        drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
-    ) -> impl Future<Output = Result<ProcessOneOutcome, Self::Error>> + Send + 'a
+    ) -> impl Future<Output = Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>> + Send + 'a
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a;
@@ -339,19 +435,105 @@ impl OutboxBackend for PgPool {
         skip_ids: &'a [uuid::Uuid],
         after: Option<DrainCursor>,
         timeout: Duration,
+        drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
-    ) -> Result<ProcessOneOutcome, Self::Error>
+    ) -> Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>
     where
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
         Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send + 'a,
     {
-        let mut tx = self.begin().await?;
+        if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
+            return Ok(ProcessOneOutcome::Interrupted);
+        }
+
+        let mut tx = await_stage(
+            self.begin(),
+            drain,
+            StageDeadline::Drain,
+            "acquire claim connection",
+        )
+        .await?;
+
+        // Reconcile completion rows and claim in the same transaction. The
+        // reconciliation statement consumes only rows visible to its snapshot
+        // and applies them while deleting the same rows; concurrent completion
+        // inserts are neither deleted unseen nor claimable because the claim
+        // below also excludes any event with a completion row. A processor
+        // records its completion row while it still owns the event row lock,
+        // so another processor cannot claim the event between rollback and
+        // completion recording.
+        let has_completion_table: bool = await_stage(
+            sqlx::query_scalar(
+                "SELECT to_regclass('platform.domain_event_completion') IS NOT NULL",
+            )
+            .fetch_one(&mut *tx),
+            drain,
+            StageDeadline::Drain,
+            "check completion resolution table",
+        )
+        .await?;
+        let has_resolution = if has_completion_table {
+            let has_rows: bool = await_stage(
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM platform.domain_event_completion)",
+                )
+                .fetch_one(&mut *tx),
+                drain,
+                StageDeadline::Drain,
+                "check completed event resolution",
+            )
+            .await?;
+            if has_rows {
+                let applied: Option<i64> = await_stage(
+                    sqlx::query_scalar(
+                        r#"
+                        WITH consumed AS (
+                            DELETE FROM platform.domain_event_completion
+                            RETURNING event_id, completed_at
+                        ), applied AS (
+                            UPDATE platform.domain_events e
+                            SET processed_at = COALESCE(e.processed_at, c.completed_at)
+                            FROM consumed c
+                            WHERE e.id = c.event_id
+                            RETURNING 1
+                        )
+                        SELECT count(*) FROM applied
+                        "#,
+                    )
+                    .fetch_one(&mut *tx),
+                    drain,
+                    StageDeadline::Drain,
+                    "reconcile completed event resolution",
+                )
+                .await?;
+                applied.is_some_and(|count| count > 0)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
 
         // Claim the next unprocessed event that is not currently skipped/backed off
         // and lies strictly after the current drain-pass cursor.
         let after_occurred_at = after.map(|cursor| cursor.occurred_at);
         let after_id = after.map(|cursor| cursor.id);
-        let row = sqlx::query(
+        let claim_sql = if has_completion_table {
+            r#"
+            SELECT id, event_type, payload, occurred_at
+            FROM platform.domain_events e
+            WHERE processed_at IS NULL
+              AND NOT (id = ANY($1))
+              AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform.domain_event_completion c
+                  WHERE c.event_id = e.id
+              )
+            ORDER BY occurred_at ASC, id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            "#
+        } else {
             r#"
             SELECT id, event_type, payload, occurred_at
             FROM platform.domain_events
@@ -361,17 +543,77 @@ impl OutboxBackend for PgPool {
             ORDER BY occurred_at ASC, id ASC
             LIMIT 1
             FOR UPDATE SKIP LOCKED
-            "#,
+            "#
+        };
+        let row = await_stage(
+            sqlx::query(claim_sql)
+                .bind(skip_ids)
+                .bind(after_occurred_at)
+                .bind(after_id)
+                .fetch_optional(&mut *tx),
+            drain,
+            StageDeadline::Drain,
+            "claim outbox event",
         )
-        .bind(skip_ids)
-        .bind(after_occurred_at)
-        .bind(after_id)
-        .fetch_optional(&mut *tx)
         .await?;
 
         let Some(row) = row else {
+            if has_resolution || has_completion_table {
+                await_stage(
+                    tx.commit(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "commit reconciled event resolutions",
+                )
+                .await?;
+            } else {
+                await_stage(
+                    tx.rollback(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "rollback empty claim",
+                )
+                .await?;
+            }
             return Ok(ProcessOneOutcome::Empty);
         };
+
+        // Recheck completion with a fresh statement snapshot after acquiring
+        // the row lock. A concurrent claim statement can have taken an older
+        // snapshot before the completion insert committed and still reach this
+        // row after the prior owner released its lock; this fresh check fences
+        // that ordering and applies the completion without delivering the event.
+        if has_completion_table {
+            let row_id: uuid::Uuid = row.get("id");
+            let completed = await_stage(
+                reconcile_locked_completion(&mut tx, row_id),
+                drain,
+                StageDeadline::Settlement,
+                "apply locked completed event resolution",
+            )
+            .await?;
+            if completed {
+                await_stage(
+                    tx.commit(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "commit locked completed event resolution",
+                )
+                .await?;
+                return Ok(ProcessOneOutcome::Empty);
+            }
+        }
+
+        if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
+            await_stage(
+                tx.rollback(),
+                drain,
+                StageDeadline::Settlement,
+                "rollback interrupted claim",
+            )
+            .await?;
+            return Ok(ProcessOneOutcome::Interrupted);
+        }
 
         let event = OutboxEvent {
             id: row.get("id"),
@@ -389,39 +631,142 @@ impl OutboxBackend for PgPool {
         let event_id = event.id;
         let event_type = event.event_type.clone();
         let occurred_at = event.occurred_at;
-        let failure = match invoke_handler_guarded(timeout, handler, event).await {
-            Ok(()) => {
-                // Mark as processed
-                sqlx::query(
-                    r#"
-                    UPDATE platform.domain_events
-                    SET processed_at = $1
-                    WHERE id = $2
-                    "#,
-                )
-                .bind(Utc::now())
-                .bind(event_id)
-                .execute(&mut *tx)
-                .await?;
+        match invoke_handler_with_shutdown(timeout, drain, handler, event).await {
+            HandlerCallOutcome::Completed(Ok(())) => {
+                // Once the handler has completed its side effect, the normal
+                // processed update+commit is bounded by the primary settlement
+                // deadline. Keep the transaction (and its event-row lock) alive
+                // until any durable completion resolution has committed, so a
+                // competing processor cannot claim the event in between.
+                let mut persistence = Box::pin(async {
+                    sqlx::query(
+                        r#"
+                        UPDATE platform.domain_events
+                        SET processed_at = $1
+                        WHERE id = $2
+                        "#,
+                    )
+                    .bind(Utc::now())
+                    .bind(event_id)
+                    .execute(&mut *tx)
+                    .await?;
+                    // Raw COMMIT lets this future borrow `tx`; the transaction
+                    // remains alive until persistence is dropped so the row lock
+                    // is held while saving a fallback completion resolution.
+                    sqlx::query("COMMIT").execute(&mut *tx).await?;
+                    Ok::<(), sqlx::Error>(())
+                });
 
-                tx.commit().await?;
-                info!(
-                    %event_id,
-                    %event_type,
-                    "Outbox event processed successfully"
-                );
-                return Ok(ProcessOneOutcome::Succeeded(event_id));
+                enum PersistWait {
+                    Finished(Result<(), sqlx::Error>),
+                    PrimaryDeadline(Instant),
+                }
+
+                let mut primary_deadline = Box::pin(async {
+                    match drain {
+                        Some((shutdown, timing)) => {
+                            let mut receiver = shutdown.clone();
+                            let signal_at = receiver.wait().await;
+                            tokio::time::sleep_until(timing.primary_settlement_deadline(signal_at))
+                                .await;
+                            signal_at
+                        }
+                        None => future::pending().await,
+                    }
+                });
+
+                let wait = tokio::select! {
+                    biased;
+                    result = &mut persistence => PersistWait::Finished(result),
+                    signal_at = &mut primary_deadline => PersistWait::PrimaryDeadline(signal_at),
+                };
+
+                match wait {
+                    PersistWait::Finished(Ok(())) => {
+                        drop(persistence);
+                        info!(
+                            %event_id,
+                            %event_type,
+                            "Outbox event processed successfully"
+                        );
+                        Ok(ProcessOneOutcome::Succeeded(event_id))
+                    }
+                    PersistWait::Finished(Err(error)) => {
+                        if let Some((shutdown, timing)) = drain {
+                            let signal_at = shutdown.signal_time();
+                            let deadline = signal_at.map(|at| timing.settlement_deadline(at));
+                            if record_event_completion_resolution(self, event_id, deadline).await {
+                                drop(persistence);
+                                info!(
+                                    %event_id,
+                                    %event_type,
+                                    "Recorded outbox completion resolution after outcome write error"
+                                );
+                                Ok(ProcessOneOutcome::Succeeded(event_id))
+                            } else if signal_at.is_some() {
+                                drop(persistence);
+                                Err(OutboxProcessError::UnresolvedDisposition {
+                                    stage: "persist completed event resolution",
+                                })
+                            } else {
+                                drop(persistence);
+                                Err(OutboxProcessError::Backend(error))
+                            }
+                        } else {
+                            drop(persistence);
+                            Err(OutboxProcessError::Backend(error))
+                        }
+                    }
+                    PersistWait::PrimaryDeadline(signal_at) => {
+                        let (_, timing) = drain.expect("deadline requires shutdown timing");
+                        let deadline = timing.settlement_deadline(signal_at);
+                        let recorded =
+                            record_event_completion_resolution(self, event_id, Some(deadline))
+                                .await;
+                        // Drop the stalled persistence/transaction only after the
+                        // completion row has committed or failed.
+                        drop(persistence);
+                        if recorded {
+                            info!(
+                                %event_id,
+                                %event_type,
+                                "Recorded outbox completion resolution at settlement cutoff"
+                            );
+                            Ok(ProcessOneOutcome::Succeeded(event_id))
+                        } else {
+                            Err(OutboxProcessError::UnresolvedDisposition {
+                                stage: "persist completed event resolution",
+                            })
+                        }
+                    }
+                }
             }
-            Err(error) => error,
-        };
-
-        tx.rollback().await?;
-        Ok(ProcessOneOutcome::Failed {
-            event_id,
-            event_type,
-            occurred_at,
-            error: failure,
-        })
+            HandlerCallOutcome::Completed(Err(error)) => {
+                await_stage(
+                    tx.rollback(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "rollback failed event",
+                )
+                .await?;
+                Ok(ProcessOneOutcome::Failed {
+                    event_id,
+                    event_type,
+                    occurred_at,
+                    error,
+                })
+            }
+            HandlerCallOutcome::Interrupted(_signal_at) => {
+                await_stage(
+                    tx.rollback(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "rollback interrupted event",
+                )
+                .await?;
+                Ok(ProcessOneOutcome::Interrupted)
+            }
+        }
     }
 }
 
@@ -510,6 +855,8 @@ impl OutboxProcessor {
     ///
     /// A shutdown wakes an idle processor immediately. If a batch is in
     /// progress, the processor settles the current event before shutting down.
+    /// For a bounded drain that also cancels an unfinished handler at the
+    /// deadline, use [`Self::run_with_notifier_until_shutdown_with_timeout`].
     pub async fn run_with_notifier_until_shutdown<F, Fut>(
         &self,
         pool: &PgPool,
@@ -523,6 +870,136 @@ impl OutboxProcessor {
     {
         self.run_with_notifier_backend_until_shutdown(pool, notifier, handler, shutdown)
             .await
+    }
+
+    /// Process pending events using LISTEN/NOTIFY with a bounded graceful drain.
+    ///
+    /// The first shutdown signal stops new claims immediately and anchors a
+    /// single drain deadline at `signal_time + drain_timeout`. An in-flight
+    /// event handler may finish and commit before the drain deadline; otherwise
+    /// its handler future is cancelled and the claim transaction is rolled back
+    /// under the separate settlement window without marking the event
+    /// processed. Repeated signals are ignored.
+    pub async fn run_with_notifier_until_shutdown_with_timeout<F, Fut>(
+        &self,
+        pool: &PgPool,
+        notifier: &mut OutboxNotifier,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        shutdown_timeout: Duration,
+    ) -> Result<(), OutboxShutdownError>
+    where
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        self.run_with_notifier_until_shutdown_with_timing(
+            pool,
+            notifier,
+            handler,
+            shutdown,
+            ShutdownTiming::new(shutdown_timeout),
+        )
+        .await
+    }
+
+    /// Process pending events using LISTEN/NOTIFY with explicit drain and
+    /// settlement timing budgets.
+    pub async fn run_with_notifier_until_shutdown_with_timing<F, Fut>(
+        &self,
+        pool: &PgPool,
+        notifier: &mut OutboxNotifier,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxShutdownError>
+    where
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        self.run_with_notifier_backend_until_shutdown_with_timing(
+            pool, notifier, handler, shutdown, timing,
+        )
+        .await
+        .map_err(map_shutdown_error)
+    }
+
+    async fn run_with_notifier_backend_until_shutdown_with_timing<B, N, F, Fut>(
+        &self,
+        backend: &B,
+        notifier: &mut N,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxProcessError<B::Error>>
+    where
+        B: OutboxBackend,
+        N: OutboxWakeup,
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        info!(
+            fallback_interval_secs = self.config.fallback_interval().as_secs(),
+            drain_timeout_secs = timing.drain_timeout().as_secs(),
+            settlement_timeout_ms = timing.settlement_timeout().as_millis(),
+            batch_size = self.config.batch_size(),
+            "Starting outbox processor with LISTEN/NOTIFY and timed graceful shutdown"
+        );
+
+        let mut shutdown_wait = shutdown.clone();
+        let mut should_wait = false;
+        let mut drain_cursor: Option<DrainCursor> = None;
+        let mut pending_shutdown = pin!(future::pending::<()>());
+
+        while !shutdown.is_signaled() {
+            if should_wait {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_wait.wait() => return Ok(()),
+                    wait_res = notifier.wait_notification(self.config.fallback_interval()) => {
+                        match wait_res {
+                            Ok(Some(event_type)) => {
+                                debug!(event_type = %event_type, "Woke up from domain event notification");
+                            }
+                            Ok(None) => {
+                                debug!("Outbox processor woke up from fallback timeout");
+                            }
+                            Err(e) => {
+                                error!(error = %e, "Outbox notifier error, will retry");
+                                let mut retry_wait = shutdown.clone();
+                                tokio::select! {
+                                    biased;
+                                    _ = retry_wait.wait() => return Ok(()),
+                                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if shutdown.is_signaled() {
+                return Ok(());
+            }
+
+            let report = self
+                .process_batch_with_drain(
+                    backend,
+                    &handler,
+                    pending_shutdown.as_mut(),
+                    Some((shutdown, timing)),
+                    &mut drain_cursor,
+                )
+                .await?;
+            if report.shutdown_requested {
+                return Ok(());
+            }
+            if report.exhausted {
+                drain_cursor = None;
+            }
+            should_wait = report.exhausted;
+        }
+
+        Ok(())
     }
 
     async fn run_with_notifier_backend_until_shutdown<B, N, F, Fut>(
@@ -619,9 +1096,35 @@ impl OutboxProcessor {
         &self,
         backend: &B,
         handler: &F,
-        mut shutdown: Pin<&mut S>,
+        shutdown: Pin<&mut S>,
         drain_cursor: &mut Option<DrainCursor>,
     ) -> Result<BatchReport, B::Error>
+    where
+        B: OutboxBackend,
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+        S: Future<Output = ()>,
+    {
+        self.process_batch_with_drain(backend, handler, shutdown, None, drain_cursor)
+            .await
+            .map_err(|error| match error {
+                OutboxProcessError::Backend(error) => error,
+                OutboxProcessError::UnresolvedDisposition { .. } => {
+                    unreachable!(
+                        "untimed outbox batch cannot report a shutdown disposition timeout"
+                    )
+                }
+            })
+    }
+
+    async fn process_batch_with_drain<B, F, Fut, S>(
+        &self,
+        backend: &B,
+        handler: &F,
+        mut shutdown: Pin<&mut S>,
+        drain: Option<(&ShutdownReceiver, ShutdownTiming)>,
+        drain_cursor: &mut Option<DrainCursor>,
+    ) -> Result<BatchReport, OutboxProcessError<B::Error>>
     where
         B: OutboxBackend,
         F: Fn(OutboxEvent) -> Fut + Send + Sync,
@@ -650,6 +1153,14 @@ impl OutboxProcessor {
         let mut exhausted = false;
 
         while attempted < batch_limit {
+            if drain.is_some_and(|(shutdown, _)| shutdown.is_signaled()) {
+                return Ok(BatchReport {
+                    processed,
+                    exhausted: false,
+                    shutdown_requested: true,
+                });
+            }
+
             tokio::select! {
                 biased;
                 () = shutdown.as_mut() => {
@@ -667,6 +1178,7 @@ impl OutboxProcessor {
                     &skip_ids,
                     *drain_cursor,
                     self.config.handler_timeout(),
+                    drain,
                     handler,
                 )
                 .await?;
@@ -675,6 +1187,13 @@ impl OutboxProcessor {
                 ProcessOneOutcome::Empty => {
                     exhausted = true;
                     break;
+                }
+                ProcessOneOutcome::Interrupted => {
+                    return Ok(BatchReport {
+                        processed,
+                        exhausted: false,
+                        shutdown_requested: true,
+                    });
                 }
                 ProcessOneOutcome::Succeeded(event_id) => {
                     self.failures
@@ -741,6 +1260,8 @@ impl OutboxProcessor {
     ///
     /// A shutdown wakes an idle processor immediately. If an event is in
     /// progress, the processor settles the current event before shutting down.
+    /// For a bounded drain that also cancels an unfinished handler at the
+    /// deadline, use [`Self::run_polling_until_shutdown_with_timeout`].
     pub async fn run_polling_until_shutdown<F, Fut>(
         &self,
         pool: &PgPool,
@@ -753,6 +1274,110 @@ impl OutboxProcessor {
     {
         self.run_polling_backend_until_shutdown(pool, handler, shutdown)
             .await
+    }
+
+    /// Run the processor in polling mode with a bounded graceful drain.
+    ///
+    /// The first shutdown signal stops new claims immediately and anchors a
+    /// single drain deadline at `signal_time + drain_timeout`. An in-flight
+    /// event handler may finish and commit before the drain deadline; otherwise
+    /// its handler future is cancelled and the claim transaction is rolled back
+    /// under the separate settlement window without marking the event
+    /// processed. Repeated signals are ignored.
+    pub async fn run_polling_until_shutdown_with_timeout<F, Fut>(
+        &self,
+        pool: &PgPool,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        shutdown_timeout: Duration,
+    ) -> Result<(), OutboxShutdownError>
+    where
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        self.run_polling_until_shutdown_with_timing(
+            pool,
+            handler,
+            shutdown,
+            ShutdownTiming::new(shutdown_timeout),
+        )
+        .await
+    }
+
+    /// Run the processor in polling mode with explicit drain and settlement
+    /// timing budgets.
+    pub async fn run_polling_until_shutdown_with_timing<F, Fut>(
+        &self,
+        pool: &PgPool,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxShutdownError>
+    where
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        self.run_polling_backend_until_shutdown_with_timing(pool, handler, shutdown, timing)
+            .await
+            .map_err(map_shutdown_error)
+    }
+
+    async fn run_polling_backend_until_shutdown_with_timing<B, F, Fut>(
+        &self,
+        backend: &B,
+        handler: F,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), OutboxProcessError<B::Error>>
+    where
+        B: OutboxBackend,
+        F: Fn(OutboxEvent) -> Fut + Send + Sync,
+        Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+    {
+        info!(
+            poll_interval_secs = self.config.fallback_interval().as_secs(),
+            drain_timeout_secs = timing.drain_timeout().as_secs(),
+            settlement_timeout_ms = timing.settlement_timeout().as_millis(),
+            batch_size = self.config.batch_size(),
+            "Starting outbox processor in polling mode with timed graceful shutdown"
+        );
+
+        let mut shutdown_wait = shutdown.clone();
+        let mut should_sleep = false;
+        let mut drain_cursor: Option<DrainCursor> = None;
+        let mut pending_shutdown = pin!(future::pending::<()>());
+
+        while !shutdown.is_signaled() {
+            if should_sleep {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_wait.wait() => return Ok(()),
+                    () = tokio::time::sleep(self.config.fallback_interval()) => {}
+                }
+                if shutdown.is_signaled() {
+                    return Ok(());
+                }
+            }
+
+            let report = self
+                .process_batch_with_drain(
+                    backend,
+                    &handler,
+                    pending_shutdown.as_mut(),
+                    Some((shutdown, timing)),
+                    &mut drain_cursor,
+                )
+                .await?;
+            if report.shutdown_requested {
+                return Ok(());
+            }
+            if report.exhausted {
+                drain_cursor = None;
+            }
+            should_sleep = report.exhausted;
+        }
+
+        Ok(())
     }
 
     async fn run_polling_backend_until_shutdown<B, F, Fut>(
@@ -798,6 +1423,116 @@ impl OutboxProcessor {
             }
             should_sleep = report.exhausted;
         }
+    }
+}
+
+enum HandlerCallOutcome {
+    Completed(Result<(), String>),
+    Interrupted(Instant),
+}
+
+async fn invoke_handler_with_shutdown<F, Fut>(
+    timeout: Duration,
+    drain: Option<(&ShutdownReceiver, ShutdownTiming)>,
+    handler: &F,
+    event: OutboxEvent,
+) -> HandlerCallOutcome
+where
+    F: Fn(OutboxEvent) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<(), Box<dyn std::error::Error + Send + Sync>>> + Send,
+{
+    let Some((shutdown, timing)) = drain else {
+        return HandlerCallOutcome::Completed(
+            invoke_handler_guarded(timeout, handler, event).await,
+        );
+    };
+    if let Some(signal_at) = shutdown.signal_time() {
+        return HandlerCallOutcome::Interrupted(signal_at);
+    }
+
+    let mut shutdown_wait = shutdown.clone();
+    let interrupted = async move {
+        let signal_at = shutdown_wait.wait().await;
+        tokio::time::sleep_until(timing.drain_deadline(signal_at)).await;
+        signal_at
+    };
+    let guarded = invoke_handler_guarded(timeout, handler, event);
+    tokio::pin!(interrupted);
+    tokio::pin!(guarded);
+
+    tokio::select! {
+        biased;
+        result = &mut guarded => HandlerCallOutcome::Completed(result),
+        signal_at = &mut interrupted => HandlerCallOutcome::Interrupted(signal_at),
+    }
+}
+
+pub(super) async fn reconcile_locked_completion(
+    conn: &mut sqlx::PgConnection,
+    event_id: uuid::Uuid,
+) -> Result<bool, sqlx::Error> {
+    let completed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM platform.domain_event_completion WHERE event_id = $1)",
+    )
+    .bind(event_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !completed {
+        return Ok(false);
+    }
+    sqlx::query(
+        r#"
+        UPDATE platform.domain_events e
+        SET processed_at = COALESCE(
+            e.processed_at,
+            (SELECT c.completed_at FROM platform.domain_event_completion c WHERE c.event_id = e.id)
+        )
+        WHERE e.id = $1
+        "#,
+    )
+    .bind(event_id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("DELETE FROM platform.domain_event_completion WHERE event_id = $1")
+        .bind(event_id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(true)
+}
+
+async fn record_event_completion_resolution(
+    pool: &PgPool,
+    event_id: uuid::Uuid,
+    deadline: Option<Instant>,
+) -> bool {
+    let write = sqlx::query(
+        r#"
+        INSERT INTO platform.domain_event_completion (event_id, completed_at)
+        VALUES ($1, NOW())
+        ON CONFLICT (event_id) DO UPDATE SET completed_at = EXCLUDED.completed_at
+        "#,
+    )
+    .bind(event_id)
+    .execute(pool);
+    match deadline {
+        Some(deadline) => match tokio::time::timeout_at(deadline, write).await {
+            Ok(Ok(_)) => true,
+            Ok(Err(error)) => {
+                warn!(%event_id, %error, "Failed to record outbox completion resolution");
+                false
+            }
+            Err(_) => {
+                warn!(%event_id, "Outbox completion resolution missed settlement deadline");
+                false
+            }
+        },
+        None => match write.await {
+            Ok(_) => true,
+            Err(error) => {
+                warn!(%event_id, %error, "Failed to record outbox completion resolution");
+                false
+            }
+        },
     }
 }
 
