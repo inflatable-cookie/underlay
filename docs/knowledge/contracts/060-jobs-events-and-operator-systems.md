@@ -162,12 +162,13 @@ Rules:
 - a timed Postgres claim atomically records a recoverable-claim marker in the
   same claim UPDATE; if the worker crashes before writing an outcome or
   interruption, `reset_stalled` recognizes the marker on the final permitted
-  attempt and grants one durable per-job shadow retry (restoring the attempt)
-  rather than dead-lettering it. A separate marked-shutdown grace applies only
-  when a shutdown marker matches the running claim (for callers using the
-  marker API without atomic pre-release). Unmarked ordinary crashes consume
-  ordinary attempts and a second unmarked crash after the one-shot grace
-  dead-letters normally, so a consistently crashing handler cannot retry
+  attempt and grants one durable per-job ordinary shadow retry (restoring the
+  attempt) rather than dead-lettering it. A committed shutdown marker matching
+  the running claim is durable shutdown evidence and always preserves retry
+  when recovery applies it, including across repeated marked shutdown crashes
+  and after the ordinary grace was spent. Unmarked ordinary crashes consume the
+  one-shot ordinary grace and a second unmarked crash dead-letters, so a
+  handler that keeps crashing without new shutdown evidence cannot retry
   forever
 - timed claim fetch requires `supports_claim_reconciliation`: stores that
   support it use a unique claim id and reconcile a potentially committed claim

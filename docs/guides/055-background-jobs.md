@@ -577,8 +577,10 @@ while the marker response is delayed still leaves pending retryable work. The
 handler keeps the remaining drain window: completion resolves against that
 identity, and an unfinished handler at the deadline records the interruption
 reason. Recovery still grants a one-shot grace for an ordinary final-attempt
-timed crash (and a separate marked-shutdown grace for callers using the marker
-API), while a second unmarked crash dead-letters normally. Recovery records
+timed crash, while a committed shutdown marker matching the active claim always
+preserves retry (including repeated marked shutdown crashes and after the
+ordinary grace was spent). A second unmarked ordinary crash dead-letters
+normally. Recovery records
 claim identity and fences claims for the configured settlement window (or drain
 plus settlement for pre-release) so a late fallback applies to the recovered
 pending row instead of a replacement rerunning completed work. Repeated signals

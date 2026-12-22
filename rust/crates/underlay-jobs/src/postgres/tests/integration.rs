@@ -186,6 +186,7 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     concurrent_recovery_and_completion_resolution_is_safe(&pool).await;
     recovery_forced_before_late_fallback_applies_completed_outcome(&pool).await;
     repeated_timed_claim_crashes_still_dead_letter(&pool).await;
+    repeated_marked_shutdown_crashes_still_retry(&pool).await;
     active_timed_handler_beyond_fence_blocks_recovery(&pool).await;
     stalled_heartbeat_interrupts_live_handler_before_recovery(&pool).await;
     delayed_pre_release_response_resolves_completed_outcome(&pool).await;
@@ -588,6 +589,66 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
         .await
         .unwrap();
     assert_eq!(dead_letters.len(), 1);
+}
+
+async fn repeated_marked_shutdown_crashes_still_retry(pool: &PgPool) {
+    let repo = JobRepository::new(pool.clone());
+    let types = ["crash.marked.repeated".to_string()];
+    let job_id = repo
+        .create(&types[0], json!({}), &JobConfig::new().with_max_attempts(1))
+        .await
+        .unwrap();
+
+    // Spend the ordinary final-attempt grace first.
+    let ordinary = repo
+        .fetch_next_with_claim_id(&types, "worker-marked-ordinary")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ordinary.attempts, 1);
+    age_heartbeat(pool, job_id).await;
+    repo.reset_stalled(job_id).await.unwrap();
+    assert_eq!(
+        repo.get(job_id).await.unwrap().unwrap().status,
+        JobStatus::Pending
+    );
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // Two consecutive marked shutdown crashes before pre-release must each
+    // preserve retry; the second must not be dead-lettered by a spent boolean.
+    for (claim_id, worker) in [
+        ("worker-marked-crash-1", "worker-marked-shutdown-1"),
+        ("worker-marked-crash-2", "worker-marked-shutdown-2"),
+    ] {
+        let claimed = repo
+            .fetch_next_with_claim_id(&types, worker)
+            .await
+            .unwrap()
+            .expect("committed shutdown evidence must keep the job retryable");
+        assert_eq!(claimed.id, job_id);
+        assert_eq!(claimed.attempts, 1);
+        assert!(repo.mark_shutdown_requested(&claimed).await.unwrap());
+        age_heartbeat(pool, job_id).await;
+        repo.reset_stalled(job_id).await.unwrap();
+        let pending = repo.get(job_id).await.unwrap().unwrap();
+        assert_eq!(
+            pending.status,
+            JobStatus::Pending,
+            "marked shutdown crash {claim_id} must retry"
+        );
+        assert_eq!(pending.attempts, 0);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+
+    let dead_letters = PgDeadLetterRepository::new(pool.clone())
+        .list(DeadLetterFilters {
+            job_type: Some(types[0].clone()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(dead_letters.is_empty());
 }
 
 async fn active_timed_handler_beyond_fence_blocks_recovery(pool: &PgPool) {

@@ -33,8 +33,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   while either write is in flight or delayed leaves either the marker for
   shutdown grace or a fenced pending row for direct retry; completion resolves
   against the preserved identity (including ambiguous/delayed pre-release
-  responses), a second unmarked ordinary crash still dead-letters normally, and
-  outcome resolution reporting ignores stale lost-ownership claims. Recovery
+  responses), a committed shutdown marker matching the active claim always
+  preserves retry while a second unmarked ordinary crash still dead-letters
+  normally, and outcome resolution reporting ignores stale lost-ownership
+  claims. Recovery
   records claim identity and fences claims for the configured settlement window
   (or drain plus settlement for pre-release) so late resolutions still apply
   after recovery wins, and a forced

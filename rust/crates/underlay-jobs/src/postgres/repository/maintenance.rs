@@ -282,19 +282,18 @@ impl JobRepository {
             sqlx::query(
                 r#"
                 INSERT INTO platform.job_claim_recovery (
-                    job_id, ordinary_used, shutdown_used, updated_at
+                    job_id, ordinary_used, updated_at
                 )
-                VALUES ($1, FALSE, FALSE, NOW())
+                VALUES ($1, FALSE, NOW())
                 ON CONFLICT (job_id) DO NOTHING
                 "#,
             )
             .bind(to_raw(job_id))
             .execute(&mut *tx)
             .await?;
-            let (ordinary_used, shutdown_used, _fence_timeout_ms): (bool, bool, i64) =
-                sqlx::query_as(
-                    "SELECT ordinary_used, shutdown_used, fence_timeout_ms FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
-                )
+            let (ordinary_used, _fence_timeout_ms): (bool, i64) = sqlx::query_as(
+                "SELECT ordinary_used, fence_timeout_ms FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
+            )
             .bind(to_raw(job_id))
             .fetch_one(&mut *tx)
             .await?;
@@ -321,17 +320,14 @@ impl JobRepository {
                 false
             };
 
-            let use_shutdown_grace = shutdown_marker_matches && !shutdown_used;
+            // A committed shutdown marker for the active claim is durable
+            // shutdown evidence and always preserves retry. Unmarked ordinary
+            // crashes keep their one-shot grace so repeated ordinary crashes
+            // still dead-letter.
+            let use_shutdown_grace = shutdown_marker_matches;
             let use_ordinary_grace = !shutdown_marker_matches && !ordinary_used;
             if use_shutdown_grace || use_ordinary_grace {
-                if use_shutdown_grace {
-                    sqlx::query(
-                        "UPDATE platform.job_claim_recovery SET shutdown_used = TRUE, updated_at = NOW() WHERE job_id = $1",
-                    )
-                    .bind(to_raw(job_id))
-                    .execute(&mut *tx)
-                    .await?;
-                } else {
+                if !use_shutdown_grace {
                     sqlx::query(
                         "UPDATE platform.job_claim_recovery SET ordinary_used = TRUE, updated_at = NOW() WHERE job_id = $1",
                     )
@@ -435,13 +431,13 @@ impl JobRepository {
             sqlx::query(
                 r#"
                 INSERT INTO platform.job_claim_recovery (
-                    job_id, ordinary_used, shutdown_used,
+                    job_id, ordinary_used,
                     fence_timeout_ms, claim_fence_until,
                     recovered_attempts, recovered_claimed_by, recovered_claimed_at,
                     updated_at
                 )
                 VALUES (
-                    $1, FALSE, FALSE, $2,
+                    $1, FALSE, $2,
                     NOW() + ($2 || ' milliseconds')::interval,
                     $3, $4, $5, NOW()
                 )
