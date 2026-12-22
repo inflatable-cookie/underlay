@@ -2,12 +2,12 @@ use chrono::Utc;
 use sqlx::PgConnection;
 use tracing::instrument;
 
-use crate::{Job, JobInterruptionOutcome, JobProgress};
+use crate::{Job, JobInterruptionOutcome, JobOutcomeResolution, JobProgress};
 use underlay_core::Uuid;
 
 use super::{to_raw, JobRepository, RepoError, Result};
 
-pub(super) const SHUTDOWN_DRAIN_MARKER: &str = "worker shutdown requested; drain in progress";
+pub(super) const SHUTDOWN_DRAIN_MARKER: &str = "timed worker claim; recoverable if interrupted";
 
 impl JobRepository {
     /// Mark a job as running (called when execution starts).
@@ -251,38 +251,62 @@ impl JobRepository {
         Ok(outcome)
     }
 
-    /// Persist durable evidence that shutdown was requested while this claimed
-    /// job is still running.
+    /// Persist a completed outcome resolution without touching the job row.
     ///
-    /// Fences on the running claim. If the worker later crashes before writing
-    /// an outcome or interruption disposition, stalled-job recovery can use this
-    /// marker to restore the attempt increment and retry instead of consuming
-    /// or dead-lettering the final permitted attempt.
+    /// Used as the bounded settlement fallback when the normal outcome write
+    /// fails or stalls after shutdown. Recovery applies the resolution before
+    /// resetting a stalled job so completed work is not rerun.
     ///
     /// # Errors
     ///
-    /// Returns a database error if the update fails.
-    pub async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
-        let result = sqlx::query(
+    /// Returns a database error if the resolution cannot be recorded.
+    pub async fn record_outcome_resolution(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+    ) -> Result<bool> {
+        let (outcome, error, is_permanent, max_attempts, retry_delay_ms) = match resolution {
+            JobOutcomeResolution::Succeeded => ("succeeded", None, false, 0_i32, 0_i64),
+            JobOutcomeResolution::Failed {
+                error,
+                is_permanent,
+                max_attempts,
+                retry_delay,
+            } => (
+                "failed",
+                Some(error.as_str()),
+                *is_permanent,
+                *max_attempts as i32,
+                retry_delay.as_millis() as i64,
+            ),
+        };
+        sqlx::query(
             r#"
-            UPDATE platform.job
-            SET last_error = $2,
-                updated_at = NOW()
-            WHERE id = $1
-              AND status = 'running'
-              AND attempts = $3
-              AND claimed_by IS NOT DISTINCT FROM $4
-              AND claimed_at IS NOT DISTINCT FROM $5
+            INSERT INTO platform.job_outcome_resolution (
+                job_id, attempts, outcome, error, is_permanent, max_attempts,
+                retry_delay_ms, recorded_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+            ON CONFLICT (job_id) DO UPDATE SET
+                attempts = EXCLUDED.attempts,
+                outcome = EXCLUDED.outcome,
+                error = EXCLUDED.error,
+                is_permanent = EXCLUDED.is_permanent,
+                max_attempts = EXCLUDED.max_attempts,
+                retry_delay_ms = EXCLUDED.retry_delay_ms,
+                recorded_at = EXCLUDED.recorded_at
             "#,
         )
         .bind(to_raw(job.id))
-        .bind(SHUTDOWN_DRAIN_MARKER)
         .bind(job.attempts)
-        .bind(&job.claimed_by)
-        .bind(job.claimed_at)
+        .bind(outcome)
+        .bind(error)
+        .bind(is_permanent)
+        .bind(max_attempts)
+        .bind(retry_delay_ms)
         .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() == 1)
+        Ok(true)
     }
 
     /// Reconcile a claim identified by its unique claiming worker id after a

@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     super::JOB_TABLES_SQL,
     super::JOB_NOTIFY_SQL,
     super::JOB_DEAD_LETTERS_SQL,
+    super::SHUTDOWN_RESOLUTION_SQL,
 ];
 
 async fn setup() -> (TestDb, PgPool) {
@@ -172,12 +173,14 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     interrupted_claim_restores_retry_state(&repo).await;
     notification_runner_timed_shutdown_interrupts_job(&pool).await;
     runner_completed_handler_delayed_outcome_write_does_not_reset(&pool).await;
+    runner_failed_outcome_write_resolves_on_recovery(&pool).await;
     runner_cancelled_fetch_reconciles_ambiguous_claim(&pool).await;
     crash_during_shutdown_recovers_and_retries(&pool).await;
     scheduler_transactions(&pool, &repo).await;
     outbox_timeout_leaves_event_available(&pool).await;
     outbox_timed_shutdown_leaves_event_available(&pool).await;
     outbox_shutdown_stage_timeouts_report_unresolved(&pool).await;
+    outbox_failed_commit_falls_back_to_resolution(&pool).await;
 }
 
 async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
@@ -357,6 +360,86 @@ async fn runner_completed_handler_delayed_outcome_write_does_not_reset(pool: &Pg
     assert!(job.last_error.is_none());
 }
 
+async fn runner_failed_outcome_write_resolves_on_recovery(pool: &PgPool) {
+    struct Finishes {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for Finishes {
+        fn job_type(&self) -> &'static str {
+            "runner.failed_outcome"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        }
+    }
+
+    let repo = JobRepository::new(pool.clone());
+    let job_type = "runner.failed_outcome";
+    let job_id = repo
+        .create(job_type, json!({}), &JobConfig::new().with_max_attempts(3))
+        .await
+        .unwrap();
+    pool.execute(sqlx::raw_sql(
+        r#"
+        CREATE OR REPLACE FUNCTION platform.test_fail_outcome_update()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.status = 'succeeded' AND NEW.job_type = 'runner.failed_outcome' THEN
+                RAISE EXCEPTION 'forced outcome update failure';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER test_fail_outcome_update
+            BEFORE UPDATE ON platform.job
+            FOR EACH ROW EXECUTE FUNCTION platform.test_fail_outcome_update();
+        "#,
+    ))
+    .await
+    .unwrap();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(Finishes {
+        started: std::sync::Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(JobRepository::new(pool.clone()), registry)
+        .with_config(JobRunnerConfig::default().with_poll_interval(Duration::from_millis(25)));
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    let signal_task = tokio::spawn(async move {
+        started_rx.await.unwrap();
+        signal.signal();
+    });
+    runner
+        .run_until_shutdown_with_timing(
+            &receiver,
+            ShutdownTiming::new(Duration::from_millis(100))
+                .with_settlement_timeout(Duration::from_millis(500)),
+        )
+        .await
+        .expect("failed outcome write must fall back to durable resolution");
+    signal_task.await.unwrap();
+    pool.execute(sqlx::raw_sql(
+        "DROP TRIGGER test_fail_outcome_update ON platform.job; DROP FUNCTION platform.test_fail_outcome_update();",
+    ))
+    .await
+    .unwrap();
+    let running = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(running.status, JobStatus::Running);
+    repo.reset_stalled(job_id).await.unwrap();
+    let job = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Succeeded);
+    assert_eq!(job.attempts, 1);
+    assert!(job.last_error.is_none());
+}
+
 async fn runner_cancelled_fetch_reconciles_ambiguous_claim(pool: &PgPool) {
     struct ShouldNotRun(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
@@ -484,24 +567,9 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
 
     started_rx.await.expect("handler should start");
     controller.signal();
-    let marker_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let row = repo.get(job_id).await.unwrap().unwrap();
-        if row
-            .last_error
-            .as_deref()
-            .is_some_and(|error| error.contains("worker shutdown requested"))
-        {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < marker_deadline,
-            "runner must persist durable shutdown intent while the handler is still running"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    // Abort before the 5s drain deadline triggers disposition, simulating a
-    // hard process crash after shutdown was requested on the final attempt.
+    // The timed claim marker was committed atomically with the claim; abort
+    // before the 5s drain deadline triggers disposition, simulating a hard
+    // process crash after shutdown was requested on the final attempt.
     runner_task.abort();
     assert!(runner_task.await.unwrap_err().is_cancelled());
 
@@ -511,7 +579,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     assert!(crashed
         .last_error
         .as_deref()
-        .is_some_and(|error| error.contains("worker shutdown requested")));
+        .is_some_and(|error| error.contains("timed worker claim; recoverable if interrupted")));
     assert!(crashed.claimed_by.is_some());
 
     sqlx::query("UPDATE platform.job SET heartbeat_at = NOW() - INTERVAL '2 hours' WHERE id = $1")
@@ -708,13 +776,11 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
         .await
         .expect("completed event commit must persist past settlement deadline");
     signal_task.await.unwrap();
-    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
-        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
-            .bind(commit_event_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert!(processed_at.is_some());
+    pool.execute(sqlx::raw_sql(
+        "DROP TRIGGER test_delay_outbox_commit ON platform.domain_events; DROP FUNCTION platform.test_delay_outbox_commit();",
+    ))
+    .await
+    .unwrap();
     let redelivery_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let redelivery_counter = redelivery_calls.clone();
     let redelivered = processor
@@ -732,12 +798,14 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
         redelivery_calls.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(commit_event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_some());
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    pool.execute(sqlx::raw_sql(
-        "DROP TRIGGER test_delay_outbox_commit ON platform.domain_events; DROP FUNCTION platform.test_delay_outbox_commit();",
-    ))
-    .await
-    .unwrap();
 
     // A BEFORE UPDATE trigger also stalls the processed mark itself past the
     // settlement window; the event must become durably processed once.
@@ -792,13 +860,11 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
         .await
         .expect("completed event processed update must persist past settlement deadline");
     signal_task.await.unwrap();
-    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
-        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
-            .bind(update_event_id)
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    assert!(processed_at.is_some());
+    pool.execute(sqlx::raw_sql(
+        "DROP TRIGGER test_delay_outbox_update ON platform.domain_events; DROP FUNCTION platform.test_delay_outbox_update();",
+    ))
+    .await
+    .unwrap();
     let redelivery_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let redelivery_counter = redelivery_calls.clone();
     let redelivered = processor
@@ -816,12 +882,111 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
         redelivery_calls.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(update_event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_some());
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+async fn outbox_failed_commit_falls_back_to_resolution(pool: &PgPool) {
+    sqlx::query("DELETE FROM platform.domain_events")
+        .execute(pool)
+        .await
+        .unwrap();
+    let event_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), 'test.failed_commit', '{}', now()) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
     pool.execute(sqlx::raw_sql(
-        "DROP TRIGGER test_delay_outbox_update ON platform.domain_events; DROP FUNCTION platform.test_delay_outbox_update();",
+        r#"
+        CREATE OR REPLACE FUNCTION platform.test_fail_outbox_commit()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.processed_at IS NOT NULL THEN
+                RAISE EXCEPTION 'forced outbox commit failure';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER test_fail_outbox_commit
+            AFTER UPDATE ON platform.domain_events
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION platform.test_fail_outbox_commit();
+        "#,
     ))
     .await
     .unwrap();
+    let processor = OutboxProcessor::new(
+        OutboxConfig::default()
+            .with_fallback_interval(Duration::from_millis(25))
+            .with_handler_timeout(Duration::from_secs(30)),
+    );
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handler_calls = calls.clone();
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    let signal_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        signal.signal();
+    });
+    processor
+        .run_polling_until_shutdown_with_timing(
+            pool,
+            move |_| {
+                let calls = handler_calls.clone();
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    // Keep the handler in flight until after shutdown is signaled
+                    // so the failed commit takes the timed settlement path.
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Ok(())
+                }
+            },
+            &receiver,
+            ShutdownTiming::new(Duration::from_millis(100))
+                .with_settlement_timeout(Duration::from_millis(500)),
+        )
+        .await
+        .expect("failed event commit must fall back to durable completion resolution");
+    signal_task.await.unwrap();
+    pool.execute(sqlx::raw_sql(
+        "DROP TRIGGER test_fail_outbox_commit ON platform.domain_events; DROP FUNCTION platform.test_fail_outbox_commit();",
+    ))
+    .await
+    .unwrap();
+    let redelivery_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let redelivery_counter = redelivery_calls.clone();
+    let redelivered = processor
+        .process_batch(pool, &move |_| {
+            let counter = redelivery_counter.clone();
+            async move {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(redelivered, 0);
+    assert_eq!(
+        redelivery_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_some());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 async fn notification_runner_timed_shutdown_interrupts_job(pool: &PgPool) {

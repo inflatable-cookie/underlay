@@ -64,6 +64,12 @@ impl ShutdownTiming {
     pub fn settlement_deadline(&self, signal_at: Instant) -> Instant {
         signal_at + self.drain_timeout + self.settlement_timeout
     }
+
+    /// Primary settlement cutoff that leaves the final third of the settlement
+    /// window for durable fallback resolution when the normal write stalls.
+    pub fn primary_settlement_deadline(&self, signal_at: Instant) -> Instant {
+        self.settlement_deadline(signal_at) - self.settlement_timeout / 3
+    }
 }
 
 /// Records the first graceful-shutdown request for one or more worker loops.

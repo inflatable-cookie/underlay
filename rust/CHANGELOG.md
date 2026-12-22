@@ -11,19 +11,22 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   shutdown variants for `JobRunner`, the Postgres notification runner, and
   `OutboxProcessor`, durable `JobStore::interrupt_claimed` disposition, and
   claim reconciliation (`JobRepository::interrupt_claimed`,
-  `interrupt_claimed_in_tx`, `mark_shutdown_requested`, and `reconcile_claim`).
-  The first shutdown signal stops new claims and anchors a full drain window; a
-  separate settlement window bounds interruption evidence, claim reconciliation,
-  and outbox rollback. Unfinished claimed jobs are restored to `pending`
-  without dead-lettering or attempt inflation, completed handler outcomes and
-  completed outbox processed updates/commits always persist without being
-  reset into duplicate retries, and a durable shutdown marker lets crash
-  recovery retry even on the final permitted attempt. Pre-handler and rollback
-  outbox stalls report `OutboxShutdownError`, while timed claim fetching
-  requires a store with reconciliation support and fails explicitly otherwise.
-  Repeated signals are ignored and existing untimed shutdown entry points are
-  unchanged. Impact class: `additive`; consumers change nothing until they
-  adopt the new entry points. See
+  `interrupt_claimed_in_tx`, `record_outcome_resolution`, and
+  `reconcile_claim`). `SHUTDOWN_RESOLUTION_SQL` (migration 0005) adds separate
+  outcome/completion resolution tables. The first shutdown signal stops new
+  claims and anchors a full drain window; a separate settlement window bounds
+  interruption evidence, claim reconciliation, outcome resolution, and outbox
+  rollback. Unfinished claimed jobs are restored to `pending` without
+  dead-lettering or attempt inflation; completed job outcomes and outbox
+  completions use a bounded primary write plus durable resolution fallback so
+  recovery applies them without duplicate retries, and timed Postgres claims
+  atomically record a recoverable-claim marker so crash recovery retries even
+  on the final permitted attempt. Unresolved stages or failed fallback writes
+  report explicit `JobRunnerShutdownError` / `OutboxShutdownError` errors, while
+  timed claim fetching requires a store with reconciliation support and fails
+  explicitly otherwise. Repeated signals are ignored and existing untimed
+  shutdown entry points are unchanged. Impact class: `additive`; consumers
+  change nothing until they adopt the new entry points. See
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
 

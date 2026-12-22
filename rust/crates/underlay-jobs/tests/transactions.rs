@@ -8,7 +8,7 @@ use underlay_jobs::events::{NewDomainEvent, DOMAIN_EVENTS_SQL};
 use underlay_jobs::postgres::{
     outbox::{append_event_in_tx, DOMAIN_EVENT_NOTIFY_SQL},
     JobRepository, PgDeadLetterRepository, RepoError, JOB_DEAD_LETTERS_SQL, JOB_NOTIFY_SQL,
-    JOB_TABLES_SQL,
+    JOB_TABLES_SQL, SHUTDOWN_RESOLUTION_SQL,
 };
 use underlay_jobs::{Job, JobConfig, JobEvent, JobEventSink, JobStatus, JobStore};
 use underlay_testing::TestDb;
@@ -61,6 +61,7 @@ async fn job_writes_in_tx_share_commit_and_rollback_with_caller_writes() {
         JOB_TABLES_SQL,
         JOB_NOTIFY_SQL,
         JOB_DEAD_LETTERS_SQL,
+        SHUTDOWN_RESOLUTION_SQL,
         DOMAIN_EVENTS_SQL,
         DOMAIN_EVENT_NOTIFY_SQL,
         "CREATE TABLE app_job_log (

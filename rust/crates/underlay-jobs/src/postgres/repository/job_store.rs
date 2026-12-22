@@ -4,11 +4,97 @@ use chrono::Utc;
 use crate::postgres::postgres_rows::JobRow;
 use crate::{
     Job, JobCompletionOutcome, JobConfig, JobFailureOutcome, JobFailureRecordOutcome,
-    JobHandlerError, JobInterruptionOutcome, JobStore,
+    JobHandlerError, JobInterruptionOutcome, JobOutcomeResolution, JobStore,
 };
 use underlay_core::Uuid;
 
+use super::status::SHUTDOWN_DRAIN_MARKER;
 use super::{JobRepository, RepoError, Result};
+
+async fn claim_next(
+    pool: &sqlx::PgPool,
+    allowed_types: &[String],
+    claim_id: &str,
+    recoverable_marker: Option<&str>,
+) -> Result<Option<Job>> {
+    if allowed_types.is_empty() {
+        return Ok(None);
+    }
+
+    let now = Utc::now();
+    let mut tx = pool.begin().await?;
+    // Serialize this claim with reconciliation for the same claim id. If the
+    // client loses the response mid-commit, the transaction still holds this
+    // advisory lock until PostgreSQL finishes commit/rollback, so a later
+    // reconciliation observes the final row state.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(claim_id)
+        .execute(&mut *tx)
+        .await?;
+    let query = if recoverable_marker.is_some() {
+        r#"
+        WITH claimable AS (
+            SELECT id
+            FROM platform.job
+            WHERE status = 'pending'
+              AND job_type = ANY($1)
+              AND (scheduled_for IS NULL OR scheduled_for <= $2)
+            ORDER BY priority DESC, scheduled_for NULLS FIRST, created_at
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE platform.job j
+        SET status = 'running',
+            claimed_at = $2,
+            claimed_by = $3,
+            started_at = $2,
+            heartbeat_at = $2,
+            last_error = $4,
+            attempts = attempts + 1
+        FROM claimable c
+        WHERE j.id = c.id
+        RETURNING j.*
+        "#
+    } else {
+        r#"
+        WITH claimable AS (
+            SELECT id
+            FROM platform.job
+            WHERE status = 'pending'
+              AND job_type = ANY($1)
+              AND (scheduled_for IS NULL OR scheduled_for <= $2)
+            ORDER BY priority DESC, scheduled_for NULLS FIRST, created_at
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE platform.job j
+        SET status = 'running',
+            claimed_at = $2,
+            claimed_by = $3,
+            started_at = $2,
+            heartbeat_at = $2,
+            attempts = attempts + 1
+        FROM claimable c
+        WHERE j.id = c.id
+        RETURNING j.*
+        "#
+    };
+    let mut request = sqlx::query_as::<_, JobRow>(query)
+        .bind(allowed_types)
+        .bind(now)
+        .bind(claim_id);
+    if let Some(marker) = recoverable_marker {
+        request = request.bind(marker);
+    }
+    let row = request.fetch_optional(&mut *tx).await?;
+
+    if row.is_some() {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(row.map(Job::from))
+}
 
 /// Implement JobStore trait for JobRepository to allow use with JobRunner.
 #[async_trait]
@@ -17,8 +103,7 @@ impl JobStore for JobRepository {
 
     async fn fetch_next(&self, allowed_types: &[String]) -> Result<Option<Job>> {
         let claim_id = format!("worker-{}", Uuid::new_v7());
-        self.fetch_next_with_claim_id(allowed_types, &claim_id)
-            .await
+        claim_next(&self.pool, allowed_types, &claim_id, None).await
     }
 
     async fn fetch_next_with_claim_id(
@@ -26,56 +111,13 @@ impl JobStore for JobRepository {
         allowed_types: &[String],
         claim_id: &str,
     ) -> Result<Option<Job>> {
-        if allowed_types.is_empty() {
-            return Ok(None);
-        }
-
-        let now = Utc::now();
-        let mut tx = self.pool.begin().await?;
-        // Serialize this claim with reconciliation for the same claim id. If
-        // the client loses the response mid-commit, the transaction still
-        // holds this advisory lock until PostgreSQL finishes commit/rollback,
-        // so a later reconciliation observes the final row state.
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-            .bind(claim_id)
-            .execute(&mut *tx)
-            .await?;
-        let row = sqlx::query_as::<_, JobRow>(
-            r#"
-            WITH claimable AS (
-                SELECT id
-                FROM platform.job
-                WHERE status = 'pending'
-                  AND job_type = ANY($1)
-                  AND (scheduled_for IS NULL OR scheduled_for <= $2)
-                ORDER BY priority DESC, scheduled_for NULLS FIRST, created_at
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-            )
-            UPDATE platform.job j
-            SET status = 'running',
-                claimed_at = $2,
-                claimed_by = $3,
-                started_at = $2,
-                heartbeat_at = $2,
-                attempts = attempts + 1
-            FROM claimable c
-            WHERE j.id = c.id
-            RETURNING j.*
-            "#,
+        claim_next(
+            &self.pool,
+            allowed_types,
+            claim_id,
+            Some(SHUTDOWN_DRAIN_MARKER),
         )
-        .bind(allowed_types)
-        .bind(now)
-        .bind(claim_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-
-        if row.is_some() {
-            tx.commit().await?;
-        } else {
-            tx.rollback().await?;
-        }
-        Ok(row.map(Job::from))
+        .await
     }
 
     fn supports_claim_reconciliation(&self) -> bool {
@@ -120,8 +162,12 @@ impl JobStore for JobRepository {
         JobRepository::interrupt_claimed(self, job, reason).await
     }
 
-    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool> {
-        JobRepository::mark_shutdown_requested(self, job).await
+    async fn record_outcome_resolution(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+    ) -> Result<bool> {
+        JobRepository::record_outcome_resolution(self, job, resolution).await
     }
 
     async fn reconcile_claim(

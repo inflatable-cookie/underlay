@@ -29,7 +29,8 @@ use crate::job_events::{JobEvent, JobEventHub, JobEventSink};
 use crate::registry::JobRegistry;
 use crate::shutdown::{ShutdownReceiver, ShutdownTiming};
 use crate::store::{
-    JobCompletionOutcome, JobFailureRecordOutcome, JobInterruptionOutcome, JobStore,
+    JobCompletionOutcome, JobFailureRecordOutcome, JobInterruptionOutcome, JobOutcomeResolution,
+    JobStore,
 };
 use crate::types::{Job, JobConfig, JobHandlerError, JobId};
 use tokio::time::Instant;
@@ -93,6 +94,9 @@ pub enum JobRunnerShutdownError<E> {
     /// The settlement deadline expired before the interruption disposition
     /// could be recorded.
     InterruptionTimedOut { job_id: JobId },
+    /// Both the normal outcome write and durable outcome resolution fallback
+    /// failed or missed the settlement deadline.
+    OutcomeSettlementUnresolved { job_id: JobId },
     /// Cancelling an in-flight fetch required claim reconciliation, but the
     /// store does not implement it.
     ClaimReconciliationUnsupported { claim_id: String },
@@ -113,6 +117,10 @@ impl<E: std::fmt::Display> std::fmt::Display for JobRunnerShutdownError<E> {
                 f,
                 "shutdown settlement deadline expired before interrupted job {job_id} was preserved for retry"
             ),
+            Self::OutcomeSettlementUnresolved { job_id } => write!(
+                f,
+                "completed job {job_id} outcome could not be durably resolved before the settlement deadline"
+            ),
             Self::ClaimReconciliationUnsupported { claim_id } => write!(
                 f,
                 "job store cannot reconcile cancelled claim {claim_id}"
@@ -131,6 +139,7 @@ impl<E: std::error::Error + 'static> std::error::Error for JobRunnerShutdownErro
             Self::Store(error) => Some(error),
             Self::InterruptionUnsupported { .. }
             | Self::InterruptionTimedOut { .. }
+            | Self::OutcomeSettlementUnresolved { .. }
             | Self::ClaimReconciliationUnsupported { .. }
             | Self::ClaimReconciliationTimedOut { .. } => None,
         }
@@ -661,71 +670,45 @@ where
         }
 
         let mut dispatch = Box::pin(self.dispatch_claimed_job(job));
-        let mut receiver = shutdown.clone();
-        let signal_at = tokio::select! {
-            biased;
-            handler_outcome = &mut dispatch => {
-                self.settle_claimed_job(job, handler_outcome)
-                    .await
-                    .map_err(JobRunnerShutdownError::Store)?;
-                return Ok(ClaimedShutdownOutcome::Completed);
-            }
-            signal_at = receiver.wait() => signal_at,
+        let drain_deadline = {
+            let mut receiver = shutdown.clone();
+            let signal_at = tokio::select! {
+                biased;
+                handler_outcome = &mut dispatch => {
+                    self.settle_handled_job_until_deadline(job, handler_outcome, shutdown, timing)
+                        .await?;
+                    return Ok(ClaimedShutdownOutcome::Completed);
+                }
+                signal_at = receiver.wait() => signal_at,
+            };
+            timing.drain_deadline(signal_at)
         };
-
-        // Persist durable shutdown intent while the handler continues running,
-        // bounded by the same drain deadline. If the process later crashes
-        // before an outcome/disposition write, stalled-job recovery restores
-        // this attempt instead of consuming the final permitted attempt.
-        let drain_deadline = timing.drain_deadline(signal_at);
-        let mut marker = Box::pin(self.store.mark_shutdown_requested(job));
-        let mut marker_done = false;
 
         enum WaitOutcome {
             HandlerCompleted(ClaimedHandlerOutcome),
             DrainDeadline,
         }
 
-        let outcome = loop {
+        let outcome = {
             let drain = tokio::time::sleep_until(drain_deadline);
             tokio::pin!(drain);
-            if marker_done {
-                tokio::select! {
-                    biased;
-                    handler_outcome = &mut dispatch => break WaitOutcome::HandlerCompleted(handler_outcome),
-                    () = &mut drain => break WaitOutcome::DrainDeadline,
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    handler_outcome = &mut dispatch => break WaitOutcome::HandlerCompleted(handler_outcome),
-                    marker_result = &mut marker => {
-                        match marker_result {
-                            Ok(_) => {}
-                            Err(error) => {
-                                warn!(
-                                    job_id = %job.id,
-                                    %error,
-                                    "Failed to persist shutdown drain marker; continuing graceful drain"
-                                );
-                            }
-                        }
-                        marker_done = true;
-                    }
-                    () = &mut drain => break WaitOutcome::DrainDeadline,
-                }
+            tokio::select! {
+                biased;
+                handler_outcome = &mut dispatch => WaitOutcome::HandlerCompleted(handler_outcome),
+                () = &mut drain => WaitOutcome::DrainDeadline,
             }
         };
 
         match outcome {
             WaitOutcome::HandlerCompleted(handler_outcome) => {
-                self.settle_claimed_job(job, handler_outcome)
-                    .await
-                    .map_err(JobRunnerShutdownError::Store)?;
+                self.settle_handled_job_until_deadline(job, handler_outcome, shutdown, timing)
+                    .await?;
                 Ok(ClaimedShutdownOutcome::Completed)
             }
             WaitOutcome::DrainDeadline => {
                 drop(dispatch);
+                // A shutdown signal must exist for the drain deadline to fire.
+                let signal_at = shutdown.signal_time().unwrap_or_else(Instant::now);
                 let settlement_deadline = timing.settlement_deadline(signal_at);
                 self.interrupt_claimed_job_at_deadline(
                     job,
@@ -734,6 +717,194 @@ where
                 )
                 .await?;
                 Ok(ClaimedShutdownOutcome::Interrupted)
+            }
+        }
+    }
+
+    async fn settle_handled_job_until_deadline(
+        &self,
+        job: &Job,
+        handler_outcome: ClaimedHandlerOutcome,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+    ) -> Result<(), JobRunnerShutdownError<S::Error>> {
+        let resolution = self.outcome_resolution(job, &handler_outcome);
+        enum SettleWait<E> {
+            Finished(Result<(), E>),
+            PrimaryDeadline(Instant),
+        }
+
+        let outcome = {
+            let settle = self.settle_claimed_job(job, handler_outcome);
+            let mut receiver = shutdown.clone();
+            let primary_deadline = async move {
+                let signal_at = receiver.wait().await;
+                let deadline = timing.primary_settlement_deadline(signal_at);
+                tokio::time::sleep_until(deadline).await;
+                signal_at
+            };
+            tokio::pin!(settle);
+            tokio::pin!(primary_deadline);
+            tokio::select! {
+                biased;
+                result = &mut settle => SettleWait::Finished(result),
+                signal_at = &mut primary_deadline => SettleWait::PrimaryDeadline(signal_at),
+            }
+        };
+
+        let signal_at = match outcome {
+            SettleWait::Finished(Ok(())) => return Ok(()),
+            SettleWait::Finished(Err(error)) => {
+                warn!(
+                    job_id = %job.id,
+                    %error,
+                    "Normal job outcome write failed; recording durable outcome resolution"
+                );
+                shutdown.signal_time()
+            }
+            SettleWait::PrimaryDeadline(signal_at) => Some(signal_at),
+        };
+
+        if self
+            .record_outcome_resolution_bounded(job, &resolution, shutdown, timing, signal_at)
+            .await
+        {
+            self.emit_fallback_outcome(job, &resolution);
+            Ok(())
+        } else {
+            Err(JobRunnerShutdownError::OutcomeSettlementUnresolved { job_id: job.id })
+        }
+    }
+
+    fn outcome_resolution(
+        &self,
+        job: &Job,
+        outcome: &ClaimedHandlerOutcome,
+    ) -> JobOutcomeResolution {
+        match outcome {
+            ClaimedHandlerOutcome::Unregistered { error } => JobOutcomeResolution::Failed {
+                error: error.message.clone(),
+                is_permanent: true,
+                max_attempts: 1,
+                retry_delay: Duration::ZERO,
+            },
+            ClaimedHandlerOutcome::Executed {
+                result: Ok(()),
+                config: _,
+            } => JobOutcomeResolution::Succeeded,
+            ClaimedHandlerOutcome::Executed {
+                result: Err(error),
+                config,
+            } => {
+                let delay = config.backoff().delay_for_attempt_with_seed(
+                    job.attempts.saturating_sub(1) as u32,
+                    job.id.0.as_u128() as u64,
+                );
+                JobOutcomeResolution::Failed {
+                    error: error.message.clone(),
+                    is_permanent: error.is_permanent,
+                    max_attempts: config.max_attempts(),
+                    retry_delay: delay,
+                }
+            }
+        }
+    }
+
+    async fn record_outcome_resolution_bounded(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+        shutdown: &ShutdownReceiver,
+        timing: ShutdownTiming,
+        signal_at: Option<Instant>,
+    ) -> bool {
+        enum ReserveWait {
+            Resolved(bool),
+            Deadline,
+        }
+
+        let write = self.store.record_outcome_resolution(job, resolution);
+        let outcome = if let Some(signal_at) = signal_at {
+            let deadline = timing.settlement_deadline(signal_at);
+            tokio::pin!(write);
+            tokio::select! {
+                biased;
+                result = &mut write => match result {
+                    Ok(recorded) => ReserveWait::Resolved(recorded),
+                    Err(error) => {
+                        warn!(job_id = %job.id, %error, "Durable outcome resolution write failed");
+                        ReserveWait::Resolved(false)
+                    }
+                },
+                _ = tokio::time::sleep_until(deadline) => ReserveWait::Deadline,
+            }
+        } else {
+            let mut receiver = shutdown.clone();
+            let deadline = async move {
+                let signal_at = receiver.wait().await;
+                tokio::time::sleep_until(timing.settlement_deadline(signal_at)).await;
+            };
+            tokio::pin!(write);
+            tokio::pin!(deadline);
+            tokio::select! {
+                biased;
+                result = &mut write => match result {
+                    Ok(recorded) => ReserveWait::Resolved(recorded),
+                    Err(error) => {
+                        warn!(job_id = %job.id, %error, "Durable outcome resolution write failed");
+                        ReserveWait::Resolved(false)
+                    }
+                },
+                () = &mut deadline => ReserveWait::Deadline,
+            }
+        };
+
+        match outcome {
+            ReserveWait::Resolved(true) => true,
+            ReserveWait::Resolved(false) | ReserveWait::Deadline => false,
+        }
+    }
+
+    fn emit_fallback_outcome(&self, job: &Job, resolution: &JobOutcomeResolution) {
+        match resolution {
+            JobOutcomeResolution::Succeeded => {
+                let duration = job
+                    .started_at
+                    .or(job.claimed_at)
+                    .and_then(|started_at| (chrono::Utc::now() - started_at).to_std().ok());
+                self.events.emit(JobEvent::Completed {
+                    job_id: job.id,
+                    job_type: job.job_type.clone(),
+                    attempt: job.attempts,
+                    duration,
+                });
+                info!(
+                    job_type = %job.job_type,
+                    job_id = %job.id,
+                    "Completed job outcome recorded durably for recovery to apply"
+                );
+            }
+            JobOutcomeResolution::Failed {
+                error,
+                is_permanent,
+                max_attempts,
+                retry_delay,
+            } => {
+                let will_retry = !is_permanent && job.attempts < *max_attempts as i32;
+                self.events.emit(JobEvent::Failed {
+                    job_id: job.id,
+                    job_type: job.job_type.clone(),
+                    error: error.clone(),
+                    attempt: job.attempts,
+                    will_retry,
+                    next_retry_delay: will_retry.then_some(*retry_delay),
+                });
+                warn!(
+                    job_type = %job.job_type,
+                    job_id = %job.id,
+                    will_retry,
+                    "Completed job failure recorded durably for recovery to apply"
+                );
             }
         }
     }

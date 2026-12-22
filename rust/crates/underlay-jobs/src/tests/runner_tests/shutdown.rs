@@ -356,7 +356,7 @@ async fn completed_handler_with_delayed_outcome_write_succeeds_without_duplicate
 }
 
 #[tokio::test(start_paused = true)]
-async fn completed_outcome_persists_after_settlement_deadline_and_recovery_skips_it() {
+async fn permanently_stalled_outcome_write_is_bounded_and_records_resolution() {
     struct FinishesBeforeDeadline {
         started_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     }
@@ -377,7 +377,7 @@ async fn completed_outcome_persists_after_settlement_deadline_and_recovery_skips
     }
 
     let store = Arc::new(MemStore {
-        mark_success_delay: Mutex::new(Some(Duration::from_millis(500))),
+        mark_success_delay: Mutex::new(Some(Duration::from_secs(60))),
         ..Default::default()
     });
     let job = make_test_job("test.stalled_outcome_write");
@@ -404,19 +404,22 @@ async fn completed_outcome_persists_after_settlement_deadline_and_recovery_skips
         .run_until_shutdown_with_timing(
             &receiver,
             ShutdownTiming::new(Duration::from_secs(1))
-                .with_settlement_timeout(Duration::from_millis(100)),
+                .with_settlement_timeout(Duration::from_millis(300)),
         )
         .await
-        .expect("completed outcome must persist even after settlement deadline");
+        .expect("stalled outcome write must fall back to durable resolution");
 
-    // Nominal settlement deadline was signal + 1s drain + 100ms settlement,
-    // while the delayed outcome write completes after that at ~1.4s.
+    // signal + 1s drain + primary settlement cutoff (2/3 of 300ms) = ~1.2s.
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() > Duration::from_millis(1100),
-        "outcome write should have outlived the nominal settlement deadline, elapsed={:?}",
-        started.elapsed()
+        elapsed >= Duration::from_millis(1150) && elapsed < Duration::from_secs(2),
+        "shutdown must stay bounded rather than wait for the 60s write, elapsed={elapsed:?}"
     );
-    assert_eq!(store.successes.lock().unwrap().as_slice(), &[job_id]);
+    assert!(store.successes.lock().unwrap().is_empty());
+    let resolutions = store.outcome_resolutions.lock().unwrap();
+    assert_eq!(resolutions.len(), 1);
+    assert_eq!(resolutions[0].0, job_id);
+    assert_eq!(resolutions[0].1, crate::JobOutcomeResolution::Succeeded);
     assert!(store.interruptions.lock().unwrap().is_empty());
     assert!(store.failures.lock().unwrap().is_empty());
 }

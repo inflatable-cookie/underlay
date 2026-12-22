@@ -10,7 +10,7 @@ use crate::types::{
 };
 use crate::{
     JobCompletionOutcome, JobEvent, JobEventSink, JobFailureRecordOutcome, JobInterruptionOutcome,
-    JobRegistry, JobRunner, JobRunnerConfig, JobStore,
+    JobOutcomeResolution, JobRegistry, JobRunner, JobRunnerConfig, JobStore,
 };
 
 mod batch;
@@ -38,7 +38,7 @@ struct MemStore {
     unsupported_claim_fetch: bool,
     hang_fetch: bool,
     reconcile_calls: Mutex<Vec<String>>,
-    marker_calls: Mutex<Vec<JobId>>,
+    outcome_resolutions: Mutex<Vec<(JobId, JobOutcomeResolution)>>,
     successes: Mutex<Vec<JobId>>,
     failures: Mutex<Vec<JobId>>,
     failure_calls: Mutex<Vec<FailureCall>>,
@@ -91,8 +91,15 @@ impl JobStore for Arc<MemStore> {
         !self.unsupported_claim_fetch
     }
 
-    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool, Self::Error> {
-        self.marker_calls.lock().unwrap().push(job.id);
+    async fn record_outcome_resolution(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+    ) -> Result<bool, Self::Error> {
+        self.outcome_resolutions
+            .lock()
+            .unwrap()
+            .push((job.id, resolution.clone()));
         Ok(true)
     }
 

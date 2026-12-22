@@ -95,7 +95,6 @@ Core pieces:
 - `JobStore`
 - `fetch_next_with_claim_id()`
 - `supports_claim_reconciliation()`
-- `mark_shutdown_requested()`
 - `reconcile_claim()`
 - `JobRegistry`
 - `JobRunner`
@@ -105,6 +104,7 @@ Core pieces:
 - `ShutdownReceiver`
 - `ShutdownTiming`
 - `JobInterruptionOutcome`
+- `JobOutcomeResolution`
 
 Rules:
 
@@ -121,20 +121,23 @@ Rules:
   and cannot extend, shorten, or duplicate drain work
 - the full drain window belongs to in-flight work; `settlement_timeout` is a
   separate bounded window after the drain deadline for recording an
-  interruption, rolling back an unfinished attempt, or reconciling an ambiguous
-  claim
+  interruption, resolving a completed outcome, rolling back an unfinished
+  attempt, or reconciling an ambiguous claim
 - shutdown stops new claims immediately, lets an in-flight job finish normally
   before the drain deadline, and otherwise cancels it and records durable
   interruption evidence through `JobStore::interrupt_claimed`
-- once a handler completes, its success/failure outcome write is never
-  cancelled by shutdown, even if it outlives the nominal settlement deadline;
-  abandoning it would leave a running row that stalled recovery reruns or
-  dead-letters after the side effect already happened
-- while a handler is draining after shutdown, Postgres persists a durable
-  shutdown marker through `mark_shutdown_requested`; if the worker crashes
-  before writing an outcome or interruption, stalled-job recovery recognizes
-  the marker, restores the claimed attempt, and retries even on the final
-  permitted attempt rather than dead-lettering it
+- once a handler completes, its success/failure outcome write gets a bounded
+  primary settlement cutoff; on timeout or write error it falls back to
+  `JobStore::record_outcome_resolution`, which records the final outcome in a
+  separate durable resolution row without touching a locked job row. Recovery
+  applies the resolution instead of resetting/rerunning completed work. If the
+  fallback also fails or misses the final settlement deadline, timed shutdown
+  fails explicitly with `JobRunnerShutdownError::OutcomeSettlementUnresolved`
+- a timed Postgres claim atomically records a recoverable-claim marker in the
+  same claim UPDATE; if the worker crashes before writing an outcome or
+  interruption, `reset_stalled` recognizes the marker, restores the claimed
+  attempt, and retries even on the final permitted attempt rather than
+  dead-lettering it
 - timed claim fetch requires `supports_claim_reconciliation`: stores that
   support it use a unique claim id and reconcile a potentially committed claim
   after a cancelled fetch, while unsupported stores fail immediately with
@@ -161,7 +164,6 @@ Core pieces:
 - `mark_failed()`
 - `interrupt_claimed()`
 - `interrupt_claimed_in_tx()`
-- `mark_shutdown_requested()`
 - `reconcile_claim()`
 - job migration SQL exposed from the module
 
@@ -183,10 +185,14 @@ Rules:
   advisory lock; reconciliation acquires the same lock so it waits for any
   in-flight claim transaction to commit or roll back, then restores a committed
   running row to `pending` with its attempt restored and claim fields cleared
-- the shutdown drain marker is fenced on the active claim; `mark_succeeded`
-  clears it, `mark_failed`/`interrupt_claimed` replace it with the durable
-  outcome reason, and `reset_stalled` restores the claimed attempt for retry
-  instead of consuming or dead-lettering the last attempt
+- timed claims set the recoverable-claim marker in that same claim UPDATE;
+  `mark_succeeded` clears it, `mark_failed`/`interrupt_claimed` replace it with
+  the durable outcome reason, and `reset_stalled` restores the claimed attempt
+  for retry instead of consuming or dead-lettering the last attempt
+- `record_outcome_resolution` writes `platform.job_outcome_resolution`
+  independently of the locked job row; `reset_stalled` applies a pending
+  succeeded/failed resolution (including retry schedule or dead-letter) before
+  considering ordinary stalled recovery
 - LISTEN/NOTIFY is an optimization layer over a durable queue, not the source
   of truth
 
@@ -296,9 +302,13 @@ Rules:
   the full drain window and may commit before its deadline, and a deadline
   interruption rolls back the claim transaction under the settlement window so
   the event stays unprocessed and retryable
-- after a handler succeeds, the processed update and commit are never cancelled
-  by shutdown, even past the nominal settlement deadline; abandoning them would
-  roll back and redeliver an event whose side effect already completed
+- after a handler succeeds, the processed update and commit gets a bounded
+  primary settlement cutoff; on timeout or write error the processor records a
+  durable completion row in `platform.domain_event_completion`, which the next
+  processor applies to `processed_at` before claiming another event so
+  completed work is not redelivered. If that fallback also fails or misses the
+  settlement deadline, timed shutdown returns
+  `OutboxShutdownError::UnresolvedDisposition`
 - before a handler starts and while rolling back a failed/interrupted attempt,
   timed outbox shutdown bounds transaction acquisition, claim query, and
   rollback with the drain/settlement deadlines; an unresolved disposition fails

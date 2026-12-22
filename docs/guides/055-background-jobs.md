@@ -559,14 +559,17 @@ Use `ShutdownController` from your signal handler and hand its receiver to the
 runner with a shutdown timeout. The first signal stops new claims immediately;
 in-flight work gets the full drain window to finish, and unfinished jobs are
 restored to `pending` for retry through `JobStore::interrupt_claimed`. Once a
-handler completes, its outcome write is always awaited to durable settlement
-rather than resetting the completed work, even if it outlives the nominal
-settlement window. While draining, Postgres records a durable shutdown marker
-so crash recovery retries even on the final permitted attempt. Repeated signals
-keep the original deadlines and cannot duplicate disposition work. Use the
-`*_with_timing` variants when you need to configure the settlement window
-explicitly with `ShutdownTiming`; timed claim fetching requires a store with
-`supports_claim_reconciliation`.
+handler completes, its outcome gets a bounded primary write with a durable
+outcome-resolution fallback (`platform.job_outcome_resolution`) so recovery
+applies the completed outcome instead of rerunning it; if both primary and
+fallback fail, shutdown reports `OutcomeSettlementUnresolved`. Timed Postgres
+claims also record an atomic recoverable-claim marker so crash recovery retries
+even on the final permitted attempt. Repeated signals keep the original
+deadlines and cannot duplicate disposition work. Use the `*_with_timing`
+variants when you need to configure the settlement window explicitly with
+`ShutdownTiming`; timed claim fetching requires a store with
+`supports_claim_reconciliation`. Apply `SHUTDOWN_RESOLUTION_SQL` (migration
+0005) with the other jobs migrations.
 
 ```rust
 use std::time::Duration;
@@ -592,8 +595,10 @@ Outbox loops expose the same timed contract:
 interrupted outbox handler rolls back its transaction under the settlement
 window so the event stays unprocessed for retry; a stalled pre-handler or
 rollback stage surfaces `OutboxShutdownError::UnresolvedDisposition` instead of
-hanging, while a completed handler's processed update/commit is always allowed
-to persist so another processor does not redeliver it.
+hanging. A completed handler's processed update/commit gets a bounded primary
+attempt with a durable completion-resolution fallback so the next processor
+reconciles it without redelivery; failure of both surfaces
+`OutboxShutdownError::UnresolvedDisposition`.
 
 ### Monitoring
 

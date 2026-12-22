@@ -1,11 +1,24 @@
+use serde_json::Value;
 use tracing::instrument;
 
 use crate::postgres::postgres_rows::JobRow;
-use crate::Job;
+use crate::postgres::PgDeadLetterRepository;
+use crate::{Job, JobErrorRecord};
 use underlay_core::Uuid;
 
 use super::status::SHUTDOWN_DRAIN_MARKER;
 use super::{to_raw, JobRepository, Result};
+
+#[derive(sqlx::FromRow)]
+struct OutcomeResolutionRow {
+    attempts: i32,
+    outcome: String,
+    error: Option<String>,
+    is_permanent: bool,
+    max_attempts: i32,
+    retry_delay_ms: i64,
+    recorded_at: chrono::DateTime<chrono::Utc>,
+}
 
 impl JobRepository {
     /// Find stalled jobs (no heartbeat within timeout).
@@ -29,9 +42,149 @@ impl JobRepository {
 
     /// Reset a stalled job back to pending for retry, or mark it failed when
     /// it has already reached `max_attempts`. Failed jobs are dead-lettered
-    /// in the same statement as the status change.
+    /// in the same transaction as the status change.
+    ///
+    /// If a durable completed-outcome resolution exists for the job, it is
+    /// applied instead of resetting the claim. This preserves a handler that
+    /// completed before shutdown even when its normal outcome write missed the
+    /// settlement deadline.
     #[instrument(skip(self))]
     pub async fn reset_stalled(&self, job_id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let resolution = sqlx::query_as::<_, OutcomeResolutionRow>(
+            r#"
+            SELECT attempts, outcome, error, is_permanent, max_attempts,
+                   retry_delay_ms, recorded_at
+            FROM platform.job_outcome_resolution
+            WHERE job_id = $1
+            FOR UPDATE
+            "#,
+        )
+        .bind(to_raw(job_id))
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(OutcomeResolutionRow {
+            attempts: resolution_attempts,
+            outcome,
+            error,
+            is_permanent,
+            max_attempts,
+            retry_delay_ms,
+            recorded_at,
+        }) = resolution
+        {
+            let row = sqlx::query_as::<_, JobRow>(
+                r#"
+                SELECT *
+                FROM platform.job
+                WHERE id = $1
+                FOR UPDATE
+                "#,
+            )
+            .bind(to_raw(job_id))
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some(row) = row {
+                if (row.status == "running" || row.status == "claimed")
+                    && row.attempts == resolution_attempts
+                {
+                    let error_history: Value =
+                        sqlx::query_scalar("SELECT error_history FROM platform.job WHERE id = $1")
+                            .bind(to_raw(job_id))
+                            .fetch_one(&mut *tx)
+                            .await?;
+
+                    if outcome == "succeeded" {
+                        sqlx::query(
+                            r#"
+                            UPDATE platform.job
+                            SET status = 'succeeded',
+                                finished_at = $2,
+                                last_error = NULL,
+                                updated_at = NOW()
+                            WHERE id = $1
+                            "#,
+                        )
+                        .bind(to_raw(job_id))
+                        .bind(recorded_at)
+                        .execute(&mut *tx)
+                        .await?;
+                    } else {
+                        let error_message = error.unwrap_or_default();
+                        let mut history = error_history;
+                        if let Value::Array(ref mut entries) = history {
+                            entries.push(serde_json::to_value(JobErrorRecord {
+                                attempt: row.attempts,
+                                error: error_message.clone(),
+                                at: recorded_at,
+                            })?);
+                        }
+                        let should_retry = !is_permanent && row.attempts < max_attempts;
+                        if should_retry {
+                            let retry_at =
+                                recorded_at + chrono::Duration::milliseconds(retry_delay_ms);
+                            sqlx::query(
+                                r#"
+                                UPDATE platform.job
+                                SET status = 'pending',
+                                    last_error = $2,
+                                    error_history = $3,
+                                    scheduled_for = $4,
+                                    claimed_at = NULL,
+                                    claimed_by = NULL,
+                                    started_at = NULL,
+                                    heartbeat_at = NULL,
+                                    updated_at = NOW()
+                                WHERE id = $1
+                                "#,
+                            )
+                            .bind(to_raw(job_id))
+                            .bind(&error_message)
+                            .bind(&history)
+                            .bind(retry_at)
+                            .execute(&mut *tx)
+                            .await?;
+                        } else {
+                            let job = Job::from(row);
+                            PgDeadLetterRepository::insert_dead_letter_in_tx(
+                                &mut tx,
+                                &job,
+                                &error_message,
+                                &history,
+                            )
+                            .await?;
+                            sqlx::query(
+                                r#"
+                                UPDATE platform.job
+                                SET status = 'failed',
+                                    finished_at = $2,
+                                    last_error = $3,
+                                    error_history = $4,
+                                    updated_at = NOW()
+                                WHERE id = $1
+                                "#,
+                            )
+                            .bind(to_raw(job_id))
+                            .bind(recorded_at)
+                            .bind(&error_message)
+                            .bind(&history)
+                            .execute(&mut *tx)
+                            .await?;
+                        }
+                    }
+                }
+            }
+
+            sqlx::query("DELETE FROM platform.job_outcome_resolution WHERE job_id = $1")
+                .bind(to_raw(job_id))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
+
         sqlx::query(
             r#"
             WITH reset AS (
@@ -72,8 +225,9 @@ impl JobRepository {
         )
         .bind(to_raw(job_id))
         .bind(SHUTDOWN_DRAIN_MARKER)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         Ok(())
     }

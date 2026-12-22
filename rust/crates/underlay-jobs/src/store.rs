@@ -3,6 +3,8 @@
 //! This trait defines the interface for job persistence. Concrete storage
 //! adapters live in backend-specific modules such as `underlay_jobs::postgres`.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 
 use crate::types::{Job, JobConfig, JobFailureOutcome, JobHandlerError};
@@ -23,6 +25,21 @@ pub enum JobFailureRecordOutcome {
     Recorded(JobFailureOutcome),
     /// Another worker reclaimed or finalized the job before this attempt failed.
     LostOwnership,
+}
+
+/// Completed handler outcome that may need durable resolution when the normal
+/// settlement write fails or stalls after shutdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobOutcomeResolution {
+    /// The handler completed successfully.
+    Succeeded,
+    /// The handler returned a failure with its retry configuration.
+    Failed {
+        error: String,
+        is_permanent: bool,
+        max_attempts: u32,
+        retry_delay: Duration,
+    },
 }
 
 /// Result of returning an unfinished claimed job to the queue for retry.
@@ -132,15 +149,19 @@ pub trait JobStore: Send + Sync {
         Ok(JobInterruptionOutcome::Unsupported)
     }
 
-    /// Record durable evidence that shutdown was requested while this claimed
-    /// job is in flight, before it has an outcome or interruption disposition.
+    /// Persist a completed outcome to a separate durable resolution record
+    /// when the normal settlement write fails or misses its shutdown deadline.
     ///
-    /// Recovery can use this marker to restore the claimed attempt for retry
-    /// instead of consuming or dead-lettering the final permitted attempt if
-    /// the worker crashes before disposition is written. The default is a
-    /// no-op returning `false` for stores that cannot persist the marker.
-    async fn mark_shutdown_requested(&self, job: &Job) -> Result<bool, Self::Error> {
-        let _ = job;
+    /// Recovery must apply this resolution before resetting a stalled job so
+    /// completed work is not rerun or dead-lettered. The default reports `false`
+    /// (unsupported), causing timed shutdown to surface an explicit unresolved
+    /// outcome error rather than claiming durability it does not have.
+    async fn record_outcome_resolution(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+    ) -> Result<bool, Self::Error> {
+        let _ = (job, resolution);
         Ok(false)
     }
 
