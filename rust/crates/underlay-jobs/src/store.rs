@@ -81,6 +81,18 @@ pub trait JobStore: Send + Sync {
         self.fetch_next(allowed_types).await
     }
 
+    /// Fetch with a claim id and record the settlement fence duration that
+    /// recovery must honor before a replacement may claim the recovered row.
+    async fn fetch_next_with_claim_id_timed(
+        &self,
+        allowed_types: &[String],
+        claim_id: &str,
+        fence_timeout: Duration,
+    ) -> Result<Option<Job>, Self::Error> {
+        let _ = fence_timeout;
+        self.fetch_next_with_claim_id(allowed_types, claim_id).await
+    }
+
     /// Whether this store implements cancellation-safe claims through
     /// [`fetch_next_with_claim_id`](Self::fetch_next_with_claim_id) and
     /// [`reconcile_claim`](Self::reconcile_claim).

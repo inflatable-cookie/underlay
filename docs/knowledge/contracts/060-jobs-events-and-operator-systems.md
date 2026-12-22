@@ -198,10 +198,13 @@ Rules:
   matching pending succeeded/failed resolution (including retry schedule or
   dead-letter) before ordinary recovery; a resolution from an older claim that
   arrives after recovery returned the job to pending is applied to that pending
-  row immediately. Recovery sets a short durable claim fence (and claim query
-  excludes jobs with a pending resolution or active fence), so a replacement
-  cannot claim the job while a late fallback is still possible; stale
-  resolutions cannot affect a replacement claim that reuses an attempt number
+  row immediately. Recovery records the original claim identity and sets a
+  durable claim fence sized to the timed claim's configured settlement window
+  (not a fixed constant); claim queries exclude jobs with a pending resolution
+  or active fence, and pending-resolution application requires the recovered
+  claim identity to match. A replacement therefore cannot claim during a valid
+  late-fallback window, and stale resolutions cannot affect a replacement claim
+  that reuses an attempt number
 - untimed job/outbox paths guard the optional resolution tables with
   `to_regclass` checks so existing callers can upgrade without applying
   `SHUTDOWN_RESOLUTION_SQL` first; adopting timed outcome resolution or the

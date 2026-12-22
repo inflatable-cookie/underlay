@@ -10,6 +10,13 @@ use super::status::SHUTDOWN_DRAIN_MARKER;
 use super::{to_raw, JobRepository, Result};
 
 #[derive(sqlx::FromRow)]
+struct RecoveredClaimRow {
+    recovered_attempts: Option<i32>,
+    recovered_claimed_by: Option<String>,
+    recovered_claimed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(sqlx::FromRow)]
 struct OutcomeResolutionRow {
     attempts: i32,
     claimed_by: Option<String>,
@@ -107,7 +114,23 @@ impl JobRepository {
                         && row.claimed_by == resolution.claimed_by
                         && row.claimed_at == resolution.claimed_at
                 });
-                let applies_to_pending = row.as_ref().is_some_and(|row| row.status == "pending");
+                let applies_to_pending = if row.as_ref().is_some_and(|row| row.status == "pending")
+                    && has_recovery_table
+                {
+                    let recovered = sqlx::query_as::<_, RecoveredClaimRow>(
+                        "SELECT recovered_attempts, recovered_claimed_by, recovered_claimed_at FROM platform.job_claim_recovery WHERE job_id = $1",
+                    )
+                    .bind(to_raw(job_id))
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    recovered.is_some_and(|row| {
+                        row.recovered_attempts == Some(resolution.attempts)
+                            && row.recovered_claimed_by == resolution.claimed_by
+                            && row.recovered_claimed_at == resolution.claimed_at
+                    })
+                } else {
+                    false
+                };
 
                 if matches_claim || applies_to_pending {
                     let mut row = row.expect("matches_claim/applies_to_pending checked Some");
@@ -254,8 +277,13 @@ impl JobRepository {
             .bind(to_raw(job_id))
             .execute(&mut *tx)
             .await?;
-            let (ordinary_used, shutdown_used): (bool, bool) = sqlx::query_as(
-                "SELECT ordinary_used, shutdown_used FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
+            let (ordinary_used, shutdown_window_used, shutdown_used, _fence_timeout_ms): (
+                bool,
+                bool,
+                bool,
+                i64,
+            ) = sqlx::query_as(
+                "SELECT ordinary_used, shutdown_window_used, shutdown_used, fence_timeout_ms FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
             )
             .bind(to_raw(job_id))
             .fetch_one(&mut *tx)
@@ -285,7 +313,9 @@ impl JobRepository {
 
             let use_shutdown_grace = shutdown_marker_matches && !shutdown_used;
             let use_ordinary_grace = !shutdown_marker_matches && !ordinary_used;
-            if use_shutdown_grace || use_ordinary_grace {
+            let use_shutdown_window_grace =
+                !shutdown_marker_matches && ordinary_used && !shutdown_window_used;
+            if use_shutdown_grace || use_ordinary_grace || use_shutdown_window_grace {
                 if use_shutdown_grace {
                     sqlx::query(
                         "UPDATE platform.job_claim_recovery SET shutdown_used = TRUE, updated_at = NOW() WHERE job_id = $1",
@@ -293,18 +323,37 @@ impl JobRepository {
                     .bind(to_raw(job_id))
                     .execute(&mut *tx)
                     .await?;
-                } else {
+                } else if use_ordinary_grace {
                     sqlx::query(
                         "UPDATE platform.job_claim_recovery SET ordinary_used = TRUE, updated_at = NOW() WHERE job_id = $1",
                     )
                     .bind(to_raw(job_id))
                     .execute(&mut *tx)
                     .await?;
+                } else {
+                    sqlx::query(
+                        "UPDATE platform.job_claim_recovery SET shutdown_window_used = TRUE, updated_at = NOW() WHERE job_id = $1",
+                    )
+                    .bind(to_raw(job_id))
+                    .execute(&mut *tx)
+                    .await?;
                 }
                 sqlx::query(
-                    "UPDATE platform.job_claim_recovery SET claim_fence_until = NOW() + INTERVAL '1 second', updated_at = NOW() WHERE job_id = $1",
+                    r#"
+                    UPDATE platform.job_claim_recovery
+                    SET claim_fence_until = NOW()
+                            + (GREATEST(fence_timeout_ms, 1000) || ' milliseconds')::interval,
+                        recovered_attempts = $2,
+                        recovered_claimed_by = $3,
+                        recovered_claimed_at = $4,
+                        updated_at = NOW()
+                    WHERE job_id = $1
+                    "#,
                 )
                 .bind(to_raw(job_id))
+                .bind(row.attempts)
+                .bind(&row.claimed_by)
+                .bind(row.claimed_at)
                 .execute(&mut *tx)
                 .await?;
                 if has_marker_table {
@@ -375,18 +424,40 @@ impl JobRepository {
         .execute(&mut *tx)
         .await?;
         if is_timed_marker && has_recovery_table && row.attempts < row.max_attempts {
+            let fence_timeout_ms: Option<i64> = sqlx::query_scalar(
+                "SELECT fence_timeout_ms FROM platform.job_claim_recovery WHERE job_id = $1",
+            )
+            .bind(to_raw(job_id))
+            .fetch_optional(&mut *tx)
+            .await?;
+            let fence_timeout_ms = fence_timeout_ms.unwrap_or(1000).max(1000);
             sqlx::query(
                 r#"
                 INSERT INTO platform.job_claim_recovery (
-                    job_id, ordinary_used, shutdown_used, claim_fence_until, updated_at
+                    job_id, ordinary_used, shutdown_window_used, shutdown_used,
+                    fence_timeout_ms, claim_fence_until,
+                    recovered_attempts, recovered_claimed_by, recovered_claimed_at,
+                    updated_at
                 )
-                VALUES ($1, FALSE, FALSE, NOW() + INTERVAL '1 second', NOW())
+                VALUES (
+                    $1, FALSE, FALSE, FALSE, $2,
+                    NOW() + ($2 || ' milliseconds')::interval,
+                    $3, $4, $5, NOW()
+                )
                 ON CONFLICT (job_id) DO UPDATE SET
-                    claim_fence_until = NOW() + INTERVAL '1 second',
+                    fence_timeout_ms = EXCLUDED.fence_timeout_ms,
+                    claim_fence_until = EXCLUDED.claim_fence_until,
+                    recovered_attempts = EXCLUDED.recovered_attempts,
+                    recovered_claimed_by = EXCLUDED.recovered_claimed_by,
+                    recovered_claimed_at = EXCLUDED.recovered_claimed_at,
                     updated_at = NOW()
                 "#,
             )
             .bind(to_raw(job_id))
+            .bind(fence_timeout_ms)
+            .bind(row.attempts)
+            .bind(&row.claimed_by)
+            .bind(row.claimed_at)
             .execute(&mut *tx)
             .await?;
         }

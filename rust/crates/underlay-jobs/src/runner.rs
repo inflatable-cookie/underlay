@@ -569,7 +569,10 @@ where
             }
 
             let outcome = {
-                let fetch = self.store.fetch_next_with_claim_id(&allowed, &claim_id);
+                let fence_timeout = timing.settlement_timeout();
+                let fetch =
+                    self.store
+                        .fetch_next_with_claim_id_timed(&allowed, &claim_id, fence_timeout);
                 let mut receiver = shutdown.clone();
                 let drain = async move {
                     let signal_at = receiver.wait().await;
@@ -677,63 +680,74 @@ where
         }
 
         let mut dispatch = Box::pin(self.dispatch_claimed_job(job));
-        let drain_deadline = {
-            let mut receiver = shutdown.clone();
-            let signal_at = tokio::select! {
-                biased;
-                handler_outcome = &mut dispatch => {
-                    self.settle_handled_job_until_deadline(job, handler_outcome, shutdown, timing)
-                        .await?;
-                    return Ok(ClaimedShutdownOutcome::Completed);
-                }
-                signal_at = receiver.wait() => signal_at,
-            };
-            let drain_deadline = timing.drain_deadline(signal_at);
-            match tokio::time::timeout_at(drain_deadline, self.store.mark_shutdown_requested(job))
-                .await
-            {
-                Ok(Ok(true)) => {}
-                Ok(Ok(false)) => {
-                    drop(dispatch);
-                    return Err(JobRunnerShutdownError::ShutdownMarkerFailed { job_id: job.id });
-                }
-                Ok(Err(error)) => {
-                    drop(dispatch);
-                    return Err(JobRunnerShutdownError::Store(error));
-                }
-                Err(_) => {
-                    drop(dispatch);
-                    return Err(JobRunnerShutdownError::ShutdownMarkerFailed { job_id: job.id });
-                }
+        let mut receiver = shutdown.clone();
+        let signal_at = tokio::select! {
+            biased;
+            handler_outcome = &mut dispatch => {
+                self.settle_handled_job_until_deadline(job, handler_outcome, shutdown, timing)
+                    .await?;
+                return Ok(ClaimedShutdownOutcome::Completed);
             }
-            drain_deadline
+            signal_at = receiver.wait() => signal_at,
         };
+        let drain_deadline = timing.drain_deadline(signal_at);
+        let mut marker = Box::pin(self.store.mark_shutdown_requested(job));
+        let mut marker_done = false;
 
         enum WaitOutcome {
             HandlerCompleted(ClaimedHandlerOutcome),
             DrainDeadline,
         }
 
-        let outcome = {
+        // Race marker persistence against handler progress and the drain
+        // deadline so a slow marker never blocks a ready handler from finishing.
+        let outcome = loop {
             let drain = tokio::time::sleep_until(drain_deadline);
             tokio::pin!(drain);
-            tokio::select! {
-                biased;
-                handler_outcome = &mut dispatch => WaitOutcome::HandlerCompleted(handler_outcome),
-                () = &mut drain => WaitOutcome::DrainDeadline,
+            if marker_done {
+                tokio::select! {
+                    biased;
+                    handler_outcome = &mut dispatch => break WaitOutcome::HandlerCompleted(handler_outcome),
+                    () = &mut drain => break WaitOutcome::DrainDeadline,
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    handler_outcome = &mut dispatch => break WaitOutcome::HandlerCompleted(handler_outcome),
+                    marker_result = &mut marker => {
+                        match marker_result {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                warn!(
+                                    job_id = %job.id,
+                                    "Shutdown marker was not recorded for the active claim; continuing drain and interruption disposition"
+                                );
+                            }
+                            Err(error) => {
+                                warn!(
+                                    job_id = %job.id,
+                                    %error,
+                                    "Shutdown marker write failed; continuing drain and interruption disposition"
+                                );
+                            }
+                        }
+                        marker_done = true;
+                    }
+                    () = &mut drain => break WaitOutcome::DrainDeadline,
+                }
             }
         };
 
         match outcome {
             WaitOutcome::HandlerCompleted(handler_outcome) => {
+                drop(marker);
                 self.settle_handled_job_until_deadline(job, handler_outcome, shutdown, timing)
                     .await?;
                 Ok(ClaimedShutdownOutcome::Completed)
             }
             WaitOutcome::DrainDeadline => {
+                drop(marker);
                 drop(dispatch);
-                // A shutdown signal must exist for the drain deadline to fire.
-                let signal_at = shutdown.signal_time().unwrap_or_else(Instant::now);
                 let settlement_deadline = timing.settlement_deadline(signal_at);
                 self.interrupt_claimed_job_at_deadline(
                     job,

@@ -24,9 +24,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   fallback, serialized with recovery/claiming and fenced to the claim identity,
   so recovery applies them without duplicate retries. Timed Postgres claims
   atomically record a recoverable-claim marker and shutdown persists a separate
-  marker so ordinary final-attempt crashes and shutdown-interrupted crashes use
-  distinct one-shot graces, while repeated ordinary crashes still consume
-  attempts and dead-letter. Recovery fenced late resolutions so a forced
+  marker concurrently with handler progress, so ordinary, pre-marker
+  shutdown-window, and marked shutdown final-attempt crashes use distinct
+  one-shot graces while repeated ordinary crashes still consume attempts and
+  dead-letter. Recovery records claim identity and fences claims for the
+  configured settlement window so late resolutions still apply after recovery
+  wins, and a forced
   recovery-first race still applies the completed outcome instead of rerunning,
   and outbox claims recheck completion with a fresh snapshot after row lock. Unresolved stages or failed fallback writes
   report explicit `JobRunnerShutdownError` / `OutboxShutdownError` errors, while

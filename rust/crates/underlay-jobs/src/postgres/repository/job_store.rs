@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use chrono::Utc;
 
@@ -16,6 +18,7 @@ async fn claim_next(
     allowed_types: &[String],
     claim_id: &str,
     recoverable_marker: Option<&str>,
+    fence_timeout: Option<Duration>,
 ) -> Result<Option<Job>> {
     if allowed_types.is_empty() {
         return Ok(None);
@@ -81,6 +84,11 @@ async fn claim_next(
         RETURNING j.*
         "#
     );
+    if recoverable_marker.is_some() && !has_recovery_table {
+        return Err(RepoError::Conflict(
+            "timed shutdown claims require SHUTDOWN_RESOLUTION_SQL migration".to_string(),
+        ));
+    }
     let mut request = sqlx::query_as::<_, JobRow>(sqlx::AssertSqlSafe(query))
         .bind(allowed_types)
         .bind(now)
@@ -90,7 +98,31 @@ async fn claim_next(
     }
     let row = request.fetch_optional(&mut *tx).await?;
 
-    if row.is_some() {
+    if let Some(row) = &row {
+        if has_recovery_table {
+            let fence_ms = fence_timeout
+                .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+                .unwrap_or(0);
+            sqlx::query(
+                r#"
+                INSERT INTO platform.job_claim_recovery (
+                    job_id, fence_timeout_ms, recovered_attempts,
+                    recovered_claimed_by, recovered_claimed_at, updated_at
+                )
+                VALUES ($1, $2, NULL, NULL, NULL, NOW())
+                ON CONFLICT (job_id) DO UPDATE SET
+                    fence_timeout_ms = EXCLUDED.fence_timeout_ms,
+                    recovered_attempts = NULL,
+                    recovered_claimed_by = NULL,
+                    recovered_claimed_at = NULL,
+                    updated_at = NOW()
+                "#,
+            )
+            .bind(row.id)
+            .bind(fence_ms)
+            .execute(&mut *tx)
+            .await?;
+        }
         tx.commit().await?;
     } else {
         tx.rollback().await?;
@@ -105,7 +137,7 @@ impl JobStore for JobRepository {
 
     async fn fetch_next(&self, allowed_types: &[String]) -> Result<Option<Job>> {
         let claim_id = format!("worker-{}", Uuid::new_v7());
-        claim_next(&self.pool, allowed_types, &claim_id, None).await
+        claim_next(&self.pool, allowed_types, &claim_id, None, None).await
     }
 
     async fn fetch_next_with_claim_id(
@@ -118,6 +150,23 @@ impl JobStore for JobRepository {
             allowed_types,
             claim_id,
             Some(SHUTDOWN_DRAIN_MARKER),
+            Some(Duration::from_secs(1)),
+        )
+        .await
+    }
+
+    async fn fetch_next_with_claim_id_timed(
+        &self,
+        allowed_types: &[String],
+        claim_id: &str,
+        fence_timeout: Duration,
+    ) -> Result<Option<Job>> {
+        claim_next(
+            &self.pool,
+            allowed_types,
+            claim_id,
+            Some(SHUTDOWN_DRAIN_MARKER),
+            Some(fence_timeout),
         )
         .await
     }

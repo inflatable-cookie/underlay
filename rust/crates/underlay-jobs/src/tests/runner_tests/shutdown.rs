@@ -425,7 +425,7 @@ async fn permanently_stalled_outcome_write_is_bounded_and_records_resolution() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn shutdown_marker_failure_is_reported_and_stops_settlement() {
+async fn failed_shutdown_marker_continues_drain_and_records_disposition() {
     let store = Arc::new(MemStore {
         marker_fails: true,
         ..Default::default()
@@ -444,17 +444,61 @@ async fn shutdown_marker_failure_is_reported_and_stops_settlement() {
         started_rx.await.expect("handler should start");
         signal.signal();
     });
-    let result = runner
+    runner
         .run_until_shutdown_with_timing(&receiver, ShutdownTiming::new(Duration::from_secs(1)))
-        .await;
-    assert!(
-        matches!(
-            result,
-            Err(JobRunnerShutdownError::ShutdownMarkerFailed { job_id: id }) if id == job_id
-        ),
-        "failed shutdown marker must fail explicitly, got {result:?}"
-    );
-    assert!(store.successes.lock().unwrap().is_empty());
+        .await
+        .expect("marker failure must still dispose unfinished work");
+    let interruptions = store.interruptions.lock().unwrap();
+    assert_eq!(interruptions.len(), 1);
+    assert_eq!(interruptions[0].job_id, job_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_shutdown_marker_does_not_stall_handler_finishing_before_limit() {
+    struct FinishesNearDeadline {
+        started_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for FinishesNearDeadline {
+        fn job_type(&self) -> &'static str {
+            "test.slow_marker_finish"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(990)).await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        marker_delay: Mutex::new(Some(Duration::from_secs(30))),
+        ..Default::default()
+    });
+    let job = make_test_job("test.slow_marker_finish");
+    let job_id = job.id;
+    store.queue.lock().unwrap().push(job);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(FinishesNearDeadline {
+        started_tx: Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(store.clone(), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        signal.signal();
+    });
+    runner
+        .run_until_shutdown_with_timing(&receiver, ShutdownTiming::new(Duration::from_secs(1)))
+        .await
+        .expect("slow marker must not block a handler finishing near the limit");
+    assert_eq!(store.successes.lock().unwrap().as_slice(), &[job_id]);
     assert!(store.interruptions.lock().unwrap().is_empty());
 }
 

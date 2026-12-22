@@ -38,6 +38,7 @@ struct MemStore {
     unsupported_claim_fetch: bool,
     hang_fetch: bool,
     marker_fails: bool,
+    marker_delay: Mutex<Option<Duration>>,
     reconcile_calls: Mutex<Vec<String>>,
     outcome_resolutions: Mutex<Vec<(JobId, JobOutcomeResolution)>>,
     successes: Mutex<Vec<JobId>>,
@@ -93,6 +94,10 @@ impl JobStore for Arc<MemStore> {
     }
 
     async fn mark_shutdown_requested(&self, _job: &Job) -> Result<bool, Self::Error> {
+        let delay = *self.marker_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         Ok(!self.marker_fails)
     }
 

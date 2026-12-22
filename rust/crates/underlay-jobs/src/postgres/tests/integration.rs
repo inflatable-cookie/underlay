@@ -500,7 +500,7 @@ async fn recovery_forced_before_late_fallback_applies_completed_outcome(pool: &P
     let config = JobConfig::new().with_max_attempts(1);
     let job_id = repo.create(&types[0], json!({}), &config).await.unwrap();
     let claimed = repo
-        .fetch_next_with_claim_id(&types, "worker-forced-order")
+        .fetch_next_with_claim_id_timed(&types, "worker-forced-order", Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -510,15 +510,16 @@ async fn recovery_forced_before_late_fallback_applies_completed_outcome(pool: &P
     let recovered = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(recovered.status, JobStatus::Pending);
     assert_eq!(recovered.attempts, 0);
-    // The claim fence prevents a replacement from claiming during the late
-    // fallback window.
+    // The claim fence uses the configured settlement window, so it still holds
+    // after the old fixed one-second fence would have expired.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
     assert!(
         repo.fetch_next(&types).await.unwrap().is_none(),
-        "recovered claim must stay fenced until late completion resolves or window expires"
+        "recovered claim must stay fenced for the full configured settlement window"
     );
 
-    // Late fallback arrives after recovery and must apply to the pending row,
-    // not be discarded for a replacement to rerun.
+    // Late fallback arrives after the old fixed fence would have expired and
+    // must apply to the pending row, not be discarded for a replacement rerun.
     assert!(repo
         .record_outcome_resolution(&claimed, &JobOutcomeResolution::Succeeded)
         .await
@@ -555,7 +556,21 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
         .unwrap()
         .unwrap();
     assert_eq!(second.attempts, 1);
-    // Repeated crash without shutdown must not retry forever.
+    // Second unmarked crash consumes the shutdown-window grace but preserves
+    // recovery for a crash before shutdown marker persistence.
+    repo.reset_stalled(job_id).await.unwrap();
+    let after_window_grace = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(after_window_grace.status, JobStatus::Pending);
+    assert_eq!(after_window_grace.attempts, 0);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let third = repo
+        .fetch_next_with_claim_id(&types, "worker-repeat-3")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(third.attempts, 1);
+    // Repeated crash without shutdown must now dead-letter rather than retry forever.
     repo.reset_stalled(job_id).await.unwrap();
     let failed = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(failed.status, JobStatus::Failed);
@@ -950,9 +965,23 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     assert!(dead_letters.is_empty());
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
+    // Second crash happens before any shutdown marker can be persisted; it
+    // consumes the shutdown-window grace so the unfinished job still retries.
+    let pre_marker_claim = repo
+        .fetch_next_with_claim_id(&types, "worker-before-marker-crash")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pre_marker_claim.attempts, 1);
+    repo.reset_stalled(job_id).await.unwrap();
+    let after_pre_marker = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(after_pre_marker.status, JobStatus::Pending);
+    assert_eq!(after_pre_marker.attempts, 0);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
     // Replacement claim now crashes during an actual shutdown on its final
     // permitted attempt; shutdown grace is separate from the spent ordinary
-    // grace and must still restore it for retry.
+    // window graces and must still restore it for retry.
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let mut registry = JobRegistry::new();
     registry.register(HangsDuringShutdown {

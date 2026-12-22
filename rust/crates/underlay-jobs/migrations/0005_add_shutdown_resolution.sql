@@ -24,8 +24,13 @@ CREATE TABLE platform.job_outcome_resolution (
 CREATE TABLE platform.job_claim_recovery (
     job_id UUID PRIMARY KEY,
     ordinary_used BOOLEAN NOT NULL DEFAULT FALSE,
+    shutdown_window_used BOOLEAN NOT NULL DEFAULT FALSE,
     shutdown_used BOOLEAN NOT NULL DEFAULT FALSE,
+    fence_timeout_ms BIGINT NOT NULL DEFAULT 0,
     claim_fence_until TIMESTAMPTZ,
+    recovered_attempts INT,
+    recovered_claimed_by TEXT,
+    recovered_claimed_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
