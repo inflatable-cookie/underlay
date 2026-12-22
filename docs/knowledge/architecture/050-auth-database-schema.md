@@ -65,7 +65,9 @@ Notes:
 
 - there is no `display_name` column in the live shared auth user table
 - `role` exists in the canonical migration even though higher auth logic also
-  supports multi-role principals and session role snapshots
+  supports multi-role principals and session role snapshots. Its default and
+  allowed list become product-owned in
+  [build step 1](../contracts/030-auth-and-session-systems.md#accounts-authusers)
 - richer profile and naming data belongs in `account.user_profile`
 
 ### auth.credentials
