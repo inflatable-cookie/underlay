@@ -1378,6 +1378,9 @@ Rules:
 - `AccountMessage` hides the code when printed for debugging. A public flow never
   returns `NotSent`; see [failed sends](#refusal-codes).
 
+`AccountMailer` sends through `send_code` once
+[contract 061](061-message-delivery-and-consent.md#queue) has landed.
+
 #### Web
 
 The feature `accounts-http` adds Axum handlers with fixed request and reply

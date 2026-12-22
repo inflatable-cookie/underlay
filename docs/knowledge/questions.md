@@ -30,3 +30,23 @@ and support can reset them. This does not block the
 Recommendation: also ask for an action proof from any method already on the
 account. The cost is one extra step, and support for people who have lost their
 old mailbox and have no other method. It affects step 8 only.
+
+## Q-005 — Should a spam complaint also stop sign-in codes and receipts?
+
+Marking a newsletter as spam says "stop the newsletter", not "lock me out". But some
+providers count every later message against us.
+
+Recommendation: a complaint stops all optional messages and leaves service messages
+alone. A hard bounce stops both. Each product keeps what it does today until this is
+answered. It does not block the
+[build](contracts/061-message-delivery-and-consent.md#build-steps).
+
+## Q-006 — How long do we keep consent records and stops after deleting someone?
+
+[Deletion](contracts/061-message-delivery-and-consent.md#deleting-a-person) removes
+the name and address and keeps a keyed hash.
+
+Recommendation: keep stops for as long as the app sends mail, because dropping one
+could mean mailing someone who said no. Keep consent records for six years, the usual
+limit for contract claims in England, once a lawyer agrees. Each product sets its own
+period, so this blocks step 3 only.
