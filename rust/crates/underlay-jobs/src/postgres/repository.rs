@@ -36,6 +36,10 @@ pub type Result<T> = std::result::Result<T, RepoError>;
 pub struct JobRepository {
     pool: PgPool,
     events: JobEventHub,
+    #[cfg(test)]
+    shutdown_release_response_delay: std::sync::Mutex<Option<std::time::Duration>>,
+    #[cfg(test)]
+    shutdown_pre_release_commit_delay: std::sync::Mutex<Option<std::time::Duration>>,
 }
 
 impl JobRepository {
@@ -43,7 +47,21 @@ impl JobRepository {
         Self {
             pool,
             events: JobEventHub::new(),
+            #[cfg(test)]
+            shutdown_release_response_delay: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            shutdown_pre_release_commit_delay: std::sync::Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_shutdown_release_response_delay(&self, delay: Option<std::time::Duration>) {
+        *self.shutdown_release_response_delay.lock().unwrap() = delay;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_shutdown_pre_release_commit_delay(&self, delay: Option<std::time::Duration>) {
+        *self.shutdown_pre_release_commit_delay.lock().unwrap() = delay;
     }
 
     pub fn with_event_sink(mut self, sink: std::sync::Arc<dyn JobEventSink>) -> Self {

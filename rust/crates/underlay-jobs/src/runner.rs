@@ -157,7 +157,11 @@ impl<E: std::error::Error + 'static> std::error::Error for JobRunnerShutdownErro
 pub(crate) enum ClaimedShutdownOutcome {
     Completed,
     Interrupted,
+    LostOwnership,
 }
+
+type ClaimWorkFuture<'a, E> =
+    Pin<Box<dyn std::future::Future<Output = Result<bool, E>> + Send + 'a>>;
 
 enum ClaimedHandlerOutcome {
     Unregistered {
@@ -564,6 +568,12 @@ where
                 .await?
             {
                 ClaimedShutdownOutcome::Interrupted => return Ok(()),
+                ClaimedShutdownOutcome::LostOwnership => {
+                    if shutdown.is_signaled() {
+                        return Ok(());
+                    }
+                    continue;
+                }
                 ClaimedShutdownOutcome::Completed => {
                     processed_in_batch += 1;
                     if batch_size > 0 && processed_in_batch >= batch_size {
@@ -696,6 +706,15 @@ where
         Ok(())
     }
 
+    async fn watch_claim_heartbeat(&self, job: &Job) -> Result<bool, S::Error> {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if !self.store.heartbeat_claimed(job).await? {
+                return Ok(false);
+            }
+        }
+    }
+
     pub(crate) async fn process_claimed_job_until_shutdown(
         &self,
         job: &Job,
@@ -715,11 +734,13 @@ where
 
         let mut dispatch = Box::pin(self.dispatch_claimed_job(job));
         let mut receiver = shutdown.clone();
-        let mut next_heartbeat = Instant::now() + Duration::from_secs(1);
+        let mut heartbeat: ClaimWorkFuture<'_, S::Error> =
+            Box::pin(self.watch_claim_heartbeat(job));
         let signal_at = loop {
             tokio::select! {
                 biased;
                 handler_outcome = &mut dispatch => {
+                    drop(heartbeat);
                     self.settle_handled_job_until_deadline(
                         job,
                         handler_outcome,
@@ -730,9 +751,18 @@ where
                     .await?;
                     return Ok(ClaimedShutdownOutcome::Completed);
                 }
-                () = tokio::time::sleep_until(next_heartbeat) => {
-                    let _ = self.store.heartbeat_claimed(job).await;
-                    next_heartbeat = Instant::now() + Duration::from_secs(1);
+                heartbeat_result = &mut heartbeat => {
+                    match heartbeat_result {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            drop(dispatch);
+                            return Ok(ClaimedShutdownOutcome::LostOwnership);
+                        }
+                        Err(error) => {
+                            warn!(job_id = %job.id, %error, "Claim heartbeat failed; continuing handler");
+                            heartbeat = Box::pin(self.watch_claim_heartbeat(job));
+                        }
+                    }
                 }
                 signal_at = receiver.wait() => break signal_at,
             }
@@ -742,83 +772,128 @@ where
             .drain_timeout()
             .saturating_add(timing.settlement_timeout());
         let release_pre_fenced = self.store.supports_shutdown_pre_release();
-        let mut release = Box::pin(async {
-            if release_pre_fenced {
-                self.store.begin_shutdown_drain(job, fence_timeout).await
-            } else {
-                self.store.mark_shutdown_requested(job).await
-            }
-        });
+        // Persist the shutdown marker before starting the mutating pre-release
+        // transaction. A crash while the pre-release transaction is in flight
+        // still leaves the marker visible to recovery's shutdown grace.
+        let mut marker = Box::pin(self.store.mark_shutdown_requested(job));
         let mut marker_done = false;
+        let mut release: Option<ClaimWorkFuture<'_, S::Error>> = None;
+        let mut release_done = false;
         let mut pre_released = false;
 
         enum WaitOutcome {
-            HandlerCompleted(ClaimedHandlerOutcome),
+            HandlerCompleted(ClaimedHandlerOutcome, bool),
             DrainDeadline,
             MarkerFailed,
         }
 
-        // Race marker persistence against handler progress and the drain
-        // deadline so a slow marker never blocks a ready handler from finishing.
+        // Race heartbeat, marker, pre-release, handler progress, and the drain
+        // deadline so stalled store calls never block a ready handler or the
+        // deadline.
         let outcome = loop {
             let drain = tokio::time::sleep_until(drain_deadline);
             tokio::pin!(drain);
-            let heartbeat_at = next_heartbeat;
-            if marker_done {
-                tokio::select! {
-                    biased;
-                    handler_outcome = &mut dispatch => break WaitOutcome::HandlerCompleted(handler_outcome),
-                    () = tokio::time::sleep_until(heartbeat_at) => {
-                        let _ = self.store.heartbeat_claimed(job).await;
-                        next_heartbeat = Instant::now() + Duration::from_secs(1);
-                    }
-                    () = &mut drain => break WaitOutcome::DrainDeadline,
+            tokio::select! {
+                biased;
+                handler_outcome = &mut dispatch => {
+                    let release_may_have_committed = pre_released
+                        || release.as_ref().is_some_and(|_| !release_done);
+                    break WaitOutcome::HandlerCompleted(
+                        handler_outcome,
+                        release_may_have_committed,
+                    );
                 }
-            } else {
-                tokio::select! {
-                    biased;
-                    handler_outcome = &mut dispatch => break WaitOutcome::HandlerCompleted(handler_outcome),
-                    () = tokio::time::sleep_until(heartbeat_at) => {
-                        let _ = self.store.heartbeat_claimed(job).await;
-                        next_heartbeat = Instant::now() + Duration::from_secs(1);
+                heartbeat_result = &mut heartbeat => {
+                    match heartbeat_result {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            // The pre-release may already have committed the
+                            // pending row while the heartbeat was in flight;
+                            // stop polling heartbeats and let settlement
+                            // reconcile the claim instead of cancelling a
+                            // handler that may still own the drain.
+                            warn!(
+                                job_id = %job.id,
+                                "Claim heartbeat no longer owns the running row during shutdown drain"
+                            );
+                            heartbeat = Box::pin(future::pending::<Result<bool, S::Error>>());
+                        }
+                        Err(error) => {
+                            warn!(job_id = %job.id, %error, "Claim heartbeat failed during shutdown drain");
+                            heartbeat = Box::pin(self.watch_claim_heartbeat(job));
+                        }
                     }
-                    marker_result = &mut release => {
-                        match marker_result {
-                            Ok(true) => {
-                                pre_released = release_pre_fenced;
-                            }
-                            Ok(false) => {
-                                warn!(
-                                    job_id = %job.id,
-                                    "Shutdown release was not recorded for the active claim; interrupting immediately so the unfinished job is durable for retry"
-                                );
-                                break WaitOutcome::MarkerFailed;
-                            }
-                            Err(error) => {
-                                warn!(
-                                    job_id = %job.id,
-                                    %error,
-                                    "Shutdown release write failed; interrupting immediately so the unfinished job is durable for retry"
-                                );
-                                break WaitOutcome::MarkerFailed;
+                }
+                marker_result = &mut marker, if !marker_done => {
+                    match marker_result {
+                        Ok(true) => {
+                            marker_done = true;
+                            if release_pre_fenced {
+                                release = Some(Box::pin(
+                                    self.store.begin_shutdown_drain(job, fence_timeout),
+                                ));
                             }
                         }
-                        marker_done = true;
+                        Ok(false) => {
+                            warn!(
+                                job_id = %job.id,
+                                "Shutdown marker was not recorded for the active claim; interrupting immediately so the unfinished job is durable for retry"
+                            );
+                            break WaitOutcome::MarkerFailed;
+                        }
+                        Err(error) => {
+                            warn!(
+                                job_id = %job.id,
+                                %error,
+                                "Shutdown marker write failed; interrupting immediately so the unfinished job is durable for retry"
+                            );
+                            break WaitOutcome::MarkerFailed;
+                        }
                     }
-                    () = &mut drain => break WaitOutcome::DrainDeadline,
                 }
+                release_result = async {
+                    release
+                        .as_mut()
+                        .expect("release future exists while not done")
+                        .await
+                }, if release.is_some() && !release_done => {
+                    match release_result {
+                        Ok(true) => {
+                            pre_released = true;
+                            release_done = true;
+                            heartbeat = Box::pin(future::pending::<Result<bool, S::Error>>());
+                        }
+                        Ok(false) => {
+                            warn!(
+                                job_id = %job.id,
+                                "Shutdown pre-release no longer owned the active claim; interrupting immediately so the unfinished job is durable for retry"
+                            );
+                            break WaitOutcome::MarkerFailed;
+                        }
+                        Err(error) => {
+                            warn!(
+                                job_id = %job.id,
+                                %error,
+                                "Shutdown pre-release write failed; interrupting immediately so the unfinished job is durable for retry"
+                            );
+                            break WaitOutcome::MarkerFailed;
+                        }
+                    }
+                }
+                () = &mut drain => break WaitOutcome::DrainDeadline,
             }
         };
 
         match outcome {
-            WaitOutcome::HandlerCompleted(handler_outcome) => {
+            WaitOutcome::HandlerCompleted(handler_outcome, release_may_have_committed) => {
                 drop(release);
+                drop(heartbeat);
                 self.settle_handled_job_until_deadline(
                     job,
                     handler_outcome,
                     shutdown,
                     timing,
-                    pre_released,
+                    release_may_have_committed,
                 )
                 .await?;
                 Ok(ClaimedShutdownOutcome::Completed)

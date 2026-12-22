@@ -39,6 +39,8 @@ struct MemStore {
     hang_fetch: bool,
     marker_fails: bool,
     marker_delay: Mutex<Option<Duration>>,
+    heartbeat_stalled: bool,
+    heartbeat_lost: bool,
     reconcile_calls: Mutex<Vec<String>>,
     outcome_resolutions: Mutex<Vec<(JobId, JobOutcomeResolution)>>,
     successes: Mutex<Vec<JobId>>,
@@ -91,6 +93,13 @@ impl JobStore for Arc<MemStore> {
 
     fn supports_claim_reconciliation(&self) -> bool {
         !self.unsupported_claim_fetch
+    }
+
+    async fn heartbeat_claimed(&self, _job: &Job) -> Result<bool, Self::Error> {
+        if self.heartbeat_stalled {
+            std::future::pending::<()>().await;
+        }
+        Ok(!self.heartbeat_lost)
     }
 
     async fn mark_shutdown_requested(&self, _job: &Job) -> Result<bool, Self::Error> {

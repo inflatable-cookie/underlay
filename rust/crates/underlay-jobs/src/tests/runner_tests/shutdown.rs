@@ -589,3 +589,105 @@ async fn already_signaled_receiver_stops_before_claiming() {
     assert!(store.successes.lock().unwrap().is_empty());
     assert_eq!(store.queue.lock().unwrap()[0].id, job_id);
 }
+
+#[tokio::test(start_paused = true)]
+async fn stalled_heartbeat_does_not_block_shutdown_or_ready_handler() {
+    struct FinishesAfterOneSecond {
+        started_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for FinishesAfterOneSecond {
+        fn job_type(&self) -> &'static str {
+            "test.stalled_heartbeat"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        heartbeat_stalled: true,
+        ..Default::default()
+    });
+    let job = make_test_job("test.stalled_heartbeat");
+    let job_id = job.id;
+    store.queue.lock().unwrap().push(job);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(FinishesAfterOneSecond {
+        started_tx: Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(store.clone(), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    tokio::spawn(async move {
+        started_rx.await.expect("handler should start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        signal.signal();
+    });
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        runner
+            .run_until_shutdown_with_timing(&receiver, ShutdownTiming::new(Duration::from_secs(2))),
+    )
+    .await
+    .expect("stalled heartbeat must not hang shutdown or handler")
+    .expect("runner should finish");
+    assert_eq!(store.successes.lock().unwrap().as_slice(), &[job_id]);
+    assert!(store.interruptions.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_claim_heartbeat_aborts_handler_and_reports_lost_ownership() {
+    struct HangingHandler;
+
+    #[async_trait]
+    impl JobHandler for HangingHandler {
+        fn job_type(&self) -> &'static str {
+            "test.lost_heartbeat"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(MemStore {
+        heartbeat_lost: true,
+        ..Default::default()
+    });
+    let job = make_test_job("test.lost_heartbeat");
+    let job_id = job.id;
+    let mut registry = JobRegistry::new();
+    registry.register(HangingHandler);
+    let runner = JobRunner::new(store.clone(), registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(2),
+        runner.process_claimed_job_until_shutdown(
+            &job,
+            &receiver,
+            ShutdownTiming::new(Duration::from_secs(5)),
+        ),
+    )
+    .await
+    .expect("heartbeat loss must be observed")
+    .expect("heartbeat loss should abort without a handler error");
+    assert_eq!(
+        outcome,
+        crate::runner::ClaimedShutdownOutcome::LostOwnership
+    );
+    assert!(store.successes.lock().unwrap().is_empty());
+    assert!(store.failures.lock().unwrap().is_empty());
+    assert!(store.interruptions.lock().unwrap().is_empty());
+    let _ = job_id;
+}

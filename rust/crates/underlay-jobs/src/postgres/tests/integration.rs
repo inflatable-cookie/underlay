@@ -187,6 +187,8 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     recovery_forced_before_late_fallback_applies_completed_outcome(&pool).await;
     repeated_timed_claim_crashes_still_dead_letter(&pool).await;
     active_timed_handler_beyond_fence_blocks_recovery(&pool).await;
+    delayed_pre_release_response_resolves_completed_outcome(&pool).await;
+    crash_during_pre_release_transaction_keeps_shutdown_marker(&pool).await;
     runner_cancelled_fetch_reconciles_ambiguous_claim(&pool).await;
     crash_during_shutdown_recovers_and_retries(&pool).await;
     scheduler_transactions(&pool, &repo).await;
@@ -658,6 +660,184 @@ async fn active_timed_handler_beyond_fence_blocks_recovery(pool: &PgPool) {
     assert_eq!(completed.attempts, 1);
 }
 
+async fn delayed_pre_release_response_resolves_completed_outcome(pool: &PgPool) {
+    struct FinishesWhileReleaseResponseDelayed {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for FinishesWhileReleaseResponseDelayed {
+        fn job_type(&self) -> &'static str {
+            "pre.release.delayed.response"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Ok(())
+        }
+    }
+
+    let repo = JobRepository::new(pool.clone());
+    let job_type = "pre.release.delayed.response";
+    let types = [job_type.to_string()];
+    let job_id = repo
+        .create(job_type, json!({}), &JobConfig::new().with_max_attempts(1))
+        .await
+        .unwrap();
+    repo.set_shutdown_release_response_delay(Some(Duration::from_millis(1000)));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(FinishesWhileReleaseResponseDelayed {
+        started: std::sync::Mutex::new(Some(started_tx)),
+    });
+    let runner = JobRunner::new(repo, registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let runner_task = tokio::spawn(async move {
+        runner
+            .run_until_shutdown_with_timing(
+                &receiver,
+                ShutdownTiming::new(Duration::from_secs(5))
+                    .with_settlement_timeout(Duration::from_secs(1)),
+            )
+            .await
+    });
+
+    started_rx.await.expect("handler should start");
+    controller.signal();
+    tokio::time::timeout(Duration::from_secs(3), runner_task)
+        .await
+        .expect("delayed release response must not hang settlement")
+        .unwrap()
+        .unwrap();
+
+    let verify = JobRepository::new(pool.clone());
+    let completed = verify.get(job_id).await.unwrap().unwrap();
+    assert_eq!(completed.status, JobStatus::Succeeded);
+    assert_eq!(completed.attempts, 1);
+    let pending_resolutions: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM platform.job_outcome_resolution WHERE job_id = $1",
+    )
+    .bind(job_id.into_inner())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(pending_resolutions, 0);
+    assert!(verify.fetch_next(&types).await.unwrap().is_none());
+    let dead_letters = PgDeadLetterRepository::new(pool.clone())
+        .list(DeadLetterFilters {
+            job_type: Some(job_type.to_string()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(dead_letters.is_empty());
+}
+
+async fn crash_during_pre_release_transaction_keeps_shutdown_marker(pool: &PgPool) {
+    struct Hangs {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl JobHandler for Hangs {
+        fn job_type(&self) -> &'static str {
+            "pre.release.crash"
+        }
+
+        async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    let repo = JobRepository::new(pool.clone());
+    let job_type = "pre.release.crash";
+    let types = [job_type.to_string()];
+    let job_id = repo
+        .create(job_type, json!({}), &JobConfig::new().with_max_attempts(1))
+        .await
+        .unwrap();
+
+    // Spend the ordinary final-attempt grace first.
+    let first_claim = repo
+        .fetch_next_with_claim_id(&types, "worker-ordinary-first")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_claim.attempts, 1);
+    age_heartbeat(pool, job_id).await;
+    repo.reset_stalled(job_id).await.unwrap();
+    let pending_after_ordinary = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(pending_after_ordinary.status, JobStatus::Pending);
+    assert_eq!(pending_after_ordinary.attempts, 0);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    // Hold the pre-release transaction open after the separate shutdown
+    // marker commits, then simulate a crash by aborting the runner task.
+    repo.set_shutdown_pre_release_commit_delay(Some(Duration::from_secs(2)));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let mut registry = JobRegistry::new();
+    registry.register(Hangs {
+        started: std::sync::Mutex::new(Some(started_tx)),
+    });
+    // The marker/pre-release test delay is per repository; use the same repo
+    // for the runner so the in-flight transaction is observable.
+    let runner = JobRunner::new(repo, registry);
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let runner_task = tokio::spawn(async move {
+        runner
+            .run_until_shutdown_with_timeout(&receiver, Duration::from_millis(500))
+            .await
+    });
+    started_rx.await.expect("handler should start");
+    controller.signal();
+    let marker_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let marked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM platform.job_shutdown_marker WHERE job_id = $1)",
+        )
+        .bind(job_id.into_inner())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if marked {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < marker_deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    runner_task.abort();
+    assert!(runner_task.await.unwrap_err().is_cancelled());
+
+    let reset_repo = JobRepository::new(pool.clone());
+    let crashed = reset_repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(crashed.status, JobStatus::Running);
+    assert_eq!(crashed.attempts, 1);
+    age_heartbeat(pool, job_id).await;
+    reset_repo.reset_stalled(job_id).await.unwrap();
+    let recovered = reset_repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, JobStatus::Pending);
+    assert_eq!(recovered.attempts, 0);
+    let dead_letters = PgDeadLetterRepository::new(pool.clone())
+        .list(DeadLetterFilters {
+            job_type: Some(job_type.to_string()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(dead_letters.is_empty());
+}
+
 async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgPool) {
     sqlx::query("DELETE FROM platform.domain_events")
         .execute(pool)
@@ -1080,14 +1260,18 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     assert!(runner_task.await.unwrap_err().is_cancelled());
 
     let crashed = repo.get(job_id).await.unwrap().unwrap();
-    assert_eq!(
-        crashed.status,
-        JobStatus::Pending,
-        "shutdown drain release must be durable before handler completion or process crash"
+    assert!(
+        matches!(crashed.status, JobStatus::Running | JobStatus::Pending),
+        "shutdown marker and pre-release must leave a recoverable claim, got {:?}",
+        crashed.status
     );
-    assert_eq!(crashed.attempts, 0);
-    assert!(crashed.claimed_by.is_none());
-
+    if crashed.status == JobStatus::Running {
+        assert_eq!(crashed.attempts, 1);
+        age_heartbeat(pool, job_id).await;
+    } else {
+        assert_eq!(crashed.attempts, 0);
+        assert!(crashed.claimed_by.is_none());
+    }
     let stalled = repo.find_stalled(3600).await.unwrap();
     assert!(!stalled.iter().any(|job| job.id == job_id));
     repo.reset_stalled(job_id).await.unwrap();

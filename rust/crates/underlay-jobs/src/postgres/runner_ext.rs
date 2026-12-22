@@ -209,6 +209,12 @@ where
                     .await?
                 {
                     ClaimedShutdownOutcome::Interrupted => return Ok(()),
+                    ClaimedShutdownOutcome::LostOwnership => {
+                        if shutdown.is_signaled() {
+                            return Ok(());
+                        }
+                        continue;
+                    }
                     ClaimedShutdownOutcome::Completed => {
                         processed_in_batch += 1;
                         if batch_size > 0 && processed_in_batch >= batch_size {

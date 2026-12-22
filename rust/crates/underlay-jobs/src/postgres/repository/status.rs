@@ -323,6 +323,13 @@ impl JobRepository {
             .bind(job.id.to_string())
             .execute(&mut *tx)
             .await?;
+        #[cfg(test)]
+        {
+            let delay = *self.shutdown_pre_release_commit_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
         let result = sqlx::query(
             r#"
             UPDATE platform.job
@@ -403,6 +410,13 @@ impl JobRepository {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
+        #[cfg(test)]
+        {
+            let delay = *self.shutdown_release_response_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
         Ok(true)
     }
 
@@ -474,11 +488,59 @@ impl JobRepository {
             .bind(job.id.to_string())
             .execute(&mut *tx)
             .await?;
-        let job_status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM platform.job WHERE id = $1")
+        type OutcomeJobRow = (
+            String,
+            i32,
+            Option<String>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        );
+        type RecoveredIdentityRow = (
+            Option<i32>,
+            Option<String>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        );
+        let job_row: Option<OutcomeJobRow> = sqlx::query_as(
+            "SELECT status, attempts, claimed_by, claimed_at FROM platform.job WHERE id = $1",
+        )
+        .bind(to_raw(job.id))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let matches_running_claim =
+            job_row
+                .as_ref()
+                .is_some_and(|(status, attempts, claimed_by, claimed_at)| {
+                    (*status == "running" || *status == "claimed")
+                        && *attempts == job.attempts
+                        && *claimed_by == job.claimed_by
+                        && *claimed_at == job.claimed_at
+                });
+        let mut applies_to_pending = false;
+        if job_row
+            .as_ref()
+            .is_some_and(|(status, _, _, _)| status == "pending")
+        {
+            let has_recovery: bool =
+                sqlx::query_scalar("SELECT to_regclass('platform.job_claim_recovery') IS NOT NULL")
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if has_recovery {
+                let recovered: Option<RecoveredIdentityRow> = sqlx::query_as(
+                    "SELECT recovered_attempts, recovered_claimed_by, recovered_claimed_at FROM platform.job_claim_recovery WHERE job_id = $1",
+                )
                 .bind(to_raw(job.id))
                 .fetch_optional(&mut *tx)
                 .await?;
+                applies_to_pending = recovered.is_some_and(|(attempts, claimed_by, claimed_at)| {
+                    attempts == Some(job.attempts)
+                        && claimed_by == job.claimed_by
+                        && claimed_at == job.claimed_at
+                });
+            }
+        }
+        if !matches_running_claim && !applies_to_pending {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         sqlx::query(
             r#"
             INSERT INTO platform.job_outcome_resolution (
@@ -510,7 +572,7 @@ impl JobRepository {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        if job_status.as_deref() == Some("pending") {
+        if applies_to_pending {
             // Recovery already returned this job to the queue before the
             // completed outcome arrived. Apply the resolution immediately while
             // the claim-exclusion fence keeps replacements from claiming it.
