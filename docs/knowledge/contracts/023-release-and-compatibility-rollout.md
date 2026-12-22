@@ -168,7 +168,7 @@ Rules:
   fit for `underlay-reference`
 - do not retire a surface before the live callers have already moved
 - do not bump a consumer pin until the Underlay release tag exists and has
-  been validated
+  been validated, except under the temporary commit-pin exception below
 - a consumer cannot pin an unreleased shared commit, branch, or local checkout,
   except under the temporary commit-pin exception in
   [Release Posture And Consumer Pin](#release-posture-and-consumer-pin)
@@ -415,6 +415,8 @@ tags.
 
 Rules:
 
+- this pin is allowed only for lane `app-plumbing-before-launch`, and it ends
+  with that lane's closing release; consumers then return to the tags
 - pin only a commit that is on `main` with its CI green; never a branch or a
   local checkout
 - write the full commit hash, and pin the same commit on both surfaces:

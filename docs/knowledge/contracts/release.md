@@ -16,8 +16,8 @@ and train-specific notes in each train's log.
 Prepare and publish each require operator authorization. Operator ruling,
 2026-12-22: for the closing release of lane `app-plumbing-before-launch`, that
 authorization is given once its checks pass, so no separate per-release approval
-is needed. Before 1.0, a breaking
-entry in either train takes the next minor for both. Other releases take the
+is needed. Before 1.0, a breaking entry in either train takes the next minor
+for both. Other releases take the
 next patch. Mark breaking changes under `### Breaking` or start the changelog
 entry with `**Breaking:**`. During the transition to lockstep, unequal
 manifest versions take the next minor after the higher version.
