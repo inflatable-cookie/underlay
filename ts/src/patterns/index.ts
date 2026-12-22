@@ -24,3 +24,8 @@ export {
 } from "./unsaved-changes.svelte";
 export { default as UnsavedChangesDialog } from "./UnsavedChangesDialog.svelte";
 export { withoutUnsavedChangesPrompt } from "./unsaved-changes-navigation";
+export {
+	createSerializedAutosave,
+	type SerializedAutosave,
+	type SerializedAutosaveOptions,
+} from "./forms/serialized-autosave";

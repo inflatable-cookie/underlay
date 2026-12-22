@@ -48,6 +48,7 @@ banner error.
 | `createLocalSearchFns()` | `@inflatable-cookie/underlay/runtime/relations` | Search/suggest for app-local selector shells |
 | `slugify` / `validateSlug` | `@inflatable-cookie/underlay/utils/slug` | Pure slug helpers for app-owned slug fields |
 | `useValidatedForm()` | `@inflatable-cookie/underlay/runtime/forms` | Lightweight Zod-backed client-side form orchestration |
+| `createSerializedAutosave()` | `@inflatable-cookie/underlay/patterns` | Save edits to a server in order, with retries and conflict stop |
 | `Tabs` | `@inflatable-cookie/poodle-svelte` | Multi-section form tabs |
 | `getNextLetter()` | `@inflatable-cookie/underlay/utils/sequence` | Next letter in sequence |
 | `getNextNumber()` | `@inflatable-cookie/underlay/utils/sequence` | Next number in sequence |
@@ -90,6 +91,74 @@ Use it as the form-state owner rather than alongside hidden field registries:
 - `useValidatedForm()` owns schema parsing, submit state, and field-error mapping.
 - Derive submit enablement from the field state your form already owns.
 - Keep server validation in place for every submission path.
+
+---
+
+## Autosaving to a Server
+
+Use `createSerializedAutosave()` when each edit is saved to a server and none
+may be lost. It sends one save at a time, retries failures, and stops on a
+conflict. For a local copy of an unsent form, use `createFormState()` with
+`autoSave` instead.
+
+```typescript
+import { createSerializedAutosave } from "@inflatable-cookie/underlay/patterns";
+
+type Step = { answer: string | null; requestKey: string };
+
+const autosave = createSerializedAutosave<Step>(
+  // Give the request a timeout: a save that never settles blocks the queue.
+  (step) => saveAnswer(step),
+  400,
+  {
+    skipInitialSnapshot: false,
+    // No answer from the server means the save may have landed. A refused retry
+    // says nothing about the attempt before it.
+    isUncertainFailure: (error, isRetry) =>
+      isRetry ? !isInvalidAnswer(error) : !isRefusal(error),
+    // Only refusals of the value itself. A sign-in refusal proves nothing.
+    provesNotCommitted: isInvalidAnswer,
+    haltsOn: isConflict,
+    onError: showSaveError,
+  },
+);
+
+// On each edit. The key travels with the value, so a retry reuses it.
+autosave.queue({ answer, requestKey: crypto.randomUUID() });
+
+// Before leaving or submitting. Rejects if anything is still unsaved.
+await autosave.flush();
+```
+
+After a conflict, let the user choose. Give their value a new key, because the
+old request was refused:
+
+```typescript
+async function keepMine() {
+  const held = autosave.held();
+  if (held) await autosave.resume({ ...held.value, requestKey: crypto.randomUUID() });
+}
+
+function useSaved() {
+  autosave.drop();
+}
+```
+
+When time runs out or the page closes, save once more and end retries:
+
+```typescript
+autosave.stop();
+await autosave.flush();
+```
+
+- `isRefusal`, `isInvalidAnswer` and `isConflict` are your app's rules for its
+  own error codes.
+- Leave `skipInitialSnapshot` out only if the first `queue()` call is the value
+  the page loaded with. That call is ignored.
+- `hasPending()` tells you whether to warn before leaving.
+
+The full rules are in
+[contract 100](../knowledge/contracts/100-shared-patterns-and-workflow-shells.md#serialized-autosave).
 
 ---
 
