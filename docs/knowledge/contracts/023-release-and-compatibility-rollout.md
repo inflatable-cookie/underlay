@@ -13,7 +13,8 @@ This contract covers:
 - when a shared change needs an explicit rollout plan
 - compatibility alias and deprecation-window posture at the fleet level
 - cross-repo rollout order
-- released Git-tag consumer pins, hold-back, upgrade, and rollback
+- released Git-tag consumer pins, hold-back, upgrade, and rollback, plus the
+  temporary commit-pin exception below
 - the Svelte peer range consumers must satisfy
 - release-note and upgrade-note expectations
 - proof required before a compatibility surface can be retired
@@ -80,7 +81,8 @@ In scope:
   consumer apps
 - the declared Svelte peer range
 - compatibility windows
-- released Git-tag consumer pins, hold-back, upgrade, and rollback
+- released Git-tag consumer pins, hold-back, upgrade, and rollback, plus the
+  temporary commit-pin exception below
 - release and upgrade-note expectations
 - rollout order across Underlay and its live consumer repos
 - retirement proof for deprecated shared surfaces
@@ -167,7 +169,9 @@ Rules:
 - do not retire a surface before the live callers have already moved
 - do not bump a consumer pin until the Underlay release tag exists and has
   been validated
-- a consumer cannot pin an unreleased shared commit, branch, or local checkout
+- a consumer cannot pin an unreleased shared commit, branch, or local checkout,
+  except under the temporary commit-pin exception in
+  [Release Posture And Consumer Pin](#release-posture-and-consumer-pin)
 
 ### Svelte peer range rule
 
@@ -372,15 +376,18 @@ Rules:
   from a `git+ssh` tag: Bun does not resolve the Nightfire repository's
   annotated tags, so a `...nightfire.git#vX.Y.Z` dependency fails lock
   regeneration
-- a consumer cannot pin an unreleased shared commit, branch, or local checkout
-- holding a consumer back means retaining its previous proven tag
+- a consumer cannot pin an unreleased shared commit, branch, or local checkout,
+  except under the [temporary commit-pin exception](#temporary-commit-pin)
+- holding a consumer back means retaining its previous proven tag (or, during
+  the temporary commit-pin window, its previous pin)
 - when upgrading, update both train pins where used and refresh their lockfiles, then
   validate from the consumer root
 - when Bun cannot find a newly published tag, verify the exact upstream tag
   before using the isolated-cache install procedure in
   [the upgrade guide](../../guides/190-upgrade-compatibility.md#fresh-tags-missing-from-buns-cache);
   preserve the selected tag and review the resolved commit in the root lock
-- rollback means retaining or returning to a known-good released tag
+- rollback means retaining or returning to a known-good released tag; during
+  the temporary commit-pin window, it means returning to the previous pin
 - committed Cargo `path` and JavaScript `file:` edges to Underlay are
   unsupported
 - sibling Underlay checkouts remain read-only QA or tooling inputs, or
@@ -395,6 +402,43 @@ Rules:
   the same released Nightfire implementation and cannot become a fork
 - the historical Rust `underlay-nightfire` facade is retired; consumers import
   `nightfire` directly
+
+### Temporary commit pin
+
+Operator ruling, 2026-12-22: while sign-in, messaging, payments, privacy, the
+save queue and the API client move into Underlay (lane
+`app-plumbing-before-launch`), a consumer may pin an Underlay commit instead of
+waiting for a release per piece. This avoids version churn, and Tom does not
+need to approve each piece. One Underlay release follows when they have all
+landed; the exception ends with that release, and consumers then return to the
+tags.
+
+Rules:
+
+- pin only a commit that is on `main` with its CI green; never a branch or a
+  local checkout
+- write the full commit hash, and pin the same commit on both surfaces:
+
+```toml
+underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", rev = "<full commit hash>" }
+```
+
+```json
+"@inflatable-cookie/underlay": "git+ssh://git@github.com/inflatable-cookie/underlay.git#<full commit hash>"
+```
+
+- rolling back means returning to the previous pin
+- Praxis depends on `underlay-storage` by release tag over https. A consumer
+  using both must redirect that dependency to its own commit, or Cargo builds
+  two copies whose types do not match and the workspace contract check fails:
+
+```toml
+[patch."https://github.com/inflatable-cookie/underlay.git"]
+underlay-storage = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", rev = "<same hash>" }
+```
+
+This was tested: with the redirect the lockfile holds one Underlay source;
+without it, two.
 
 ### Installed contract compatibility
 
@@ -442,7 +486,8 @@ Good outcomes:
 - consumers pin train releases whose installed contracts are compatible
 - Underlay's Svelte peer matches Poodle's, so installing both is not a peer
   conflict
-- hold-back and rollback stay on known released tags
+- hold-back and rollback stay on known released tags (or, during the temporary
+  commit-pin window, on the previous pin)
 - retirements happen only after caller proof exists
 - release logs and upgrade notes tell consumers exactly what to do
 
@@ -450,7 +495,8 @@ Bad outcomes:
 
 - treating npm `private: true` as unreleased
 - committed Cargo `path` or JavaScript `file:` Underlay edges
-- consumers pinning unreleased commits, branches, or local checkouts
+- consumers pinning branches or local checkouts, or unreleased commits outside
+  the [temporary commit-pin exception](#temporary-commit-pin)
 - Underlay's Svelte peer lagging Poodle's floor
 - shared breakage lands with no upgrade note
 - aliases stay live with no sunset or inventory

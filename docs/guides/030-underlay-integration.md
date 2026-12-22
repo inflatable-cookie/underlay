@@ -19,7 +19,9 @@ Underlay is a reusable foundation that provides:
 
 Underlay is a **released dependency**, not a directory inside your repository.
 Both language surfaces resolve the same way: a **pinned release tag** on the
-Underlay Git repository.
+Underlay Git repository. [Contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md#temporary-commit-pin)
+owns the narrow temporary commit-pin exception that applies while the
+app-plumbing work lands.
 
 Do not symlink Underlay into the workspace, add it as a Git submodule, vendor
 its source, or point a `file:` dependency at a sibling checkout.
