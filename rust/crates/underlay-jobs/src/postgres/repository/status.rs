@@ -280,15 +280,22 @@ impl JobRepository {
                 retry_delay.as_millis() as i64,
             ),
         };
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(job.id.to_string())
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
             r#"
             INSERT INTO platform.job_outcome_resolution (
-                job_id, attempts, outcome, error, is_permanent, max_attempts,
-                retry_delay_ms, recorded_at
+                job_id, attempts, claimed_by, claimed_at, outcome, error,
+                is_permanent, max_attempts, retry_delay_ms, recorded_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
             ON CONFLICT (job_id) DO UPDATE SET
                 attempts = EXCLUDED.attempts,
+                claimed_by = EXCLUDED.claimed_by,
+                claimed_at = EXCLUDED.claimed_at,
                 outcome = EXCLUDED.outcome,
                 error = EXCLUDED.error,
                 is_permanent = EXCLUDED.is_permanent,
@@ -299,13 +306,16 @@ impl JobRepository {
         )
         .bind(to_raw(job.id))
         .bind(job.attempts)
+        .bind(&job.claimed_by)
+        .bind(job.claimed_at)
         .bind(outcome)
         .bind(error)
         .bind(is_permanent)
         .bind(max_attempts)
         .bind(retry_delay_ms)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(true)
     }
 

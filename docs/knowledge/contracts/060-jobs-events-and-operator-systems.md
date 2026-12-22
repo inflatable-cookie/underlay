@@ -135,9 +135,11 @@ Rules:
   fails explicitly with `JobRunnerShutdownError::OutcomeSettlementUnresolved`
 - a timed Postgres claim atomically records a recoverable-claim marker in the
   same claim UPDATE; if the worker crashes before writing an outcome or
-  interruption, `reset_stalled` recognizes the marker, restores the claimed
-  attempt, and retries even on the final permitted attempt rather than
-  dead-lettering it
+  interruption, `reset_stalled` recognizes the marker on the final permitted
+  attempt and grants one durable per-job grace retry (restoring the attempt)
+  rather than dead-lettering it. Ordinary earlier crashes still consume
+  attempts, and a repeated crash after the grace is used dead-letters normally
+  so a consistently crashing handler cannot retry forever
 - timed claim fetch requires `supports_claim_reconciliation`: stores that
   support it use a unique claim id and reconcile a potentially committed claim
   after a cancelled fetch, while unsupported stores fail immediately with
@@ -190,9 +192,17 @@ Rules:
   the durable outcome reason, and `reset_stalled` restores the claimed attempt
   for retry instead of consuming or dead-lettering the last attempt
 - `record_outcome_resolution` writes `platform.job_outcome_resolution`
-  independently of the locked job row; `reset_stalled` applies a pending
-  succeeded/failed resolution (including retry schedule or dead-letter) before
-  considering ordinary stalled recovery
+  independently of the locked job row, serialized per job with `reset_stalled`
+  via a transaction advisory lock and fenced to the exact claim identity
+  (attempts, claiming worker, and claim timestamp). `reset_stalled` applies a
+  matching pending succeeded/failed resolution (including retry schedule or
+  dead-letter) before ordinary recovery; a resolution from an older claim is
+  discarded and cannot affect a replacement claim that reuses the same attempt
+  number
+- untimed job/outbox paths guard the optional resolution tables with
+  `to_regclass` checks so existing callers can upgrade without applying
+  `SHUTDOWN_RESOLUTION_SQL` first; adopting timed outcome resolution or the
+  one-shot crash grace requires migration 0005
 - LISTEN/NOTIFY is an optimization layer over a durable queue, not the source
   of truth
 
@@ -304,11 +314,13 @@ Rules:
   the event stays unprocessed and retryable
 - after a handler succeeds, the processed update and commit gets a bounded
   primary settlement cutoff; on timeout or write error the processor records a
-  durable completion row in `platform.domain_event_completion`, which the next
-  processor applies to `processed_at` before claiming another event so
-  completed work is not redelivered. If that fallback also fails or misses the
-  settlement deadline, timed shutdown returns
-  `OutboxShutdownError::UnresolvedDisposition`
+  durable completion row in `platform.domain_event_completion` while it still
+  holds the event row lock, so a competing processor cannot claim the event in
+  the gap. Reconciliation consumes and applies only the completion rows visible
+  to a single transaction snapshot, and the claim query also excludes any event
+  with a completion row, so concurrent inserts are neither deleted unseen nor
+  redelivered. If the fallback also fails or misses the settlement deadline,
+  timed shutdown returns `OutboxShutdownError::UnresolvedDisposition`
 - before a handler starts and while rolling back a failed/interrupted attempt,
   timed outbox shutdown bounds transaction acquisition, claim query, and
   rollback with the drain/settlement deadlines; an unresolved disposition fails

@@ -13,15 +13,19 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   claim reconciliation (`JobRepository::interrupt_claimed`,
   `interrupt_claimed_in_tx`, `record_outcome_resolution`, and
   `reconcile_claim`). `SHUTDOWN_RESOLUTION_SQL` (migration 0005) adds separate
-  outcome/completion resolution tables. The first shutdown signal stops new
-  claims and anchors a full drain window; a separate settlement window bounds
-  interruption evidence, claim reconciliation, outcome resolution, and outbox
-  rollback. Unfinished claimed jobs are restored to `pending` without
-  dead-lettering or attempt inflation; completed job outcomes and outbox
-  completions use a bounded primary write plus durable resolution fallback so
-  recovery applies them without duplicate retries, and timed Postgres claims
-  atomically record a recoverable-claim marker so crash recovery retries even
-  on the final permitted attempt. Unresolved stages or failed fallback writes
+  outcome/completion resolution and one-shot crash-grace tables; it is required
+  only when adopting timed outcome resolution/grace, while untimed job/outbox
+  paths guard the tables and remain additive without it. The first shutdown
+  signal stops new claims and anchors a full drain window; a separate
+  settlement window bounds interruption evidence, claim reconciliation, outcome
+  resolution, and outbox rollback. Unfinished claimed jobs are restored to
+  `pending` without dead-lettering or attempt inflation; completed job outcomes
+  and outbox completions use a bounded primary write plus durable resolution
+  fallback, serialized with recovery/claiming and fenced to the claim identity,
+  so recovery applies them without duplicate retries. Timed Postgres claims
+  atomically record a recoverable-claim marker and final-attempt crashes get
+  one durable grace retry, while repeated crashes without that grace still
+  consume attempts and dead-letter. Unresolved stages or failed fallback writes
   report explicit `JobRunnerShutdownError` / `OutboxShutdownError` errors, while
   timed claim fetching requires a store with reconciliation support and fails
   explicitly otherwise. Repeated signals are ignored and existing untimed

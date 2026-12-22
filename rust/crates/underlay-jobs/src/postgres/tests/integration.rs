@@ -26,8 +26,9 @@ use sqlx::{Executor, PgPool};
 
 use crate::{
     DeadLetterFilters, Job, JobCompletionOutcome, JobConfig, JobFilters, JobHandler,
-    JobHandlerError, JobInterruptionOutcome, JobRegistry, JobRunner, JobRunnerConfig, JobStatus,
-    JobStore, ScheduledTaskDefinition, ShutdownController, ShutdownTiming,
+    JobHandlerError, JobInterruptionOutcome, JobOutcomeResolution, JobRegistry, JobRunner,
+    JobRunnerConfig, JobStatus, JobStore, ScheduledTaskDefinition, ShutdownController,
+    ShutdownTiming,
 };
 use underlay_testing::TestDb;
 
@@ -174,6 +175,8 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     notification_runner_timed_shutdown_interrupts_job(&pool).await;
     runner_completed_handler_delayed_outcome_write_does_not_reset(&pool).await;
     runner_failed_outcome_write_resolves_on_recovery(&pool).await;
+    concurrent_recovery_and_completion_resolution_is_safe(&pool).await;
+    repeated_timed_claim_crashes_still_dead_letter(&pool).await;
     runner_cancelled_fetch_reconciles_ambiguous_claim(&pool).await;
     crash_during_shutdown_recovers_and_retries(&pool).await;
     scheduler_transactions(&pool, &repo).await;
@@ -181,6 +184,8 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     outbox_timed_shutdown_leaves_event_available(&pool).await;
     outbox_shutdown_stage_timeouts_report_unresolved(&pool).await;
     outbox_failed_commit_falls_back_to_resolution(&pool).await;
+    competing_outbox_processors_do_not_redeliver_completed_event(&pool).await;
+    untimed_paths_work_without_resolution_migration(&pool).await;
 }
 
 async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
@@ -329,7 +334,7 @@ async fn runner_completed_handler_delayed_outcome_write_does_not_reset(pool: &Pg
             .run_until_shutdown_with_timing(
                 &receiver,
                 ShutdownTiming::new(Duration::from_millis(100))
-                    .with_settlement_timeout(Duration::from_millis(100)),
+                    .with_settlement_timeout(Duration::from_secs(1)),
             )
             .await
     });
@@ -438,6 +443,268 @@ async fn runner_failed_outcome_write_resolves_on_recovery(pool: &PgPool) {
     assert_eq!(job.status, JobStatus::Succeeded);
     assert_eq!(job.attempts, 1);
     assert!(job.last_error.is_none());
+}
+
+async fn concurrent_recovery_and_completion_resolution_is_safe(pool: &PgPool) {
+    let repo = JobRepository::new(pool.clone());
+    let types = ["concurrent.resolution".to_string()];
+    let config = JobConfig::new().with_max_attempts(1);
+    let job_id = repo.create(&types[0], json!({}), &config).await.unwrap();
+    let first = repo
+        .fetch_next_with_claim_id(&types, "worker-concurrent-first")
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Hold the per-job serialization lock so both operations start and then
+    // race for the lock in either order once released.
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(job_id.to_string())
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let reset_task = {
+        let pool = pool.clone();
+        tokio::spawn(async move { JobRepository::new(pool).reset_stalled(job_id).await })
+    };
+    let resolution_task = {
+        let pool = pool.clone();
+        let job = first.clone();
+        tokio::spawn(async move {
+            JobRepository::new(pool)
+                .record_outcome_resolution(&job, &JobOutcomeResolution::Succeeded)
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    gate.commit().await.unwrap();
+    reset_task.await.unwrap().unwrap();
+    resolution_task.await.unwrap().unwrap();
+
+    let after_race = repo.get(job_id).await.unwrap().unwrap();
+    if after_race.status == JobStatus::Pending {
+        // Reset won first; the later resolution belongs to the old claim and
+        // must not be applied to the replacement claim that reuses attempts.
+        let replacement = repo.fetch_next(&types).await.unwrap().unwrap();
+        assert_eq!(replacement.id, job_id);
+        assert_eq!(replacement.attempts, 1);
+        repo.reset_stalled(job_id).await.unwrap();
+        let after_second_recovery = repo.get(job_id).await.unwrap().unwrap();
+        assert_ne!(
+            after_second_recovery.status,
+            JobStatus::Succeeded,
+            "stale resolution from old claim must not succeed the new claim"
+        );
+    } else {
+        assert_eq!(after_race.status, JobStatus::Succeeded);
+        assert_eq!(after_race.attempts, 1);
+    }
+}
+
+async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
+    let repo = JobRepository::new(pool.clone());
+    let types = ["crash.repeated".to_string()];
+    let config = JobConfig::new().with_max_attempts(1);
+    let job_id = repo.create(&types[0], json!({}), &config).await.unwrap();
+
+    let first = repo
+        .fetch_next_with_claim_id(&types, "worker-repeat-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.attempts, 1);
+    // First crash on final attempt consumes the one-shot timed-shutdown grace.
+    repo.reset_stalled(job_id).await.unwrap();
+    let recovered = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, JobStatus::Pending);
+    assert_eq!(recovered.attempts, 0);
+
+    let second = repo
+        .fetch_next_with_claim_id(&types, "worker-repeat-2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.attempts, 1);
+    // Repeated crash without shutdown must not retry forever.
+    repo.reset_stalled(job_id).await.unwrap();
+    let failed = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(failed.status, JobStatus::Failed);
+    assert_eq!(failed.attempts, 1);
+    let dead_letters = PgDeadLetterRepository::new(pool.clone())
+        .list(DeadLetterFilters {
+            job_type: Some(types[0].clone()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(dead_letters.len(), 1);
+}
+
+async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgPool) {
+    sqlx::query("DELETE FROM platform.domain_events")
+        .execute(pool)
+        .await
+        .unwrap();
+    // Clean any completion rows from prior cases.
+    sqlx::query("DELETE FROM platform.domain_event_completion")
+        .execute(pool)
+        .await
+        .unwrap();
+    let event_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), 'test.competing', '{}', now()) RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    pool.execute(sqlx::raw_sql(
+        r#"
+        CREATE OR REPLACE FUNCTION platform.test_delay_competing_commit()
+        RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.processed_at IS NOT NULL THEN
+                PERFORM pg_sleep(0.3);
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+        CREATE CONSTRAINT TRIGGER test_delay_competing_commit
+            AFTER UPDATE ON platform.domain_events
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION platform.test_delay_competing_commit();
+        "#,
+    ))
+    .await
+    .unwrap();
+    let processor_a = OutboxProcessor::new(
+        OutboxConfig::default()
+            .with_fallback_interval(Duration::from_millis(25))
+            .with_handler_timeout(Duration::from_secs(30)),
+    );
+    let processor_b = OutboxProcessor::new(
+        OutboxConfig::default()
+            .with_fallback_interval(Duration::from_millis(25))
+            .with_handler_timeout(Duration::from_secs(30)),
+    );
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_a = calls.clone();
+    let controller = ShutdownController::new();
+    let receiver = controller.receiver();
+    let signal = controller.clone();
+    let signal_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        signal.signal();
+    });
+    let timed_future = processor_a.run_polling_until_shutdown_with_timing(
+        pool,
+        move |_| {
+            let calls = calls_a.clone();
+            async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        },
+        &receiver,
+        ShutdownTiming::new(Duration::from_millis(100))
+            .with_settlement_timeout(Duration::from_secs(1)),
+    );
+    let calls_b = calls.clone();
+    let compete_future = async {
+        // Try to claim/process the completed event from a competing processor
+        // while the first still holds its row lock / is writing completion record.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        processor_b
+            .process_batch(pool, &move |_| {
+                let calls = calls_b.clone();
+                async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap()
+    };
+    let (timed_result, competed) = tokio::join!(timed_future, compete_future);
+    timed_result.unwrap();
+    assert_eq!(
+        competed, 0,
+        "competing processor must not claim owned event"
+    );
+    signal_task.await.unwrap();
+    pool.execute(sqlx::raw_sql(
+        "DROP TRIGGER test_delay_competing_commit ON platform.domain_events; DROP FUNCTION platform.test_delay_competing_commit();",
+    ))
+    .await
+    .unwrap();
+    let calls_after = calls.clone();
+    let finalized = processor_b
+        .process_batch(pool, &move |_| {
+            let calls = calls_after.clone();
+            async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(finalized, 0);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_some());
+}
+
+async fn untimed_paths_work_without_resolution_migration(pool: &PgPool) {
+    pool.execute(sqlx::raw_sql(
+        "DROP TABLE IF EXISTS platform.domain_event_completion;
+         DROP TABLE IF EXISTS platform.job_outcome_resolution;
+         DROP TABLE IF EXISTS platform.job_claim_recovery;",
+    ))
+    .await
+    .unwrap();
+
+    let repo = JobRepository::new(pool.clone());
+    let types = ["compat.untimed".to_string()];
+    let job_id = repo
+        .create(&types[0], json!({}), &JobConfig::new())
+        .await
+        .unwrap();
+    let _claimed = repo.fetch_next(&types).await.unwrap().unwrap();
+    repo.reset_stalled(job_id).await.unwrap();
+    let job = repo.get(job_id).await.unwrap().unwrap();
+    assert_eq!(job.status, JobStatus::Failed);
+
+    let event_type = "compat.untimed.event";
+    let event_id: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), $1, '{}', now()) RETURNING id",
+    )
+    .bind(event_type)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let processor = OutboxProcessor::default();
+    let processed = processor
+        .process_batch(pool, &|event| async move {
+            assert_eq!(event.event_type, event_type);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(processed, 1);
+    let processed_at: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT processed_at FROM platform.domain_events WHERE id = $1")
+            .bind(event_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(processed_at.is_some());
 }
 
 async fn runner_cancelled_fetch_reconciles_ambiguous_claim(pool: &PgPool) {
@@ -771,7 +1038,7 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
             },
             &receiver,
             ShutdownTiming::new(Duration::from_millis(100))
-                .with_settlement_timeout(Duration::from_millis(100)),
+                .with_settlement_timeout(Duration::from_secs(1)),
         )
         .await
         .expect("completed event commit must persist past settlement deadline");
@@ -855,7 +1122,7 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
             },
             &receiver,
             ShutdownTiming::new(Duration::from_millis(100))
-                .with_settlement_timeout(Duration::from_millis(100)),
+                .with_settlement_timeout(Duration::from_secs(1)),
         )
         .await
         .expect("completed event processed update must persist past settlement deadline");
@@ -933,20 +1200,18 @@ async fn outbox_failed_commit_falls_back_to_resolution(pool: &PgPool) {
     let controller = ShutdownController::new();
     let receiver = controller.receiver();
     let signal = controller.clone();
-    let signal_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        signal.signal();
-    });
     processor
         .run_polling_until_shutdown_with_timing(
             pool,
             move |_| {
                 let calls = handler_calls.clone();
+                let signal = signal.clone();
                 async move {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    // Keep the handler in flight until after shutdown is signaled
-                    // so the failed commit takes the timed settlement path.
                     tokio::time::sleep(Duration::from_millis(60)).await;
+                    // Signal while the handler is still in flight so the failed
+                    // commit takes the timed settlement path deterministically.
+                    signal.signal();
                     Ok(())
                 }
             },
@@ -956,7 +1221,6 @@ async fn outbox_failed_commit_falls_back_to_resolution(pool: &PgPool) {
         )
         .await
         .expect("failed event commit must fall back to durable completion resolution");
-    signal_task.await.unwrap();
     pool.execute(sqlx::raw_sql(
         "DROP TRIGGER test_fail_outbox_commit ON platform.domain_events; DROP FUNCTION platform.test_fail_outbox_commit();",
     ))

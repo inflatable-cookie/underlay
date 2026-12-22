@@ -65,10 +65,11 @@ impl ShutdownTiming {
         signal_at + self.drain_timeout + self.settlement_timeout
     }
 
-    /// Primary settlement cutoff that leaves the final third of the settlement
-    /// window for durable fallback resolution when the normal write stalls.
+    /// Primary settlement cutoff at the end of the drain window, leaving the
+    /// full settlement window for durable fallback resolution when the normal
+    /// write stalls.
     pub fn primary_settlement_deadline(&self, signal_at: Instant) -> Instant {
-        self.settlement_deadline(signal_at) - self.settlement_timeout / 3
+        self.drain_deadline(signal_at)
     }
 }
 

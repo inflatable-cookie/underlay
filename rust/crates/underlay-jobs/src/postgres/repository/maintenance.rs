@@ -12,6 +12,8 @@ use super::{to_raw, JobRepository, Result};
 #[derive(sqlx::FromRow)]
 struct OutcomeResolutionRow {
     attempts: i32,
+    claimed_by: Option<String>,
+    claimed_at: Option<chrono::DateTime<chrono::Utc>>,
     outcome: String,
     error: Option<String>,
     is_permanent: bool,
@@ -44,41 +46,37 @@ impl JobRepository {
     /// it has already reached `max_attempts`. Failed jobs are dead-lettered
     /// in the same transaction as the status change.
     ///
-    /// If a durable completed-outcome resolution exists for the job, it is
-    /// applied instead of resetting the claim. This preserves a handler that
-    /// completed before shutdown even when its normal outcome write missed the
-    /// settlement deadline.
+    /// If a durable completed-outcome resolution exists for the same claim, it
+    /// is applied instead of resetting the claim. A timed-shutdown marker on
+    /// the final permitted attempt gets one durable grace retry; ordinary
+    /// repeated crashes still consume attempts and eventually dead-letter.
     #[instrument(skip(self))]
     pub async fn reset_stalled(&self, job_id: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let resolution = sqlx::query_as::<_, OutcomeResolutionRow>(
-            r#"
-            SELECT attempts, outcome, error, is_permanent, max_attempts,
-                   retry_delay_ms, recorded_at
-            FROM platform.job_outcome_resolution
-            WHERE job_id = $1
-            FOR UPDATE
-            "#,
-        )
-        .bind(to_raw(job_id))
-        .fetch_optional(&mut *tx)
-        .await?;
+        // Serialize recovery with outcome-resolution fallback inserts for this
+        // job so recovery and a concurrent completed-outcome resolution cannot
+        // interleave.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(job_id.to_string())
+            .execute(&mut *tx)
+            .await?;
 
-        if let Some(OutcomeResolutionRow {
-            attempts: resolution_attempts,
-            outcome,
-            error,
-            is_permanent,
-            max_attempts,
-            retry_delay_ms,
-            recorded_at,
-        }) = resolution
-        {
-            let row = sqlx::query_as::<_, JobRow>(
+        let has_resolution_table: bool =
+            sqlx::query_scalar("SELECT to_regclass('platform.job_outcome_resolution') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await?;
+        let has_recovery_table: bool =
+            sqlx::query_scalar("SELECT to_regclass('platform.job_claim_recovery') IS NOT NULL")
+                .fetch_one(&mut *tx)
+                .await?;
+
+        if has_resolution_table {
+            let resolution = sqlx::query_as::<_, OutcomeResolutionRow>(
                 r#"
-                SELECT *
-                FROM platform.job
-                WHERE id = $1
+                SELECT attempts, claimed_by, claimed_at, outcome, error,
+                       is_permanent, max_attempts, retry_delay_ms, recorded_at
+                FROM platform.job_outcome_resolution
+                WHERE job_id = $1
                 FOR UPDATE
                 "#,
             )
@@ -86,17 +84,35 @@ impl JobRepository {
             .fetch_optional(&mut *tx)
             .await?;
 
-            if let Some(row) = row {
-                if (row.status == "running" || row.status == "claimed")
-                    && row.attempts == resolution_attempts
-                {
+            if let Some(resolution) = resolution {
+                let row = sqlx::query_as::<_, JobRow>(
+                    r#"
+                    SELECT *
+                    FROM platform.job
+                    WHERE id = $1
+                    FOR UPDATE
+                    "#,
+                )
+                .bind(to_raw(job_id))
+                .fetch_optional(&mut *tx)
+                .await?;
+
+                let matches_claim = row.as_ref().is_some_and(|row| {
+                    (row.status == "running" || row.status == "claimed")
+                        && row.attempts == resolution.attempts
+                        && row.claimed_by == resolution.claimed_by
+                        && row.claimed_at == resolution.claimed_at
+                });
+
+                if matches_claim {
+                    let row = row.expect("matches_claim checked Some");
                     let error_history: Value =
                         sqlx::query_scalar("SELECT error_history FROM platform.job WHERE id = $1")
                             .bind(to_raw(job_id))
                             .fetch_one(&mut *tx)
                             .await?;
 
-                    if outcome == "succeeded" {
+                    if resolution.outcome == "succeeded" {
                         sqlx::query(
                             r#"
                             UPDATE platform.job
@@ -108,23 +124,24 @@ impl JobRepository {
                             "#,
                         )
                         .bind(to_raw(job_id))
-                        .bind(recorded_at)
+                        .bind(resolution.recorded_at)
                         .execute(&mut *tx)
                         .await?;
                     } else {
-                        let error_message = error.unwrap_or_default();
+                        let error_message = resolution.error.unwrap_or_default();
                         let mut history = error_history;
                         if let Value::Array(ref mut entries) = history {
                             entries.push(serde_json::to_value(JobErrorRecord {
                                 attempt: row.attempts,
                                 error: error_message.clone(),
-                                at: recorded_at,
+                                at: resolution.recorded_at,
                             })?);
                         }
-                        let should_retry = !is_permanent && row.attempts < max_attempts;
+                        let should_retry =
+                            !resolution.is_permanent && row.attempts < resolution.max_attempts;
                         if should_retry {
-                            let retry_at =
-                                recorded_at + chrono::Duration::milliseconds(retry_delay_ms);
+                            let retry_at = resolution.recorded_at
+                                + chrono::Duration::milliseconds(resolution.retry_delay_ms);
                             sqlx::query(
                                 r#"
                                 UPDATE platform.job
@@ -167,46 +184,110 @@ impl JobRepository {
                                 "#,
                             )
                             .bind(to_raw(job_id))
-                            .bind(recorded_at)
+                            .bind(resolution.recorded_at)
                             .bind(&error_message)
                             .bind(&history)
                             .execute(&mut *tx)
                             .await?;
                         }
                     }
-                }
-            }
 
-            sqlx::query("DELETE FROM platform.job_outcome_resolution WHERE job_id = $1")
+                    sqlx::query("DELETE FROM platform.job_outcome_resolution WHERE job_id = $1")
+                        .bind(to_raw(job_id))
+                        .execute(&mut *tx)
+                        .await?;
+                    tx.commit().await?;
+                    return Ok(());
+                }
+
+                // The resolution belongs to an older claim that no longer owns
+                // the job row; discard it before ordinary recovery.
+                sqlx::query("DELETE FROM platform.job_outcome_resolution WHERE job_id = $1")
+                    .bind(to_raw(job_id))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+
+        let row = sqlx::query_as::<_, JobRow>(
+            r#"
+            SELECT *
+            FROM platform.job
+            WHERE id = $1
+            FOR UPDATE
+            "#,
+        )
+        .bind(to_raw(job_id))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(());
+        };
+        if row.status != "claimed" && row.status != "running" {
+            tx.commit().await?;
+            return Ok(());
+        }
+
+        let is_timed_marker = row.last_error.as_deref() == Some(SHUTDOWN_DRAIN_MARKER);
+        let final_attempt = row.attempts >= row.max_attempts;
+        if is_timed_marker && final_attempt && has_recovery_table {
+            sqlx::query(
+                r#"
+                INSERT INTO platform.job_claim_recovery (job_id, used, updated_at)
+                VALUES ($1, FALSE, NOW())
+                ON CONFLICT (job_id) DO NOTHING
+                "#,
+            )
+            .bind(to_raw(job_id))
+            .execute(&mut *tx)
+            .await?;
+            let used: bool = sqlx::query_scalar(
+                "SELECT used FROM platform.job_claim_recovery WHERE job_id = $1 FOR UPDATE",
+            )
+            .bind(to_raw(job_id))
+            .fetch_one(&mut *tx)
+            .await?;
+            if !used {
+                sqlx::query(
+                    "UPDATE platform.job_claim_recovery SET used = TRUE, updated_at = NOW() WHERE job_id = $1",
+                )
                 .bind(to_raw(job_id))
                 .execute(&mut *tx)
                 .await?;
-            tx.commit().await?;
-            return Ok(());
+                sqlx::query(
+                    r#"
+                    UPDATE platform.job
+                    SET status = 'pending',
+                        attempts = GREATEST(0, attempts - 1),
+                        claimed_at = NULL,
+                        claimed_by = NULL,
+                        started_at = NULL,
+                        heartbeat_at = NULL,
+                        last_error = 'Job interrupted by worker shutdown and recovered after stall',
+                        updated_at = NOW()
+                    WHERE id = $1
+                    "#,
+                )
+                .bind(to_raw(job_id))
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(());
+            }
         }
 
         sqlx::query(
             r#"
             WITH reset AS (
                 UPDATE platform.job
-                SET status = CASE
-                        WHEN attempts < max_attempts OR last_error = $2 THEN 'pending'
-                        ELSE 'failed'
-                    END,
-                    attempts = CASE
-                        WHEN last_error = $2 THEN GREATEST(0, attempts - 1)
-                        ELSE attempts
-                    END,
+                SET status = CASE WHEN attempts < max_attempts THEN 'pending' ELSE 'failed' END,
                     claimed_at = NULL,
                     claimed_by = NULL,
                     started_at = NULL,
                     heartbeat_at = NULL,
-                    finished_at = CASE
-                        WHEN attempts < max_attempts OR last_error = $2 THEN NULL
-                        ELSE NOW()
-                    END,
+                    finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE NOW() END,
                     last_error = CASE
-                        WHEN last_error = $2 THEN 'Job interrupted by worker shutdown and recovered after stall'
                         WHEN attempts < max_attempts THEN 'Job stalled and was reset'
                         ELSE 'Job stalled and exceeded max_attempts'
                     END
@@ -224,7 +305,6 @@ impl JobRepository {
             "#,
         )
         .bind(to_raw(job_id))
-        .bind(SHUTDOWN_DRAIN_MARKER)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

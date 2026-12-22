@@ -454,64 +454,103 @@ impl OutboxBackend for PgPool {
         )
         .await?;
 
-        // Apply any completed-event resolutions recorded when a prior handler's
-        // processed write/commit missed its settlement deadline, before claiming
-        // another event. Check first so an empty resolution table does not
-        // touch the event table outside the claim path.
-        let has_resolution: bool = await_stage(
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM platform.domain_event_completion)")
-                .fetch_one(&mut *tx),
+        // Reconcile completion rows and claim in the same transaction. The
+        // reconciliation statement consumes only rows visible to its snapshot
+        // and applies them while deleting the same rows; concurrent completion
+        // inserts are neither deleted unseen nor claimable because the claim
+        // below also excludes any event with a completion row. A processor
+        // records its completion row while it still owns the event row lock,
+        // so another processor cannot claim the event between rollback and
+        // completion recording.
+        let has_completion_table: bool = await_stage(
+            sqlx::query_scalar(
+                "SELECT to_regclass('platform.domain_event_completion') IS NOT NULL",
+            )
+            .fetch_one(&mut *tx),
             drain,
             StageDeadline::Drain,
-            "check completed event resolution",
+            "check completion resolution table",
         )
         .await?;
-        if has_resolution {
-            await_stage(
-                sqlx::query(
-                    r#"
-                    UPDATE platform.domain_events e
-                    SET processed_at = COALESCE(e.processed_at, c.completed_at)
-                    FROM platform.domain_event_completion c
-                    WHERE e.id = c.event_id
-                    "#,
+        let has_resolution = if has_completion_table {
+            let has_rows: bool = await_stage(
+                sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM platform.domain_event_completion)",
                 )
-                .execute(&mut *tx),
+                .fetch_one(&mut *tx),
                 drain,
                 StageDeadline::Drain,
-                "reconcile completed event resolution",
+                "check completed event resolution",
             )
             .await?;
-            await_stage(
-                sqlx::query("DELETE FROM platform.domain_event_completion").execute(&mut *tx),
-                drain,
-                StageDeadline::Drain,
-                "clear completed event resolution",
-            )
-            .await?;
-        }
+            if has_rows {
+                let applied: Option<i64> = await_stage(
+                    sqlx::query_scalar(
+                        r#"
+                        WITH consumed AS (
+                            DELETE FROM platform.domain_event_completion
+                            RETURNING event_id, completed_at
+                        ), applied AS (
+                            UPDATE platform.domain_events e
+                            SET processed_at = COALESCE(e.processed_at, c.completed_at)
+                            FROM consumed c
+                            WHERE e.id = c.event_id
+                            RETURNING 1
+                        )
+                        SELECT count(*) FROM applied
+                        "#,
+                    )
+                    .fetch_one(&mut *tx),
+                    drain,
+                    StageDeadline::Drain,
+                    "reconcile completed event resolution",
+                )
+                .await?;
+                applied.is_some_and(|count| count > 0)
+            } else {
+                false
+            }
+        } else {
+            false
+        };
 
         // Claim the next unprocessed event that is not currently skipped/backed off
         // and lies strictly after the current drain-pass cursor.
         let after_occurred_at = after.map(|cursor| cursor.occurred_at);
         let after_id = after.map(|cursor| cursor.id);
+        let claim_sql = if has_completion_table {
+            r#"
+            SELECT id, event_type, payload, occurred_at
+            FROM platform.domain_events e
+            WHERE processed_at IS NULL
+              AND NOT (id = ANY($1))
+              AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform.domain_event_completion c
+                  WHERE c.event_id = e.id
+              )
+            ORDER BY occurred_at ASC, id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            "#
+        } else {
+            r#"
+            SELECT id, event_type, payload, occurred_at
+            FROM platform.domain_events
+            WHERE processed_at IS NULL
+              AND NOT (id = ANY($1))
+              AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
+            ORDER BY occurred_at ASC, id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            "#
+        };
         let row = await_stage(
-            sqlx::query(
-                r#"
-                SELECT id, event_type, payload, occurred_at
-                FROM platform.domain_events
-                WHERE processed_at IS NULL
-                  AND NOT (id = ANY($1))
-                  AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
-                ORDER BY occurred_at ASC, id ASC
-                LIMIT 1
-                FOR UPDATE SKIP LOCKED
-                "#,
-            )
-            .bind(skip_ids)
-            .bind(after_occurred_at)
-            .bind(after_id)
-            .fetch_optional(&mut *tx),
+            sqlx::query(claim_sql)
+                .bind(skip_ids)
+                .bind(after_occurred_at)
+                .bind(after_id)
+                .fetch_optional(&mut *tx),
             drain,
             StageDeadline::Drain,
             "claim outbox event",
@@ -519,7 +558,7 @@ impl OutboxBackend for PgPool {
         .await?;
 
         let Some(row) = row else {
-            if has_resolution {
+            if has_resolution || has_completion_table {
                 await_stage(
                     tx.commit(),
                     drain,
@@ -570,10 +609,10 @@ impl OutboxBackend for PgPool {
             HandlerCallOutcome::Completed(Ok(())) => {
                 // Once the handler has completed its side effect, the normal
                 // processed update+commit is bounded by the primary settlement
-                // deadline. If it errors or misses that cutoff, record a
-                // durable completion resolution so the next processor reconciles
-                // the event instead of redelivering completed work.
-                let persistence = async {
+                // deadline. Keep the transaction (and its event-row lock) alive
+                // until any durable completion resolution has committed, so a
+                // competing processor cannot claim the event in between.
+                let mut persistence = Box::pin(async {
                     sqlx::query(
                         r#"
                         UPDATE platform.domain_events
@@ -584,38 +623,41 @@ impl OutboxBackend for PgPool {
                     .bind(Utc::now())
                     .bind(event_id)
                     .execute(&mut *tx)
-                    .await
-                    .map_err(OutboxProcessError::Backend)?;
-                    tx.commit().await.map_err(OutboxProcessError::Backend)?;
-                    Ok::<(), OutboxProcessError<sqlx::Error>>(())
-                };
+                    .await?;
+                    // Raw COMMIT lets this future borrow `tx`; the transaction
+                    // remains alive until persistence is dropped so the row lock
+                    // is held while saving a fallback completion resolution.
+                    sqlx::query("COMMIT").execute(&mut *tx).await?;
+                    Ok::<(), sqlx::Error>(())
+                });
 
                 enum PersistWait {
-                    Finished(Result<(), OutboxProcessError<sqlx::Error>>),
+                    Finished(Result<(), sqlx::Error>),
                     PrimaryDeadline(Instant),
                 }
 
-                let wait = if let Some((shutdown, timing)) = drain {
-                    tokio::pin!(persistence);
-                    let mut receiver = shutdown.clone();
-                    let primary_deadline = async move {
-                        let signal_at = receiver.wait().await;
-                        tokio::time::sleep_until(timing.primary_settlement_deadline(signal_at))
-                            .await;
-                        signal_at
-                    };
-                    tokio::pin!(primary_deadline);
-                    tokio::select! {
-                        biased;
-                        result = &mut persistence => PersistWait::Finished(result),
-                        signal_at = &mut primary_deadline => PersistWait::PrimaryDeadline(signal_at),
+                let mut primary_deadline = Box::pin(async {
+                    match drain {
+                        Some((shutdown, timing)) => {
+                            let mut receiver = shutdown.clone();
+                            let signal_at = receiver.wait().await;
+                            tokio::time::sleep_until(timing.primary_settlement_deadline(signal_at))
+                                .await;
+                            signal_at
+                        }
+                        None => future::pending().await,
                     }
-                } else {
-                    PersistWait::Finished(persistence.await)
+                });
+
+                let wait = tokio::select! {
+                    biased;
+                    result = &mut persistence => PersistWait::Finished(result),
+                    signal_at = &mut primary_deadline => PersistWait::PrimaryDeadline(signal_at),
                 };
 
                 match wait {
                     PersistWait::Finished(Ok(())) => {
+                        drop(persistence);
                         info!(
                             %event_id,
                             %event_type,
@@ -628,6 +670,7 @@ impl OutboxBackend for PgPool {
                             let signal_at = shutdown.signal_time();
                             let deadline = signal_at.map(|at| timing.settlement_deadline(at));
                             if record_event_completion_resolution(self, event_id, deadline).await {
+                                drop(persistence);
                                 info!(
                                     %event_id,
                                     %event_type,
@@ -635,24 +678,29 @@ impl OutboxBackend for PgPool {
                                 );
                                 Ok(ProcessOneOutcome::Succeeded(event_id))
                             } else if signal_at.is_some() {
+                                drop(persistence);
                                 Err(OutboxProcessError::UnresolvedDisposition {
                                     stage: "persist completed event resolution",
                                 })
                             } else {
-                                Err(error)
+                                drop(persistence);
+                                Err(OutboxProcessError::Backend(error))
                             }
                         } else {
-                            Err(error)
+                            drop(persistence);
+                            Err(OutboxProcessError::Backend(error))
                         }
                     }
                     PersistWait::PrimaryDeadline(signal_at) => {
-                        // `persistence` was dropped at the end of its branch,
-                        // rolling back the transaction. Persist a durable
-                        // completion record in the separate table instead.
                         let (_, timing) = drain.expect("deadline requires shutdown timing");
                         let deadline = timing.settlement_deadline(signal_at);
-                        if record_event_completion_resolution(self, event_id, Some(deadline)).await
-                        {
+                        let recorded =
+                            record_event_completion_resolution(self, event_id, Some(deadline))
+                                .await;
+                        // Drop the stalled persistence/transaction only after the
+                        // completion row has committed or failed.
+                        drop(persistence);
+                        if recorded {
                             info!(
                                 %event_id,
                                 %event_type,

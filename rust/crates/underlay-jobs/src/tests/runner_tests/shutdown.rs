@@ -307,13 +307,13 @@ async fn completed_handler_with_delayed_outcome_write_succeeds_without_duplicate
             if let Some(tx) = self.started_tx.lock().unwrap().take() {
                 let _ = tx.send(());
             }
-            tokio::time::sleep(Duration::from_millis(950)).await;
+            tokio::time::sleep(Duration::from_millis(900)).await;
             Ok(())
         }
     }
 
     let store = Arc::new(MemStore {
-        mark_success_delay: Mutex::new(Some(Duration::from_millis(500))),
+        mark_success_delay: Mutex::new(Some(Duration::from_millis(50))),
         ..Default::default()
     });
     let job = make_test_job("test.delayed_outcome_write");
@@ -349,7 +349,7 @@ async fn completed_handler_with_delayed_outcome_write_succeeds_without_duplicate
     assert!(store.interruptions.lock().unwrap().is_empty());
     assert!(store.failures.lock().unwrap().is_empty());
     assert!(
-        started.elapsed() >= Duration::from_millis(1400),
+        started.elapsed() >= Duration::from_millis(950),
         "delayed outcome write should be awaited, elapsed={:?}",
         started.elapsed()
     );
@@ -409,10 +409,10 @@ async fn permanently_stalled_outcome_write_is_bounded_and_records_resolution() {
         .await
         .expect("stalled outcome write must fall back to durable resolution");
 
-    // signal + 1s drain + primary settlement cutoff (2/3 of 300ms) = ~1.2s.
+    // signal + 1s drain, then durable fallback resolution inside settlement.
     let elapsed = started.elapsed();
     assert!(
-        elapsed >= Duration::from_millis(1150) && elapsed < Duration::from_secs(2),
+        elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(2),
         "shutdown must stay bounded rather than wait for the 60s write, elapsed={elapsed:?}"
     );
     assert!(store.successes.lock().unwrap().is_empty());

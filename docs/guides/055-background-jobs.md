@@ -563,13 +563,15 @@ handler completes, its outcome gets a bounded primary write with a durable
 outcome-resolution fallback (`platform.job_outcome_resolution`) so recovery
 applies the completed outcome instead of rerunning it; if both primary and
 fallback fail, shutdown reports `OutcomeSettlementUnresolved`. Timed Postgres
-claims also record an atomic recoverable-claim marker so crash recovery retries
-even on the final permitted attempt. Repeated signals keep the original
-deadlines and cannot duplicate disposition work. Use the `*_with_timing`
-variants when you need to configure the settlement window explicitly with
-`ShutdownTiming`; timed claim fetching requires a store with
+claims also record an atomic recoverable-claim marker so crash recovery grants
+one durable grace retry on the final permitted attempt; repeated crashes without
+that grace still consume attempts and dead-letter normally. Repeated signals
+keep the original deadlines and cannot duplicate disposition work. Use the
+`*_with_timing` variants when you need to configure the settlement window
+explicitly with `ShutdownTiming`; timed claim fetching requires a store with
 `supports_claim_reconciliation`. Apply `SHUTDOWN_RESOLUTION_SQL` (migration
-0005) with the other jobs migrations.
+0005) before adopting timed outcome resolution; untimed paths stay compatible
+without it.
 
 ```rust
 use std::time::Duration;
