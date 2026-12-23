@@ -201,6 +201,6 @@ Preferred extension pattern:
 - keep `auth` focused on authentication mechanics
 - put identity/personalization into `account`
 - put product/domain state in app-local schemas
-- apps that use their own auth table or index names, such as Acowtancy's
+- apps that use their own auth table or index names, such as a singular
   `auth.credential`, must port migration `0003` to their schema instead of
   applying the canonical file to `auth.credentials` unchanged

@@ -140,7 +140,7 @@ There is no smaller honest follow-on migration wave for this family right now.
 
 ```svelte
 <script lang="ts">
-  import { authCommands } from "@cattle-grid";
+  import { authCommands } from "@acme-client";
   import { Card } from "@inflatable-cookie/poodle-svelte";
   import { ForgotPasswordFlow } from "@inflatable-cookie/underlay/patterns";
 
@@ -265,14 +265,14 @@ inside a local auth-page shell built over Poodle `Card`.
 | `emailHint` | `string` | Default text | Hint for email step |
 | `successMessage` | `string` | Default text | Success message |
 
-## Integration with cattle-grid
+## Integration with acme-client
 
-The auth components are designed to work with cattle-grid API commands. Here's a complete example:
+The auth components are designed to work with acme-client API commands. Here's a complete example:
 
 ```svelte
 <script lang="ts">
   import { goto } from "$app/navigation";
-  import { authCommands } from "@cattle-grid";
+  import { authCommands } from "@acme-client";
   import { Card } from "@inflatable-cookie/poodle-svelte";
   import { LoginPage } from "@inflatable-cookie/underlay/patterns";
   import { auth } from "$lib/stores/auth";

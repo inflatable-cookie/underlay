@@ -12,10 +12,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   class: `additive`. See the
   [form helpers guide](../docs/guides/096-form-helpers.md#autosaving-to-a-server).
 
-  To adopt it in Acowtancy:
+  To adopt it in a consumer app that has its own copy:
 
   1. Import `createSerializedAutosave` from `@inflatable-cookie/underlay/patterns`
-     and delete the copy in `mock-exam.ts`. Keep `isDefinitiveRefusal`,
+     and delete the local copy. Keep `isDefinitiveRefusal`,
      `provesNotCommitted` and `leavesDraftUnsettled`; they are now app rules.
   2. Pass `provesNotCommitted` in the options of both callers. Without it, a
      refused invalid answer is retried.
@@ -286,15 +286,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   without cancelling the shared refresh. The binding throws during SSR and
   server renders use per-request coordinators or token stores instead of
   module-global state. Impact class: `additive` for `underlay-reference` and
-  Acowtancy; existing `client/http` exports and app auth managers keep working.
+  one other consumer app; existing `client/http` exports and app auth managers keep working.
   See the
   [session coordinator guide](../docs/guides/065-session-management.md#shared-browser-session-coordinator-client-session)
   and the [upgrade note](../docs/guides/190-upgrade-compatibility.md#shared-client-session-coordinator-2026-12-20).
-  - Acowtancy migration: in `packages/cattle-grid/src/utils/auth-manager.ts`
-    and `client-factory.ts`, replace the token store, per-page refresh promise,
+  - Consumer app migration: in the app's `auth-manager.ts` and
+    `client-factory.ts`, replace the token store, per-page refresh promise,
     Web Locks wrapper, generation guard, and `auth.token_invalid` retry with a
     cookie-mode coordinator using an app-unique lock name (for example
-    `"acowtancy-auth-refresh"`). Keep `authCommands`, user/session types, and
+    `"acme-auth-refresh"`). Keep `authCommands`, user/session types, and
     login/register/2FA/passkey callbacks in the app through
     `login()`/`setSession()`/`logout()`; bind once in the browser with API
     origins (`configureSessionCoordinator(session, { origins: [apiBaseUrl] })`),
@@ -350,7 +350,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   - A card without a link is not a tab stop, does not look clickable and does
     not react to Enter. Restore and Delete still work.
 - Adopt `rust-v0.20.0` and `ts-v0.20.0` together. Underlay-reference needs no
-  code change, and Acowtancy doesn't use this page. Poodle `>=0.6.2 <0.7`, wire
+  code change, and the other consumer app doesn't use this page. Poodle `>=0.6.2 <0.7`, wire
   1.0 and config 3.0 are unchanged. To roll back, pin `rust-v0.19.2` and
   `ts-v0.19.2`; Poodle 0.6.5 can stay.
 
@@ -381,7 +381,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   closes; both leave focus alone once `keepListFocus` has moved it, and
   `keepListFocus` leaves focus alone when Poodle restores it to a connected
   control.
-- Impact class is additive for underlay-reference and Acowtancy. Adopt
+- Impact class is additive for underlay-reference and one other consumer app. Adopt
   `rust-v0.19.2` and `ts-v0.19.2` together. Poodle 0.6.2 and 0.6.3 are still
   supported. Wire 1.0 and config 3.0 are unchanged. To roll back, pin
   `rust-v0.19.1` and `ts-v0.19.1`; Poodle 0.6.4 can stay.
@@ -409,7 +409,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   or better in light and dark Poodle themes under the 0.6.3 pill rules.
   `check:poodle-floor` runs against Poodle 0.6.2 again in `validate`, because
   the floor now differs from the development version.
-- Impact class is additive for underlay-reference and Acowtancy. Adopt
+- Impact class is additive for underlay-reference and one other consumer app. Adopt
   `rust-v0.19.1` and `ts-v0.19.1` together. Poodle 0.6.2 is still supported.
   Wire 1.0 and config 3.0 are unchanged. Check anything that relied on
   `AdminUserMenu` calling `onNavigate` as soon as Log out is pressed. To roll
@@ -434,7 +434,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 - Raise the peer floors to Poodle `>=0.6.2 <0.7` and Nightfire
   `>=0.7.1 <0.8`. Impact class is breaking for `underlay-reference` and
-  Acowtancy. Poodle 0.5 and 0.6.0/0.6.1 can load an embed host outside its
+  one other consumer app. Poodle 0.5 and 0.6.0/0.6.1 can load an embed host outside its
   allow-list and lack the interactive menu trigger state; Nightfire 0.7.0
   does not support Poodle 0.6 and lacks its embed host fix. Update both peer
   pins and run one root install; a clean install of the packed Underlay at both
@@ -454,7 +454,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `breaking` (consumer rollout).
-- Affected consumers: underlay-reference and Acowtancy.
+- Affected consumers: underlay-reference and one other consumer app.
 - Train pins and contract versions: `rust-v0.19.0` and `ts-v0.19.0`, wire 1.0
   and config 3.0.
 - Required actions:
@@ -537,7 +537,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `View details` link, and `UsersListPage` plus `ErrorLogListPage` link rows to
   their detail pages. Links preserve modified clicks and custom navigators while
   leaving row actions and selection intact.
-- Impact class is additive for underlay-reference and Acowtancy. Adopt
+- Impact class is additive for underlay-reference and one other consumer app. Adopt
   `rust-v0.18.5` and `ts-v0.18.5` together. Wire 1.0 and config 3.0 are
   unchanged. To roll back, pin `rust-v0.18.4` and `ts-v0.18.4`.
 
@@ -554,7 +554,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - `EntityFormPage` and `SpaFormShell` now prompt by default before leaving
   with unsaved changes. Set `warnOnUnsavedChanges={false}` to opt out.
   Successful saves now use SvelteKit navigation by default.
-- Impact class is additive for underlay-reference and Acowtancy. Adopt
+- Impact class is additive for underlay-reference and one other consumer app. Adopt
   `rust-v0.18.4` and `ts-v0.18.4` together. Wire 1.0 and config 3.0 are
   unchanged. To roll back, pin `rust-v0.18.3` and `ts-v0.18.3`. Run `effigy test:components` in Underlay and check the
   affected forms in each consumer. See the [admin guide](../docs/guides/110-admin.md#createedit-page-pattern).
@@ -584,7 +584,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 - Impact class: `additive`; the filter default and filtered empty-state copy
   change existing visible behavior, but consumers do not have to change code.
-- Affected consumers: underlay-reference and Acowtancy, where they use these
+- Affected consumers: underlay-reference and one other consumer app, where they use these
   admin list templates.
 - Train pins and contracts: `rust-v0.18.1` and `ts-v0.18.1`; wire 1.0 and
   config 3.0 are unchanged.
@@ -620,7 +620,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `breaking` (consumer rollout).
-- Affected consumers: underlay-reference and Acowtancy.
+- Affected consumers: underlay-reference and one other consumer app.
 - Train pins and contract versions: `rust-v0.18.0` and `ts-v0.18.0`, wire 1.0
   and config 3.0.
 - Required actions:
@@ -671,7 +671,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `breaking`
-- Affected consumers: underlay-reference and Acowtancy.
+- Affected consumers: underlay-reference and one other consumer app.
 - Train pins and contract versions: `rust-v0.16.0`, `ts-v0.17.0` and `config-v0.16.0`, with wire 1.0 unchanged and
   config 3.0.
 - Required actions:
@@ -700,10 +700,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 - Consumer security checks recognize Tauri CSP and directly imported workspace
   CSP helpers, and count HTML CSP only in app entry files. SVG blacklist checks
-  scan application source rather than QA scripts. Acowtancy's desktop app and
+  scan application source rather than QA scripts. A consumer's desktop app and
   shared helper layouts may therefore report different results.
-  underlay-reference and Acowtancy both pass every check at their current
-  `main`.
+  underlay-reference and one other consumer app both pass every check at their
+  current `main`.
 - `effigy test:coverage` runs the TypeScript coverage gate. Runtime code keeps
   its thresholds, and tools and config/CLI code have their own floors.
 
@@ -722,8 +722,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `breaking`
-- Affected consumers: underlay-reference and Acowtancy (Dairy, Cream and the
-  root, wherever the config contract is checked).
+- Affected consumers: underlay-reference and one other consumer app (its admin,
+  front and root, wherever the config contract is checked).
 - Train pins and contract versions: `ts-v0.16.0`, config contract 2.0, wire
   contract 1.0 unchanged. Requires `rust-v0.15.0`, plus `config-v0.15.0`
   for standalone config users.
@@ -756,11 +756,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   argument still adds a CSP source, so standalone callers must supply a
   matching nonce through their own renderer.
 
-  **Migration for underlay-reference (`acme-front`, `acme-admin`) and Acowtancy
-  Dairy.** Remove the manual nonce and CSP calls from `src/hooks.server.ts`.
+  **Migration for underlay-reference (`acme-front`, `acme-admin`) and a consumer
+  admin app.** Remove the manual nonce and CSP calls from `src/hooks.server.ts`.
   Pass existing options to `resolve` directly and use `applySecurityHeaders`
   for non-CSP headers. Move the policy to `kit.csp` in Kit 2 or to the
-  `sveltekit({ csp })` plugin options in Kit 3. Keep Dairy's existing hash
+  `sveltekit({ csp })` plugin options in Kit 3. Keep the consumer admin app's existing hash
   mode for its static build. For static output, verify the built hashes and
   the host's CSP together.
 
@@ -776,7 +776,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 - Impact class: `breaking`
 - Affected consumers: underlay-reference (`acme-front`, `acme-admin`) and
-  Acowtancy Dairy, wherever `src/hooks.server.ts` calls `generateNonce`,
+  a consumer admin app, wherever `src/hooks.server.ts` calls `generateNonce`,
   `createCspResolveOptions` or `applyCspHeaders`.
 - Train pins and contract versions: `ts-v0.15.0`; wire and config contracts
   unchanged. Pair with `rust-v0.14.2` for the auth security fixes.

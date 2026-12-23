@@ -23,8 +23,6 @@ Backend repo only.
 export API_REPO="/path/to/myapp-api"
 ```
 
-Acowtancy mapping: `farmyard`.
-
 ---
 
 ## Step 1 - Verify error logging middleware is configured

@@ -21,6 +21,5 @@ For bringing up a new consumer app, use the current sources:
 - **Monorepo rollout closeout** —
   the six-consumer proof and migration evidence.
 
-`acowtancy` is the live proof of the contract; mirror it. `underlay-reference`
-is the bootstrap fixture. Contact Patch and Songsprout also
-conform after the `g09.026`–`g09.030` rollout.
+`underlay-reference` is the bootstrap fixture and the executable proof of the
+contract; mirror it.

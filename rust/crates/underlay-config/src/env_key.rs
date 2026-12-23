@@ -17,10 +17,10 @@ pub enum EnvKeyKind {
 /// use underlay_config::EnvKey;
 ///
 /// const KEYS: &[EnvKey] = &[
-///     EnvKey::secret("AI_ROUTER_API_KEY").binds("farmyard.ai.api_key"),
-///     EnvKey::bool("AI_RUNTIME_ENABLED").binds("farmyard.ai.enabled"),
+///     EnvKey::secret("AI_ROUTER_API_KEY").binds("acme.ai.api_key"),
+///     EnvKey::bool("AI_RUNTIME_ENABLED").binds("acme.ai.enabled"),
 ///     // Read through `Loaded::env_var`, bound to nothing.
-///     EnvKey::string("FARMYARD_OCI_DIR"),
+///     EnvKey::string("ACME_OCI_DIR"),
 ///     // A deprecated name for a shared key, honoured with a warning.
 ///     EnvKey::alias("ACME_DATABASE_URL", "DATABASE_URL"),
 /// ];

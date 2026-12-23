@@ -29,24 +29,13 @@ Primary shared sources:
 - [`025-rust-app-runtime-assembly-and-router-topology.md`](025-rust-app-runtime-assembly-and-router-topology.md)
 - [`030-auth-and-session-systems.md`](030-auth-and-session-systems.md)
 
-Reference consumer evidence, repo-relative from each consumer root:
+Reference evidence, repo-relative from the app root:
 
 - `underlay-reference`: `apps/acme-api/crates/api/src/routes/mod.rs`,
   `apps/acme-api/crates/api/src/state.rs`
-- `acowtancy`: `apps/farmyard/crates/api/src/routes/shared/router.rs`,
-  `apps/farmyard/crates/api/src/routes/front/router.rs`,
-  `apps/farmyard/crates/api/src/routes/admin/router/misc_routes.rs`,
-  `apps/farmyard/crates/api/src/state.rs`
-
-Additional consumer evidence, repo-relative from each consumer root:
-
-- `contact-patch`: `apps/cp-api/crates/api/src/routes/mod.rs`
-- `songsprout`: `apps/nursery/crates/api/src/routes/mod.rs`,
-  `apps/nursery/crates/api/src/routes/auth.rs`,
-  `apps/nursery/crates/api/src/routes/admin.rs`
 
 If these diverge, the contract plus the clearest modern reference posture
-(`underlay-reference`, `acowtancy` Farmyard) win.
+(`underlay-reference`) win.
 
 ## Contract Goal
 
@@ -128,10 +117,10 @@ These are product-user routes, not operator routes.
 Typical examples:
 
 - front content reads
-- learning reads
+- product content reads
 - assessment session flows
 - public lookup/search routes
-- customer or student workflow routes
+- customer workflow routes
 
 Rules:
 
@@ -261,7 +250,7 @@ Posture:
 Examples:
 
 - current-user progress
-- current-user learning/assessment state
+- current-user progress state
 
 Posture:
 
@@ -436,16 +425,15 @@ repair wave and exact fleet closeout `g09.054`.
 
 Original `g09.045` findings, now closed:
 
-- Reference and Contact exempted authenticated passkey registration from CSRF;
-  Farmyard accepted cookie-backed refresh/logout mutations without a proved
-  CSRF seam
-- Reference, Contact, and Composer used non-central or non-peer-aware client-IP
-  paths for abuse/auth policy input
-- Contact Patch and Acowtancy advertised a version header from clients/config but
-  did not give it a server posture
-- Composer retained admin-gated restore/purge actions outside `/v1/admin/*`
-- Songsprout retained handler-local elevated-role policy
-- Songsprout's rate-limit backend failure posture needed an explicit security
+- some apps exempted authenticated passkey registration from CSRF; one
+  accepted cookie-backed refresh/logout mutations without a proved CSRF seam
+- some apps used non-central or non-peer-aware client-IP paths for abuse/auth
+  policy input
+- some apps advertised a version header from clients/config but did not give
+  it a server posture
+- one app retained admin-gated restore/purge actions outside `/v1/admin/*`
+- one app retained handler-local elevated-role policy
+- one app's rate-limit backend failure posture needed an explicit security
   decision
 
 Version-header and runtime-family wording were settled in `g09.046`. Path

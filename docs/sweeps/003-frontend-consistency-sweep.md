@@ -17,10 +17,6 @@ export WEB_REPO="/path/to/myapp-web"
 export CLIENT_REPO="/path/to/myapp-client"
 ```
 
-Acowtancy mapping:
-
-- `underlay`, `dairy`, `cream`, `cattle-grid`
-
 ---
 
 ## Step 1 - App shell and route architecture consistency
@@ -56,7 +52,7 @@ Pass criteria:
 
 ```bash
 rg -n "fetch\(" "$ADMIN_REPO/src" "$WEB_REPO/src"
-rg -n "@cattle-grid|commands" "$ADMIN_REPO/src" "$WEB_REPO/src"
+rg -n "@myorg/client|commands" "$ADMIN_REPO/src" "$WEB_REPO/src"
 ```
 
 Classify raw `fetch` hits:
@@ -72,7 +68,7 @@ Pass criteria:
 ### 2.2 Validate centralized client config
 
 ```bash
-rg -n "configureCattleGrid\(|resolvePublicApiConfig|PUBLIC_API_URL|PUBLIC_API_VERSION" "$ADMIN_REPO/src" "$WEB_REPO/src"
+rg -n "configureClient\(|resolvePublicApiConfig|PUBLIC_API_URL|PUBLIC_API_VERSION" "$ADMIN_REPO/src" "$WEB_REPO/src"
 ```
 
 Pass criteria:
@@ -100,7 +96,7 @@ Review for:
 
 ```bash
 rg -n "from ['\"]\.\./\.\./\.\./" "$ADMIN_REPO/src" "$WEB_REPO/src"
-rg -n "from ['\"]\$lib|from ['\"]@cattle-grid|from ['\"]@inflatable-cookie/underlay" "$ADMIN_REPO/src" "$WEB_REPO/src"
+rg -n "from ['\"]\$lib|from ['\"]@myorg/client|from ['\"]@inflatable-cookie/underlay" "$ADMIN_REPO/src" "$WEB_REPO/src"
 ```
 
 Pass criteria:

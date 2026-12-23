@@ -28,12 +28,9 @@ Primary shared sources:
 - [`027-api-canonical-path-cutovers-and-compatibility-retirement.md`](027-api-canonical-path-cutovers-and-compatibility-retirement.md)
 - [`docs/knowledge/contracts/api-surface/endpoint-family-matrix.csv`](api-surface/endpoint-family-matrix.csv)
 
-Reference consumer evidence:
+Reference evidence:
 
 - `underlay-reference/apps/acme-api/crates/api/src/main.rs`
-- `contact-patch/apps/cp-api/crates/api/src/main.rs`
-- `acowtancy/apps/farmyard/crates/api/src/main.rs`
-- `songsprout/apps/nursery/crates/api/src/main.rs`
 
 If these diverge, the contract plus the clearest current maturity proofs win.
 
@@ -140,8 +137,6 @@ Rules:
 - apps should not drift into this level accidentally; there should be a real
   support, platform, or operator reason
 
-This is the correct reading for `farmyard`.
-
 ### OpenAPI posture rule
 
 OpenAPI has three valid states in the current Underlay family:
@@ -173,10 +168,10 @@ When scoring runtime posture in the site inventory:
 
 Examples:
 
-- `contact-patch`
-  - strong runtime/OpenAPI posture
-- `farmyard`
-  - advanced runtime profile
+- an app with health, OpenAPI JSON and Swagger UI: strong runtime/OpenAPI
+  posture
+- an app with health, live, ready, info, metrics and OpenAPI JSON: advanced
+  runtime profile
 
 ## What Good Looks Like
 
@@ -207,13 +202,13 @@ Assessed across all six consumer APIs by `g09.057` on 2026-08-27.
 
 Verdict: `conforming` with declared maturity profiles.
 
-- Underlay Reference and Contact Patch are level B with health,
+- Underlay Reference and one other app are level B with health,
   OpenAPI JSON, and Swagger UI.
-- Songsprout is an operator-extended level C profile with health, metrics, and
+- One app is an operator-extended level C profile with health, metrics, and
   OpenAPI JSON.
-- Acowtancy is level C operator-rich with health, live, ready, info, email
+- One app is level C operator-rich with health, live, ready, info, email
   health, metrics, and OpenAPI JSON.
-- Composer is level A lean plus metrics. Its absent OpenAPI surface remains
+- One app is level A lean plus metrics. Its absent OpenAPI surface remains
   explicitly classified as lighter maturity, not route-family drift.
 
 Every runtime family is assembled outside product routers. No implementation

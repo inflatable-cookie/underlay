@@ -37,10 +37,8 @@ Primary:
 - [`docs/guides/100-frontend-web.md`](../../guides/100-frontend-web.md)
 - [`ts/src/client/types.ts`](../../../ts/src/client/types.ts)
 
-Reference consumer evidence:
+Reference evidence:
 
-- Acowtancy command families that already converged page and helper projections
-  onto canonical routes during the `115` sweep
 - `underlay-reference` page/list consumers that already use the shared route +
   profile posture without path-level projection variants
 
@@ -93,8 +91,8 @@ Use one collection route per resource family.
 
 Allowed:
 
-- `GET /v1/admin/learning/modules`
-- `GET /v1/admin/learning/pathways`
+- `GET /v1/admin/projects`
+- `GET /v1/admin/categories`
 - `GET /v1/admin/projects/{projectId}/tasks`
 
 Rules:

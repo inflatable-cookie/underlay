@@ -157,8 +157,7 @@ Use [Context-Preserving Navigation](./context-preserving-navigation.md).
 
 ## Reference Implementations
 
-Use the ACME admin parent/child route families and Dairy nested learning flows
-as concrete references for route splitting, tab posture, and command shape.
+Use the ACME admin parent/child route families as concrete references for route splitting, tab posture, and command shape.
 
 ## Related Recipes
 

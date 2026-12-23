@@ -140,8 +140,8 @@ Use when starting a brand new Underlay-based project from scratch.
   `underlay/docs/guides/172-agents-files.md`
 - Do NOT build domain features during bootstrap. Goal is a working "hello world"
 skeleton that compiles and typechecks
-- Use `underlay-reference` as the bootstrap fixture and Acowtancy as live
-  workspace-shape evidence
+- Use `underlay-reference` as the bootstrap fixture and workspace-shape
+  evidence
 - Follow the rename script in `underlay/docs/guides/175-llm-bootstrap-guide.md`
 
 ### `/underlay-build contract`
@@ -266,7 +266,6 @@ using this table. Read the file before implementing.
 | Admin workflow playbook | `docs/guides/180-admin-workflow-playbook.md` |
 | Template system overview | `docs/usage/templates/000-template-system-overview.md` |
 | Admin section agent protocol | `docs/usage/templates/admin-section-agent-protocol.md` |
-| Template consumer rollout | `docs/usage/templates/consumer-rollout.md` |
 | Template API reference | `docs/usage/templates/template-api-reference.md` |
 | Effigy tasks / health | `effigy.toml` in the target repo |
 

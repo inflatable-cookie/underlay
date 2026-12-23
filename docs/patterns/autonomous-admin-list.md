@@ -120,7 +120,6 @@ That means:
 
 Good proof families:
 
-- Dairy list surfaces
 - ACME admin paginated list/detail flows
 
 Use them as implementation references after following the Poodle recipe layer.

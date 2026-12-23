@@ -41,12 +41,3 @@ Carry navigation intent as explicit context, not implicit history assumptions.
 
 - [ ] Re-export navigation helpers from app utility file if needed
 - [ ] Avoid direct history manipulation in feature pages
-
----
-
-## References in Acowtancy
-
-- `dairy/src/lib/utils/navigation.ts`
-- `dairy/src/lib/cards/ModuleActionsMenu.svelte`
-- `dairy/src/lib/cards/PathwayListCard.svelte`
-- `dairy/src/routes/(app)/learning/modules/[moduleId]/edit/+page.svelte`

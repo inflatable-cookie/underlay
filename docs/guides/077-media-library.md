@@ -85,7 +85,7 @@ See [Shared Underlay Components](#shared-underlay-components) for detailed usage
 │         ▼                       ▼                                        │
 │  ┌─────────────────┐    ┌─────────────────┐                             │
 │  │  TS API Client  │    │   PostgreSQL    │                             │
-│  │  (cattle-grid)  │    │   (media tables)│                             │
+│  │  (acme-client)  │    │   (media tables)│                             │
 │  └─────────────────┘    └─────────────────┘                             │
 │                                                                           │
 └─────────────────────────────────────────────────────────────────────────┘

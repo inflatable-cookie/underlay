@@ -13,7 +13,7 @@ and provider seams. Tooling surfaces serve development, tests, and migrations.
 Implementation submodules behind these exports are internal.
 
 Consumer-visible changes follow [Contract 023](023-release-and-compatibility-rollout.md).
-The live proof family is `underlay-reference` and `acowtancy`. For the
+The live proof app is `underlay-reference`. For the
 consolidation, use the [machine-readable map](../../../rust/consolidation-map.toml)
 and the tables below to update dependencies, imports, macro paths, and features.
 The tables identify previous crates by their Cargo package names.

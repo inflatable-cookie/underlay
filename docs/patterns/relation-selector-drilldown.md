@@ -87,8 +87,8 @@ selector shell:
 
 ## Reference Implementations
 
-Use Dairy’s deeper learning relation-selector flows as the reference proof
-family.
+Use the ACME admin relation-selector flows in `underlay-reference` as the
+reference proof family.
 
 ## Related Recipes
 

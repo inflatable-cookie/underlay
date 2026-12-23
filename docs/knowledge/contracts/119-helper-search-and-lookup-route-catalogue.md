@@ -28,12 +28,6 @@ Primary shared sources:
 - [`118-front-and-shared-read-api-shapes.md`](118-front-and-shared-read-api-shapes.md)
 - [`docs/knowledge/contracts/api-surface/endpoint-family-matrix.csv`](api-surface/endpoint-family-matrix.csv)
 
-Reference consumer evidence:
-
-- `contact-patch/apps/cp-api/crates/api/src/routes/shared/auth/totp.rs`
-- `contact-patch/apps/cp-api/crates/api/src/routes/shared/auth/password_reset.rs`
-- `songsprout/apps/nursery/crates/api/src/handlers/auth/mod.rs`
-
 If these diverge, the contract plus the clearest modern helper posture win.
 
 ## Contract Goal

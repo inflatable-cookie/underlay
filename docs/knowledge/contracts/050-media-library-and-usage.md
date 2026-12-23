@@ -463,5 +463,5 @@ Consumer apps must not:
 
 ## Extraction map
 
-This contract is a direct candidate for shared extraction from Acowtancy into
+This contract is a direct candidate for shared extraction from consumer apps into
 Underlay. App-specific block schemas remain consumer-owned.

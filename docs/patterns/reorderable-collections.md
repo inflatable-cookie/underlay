@@ -87,7 +87,7 @@ Treat reorder as a first-class workflow:
 
 - keep reorder semantics in Underlay and host code
 - keep visible reorder-mode UI Poodle-first
-- prefer the shared workflow posture already used in live admin and Dairy lists:
+- prefer the shared workflow posture already used in live admin lists:
   reorder toggle, `EditableList`, guarded submit, and `windowSize={50}` for
   larger sessions
 - do not build a new shared Underlay reorder shell around Poodle
@@ -98,8 +98,7 @@ Treat reorder as a first-class workflow:
 
 Use these as proof families:
 
-- Dairy module/activity/variant reorder flows
-- ACME-style admin list/detail families when reorder is nested under a parent
+- ACME-style admin list/detail families, including reorder nested under a parent
 
 ## Related Recipes
 

@@ -584,7 +584,7 @@ interface ServerPaginationOptions<T> {
     type PaginationParams
   } from "@inflatable-cookie/underlay/runtime/data";
   import { Pagination } from "@inflatable-cookie/poodle-svelte";
-  import { getBundleActivitiesPaginated } from "@cattle-grid";
+  import { getBundleActivitiesPaginated } from "@acme-client";
   import { authLoading, currentUser } from "$lib/stores/auth";
 
   interface Props {
@@ -806,10 +806,10 @@ defaults; an app overrides a name only for a deliberate difference.
 
 ## Complete Example
 
-### 1. API Client (cattle-grid)
+### 1. API Client (acme-client)
 
 ```typescript
-// cattle-grid/src/commands/my-commands.ts
+// acme-client/src/commands/my-commands.ts
 import {
   appendPaginationParams,
   type PaginatedResponse,
@@ -853,7 +853,7 @@ is feeding `EntityListPage` or another page-shaped admin list, prefer the
   } from "@inflatable-cookie/poodle-svelte";
   import { page } from "$app/state";
   import { authLoading, currentUser } from "$lib/stores/auth";
-  import { getItemsPaginated } from "@cattle-grid";
+  import { getItemsPaginated } from "@acme-client";
 
   // Support ?limit=N for testing
   const initialPageSize = $derived(() => {

@@ -2587,8 +2587,9 @@ With authentication configured, proceed to [070-api-handlers](./070-api-handlers
 
 ## Local fleet readiness
 
-Set `UNDERLAY_REFERENCE_DIR` and `ACOWTANCY_DIR` to the consumer roots in
-`.agents.local.env` (or export them), install each root's dependencies, and run
+Set `UNDERLAY_REFERENCE_DIR` and `SECOND_APP_DIR` (the root of a second
+consumer workspace) in `.agents.local.env` (or export it), install each root's
+dependencies, and run
 `scripts/auth-live-e2e-readiness.sh`. It inspects the default, Effigy and
 optional local typed config layers. Where `config/env.toml` is present, it
 runs the consumer's `underlay-env-authority --live` against the current
@@ -2598,9 +2599,9 @@ presence was not checked. The checker reports key names, not values; it cannot
 inspect running containers or prove conditional OAuth credentials are present.
 
 The HTTP probes use the standard Effigy local origins. Override
-`REFERENCE_API_ORIGIN`, `REFERENCE_ADMIN_ORIGIN`, `REFERENCE_FRONT_ORIGIN`,
-`FARMYARD_ORIGIN`, `DAIRY_ORIGIN`, or `CREAM_ORIGIN` for worktree-specific
-hosts. `SKIP_GOOGLE_OAUTH_CHECKS=1` skips Farmyard's OAuth route probe.
+`REFERENCE_API_ORIGIN`, `REFERENCE_ADMIN_ORIGIN`, or `REFERENCE_FRONT_ORIGIN`
+(or the matching `SECOND_APP_*_ORIGIN` variables) for worktree-specific
+hosts. `SKIP_GOOGLE_OAUTH_CHECKS=1` skips the OAuth route probe.
 A successful readiness check is not a browser round trip: verify cookie scope,
 trusted proxy settings, passkey and OAuth flows in the running deployment.
 Use the consumer test selectors for automated WebAuthn regression coverage.

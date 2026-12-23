@@ -94,7 +94,7 @@ fn always_strict_keys() {
         ),
         ("[services.ai]\nenabled = true\n", "services.ai"),
         ("[integrations.vimeo]\n", "integrations"),
-        ("[farmyard.front]\n", "farmyard"),
+        ("[acme.front]\n", "acme"),
         ("[observability]\nx = 1\n", "observability.x"),
     ] {
         let result = local(files).load(&[("ENVIRONMENT", "test")]);
@@ -115,7 +115,7 @@ fn always_strict_keys() {
     );
     Stack::new(&[(
         "default.toml",
-        "[app]\nnamespaces = [\"demo\", \"cream\"]\n[cream.theme]\nname = \"x\"\n",
+        "[app]\nnamespaces = [\"demo\", \"acme\"]\n[acme.theme]\nname = \"x\"\n",
     )])
     .load(&[("ENVIRONMENT", "test")])
     .expect("other namespace");

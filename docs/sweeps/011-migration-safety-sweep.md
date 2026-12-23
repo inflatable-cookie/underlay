@@ -17,8 +17,6 @@ Common migration regressions:
 export API_REPO="/path/to/myapp-api"
 ```
 
-Acowtancy mapping: `farmyard`.
-
 ---
 
 ## Step 1 - Search path and schema qualification compliance

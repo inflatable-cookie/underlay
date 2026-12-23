@@ -105,7 +105,7 @@ interface UserProfileBase {
 ### Extending for Your App
 
 ```typescript
-// cattle-grid/src/types/account-types.ts
+// acme-client/src/types/account-types.ts
 import { type UserProfileBase } from "@inflatable-cookie/underlay/runtime/auth";
 
 export interface UserProfile extends UserProfileBase {
@@ -215,7 +215,7 @@ Add profile to your auth store for app-wide access:
 
 ```typescript
 // lib/stores/auth.ts
-import { type UserProfile } from "@cattle-grid";
+import { type UserProfile } from "@acme-client";
 
 export interface AuthState {
   user: LoginUser | null;
@@ -263,7 +263,7 @@ async loadProfile(): Promise<UserProfile | null> {
 ```svelte
 <script lang="ts">
   import { Field, TextInput, Select } from "@inflatable-cookie/poodle-svelte";
-  import { accountCommands, type UserProfileUpdate } from "@cattle-grid";
+  import { accountCommands, type UserProfileUpdate } from "@acme-client";
   import { auth } from "$lib/stores/auth";
 
   let fullName = $state("");

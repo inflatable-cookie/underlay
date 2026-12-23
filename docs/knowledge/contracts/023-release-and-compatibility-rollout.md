@@ -42,21 +42,15 @@ Prior rollout and retirement evidence:
 - [`027-api-canonical-path-cutovers-and-compatibility-retirement.md`](027-api-canonical-path-cutovers-and-compatibility-retirement.md)
 - [`111-consumer-template-adoption-and-exception-policy.md`](111-consumer-template-adoption-and-exception-policy.md)
 
-Consumer fleet evidence:
+Consumer fleet:
 
-- `underlay-reference`
-- `acowtancy`
-
-Operator ruling, 2026-10-15: `contact-patch` is no longer an Underlay consumer.
-It receives no rollouts; its mentions in other contracts are historical
-evidence, not current fleet membership.
-
-Operator ruling, 2026-11-23: `songsprout` is retired (will be rebuilt from
-scratch). It receives no rollouts; its mentions in other contracts or
-changelogs are historical evidence, not current fleet membership.
-
-`compli-me` is also retired. The rollout boundary for live consumers is each
-repository root and its affected child packages.
+- `underlay-reference` is the in-repo proof app. Every other live consumer
+  records its own pin and rollout state in its own repository; this repository
+  keeps no consumer list.
+- A retired consumer receives no rollouts. Mentions of one in historical
+  records are evidence, not current fleet membership.
+- The rollout boundary for a live consumer is its repository root and its
+  affected child packages.
 
 ## Contract Goal
 

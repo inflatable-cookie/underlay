@@ -72,8 +72,6 @@ export ADMIN_REPO="/path/to/app-admin"
 export WEB_REPO="/path/to/app-web"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`, `cream`.
-
 ## Step 1 - Inventory resource collection command families
 
 ```bash
@@ -166,129 +164,43 @@ Use this rubric:
 - `temp-wrapper`
 - `drift`
 
-## Reference Classification: Cattle Grid
+## Classification Lessons
 
-### Good thin wrappers
+Applying the rubric to a real client usually shows the same shapes:
 
-- `learning/modules.ts`
-  - `listModulesForListAdmin(...)`
-  - `listModulesForFilterAdmin(...)`
-  - same `/v1/admin/learning/modules` route
-  - same filter/search query vocabulary
-  - different DTOs and typed return shapes
+- **Good thin wrappers**: separate `ForList` / `ForFilter` commands over one
+  canonical route, with the same filter/search vocabulary, a clean
+  `profile=list|filter` split and different typed return shapes.
+- **Acceptable temporary compatibility wrappers**: a route family that is
+  already converged but still carries an older cursor-style `profile=list`
+  beside a newer page-shaped `profile=page`. This is backend/client
+  compatibility debt, not route drift, but it is not the target end state.
+- **Drift or cleanup targets**: broad compatibility facades that hide the real
+  per-resource owners. The barrel may stay as grouped namespace scaffolding, but
+  it should stop pretending to be the primary owner surface, and test-helper
+  factories should not become a second public owner model.
 
-- `learning/pathways.ts`
-  - `listPathwaysForListAdmin(...)`
-  - `listPathwaysForFilterAdmin(...)`
-  - same `/v1/admin/learning/pathways` route
-  - clean `profile=list|filter` split
+Do not split a compatibility command file on file-shape instinct alone. The
+clean split point needs, first:
 
-- `learning/sections.ts`
-  - `listSectionsPageAdmin(...)`
-  - `listSectionsForListAdmin(...)` as a thin unwrap wrapper
-  - `listSectionsForFilterAdmin(...)`
-  - same `/v1/admin/learning/sections` route family
-
-- `learning/areas.ts`
-  - same pattern as sections
-
-- `learning/outcomes.ts`
-  - `listOutcomesPageAdmin(...)`
-  - `listOutcomesForListAdmin(...)`
-  - `listOutcomesForFilterAdmin(...)`
-  - same `/v1/admin/learning/outcomes` route family
-
-### Acceptable temporary compatibility wrappers
-
-- `exams-commands.ts`
-  - route family is already converged:
-    - `/v1/admin/exams/schedules`
-    - `/v1/admin/exams/editions`
-  - `profile=filter` is clean and canonical
-  - the remaining split is between:
-    - older cursor-style `profile=list`
-    - newer page-shaped `profile=page`
-  - client wrappers currently mirror that backend compatibility debt with:
-    - `ExamsListResponse<T>`
-    - `PagedListResponse<T>`
-  - this is not route drift, but it is not the target end state either
-
-### Drift or cleanup targets
-
-- `learning-commands.ts`
-  - broad compatibility facade
-  - the real public namespace still points at this file in `@cattle-grid`
-  - primary implementation owners already live under `commands/learning/*`
-  - stale type ownership can and should move off this file first
-  - the barrel can remain as stable namespace scaffolding, but it should stop
-    pretending to be the primary owner surface
-  - `createLearningCommands(...)` is acceptable test-helper scaffolding, not a
-    second public owner model
-
-- `content-commands.ts`
-  - same basic pattern as `learning-commands.ts`
-  - real owners already live under `commands/content/*`
-  - the barrel is acceptable as grouped namespace scaffolding
-  - `createContentCommands(...)` is test-helper compatibility scaffolding, not
-    the target public owner surface
-
-- `exams-commands.ts`
-  - not the same cleanup category yet
-  - there is no split `commands/exams/*` owner set behind it today
-  - the real issue is the explicit list/page compatibility split on one
-    canonical route family, not a fake barrel facade
-
-#### Exams split prerequisites
-
-Do not split `exams-commands.ts` on file-shape instinct alone.
-
-The clean split point needs these first:
-
-1. backend convergence is explicit
-   - either retire cursor-style `profile=list`
-   - or document a durable long-term owner split between:
-     - compatibility list/cursor consumers
-     - page-shaped admin consumers
-2. client envelope posture is reduced
-   - retire `ExamsListResponse<T>` where possible
-   - stop new callers from depending on `offset -> cursor` compatibility
+1. backend convergence is explicit: either retire the cursor-style
+   `profile=list`, or document a durable owner split between compatibility
+   cursor consumers and page-shaped admin consumers
+2. the client envelope posture is reduced: retire the legacy list envelope where
+   possible and stop new callers depending on `offset -> cursor` compatibility
 3. page-shell and tab callers are already on the preferred path
-   - `PageAdmin` usage should be the norm for page-shaped surfaces
 4. only then split by owner concern
-   - schedules
-   - editions
-   - documents
-   - shared compatibility helpers
 
-Before that point, splitting the file would mostly rearrange compatibility debt.
+Before that point, splitting the file mostly rearranges compatibility debt.
+Shared tab/list components that still use cursor/list posture because they are
+reused under detail tabs should be treated as tab-only compatibility
+components, not mixed page/tab loaders.
 
-### Current exams caller classification
-
-Page-shaped callers already on the preferred path:
-
-- Dairy root pages:
-  - exam schedules
-  - exam editions
-  - mock exams
-
-Current compatibility holdouts:
-
-- shared tab/list components that still use cursor/list posture:
-  - `ExamSchedulesList.svelte`
-  - `ExamEditionsList.svelte`
-- those are reused under pathway/module/detail tabs, so they still have a real
-  reason to sit on the compatibility path for now
-- they should be treated as tab-only compatibility components, not mixed
-  page/tab loaders
-
-### Summary judgment
-
-`cattle-grid` proves the important point:
+Summary judgment:
 
 - separate `ForList` / `ForFilter` wrappers can be perfectly fine
-- not every mixed command surface is the same problem:
-  - exams are temporary backend/client compatibility posture
-  - `learning-commands.ts` is broader facade drift
+- not every mixed command surface is the same problem: temporary
+  backend/client compatibility posture differs from broader facade drift
 - the real smell is duplicated route families or client facades that hide the
   real contract longer than needed
 

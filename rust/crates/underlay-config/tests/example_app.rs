@@ -9,7 +9,7 @@ use underlay_config::{
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Farmyard {
+struct Acme {
     commerce: Commerce,
     ai: Ai,
 }
@@ -27,15 +27,15 @@ struct Ai {
     api_key: Option<Secret>,
 }
 
-impl AppSection for Farmyard {
-    const NAMESPACE: &'static str = "farmyard";
+impl AppSection for Acme {
+    const NAMESPACE: &'static str = "acme";
 
     fn env_keys() -> &'static [EnvKey] {
         const {
             &[
-                EnvKey::secret("AI_ROUTER_API_KEY").binds("farmyard.ai.api_key"),
-                EnvKey::bool("AI_RUNTIME_ENABLED").binds("farmyard.ai.enabled"),
-                EnvKey::string("FARMYARD_OCI_DIR"),
+                EnvKey::secret("AI_ROUTER_API_KEY").binds("acme.ai.api_key"),
+                EnvKey::bool("AI_RUNTIME_ENABLED").binds("acme.ai.enabled"),
+                EnvKey::string("ACME_OCI_DIR"),
             ]
         }
     }
@@ -43,7 +43,7 @@ impl AppSection for Farmyard {
     fn validate(&self, cx: &Context<'_>, report: &mut Report) {
         if !cx.env().is_local_dev() && self.commerce.payment_provider == "fake" {
             report.error(
-                "farmyard.commerce.payment_provider",
+                "acme.commerce.payment_provider",
                 "fake payments are local only",
             );
         }
@@ -55,29 +55,29 @@ impl AppSection for Farmyard {
 
 const DEFAULT_TOML: &str = r#"
 [app]
-name = "Acowtancy"
-namespaces = ["farmyard"]
+name = "Acme"
+namespaces = ["acme"]
 
-[farmyard.commerce]
+[acme.commerce]
 payment_provider = "stripe"
 "#;
 
 const EFFIGY_TOML: &str = r#"
 [app.urls]
-front_url = "https://acowtancy.test"
-admin_url = "https://dairy.acowtancy.test"
+front_url = "https://acme.test"
+admin_url = "https://admin.acme.test"
 
 [services.postgres]
-url = "postgres://postgres:secret@postgres:5432/acowtancy"
+url = "postgres://postgres:secret@postgres:5432/acme"
 
-[farmyard.commerce]
+[acme.commerce]
 payment_provider = "fake"
 
 [auth]
-webauthn_rp_id = "acowtancy.test"
+webauthn_rp_id = "acme.test"
 "#;
 
-fn load(env: &[(&str, &str)]) -> Result<Loaded<Farmyard>, underlay_config::ConfigReport> {
+fn load(env: &[(&str, &str)]) -> Result<Loaded<Acme>, underlay_config::ConfigReport> {
     let dir = std::env::temp_dir().join(format!(
         "underlay-config-example-{}-{:?}",
         std::process::id(),
@@ -102,7 +102,7 @@ fn one_struct_loads_the_whole_config() {
         ("ENVIRONMENT", "effigy"),
         ("AI_RUNTIME_ENABLED", "true"),
         ("AI_ROUTER_API_KEY", "router-key"),
-        ("FARMYARD_OCI_DIR", "/srv/oci"),
+        ("ACME_OCI_DIR", "/srv/oci"),
     ])
     .expect("load");
 
@@ -114,7 +114,7 @@ fn one_struct_loads_the_whole_config() {
         config.app.ai.api_key.as_ref().map(Secret::expose),
         Some("router-key")
     );
-    assert_eq!(config.env_var("FARMYARD_OCI_DIR"), Ok(Some("/srv/oci")));
+    assert_eq!(config.env_var("ACME_OCI_DIR"), Ok(Some("/srv/oci")));
     assert!(!format!("{config:?}").contains("router-key"));
 }
 

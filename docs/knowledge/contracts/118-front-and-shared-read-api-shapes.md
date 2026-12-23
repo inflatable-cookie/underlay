@@ -30,13 +30,10 @@ Primary shared sources:
 - [`116-canonical-collection-routes-and-query-profiles.md`](116-canonical-collection-routes-and-query-profiles.md)
 - [`rust/crates/underlay-core/src/dto.rs`](../../../rust/crates/underlay-core/src/dto.rs)
 
-Reference consumer evidence:
+Reference evidence:
 
-- `acowtancy/apps/farmyard/crates/api/src/routes/front/router.rs`
-- `acowtancy/apps/farmyard/crates/api/src/routes/shared/router.rs`
 - `underlay-reference/apps/acme-api/crates/api/src/routes/front/tasks.rs`
 - `underlay-reference/apps/acme-api/crates/api/src/routes/shared/account.rs`
-- `songsprout/apps/nursery/crates/api/src/routes/artist.rs`
 
 If these diverge, the contract plus the clearest modern resource-read posture
 win. Helper endpoints remain allowed, but they should stop drifting silently.
@@ -81,8 +78,8 @@ These are real resource reads that users browse as first-class lists or details.
 Examples:
 
 - front content libraries
-- front learning resource lists
-- front module/pathway details
+- front resource lists
+- front project/category details
 - user-facing project/task reads
 
 These should be treated like canonical resources, not helper endpoints.
@@ -125,8 +122,8 @@ Allowed examples:
 
 - `GET /v1/content/summaries`
 - `GET /v1/content/summaries/{id}` when the product has a real detail page
-- `GET /v1/learning/modules`
-- `GET /v1/learning/modules/{id}`
+- `GET /v1/projects`
+- `GET /v1/projects/{id}`
 - `GET /v1/projects/{project_id}/tasks`
 
 Rules:
@@ -183,7 +180,7 @@ For real page-level browse surfaces, use the same collection family as `115`:
 This is appropriate for:
 
 - front libraries
-- large student/customer resource lists
+- large customer resource lists
 - front detail child lists that behave like real browsable collections
 
 Rules:
@@ -244,8 +241,8 @@ detail DTO by default.
 
 Preferred pattern:
 
-- `GET /v1/learning/modules/{module_id}`
-- `GET /v1/learning/modules/{module_id}/activities`
+- `GET /v1/projects/{project_id}`
+- `GET /v1/projects/{project_id}/tasks`
 
 Rules:
 

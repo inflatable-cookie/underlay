@@ -296,14 +296,14 @@ When mirror mode and credentials are combined:
 
 **Production configuration:**
 
-Set `FARMYARD_CORS_ORIGINS` (or your env var) to a comma-separated list:
+Set `ACME_CORS_ORIGINS` (or your env var) to a comma-separated list:
 
 ```bash
 # Production - explicit origins are required
-FARMYARD_CORS_ORIGINS=https://app.example.com,https://admin.example.com
+ACME_CORS_ORIGINS=https://app.example.com,https://admin.example.com
 
 # Local dev - leave unset to use mirror_origin mode (Local/Test only)
-# FARMYARD_CORS_ORIGINS=
+# ACME_CORS_ORIGINS=
 ```
 
 **Why unified CORS (not separate auth/api layers):**
@@ -858,7 +858,7 @@ For local development, you typically run:
 
 **CORS for local dev:**
 
-Leave `FARMYARD_CORS_ORIGINS` (or equivalent) **unset**. The API will use `mirror_origin` mode, which echoes the requesting origin back. This allows credentials to work from any localhost port without configuration.
+Leave `ACME_CORS_ORIGINS` (or equivalent) **unset**. The API will use `mirror_origin` mode, which echoes the requesting origin back. This allows credentials to work from any localhost port without configuration.
 
 ```bash
 # Start API (no CORS env var needed for local dev)
@@ -870,7 +870,7 @@ bun dev
 
 **Cookie considerations:**
 
-- `Secure: false` for local dev (set via `FARMYARD_COOKIE_SECURE=false` or auto-detect from environment)
+- `Secure: false` for local dev (set via `ACME_COOKIE_SECURE=false` or auto-detect from environment)
 - `SameSite: Lax` works for same-site requests (localhost to localhost)
 - Different ports on localhost are considered same-site
 

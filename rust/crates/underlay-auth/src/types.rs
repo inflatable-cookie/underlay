@@ -24,7 +24,7 @@ pub enum UserStatus {
 /// A user account.
 ///
 /// This is an app-agnostic representation. Applications may extend this
-/// with additional fields (e.g., `artist_id` for Songsprout, `role` for Acowtancy).
+/// with additional fields (e.g., an `artist_id` or a `role`).
 ///
 /// Note: `display_name` is optional because identity/personalization fields
 /// should live in `account.user_profile`, not in auth. Auth handles

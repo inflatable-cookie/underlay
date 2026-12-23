@@ -1,30 +1,33 @@
 # 185 - Recipe Map and Testing Matrix
 
-This guide maps each composite recipe to real Acowtancy reference files and
-defines minimum testing expectations.
+This guide maps each composite recipe to its pattern document and defines
+minimum testing expectations.
 
 Ownership rule:
 - treat the recipe files in `docs/patterns/` as full-stack/runtime delivery guides
 - treat Poodle as the canonical visible UI composition layer for any recipe that
   builds Svelte pages, forms, lists, dialogs, detail headers, or media shells
 
-## Recipe To Acowtancy References
+## Recipe To Pattern Documents
 
-| Recipe | Dairy | Cattle Grid | Farmyard |
-|---|---|---|---|
-| CRUD Admin Interface | `dairy/src/routes/(app)/learning/pathways/*` | `cattle-grid/src/commands/learning/modules.ts` | `farmyard/crates/api/src/routes/admin/learning/*` |
-| Nested Entity Management | `dairy/src/routes/(app)/learning/modules/[moduleId]/*` | `cattle-grid/src/commands/learning/modules.ts` | `farmyard/crates/api/src/routes/admin/learning/variants/*` |
-| Live Validation Endpoint | `dairy/src/lib/forms/learning/*Form.svelte` | `cattle-grid/src/commands/learning/validation.ts` | `farmyard/crates/api/src/routes/admin/learning/validation.rs` |
-| Autonomous Admin List | `dairy/src/lib/lists/ModulesList.svelte` | `cattle-grid/src/commands/learning/modules.ts` | `farmyard/crates/api/src/routes/admin/learning/*listing*` |
-| Reorderable Collections | `dairy/src/lib/lists/ActivitiesList.svelte` | `cattle-grid/src/commands/learning/reorder.ts` | `farmyard/crates/api/src/routes/admin/learning/*/reorder/*.rs` |
-| Trash Lifecycle | `dairy/src/routes/(app)/content/trash/+page.svelte` | `cattle-grid/src/commands/content/trash.ts` | `farmyard/crates/api/src/routes/admin/content/trash/*.rs` |
-| Delete Batch Cascades | `dairy/src/routes/(app)/learning/trash/+page.svelte` | `cattle-grid/src/commands/learning-commands.ts` | `farmyard/crates/db/src/learning/soft_delete/simple/cascade/*.rs` |
-| Media Upload Pipeline | `dairy/src/routes/(app)/media/upload/+page.svelte` | `cattle-grid/src/commands/media-commands.ts` | `farmyard/crates/api/src/routes/admin/media/uploads/*.rs` |
-| Relation Selector with Inline Create | `dairy/src/lib/forms/learning/activity-form/*-selector.svelte` | `cattle-grid/src/commands/content-commands.ts` | `farmyard/crates/api/src/routes/admin/content/*/mutations*.rs` |
-| Context-Preserving Navigation | `dairy/src/lib/cards/*ActionsMenu.svelte` | `@inflatable-cookie/underlay/client/navigation` usage | N/A |
-| Synced Hierarchical Selection | `dairy/src/routes/(app)/learning/outcomes/new/+page.svelte` | `cattle-grid/src/commands/learning/modules.ts` | `farmyard/crates/api/src/routes/admin/learning/*` |
-| Admin Ops Console | `dairy/src/routes/(app)/system/*` | `cattle-grid/src/commands/platform-commands.ts` | `farmyard/crates/api/src/routes/admin/{platform,infra}.rs` |
-| Nightfire Integration | `dairy/src/routes/(app)/+layout.svelte` | `cattle-grid/src/commands/nightfire-commands.ts` | `farmyard/crates/api/src/routes/admin/nightfire*.rs` |
+Each recipe has one pattern document that owns its backend, client and UI
+shape. Use the layers below as the checklist for where tests belong.
+
+| Recipe | Pattern document | Layers involved |
+|---|---|---|
+| CRUD Admin Interface | [crud-admin-interface](../patterns/crud-admin-interface.md) | DB, API, client, admin UI |
+| Nested Entity Management | [nested-entity-management](../patterns/nested-entity-management.md) | DB, API, client, admin UI |
+| Live Validation Endpoint | [live-validation-endpoint](../patterns/live-validation-endpoint.md) | API, client, form UI |
+| Autonomous Admin List | [autonomous-admin-list](../patterns/autonomous-admin-list.md) | API, client, list UI |
+| Reorderable Collections | [reorderable-collections](../patterns/reorderable-collections.md) | DB, API, client, list UI |
+| Trash Lifecycle | [trash-lifecycle](../patterns/trash-lifecycle.md) | DB, API, client, trash UI |
+| Delete Batch Cascades | [delete-batch-cascades](../patterns/delete-batch-cascades.md) | DB, API, client, trash UI |
+| Media Upload Pipeline | [media-upload-pipeline](../patterns/media-upload-pipeline.md) | API, client, upload UI |
+| Relation Selector with Inline Create | [relation-selector-inline-create](../patterns/relation-selector-inline-create.md) | API, client, form UI |
+| Context-Preserving Navigation | [context-preserving-navigation](../patterns/context-preserving-navigation.md) | UI (`@inflatable-cookie/underlay/client/navigation`) |
+| Synced Hierarchical Selection | [synced-hierarchical-selection](../patterns/synced-hierarchical-selection.md) | API, client, form UI |
+| Admin Ops Console | [admin-ops-console](../patterns/admin-ops-console.md) | API, client, ops UI |
+| Nightfire Integration | [nightfire-integration](../patterns/nightfire-integration.md) | API, client, editor UI |
 
 ## Minimum Testing Matrix (Per Recipe)
 

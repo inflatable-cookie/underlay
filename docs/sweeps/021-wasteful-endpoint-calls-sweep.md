@@ -34,8 +34,6 @@ export WEB_REPO="/path/to/myapp-web"
 export UI_LIB="/path/to/myapp-ui"   # shared component library
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`, `cream`, `underlay`.
-
 ---
 
 ## Step 1 — Tab container lazy-mount audit (Pattern A)
@@ -344,17 +342,9 @@ const labelById = new Map(allSchedules.map(s => [s.id, getDisplayLabel(s)]));
 
 This combines Pattern E (paginated exhaust) with Pattern H (missing supplementary data). The fix is the same: include the label data on the list endpoint response.
 
-### 6.4 Known instances
+### 6.4 Recording instances
 
-| Component | List endpoint | N+1 / global lookup endpoint | Per-item field needed | Fix |
-|-----------|--------------|------------------------------|----------------------|-----|
-| `ExamEditionsList` | `listExamEditionsAdmin` | `listExamDocumentsAdmin` × N editions | `documentCount` | Add subquery to editions list SQL |
-| `ExamEditionsList` | `listExamEditionsAdmin` | `listAllExamSchedulesAdmin` (paginated exhaust) | schedule label (dates/on-demand) | JOIN `exams.exam_schedule` in editions list SQL |
-| `ExamDocumentsInlineList` | `listExamDocumentsAdmin` | `getDocumentForAdmin` × N documents | `documentTitle`, `documentKind` | JOIN `content.document` in exam documents list SQL |
-| `SectionsList` (page mode) | `getModulesAdmin` | `getModuleSyllabusAdmin` × N modules | sections list | Consider a bulk sections endpoint |
-| `AreasList` (page mode) | `getModulesAdmin` | `getModuleSyllabusAdmin` × N modules | sections list | Consider a bulk sections endpoint |
-| `OutcomesList` (page mode) | `getModulesAdmin` | `getModuleSyllabusAdmin` × N modules | outcomes/sections | Consider a bulk outcomes endpoint |
-| `ActivityDetailPage` | QA target IDs | `getQaItemForAdmin` × N targets | QA item title/status | Consider batch QA item endpoint |
+Record each hit with the list endpoint, the N+1 or global lookup endpoint, the per-item field needed and the fix (usually a subquery or JOIN on the list SQL, or a bulk endpoint).
 
 ### 6.5 Fix pattern
 
@@ -660,7 +650,7 @@ LEFT JOIN exams.exam_schedule es ON es.id = e.exam_schedule_id
 **Update the DTO:** Add the new fields to the Rust response struct and the TypeScript type:
 
 ```rust
-// farmyard: ExamEditionDetailRow
+// API: ExamEditionDetailRow
 pub struct ExamEditionDetailRow {
     // ... existing fields ...
     pub document_count: i64,
@@ -671,7 +661,7 @@ pub struct ExamEditionDetailRow {
 ```
 
 ```typescript
-// cattle-grid: ExamEdition type
+// client: ExamEdition type
 export interface ExamEdition {
   // ... existing fields ...
   documentCount: number;
@@ -753,19 +743,19 @@ For each hit, classify:
 
 ### 10.3 Fix pattern
 
-**Phase 1 — Backend (Farmyard):**
+**Phase 1 — Backend (API):**
 
 - Keep canonical resource route paths.
 - Add typed profile enum/query parsing and route to profile-specific SQL projection.
 - Ensure detail `profile=details` includes all badge count subqueries required by the detail tabs.
 
-**Phase 2 — Client (Cattle Grid):**
+**Phase 2 — Client:**
 
 - Keep canonical resource command names.
 - Add typed `profile` parameter to commands.
 - Reuse shared pagination/query helpers for list profiles.
 
-**Phase 3 — Frontend (Dairy/Cream):**
+**Phase 3 — Frontend (admin and web):**
 
 - List components call canonical list route with `profile=list`.
 - Filter dropdowns lazy-load with `profile=filter`.
@@ -861,27 +851,11 @@ Key properties:
 
 #### Manual fallback (when `queryKey` option isn't suitable)
 
-If you need custom refetch logic beyond what `queryKey` provides, use the manual `previousQueryKey` comparison guard pattern. See the git history for `ExamEditionsList.svelte` at `dairy@447371b` for the full before/after.
+If you need custom refetch logic beyond what `queryKey` provides, use the manual `previousQueryKey` comparison guard pattern. Compare a component's pre- and post-fix history to see the full before/after.
 
-### 11.4 Known instances
+### 11.4 Recording instances
 
-| Component | Tab mode? | Status |
-|-----------|-----------|--------|
-| `ExamEditionsList` | Yes (module detail) | Fixed — uses `queryKey` option |
-| `ExamSchedulesList` | Yes (pathway detail) | Fixed — uses `queryKey` option |
-| `MockExamsList` | No (page only) | Fixed — uses `queryKey` option |
-| `PreSeenReleasesList` | Yes (module detail) | Fixed — uses `queryKey` option |
-| `PathwaysList` | No (page only) | Fixed — uses `queryKey` option |
-| `BundlesList` | No (page only) | Fixed — uses `queryKey` option |
-| `SectionsList` | Yes (module detail) | Not affected — uses local state, no URL-param refetch |
-| `AreasList` | Yes (module detail) | Not affected — uses local state, no URL-param refetch |
-| `SyllabusUpdatesList` | Yes (module detail) | Not affected — no URL-param refetch |
-| `ActivitiesList` | Yes (various) | Not affected — uses local state, no URL-param refetch |
-| `SummariesList` | No (page only) | Minor — `pagination.reset()` on mount, no tab impact |
-| `DocumentsList` | No (page only) | Minor — `pagination.reset()` on mount, no tab impact |
-| `AudiosList` | No (page only) | Minor — `pagination.reset()` on mount, no tab impact |
-| `VideosList` | No (page only) | Minor — `pagination.reset()` on mount, no tab impact |
-| QA page (`content/qa`) | No (page only) | Minor — `pagination.reset()` on mount, no tab impact |
+For each tab-mounted list component, record whether it is mounted in tab mode and whether it uses the `queryKey` option, local state, or neither.
 
 ### Pass criteria
 

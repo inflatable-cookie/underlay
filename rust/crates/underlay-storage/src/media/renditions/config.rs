@@ -16,7 +16,7 @@ pub struct RenditionConfig {
     generate_thumbnails: bool,
     /// Whether to generate previews for images.
     generate_previews: bool,
-    /// Custom thumbnail rendition name (e.g., "thumb_128" for Farmyard compatibility).
+    /// Custom thumbnail rendition name (e.g., "thumb_128" for compatibility with an existing app).
     thumbnail_name: String,
     /// Custom preview rendition name.
     preview_name: String,
@@ -59,9 +59,9 @@ impl RenditionConfig {
         }
     }
 
-    /// Create a farmyard-compatible config with 128x128 square thumbnails.
+    /// Create a config matching an existing app's defaults with 128x128 square thumbnails.
     ///
-    /// This matches the default Farmyard configuration:
+    /// This matches that app's default configuration:
     /// - 128px square thumbnails
     /// - Quality 80
     /// - Rendition name "thumb_128"

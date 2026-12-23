@@ -36,12 +36,6 @@ export ADMIN_REPO="/path/to/myapp-admin"
 export WEB_REPO="/path/to/myapp-web"
 ```
 
-For Acowtancy these typically map to:
-
-- `underlay`
-- `dairy`
-- `cream`
-
 ---
 
 ## Step 1 - Build the canonical reusable surface map

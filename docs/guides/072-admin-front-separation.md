@@ -1,12 +1,12 @@
 # 072 - Admin/Front Endpoint Separation
 
-> **Reference Implementation**: This guide documents production patterns from Acowtancy's Farmyard API and cattle-grid TypeScript client.
+> **Reference Implementation**: This guide documents the `underlay-reference` Acme API and acme-client TypeScript client.
 
 This document covers the architectural pattern for separating admin and front-end API endpoints, ensuring clean boundaries between different client audiences.
 
 ## Overview
 
-In applications with both a student/customer-facing frontend ("Cream") and an admin UI ("Dairy"), it's critical to maintain clear separation:
+In applications with both a customer-facing frontend and an admin UI, it's critical to maintain clear separation:
 
 - **Admin UI** should only call admin endpoints
 - **Front-end UI** should only call front-end endpoints
@@ -32,7 +32,7 @@ This separation provides:
 ### Examples
 
 ```
-# Admin endpoints (Dairy only)
+# Admin endpoints (admin UI only)
 POST   /v1/admin/content/summaries           # Create summary
 PUT    /v1/admin/content/summaries/:id       # Update summary
 POST   /v1/admin/content/summaries/:id/soft-delete
@@ -302,10 +302,10 @@ export async function getSummaries(
 
 ### Frontend Integration
 
-In the admin UI (Dairy), only import from admin commands:
+In the admin UI, only import from admin commands:
 
 ```typescript
-// dairy/src/routes/content/+page.server.ts
+// acme-admin/src/routes/content/+page.server.ts
 import { adminContentCommands } from '@myapp/client/admin';
 
 export async function load({ fetch, locals }) {
@@ -339,7 +339,7 @@ export async function load({ fetch, data }) {
 Add ESLint rules to prevent cross-audience imports:
 
 ```javascript
-// .eslintrc.js (in dairy/)
+// .eslintrc.js (in acme-admin/)
 module.exports = {
   rules: {
     'no-restricted-imports': ['error', {

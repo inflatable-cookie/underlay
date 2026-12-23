@@ -86,8 +86,8 @@ Treat relation picking as a helper-driven pattern:
 
 ## Reference Implementations
 
-Use Dairy’s activity-form selector family as the main proof set, especially the
-material selectors and inline-create helpers.
+Use the ACME admin form selector family in `underlay-reference` as the main
+proof set, especially the inline-create helpers.
 
 ## Related Recipes
 

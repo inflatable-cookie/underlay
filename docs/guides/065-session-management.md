@@ -1084,21 +1084,6 @@ const http = createHttpClient({ baseUrl, fetch, session });
 
 ### Migration notes
 
-- **Acowtancy** (`packages/cattle-grid/src/utils/auth-manager.ts`,
-  `client-factory.ts`): replace the token store, per-page refresh promise,
-  Web Locks wrapper, generation guard, and retry-on-`auth.token_invalid` logic
-  with a cookie-mode coordinator using an app-unique `lockName` (for example
-  `"acowtancy-auth-refresh"`). Keep `authCommands`, user/session types, login,
-  registration, 2FA, passkey, and route callbacks in the app; pass them through
-  `login()`/`setSession()` and `logout()`. Bind the coordinator once in the
-  browser with its API origins, for example
-  `configureSessionCoordinator(session, { origins: [apiBaseUrl] })`; keep
-  per-call `getHttpClient()` using it and give its `credentials: "include"`
-  auth/CSRF clients `session: false` so a refresh cannot recurse. Map
-  `sessionId: response.session_id` in `extractTokens` and pass
-  `onSessionReplaced` to reload or reset app user state when another tab
-  changes users. Surface `outcome.rateLimited`/state for the app's notice, and
-  read the body-mode refresh token only in body mode.
 - **underlay-reference** (`packages/acme-client/src/utils/auth-manager.ts`,
   `client-factory.ts`): replace the token store, `refreshOnce`, and
   `sharedRefreshInFlight` state with a coordinator; bind it for browser clients
@@ -1475,9 +1460,8 @@ Follow these standards for consistent, secure cookie configuration:
 ```
 
 Examples:
-- `bloom_access_token`, `bloom_refresh_token` (artist frontend)
-- `greenhouse_access_token`, `greenhouse_refresh_token` (admin frontend)
-- `cream_access_token`, `cream_refresh_token` (student frontend)
+- `acme_front_access_token`, `acme_front_refresh_token` (public frontend)
+- `acme_admin_access_token`, `acme_admin_refresh_token` (admin frontend)
 
 ---
 

@@ -31,8 +31,8 @@ The live shared auth user row does not carry a canonical `display_name`
 column. That is why `account.user_profile` is the preferred home for identity
 presentation fields. This stays true when Underlay takes over the account flows.
 
-A product may keep its own `display_name` column on `auth.users`, as Acowtancy
-and the reference app do. It is a product column: Underlay never reads, writes or
+A product may keep its own `display_name` column on `auth.users`, as the reference
+app does. It is a product column: Underlay never reads, writes or
 creates it. See
 [Stored Shapes](../contracts/030-auth-and-session-systems.md#accounts-authusers).
 

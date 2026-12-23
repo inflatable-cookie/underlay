@@ -83,8 +83,8 @@ Synchronize selection from three sources, in order:
 
 ## Reference Implementations
 
-Use Dairy’s learning create/edit forms for outcomes, areas, and sections as the
-main proof family.
+Use the ACME admin create/edit forms for hierarchical parent/child selection in
+`underlay-reference` as the main proof family.
 
 ## Related Recipes
 

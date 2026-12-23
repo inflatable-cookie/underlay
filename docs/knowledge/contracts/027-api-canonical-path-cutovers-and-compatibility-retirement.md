@@ -120,7 +120,7 @@ Rules:
   - canonical admin writes
 - do not force mixed reads under `/v1/admin/*` just for symmetry
 
-This was the right outcome for the `composer-api` catalog families.
+This was the right outcome for catalog families with shared reads and admin writes.
 
 ### Client-first retirement rule
 
@@ -208,22 +208,20 @@ Assessed across all six consumer APIs by `g09.057` on 2026-08-27.
 
 Verdict: `conforming` after the three bounded `g09.058` repairs.
 
-- `g09.057` found Songsprout and Acowtancy passkey connect aliases over
-  canonical register handlers.
-- `g09.057` found Composer `/v1/auth/local/{login,refresh,logout}` aliases over
-  the canonical shared auth paths.
-- Composer and Songsprout callers were already canonical; Acowtancy still
-  required a client-first move.
+- `g09.057` found passkey connect aliases over canonical register handlers in
+  two apps.
+- `g09.057` found `/v1/auth/local/{login,refresh,logout}` aliases over the
+  canonical shared auth paths in one app.
+- Two apps' callers were already canonical; the third still required a
+  client-first move.
 - the operator then declared the supported caller set closed-world and chose no
   compatibility window.
 
-No other same-handler mutation alias was found. Mixed Composer catalog reads
-remain an intentional shared-read/admin-write split, not compatibility debt.
-See the
+No other same-handler mutation alias was found. Mixed catalog reads remain an
+intentional shared-read/admin-write split, not compatibility debt. See the
 `g09.057` assessment.
 The operator declared the supported fleet caller set closed-world and chose no
-compatibility window. Songsprout PR7, Composer PR7, and Acowtancy PR67 merged
-their atomic alias retirements as `1778d108`, `4fce7baa`, and `030b5295`.
+compatibility window. Each app merged its atomic alias retirement.
 `g09.058` is complete and no assessed mutation alias remains.
 
 ## Next Task

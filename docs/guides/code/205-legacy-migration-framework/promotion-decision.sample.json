@@ -2,7 +2,7 @@
   "schema": "underlay.migration.promotion_check.v1",
   "schema_version": 1,
   "generated_at": "2026-03-02T21:00:00Z",
-  "project_name": "acowtancy",
+  "project_name": "acme",
   "run_scope": "demo",
   "run_date_utc": "2026-03-02",
   "recommendation": "promote",
@@ -24,7 +24,7 @@
       "id": "evidence_verify",
       "required": true,
       "status": "passed",
-      "command": "bun run ./docs/guides/code/205-legacy-migration-framework/05_evidence_verify.ts --input ./runtime/demo-pass/metadata/acowtancy.demo.2026-03-02.artifact-manifest.json",
+      "command": "bun run ./docs/guides/code/205-legacy-migration-framework/05_evidence_verify.ts --input ./runtime/demo-pass/metadata/acme.demo.2026-03-02.artifact-manifest.json",
       "exit_code": 0
     },
     {
@@ -62,7 +62,7 @@
     "run_report": "/workspace/runtime/demo-pass/run-report.json",
     "output_dir": "/workspace/runtime/demo-pass",
     "governance_policy_file": "/workspace/runtime/governance-policy.json",
-    "artifact_manifest_file": "/workspace/runtime/demo-pass/metadata/acowtancy.demo.2026-03-02.artifact-manifest.json",
-    "decision_file": "/workspace/runtime/demo-pass/metadata/acowtancy.demo.2026-03-02.promotion-decision.json"
+    "artifact_manifest_file": "/workspace/runtime/demo-pass/metadata/acme.demo.2026-03-02.artifact-manifest.json",
+    "decision_file": "/workspace/runtime/demo-pass/metadata/acme.demo.2026-03-02.promotion-decision.json"
   }
 }

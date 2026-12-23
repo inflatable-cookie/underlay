@@ -170,7 +170,6 @@ Use [185 - Recipe Map and Testing Matrix](../guides/185-recipe-map-and-testing-m
 Concrete reference families:
 
 - ACME admin route families in `underlay-reference`
-- Dairy learning/content/system route families in `acowtancy/dairy`
 
 Use them to confirm real file/module boundaries after following the Poodle
 guide layer.

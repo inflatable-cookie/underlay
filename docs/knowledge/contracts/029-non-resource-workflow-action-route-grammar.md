@@ -29,14 +29,9 @@ Primary shared sources:
 - [`027-api-canonical-path-cutovers-and-compatibility-retirement.md`](027-api-canonical-path-cutovers-and-compatibility-retirement.md)
 - [`119-helper-search-and-lookup-route-catalogue.md`](119-helper-search-and-lookup-route-catalogue.md)
 
-Reference consumer evidence:
+Reference evidence:
 
 - `underlay-reference/apps/acme-api/crates/api/src/routes/mod.rs`
-- `songsprout/apps/nursery/crates/api/src/routes/artist_task_actions.rs`
-- `acowtancy/apps/farmyard/crates/api/src/routes/admin/learning/variants/reorder/variant.rs`
-- `acowtancy/apps/farmyard/crates/api/src/routes/admin/learning/variants/reorder/preseen.rs`
-- `acowtancy/apps/farmyard/crates/api/src/routes/admin/learning/levels/deletion.rs`
-- `acowtancy/apps/farmyard/crates/api/src/routes/admin/marking/mod.rs`
 
 If these diverge, the contract plus the cleanest current action proofs win.
 
@@ -107,9 +102,9 @@ Preferred patterns:
 
 - `POST /v1/admin/categories/{category_id}/restore`
 - `DELETE /v1/admin/media/{media_id}/purge`
-- `POST /v1/admin/learning/levels/{level_id}/soft-delete`
-- `POST /v1/artist-task-actions/{task_id}/complete`
-- `POST /v1/artist-task-actions/{task_id}/skip`
+- `POST /v1/admin/projects/{project_id}/soft-delete`
+- `POST /v1/task-actions/{task_id}/complete`
+- `POST /v1/task-actions/{task_id}/skip`
 
 Rules:
 
@@ -125,7 +120,7 @@ it may live in a dedicated action family.
 
 Example:
 
-- `/v1/artist-task-actions/{task_id}/complete`
+- `/v1/task-actions/{task_id}/complete`
 
 Rules:
 
@@ -163,7 +158,7 @@ Preferred patterns:
 
 - `PUT /v1/admin/categories/reorder`
 - `PUT /v1/admin/projects/{project_id}/tasks/reorder`
-- `POST /v1/admin/learning/modules/{module_id}/variants/reorder`
+- `POST /v1/admin/projects/{project_id}/variants/reorder`
 
 Rules:
 
@@ -269,7 +264,7 @@ Verdict: `conforming` after the two bounded `g09.059` repairs.
   `/tasks/batch-delete`.
 - resource lifecycle, reorder, dedicated workflow, claim/release, and explicit
   transition routes conform across the fleet.
-- Acowtancy's consistent `batch-soft-delete` vocabulary preserves a narrower
+- a consistent app-owned `batch-soft-delete` vocabulary preserves a narrower
   app-owned lifecycle meaning and is not treated as synonym drift.
 
 The operator chose `:batch-delete` as the canonical suffix, declared the

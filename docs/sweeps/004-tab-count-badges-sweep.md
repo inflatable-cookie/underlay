@@ -30,30 +30,19 @@ For each detail page with tab badges:
 
 ---
 
-## Acowtancy reference patterns
+## Reference patterns
 
-### Good examples (use as template)
+### Good example (use as template)
 
-- `farmyard/crates/db/src/content/documents/queries/detail.rs`
-  - single detail query includes `activity_count` and `exam_edition_count` via SQL subqueries
-- `farmyard/crates/api/src/dto/content.rs`
-  - `DocumentItemDto` exposes `activity_count` and `exam_edition_count`
-- `dairy/src/routes/(app)/content/documents/[documentId]/+page.svelte`
-  - badge uses `document.examEditionCount`
-  - heavy relation tabs are lazy-loaded only when active
-
-- `farmyard/crates/db/src/users/queries/users.rs`
-  - `get_user_with_session_count` includes `active_session_count` and `activity_count`
-- `farmyard/crates/api/src/dto/admin/users.rs`
-  - `UserDetailResponse` exposes both count fields
-- `dairy/src/routes/(app)/users/[userId]/+page.svelte`
-  - badges use `user.activeSessionCount` and `user.activityCount`
+- the detail query includes `*_count` fields via SQL subqueries
+- the detail DTO exposes those count fields
+- the page badge reads the DTO count (for example `entity.itemCount`)
+- heavy relation tabs are lazy-loaded only when active
 
 ### Smell signature example
 
-- `dairy/src/routes/(app)/learning/modules/[moduleId]/+page.svelte`
-  - initial `Promise.all` fetches multiple relation collections
-  - badge counts are derived from relation lengths (`sections`, `bundles`, `preSeenReleases`, etc.)
+- a detail page whose initial `Promise.all` fetches multiple relation collections
+- badge counts derived from relation lengths
 
 This is exactly the pattern this sweep is meant to identify and correct.
 

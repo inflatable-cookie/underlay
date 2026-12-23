@@ -24,8 +24,6 @@ export WEB_REPO="/path/to/myapp-web"
 export UNDERLAY_REPO="/path/to/underlay"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`, `cream`, `underlay`.
-
 ---
 
 ## Step 1 - API payload validation coverage

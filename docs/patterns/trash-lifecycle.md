@@ -89,9 +89,8 @@ Split deletion into three explicit lifecycle steps:
 
 Use these proof families:
 
-- Dairy content trash and learning trash routes
-- corresponding `cattle-grid` trash commands
-- `farmyard` trash/listing routes
+- ACME admin trash routes in `underlay-reference`
+- the corresponding client trash commands and API trash/listing routes
 
 ## Related Recipes
 

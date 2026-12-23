@@ -1,7 +1,7 @@
 # Admin Resource Checklist
 
 The canonical shape for every admin resource in an Underlay consumer. This
-is the checklist version of the pattern proven in acowtancy's Modules admin
+is the checklist version of the pattern proven in a production admin
 and now shared through Underlay. If a resource deviates from this page, it
 is wrong — fix the resource, not the checklist.
 

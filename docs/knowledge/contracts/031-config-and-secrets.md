@@ -11,8 +11,7 @@ struct and `underlay_config::ConfigLoader`, and never calls `std::env::var`.
 
 This contract is normative for the schema, selection, env overrides, validation
 and secrets. [Guide 192](../../guides/192-config-model.md) shows how to use it.
-Live consumers: `underlay-reference` (`apps/acme-api`) and `acowtancy`
-(`apps/farmyard`). `compli-me` and `songsprout` are retired consumers.
+The live proof is `underlay-reference` (`apps/acme-api`).
 
 `ConfigLoader` and the section types ship in 0.13.0 beside the older
 `ConfigStack`, which stays as the low-level file merger. The TypeScript package

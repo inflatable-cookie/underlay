@@ -17,9 +17,9 @@
   }
 
   let {
-    schema = "acow:content/markup",
+    schema = "acme:content/markup",
     initialValue = {
-      schema: "acow:content/markup",
+      schema: "acme:content/markup",
       blocks: [
         {
           type: "markdown",

@@ -33,16 +33,6 @@ Primary shared sources:
 - [`110-admin-template-system.md`](110-admin-template-system.md)
 - [`115-admin-resource-api-shapes.md`](115-admin-resource-api-shapes.md)
 - [`116-canonical-collection-routes-and-query-profiles.md`](116-canonical-collection-routes-and-query-profiles.md)
-- [`docs/sweeps/030-child-collection-capability-convergence-sweep.md`](../../sweeps/030-child-collection-capability-convergence-sweep.md)
-
-Reference consumer evidence:
-
-- `acowtancy/apps/dairy/src/lib/lists/ModulesListPage.svelte`
-- `acowtancy/apps/dairy/src/lib/lists/modules-list/workflow.ts`
-- `acowtancy/apps/dairy/src/lib/lists/ActivitiesList.svelte`
-- `acowtancy/apps/dairy/src/lib/lists/activities-list/domain-fetch.ts`
-- `acowtancy/apps/dairy/src/lib/lists/activities-list/reorder-controller.ts`
-- `acowtancy/packages/cattle-grid/src/commands/learning/modules.ts`
 
 If these diverge, the shared contract wins. Consumer wrappers are evidence, not
 authority.
@@ -56,7 +46,7 @@ pages.
 This family should cover predictable combinations such as:
 
 - root-page and detail-tab reuse over the same resource family
-- constrained scoped browsing, such as pathway-only or level-only slices
+- constrained scoped browsing, such as category-only or project-only slices
 - batch selection and batch actions
 - reorder sessions over the same underlying collection
 - small transform-launch actions that still behave like list-level actions
@@ -124,8 +114,8 @@ The retained hybrid shape may include:
 
 - shared list content presentation
 - scoped constraint inputs from the parent:
-  - `pathwayId`
-  - `levelId`
+  - `categoryId`
+  - `projectId`
   - similar resource-family constraints
 - optional root-shell header behavior
 - optional tab-shell header behavior
@@ -176,7 +166,7 @@ Typical shape:
 - fetch layer:
   explicit domain narrowing
 - shell layer:
-  typed local entity family such as `Outcome | Bundle | PreSeen`
+  typed local entity family such as `Draft | Published | Archived`
 
 This keeps the shell honest after domain splits and stops stale compatibility
 branches from surviving in type signatures after the behavior has already
@@ -270,418 +260,70 @@ Apps own:
 - permission policy
 - domain-specific transform targets
 
-## Current extraction signal
+## Current judgment
 
-The shared lower-helper adoption proof is now explicit in Dairy across:
+Shared lower layer, converged and worth keeping shared:
 
-- `ModulesList`
-- `SectionsList`
-- `AreasList`
-- `OutcomesList`
-- `PreSeenReleasesList`
-- `BundlesList`
-- `PathwaysList`
-- `SyllabusUpdatesList`
-- `AudiosList`
-- `MediaList`
+- selection-mode transition rules and Escape-key exit behavior
+- selection-derived transform-launch state
+- constrained and loaded reorder session lifecycle and conflict recovery
+- constrained collection query assembly (scope ids, search, page/cursor params)
+- selection and batch-delete wiring
+- list content composition (card grid, reorder list, empty/loading/error
+  states)
 
-What has already converged cleanly:
-
-- selection-mode transition rules and Escape-key exit behavior across all ten
-  families
-- selection-derived transform-launch state across `ModulesList`,
-  `SectionsList`, `AreasList`, and `OutcomesList`
-- local constrained reorder session lifecycle and conflict recovery across
-  `SectionsList`, `AreasList`, and `OutcomesList`
-- loaded reorder session lifecycle and conflict recovery for fetch-all reorder
-  flows such as `ModulesList`
-
-What has not converged cleanly yet:
+Not converged, so not shared yet:
 
 - constrained query/filter posture
 - root-vs-tab shell composition
-- reorder item-shaping and presentation-specific display helpers
-- heavier autonomous workflow shells such as `ActivitiesList`
+- reorder item shaping and presentation-specific display helpers
+- heavier autonomous workflow shells
 
-`ActivitiesList` is now the clearest explicit out-of-lane case for this helper
-adoption wave. It is not just another wrapper with local selection glue.
+An autonomous workflow shell that multiplexes several domains is out of lane
+for this helper adoption wave. Its data loading is domain-specific and
+stitched, filtering and client pagination are local, reorder targets vary by
+domain and scope, and transform launch depends on both domain and selection.
+Do not force such a shell onto `EntityList`, and do not keep treating the
+domains as one shell: split at the real shell boundary and keep the remaining
+shell for the domains that still share a capability set.
 
-What made the original shell materially different:
-
-- one shell originally multiplexed three domains:
-  - `Outcome`
-  - `PreSeen`
-  - `Bundle`
-- data loading is domain-specific and stitched:
-  - one mixed activity fetch layer
-  - outcomes/releases/topics side loads
-- filtering is domain-specific and local
-- pagination is local client pagination over filtered in-memory data
-- reorder targets vary by domain and scope:
-  - outcome
-  - grouped outcome-in-area
-  - topic
-  - pre-seen release-in-area
-- transform-launch behavior depends on both domain and current selection
-
-Current judgment:
-
-- do not treat `ActivitiesList` as the next easy shared-helper adoption
-- do not force it onto `EntityList`
-- do not read its local `selection-controller` or `reorder-controller` as proof
-  that Underlay needs a second retained template shell yet
-- if it moves, it should be a separate decomposition lane around:
-  - domain split
-  - data loading split
-  - reorder target resolution
-  - transform-launch state
-
-First decomposition map:
-
-- domain-specific data loading
-  - the original mixed fetch layer branched across:
-    - outcome-in-module
-    - area-wide outcomes plus outcome side load
-    - pre-seen area plus release side load
-    - bundle topic
-    - bundle-wide activities plus topic side load
-- domain-specific filter/query state
-  - `Outcome`
-    - search
-    - outcome filter
-  - `PreSeen`
-    - search
-    - release filter
-  - `Bundle`
-    - search
-    - topic filter
-- reorder target resolution
-  - outcome direct
-  - grouped outcome-in-area
-  - topic direct
-  - pre-seen release-in-area
-- transform-launch state
-  - `Outcome` and `Bundle` support selection-derived copy/move targets
-  - `PreSeen` does not share that transform posture
-
-Current best next sequence:
-
-1. split the domain-specific data loaders into explicit per-domain loaders
-2. split reorder target resolution so it stops living behind one mixed
-   `domain` switch
-3. re-check whether `Outcome`, `PreSeen`, and `Bundle` still belong in one
-   shell after those seams are explicit
-4. only then decide whether any shared lower helper should move up from app
-   local code into Underlay
-
-Current implementation state:
-
-- first four steps landed
-- `ActivitiesList` now dispatches across explicit per-domain loaders:
-  - `fetchOutcomeActivitiesData(...)`
-  - `fetchPreSeenActivitiesData(...)`
-  - `fetchBundleActivitiesData(...)`
-- `ActivitiesList` now dispatches across explicit per-domain reorder
-  controllers:
-  - `createOutcomeActivitiesReorderController(...)`
-  - `createPreSeenActivitiesReorderController(...)`
-  - `createBundleActivitiesReorderController(...)`
-- `ActivitiesList` now dispatches across explicit per-domain filter helpers:
-  - `filterOutcomeActivities(...)`
-  - `filterPreSeenActivities(...)`
-  - `filterBundleActivities(...)`
-- the shell now builds per-domain filter options explicitly:
-  - `buildOutcomeActivitiesFilterOptions(...)`
-  - `buildPreSeenActivitiesFilterOptions(...)`
-  - `buildBundleActivitiesFilterOptions(...)`
-- `ActivitiesList` now dispatches across explicit per-domain transform state:
-  - `Outcome` transform-launch state
-  - `Bundle` transform-launch state
-  - `PreSeen` no-transform branch
-- first shell split landed
-- `PreSeen` now has a dedicated consumer shell in Dairy:
-  - `PreSeenActivitiesList.svelte`
-- the remaining `ActivitiesList` shell now supports only:
-  - `Outcome`
-  - `Bundle`
-
-That split matters. It means the first shared hybrid extraction should stay at
-the lower controller/helper layer. It is still too early to freeze a retained
-shared shell around the richer wrapper behavior.
-
-## Current shell comparison result
-
-The current Dairy proof set does **not** yet justify a second retained shared
-template shell.
-
-After the lower-controller extraction work, the remaining wrapper differences
-cluster around app-owned shell concerns:
-
-- constrained query/filter combinations
-- local add-link derivation from current scoped filters
-- page-vs-tab header posture and back-link wording
-- resource-specific reorder item shaping and display helpers
-- delete-dialog variants and other domain-owned shell glue
-
-That is not one clean cross-site shell yet. It is a set of app-owned wrapper
-differences sitting over an increasingly shared lower controller layer.
-
-Current platform judgment:
+Shell judgment:
 
 - keep extracting shared lower controllers and helpers
 - keep `EntityList` as the retained shared shell for plain child collections
-- do **not** add a second retained hybrid template shell yet
-- revisit only if another consumer family proves the same remaining shell
-  posture after lower-controller convergence
-- workflow-heavy pages outside this hybrid boundary
+- split root shell and child shell over shared lower controllers
+- do **not** add a second retained hybrid template shell until at least one
+  more consumer family proves the same capability set after lower-controller
+  convergence
+- treat cursor-style pagination as compatibility debt to reduce, not as a new
+  shared default posture
 
-Current shell judgment for the activities family:
-
-- do **not** keep treating `Outcome`, `PreSeen`, and `Bundle` as one coherent
-  shell family
-- `PreSeen` was the real first split
-- the remaining `ActivitiesList` shell is now the authoring shell for:
-  - `Outcome`
-  - `Bundle`
-- the fetch layer and shell-local helper types should narrow to that split
-  instead of carrying the broader transport union through local state
-
-Why:
-
-- `PreSeen`
-  - has release-scoped filtering
-  - has area-plus-release reorder targets
-  - has no transform-launch posture
-  - has distinct empty/add-state wording
-- `Outcome` and `Bundle`
-  - both still carry transform-launch behavior
-  - both still behave more like authoring collections than release-scoped
-    operational lists
-
-Current recommended next shape:
-
-- split `PreSeen` into its own shell first
-- then reassess whether `Outcome` and `Bundle` still earn one shared shell or
-  should separate further
-
-That is a better next move than either:
-
-- freezing the current one-shell `ActivitiesList`
-- or forcing all three domains onto `EntityList`
-
-Current implementation state for that judgment:
-
-- first shell split landed
-- `PreSeen` now has a dedicated consumer shell in Dairy:
-  - `PreSeenActivitiesList.svelte`
-- the area detail tab no longer mounts the broader `ActivitiesList` for the
-  `PreSeen` branch
-- `ActivitiesList` is now explicitly the `Outcome` / `Bundle` shell
-
-Current reassessment after the `PreSeen` split:
-
-- keep `Outcome` and `Bundle` in one shell for now
-- do **not** force a second split yet
-
-Why they still cluster more honestly than `PreSeen`:
-
-- both remain activity-authoring surfaces rather than release-scoped activity
-  management
-- both still support transform-launch behavior from current selection
-- both still use the same visible shell pieces:
-  - `ActivitiesHeaderActions`
-  - `ActivitiesFilterBar`
-  - `ActivitiesListContent`
-  - `ActivitiesDeleteDialogs`
-- both still fit the same high-level interaction model:
-  - fetch activities
-  - optional filter within current authoring scope
-  - optional reorder within current authoring scope
-  - batch delete
-  - selection-derived copy/move actions
-
-What is still different but not yet split-worthy:
-
-- `Outcome`
-  - outcome filter
-  - outcome and grouped outcome-in-area reorder targets
-- `Bundle`
-  - topic filter
-  - topic reorder target
-
-Current judgment:
-
-- `PreSeen` was the real shell boundary
-- `Outcome` and `Bundle` still earn one shared consumer shell until another
-  proof shows their remaining divergence is costly enough to split
-
-## Assessment Questions
-
-- is the best next shape:
-  - `EntityList` with a small extension set
-  - one new retained hybrid collection shell
-  - or a clean split root shell plus child shell
-- which current consumer wrappers really share the same capability set
-- where does cursor compatibility block convergence versus where is it only a
-  local implementation habit
-- how much of the current hybrid behavior belongs in templates versus patterns
-
-## Design Comparison: `ModulesList`
-
-`ModulesList` is the reference case because it combines:
-
-- root and tab reuse
-- constrained pathway/level slices
-- cursor-style runtime pagination
-- batch delete
-- reorder sessions
-- selection-derived transform launches
-
-### Option 1 - Extend `EntityList`
-
-This would mean teaching `EntityList` to absorb the remaining hybrid concerns.
-
-What already fits today:
-
-- batch actions
-- selection mode
-- reorder mode
-- add actions
-- query ownership hooks
-- reorder error recovery hook
-
-What does **not** fit cleanly today:
-
-- cursor-style runtime pagination as a first-class posture
-- root-vs-tab shell differences in one surface
-- scoped transform-launch actions derived from current selection
-- constrained root/tab filter posture without pushing more app-specific shell
-  logic into list props
-
-Judgment:
-
-- good long-term only if the backend posture is already page-shaped and the
-  root/tab split has already been clarified
-- weak near-term answer for `ModulesList` as it exists now
-
-### Option 2 - New retained hybrid collection shell
-
-This would add a second top-level shared collection-shell surface above the
-same lower controllers.
-
-Benefits:
-
-- one explicit shared answer for repeated hybrid list behavior
-- keeps `EntityList` cleaner
-- could own root/tab context, constrained filters, and transform-launch actions
-  more directly
-
-Risks:
-
-- easy to create a second everything-shell
-- duplicates template-level surface area before the true common subset is
-  proven across more than one family
-- may freeze current consumer quirks into public API too early
-
-Judgment:
-
-- plausible later
-- too early as the first move unless another wrapper family proves the same
-  capability set
-
-### Option 3 - Split root shell and child shell over shared lower controllers
-
-This means:
-
-- keep one root-page collection shell for root-specific concerns
-- keep one child-shell surface for tab-constrained use
-- share lower controllers and presentational primitives underneath
-
-Benefits:
-
-- matches the real strongest boundary in `ModulesList`
-- avoids forcing root-page concerns into child tabs
-- avoids inventing a broad second retained shell too early
-- lets page-shaped tab consumers move toward `EntityList` separately
-- keeps cursor compatibility explicit where it still exists
-
-Risks:
-
-- still leaves some duplicated consumer code until the lower shared shape is
-  extracted cleanly
-- requires discipline to avoid creating two unrelated shells
-
-Judgment:
-
-- best current direction
-
-## Current Recommendation
-
-For the first implementation pass, prefer:
-
-1. split root shell and child shell over shared lower controllers
-2. keep `EntityList` as the default answer for plain page-shaped child
-   collections
-3. do **not** add a new retained hybrid shell until at least one more consumer
-   family proves the same capability set
-4. treat cursor-style pagination as compatibility debt to reduce, not as a new
-   shared default posture
-
-This is the smallest move that preserves function and still pushes the platform
-toward one predictable family of shapes.
-
-## Implementation Decomposition: `ModulesList`
-
-`ModulesList` should be decomposed into three layers before any broad rewrite.
+Remaining wrapper differences are app-owned shell concerns: constrained
+query/filter combinations, add-link derivation from scoped filters,
+page-vs-tab header posture and back-link wording, resource-specific reorder
+item shaping, and delete-dialog variants.
 
 ### Root-shell concerns
 
-These are root-page specific or primarily root-page specific:
+Root-page specific, not child-tab requirements by default:
 
 - page header section and back-link posture
-- unconstrained pathway filter dropdown
-- root-level default source context
-- root-level "all pathways" browsing posture
+- unconstrained scope filter dropdown
+- root-level default source context and "all items" browsing posture
 - root-page trash entrypoint wording
-
-These should not be treated as child-tab requirements by default.
 
 ### Child-shell concerns
 
-These are still legitimate in tabs, but should stay explicitly child-scoped:
+Legitimate in tabs, but explicitly child-scoped:
 
-- parent-provided pathway or level constraint
+- parent-provided scope constraint
 - child-shell title/count posture
 - parent-provided source context
-- add actions that remain scoped to current parent context
-- selection and reorder visibility only when the scoped collection actually
-  supports them
-
-These are the likely basis for a narrower shared child shell if `EntityList`
-still proves too small.
-
-### Shared lower helper candidates
-
-These are the strongest extraction targets because they are not really
-root-vs-tab concerns:
-
-- constrained collection query assembly:
-  - scope ids
-  - search
-  - page/cursor params
-- selection and batch-delete wiring
-- reorder session orchestration and conflict recovery
-- transform-launch state derived from current selection
-- list content composition:
-  - card grid
-  - reorder list
-  - empty/loading/error states
-
-This lower layer is where most reusable value sits today.
+- add actions scoped to the current parent context
+- selection and reorder visibility only when the scoped collection supports
+  them
 
 ### What should not be extracted first
-
-Do not start by extracting:
 
 - page header wording
 - source-context labels
@@ -690,23 +332,15 @@ Do not start by extracting:
 
 Those are app-facing leaves, not the shared shape.
 
-## First Extraction Sequence
+## Assessment Questions
 
-Use this order for the first real implementation pass:
-
-1. separate root-shell and child-shell concerns in the consumer wrapper
-2. extract lower list-workflow helpers that both shells can reuse
-3. reassess the remaining child shell:
-   - can it now sit on `EntityList`
-   - or does it still justify a retained hybrid child shell
-4. only after that, decide whether root-shell composition also deserves a
-   shared retained surface
+- which wrappers really share the same capability set
+- where cursor compatibility blocks convergence versus where it is only a
+  local implementation habit
+- how much of the hybrid behavior belongs in templates versus patterns
 
 ## Next Task
 
-Use `ModulesList` as the first implementation case for the recommended split:
-
-1. identify what should become shared lower controller/composition helpers
-2. separate root-shell concerns from child-shell concerns
-3. re-check whether the remaining child shell still needs anything beyond
-   `EntityList` plus shared lower helpers
+Reassess the remaining child shell after the lower helpers are shared: can it
+sit on `EntityList` plus shared lower helpers, or does it still justify a
+retained hybrid child shell?

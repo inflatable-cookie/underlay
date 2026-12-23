@@ -196,7 +196,7 @@ release notes after 0.13.x.
 - Upgrade notes, adopting `ConfigLoader`:
   - Impact class: `additive`, with `deprecation` of the bridged names below. No
     app changes behaviour until it calls `ConfigLoader`.
-  - Affected consumers: `underlay-reference`, `acowtancy`.
+  - Affected consumers: `underlay-reference` and one other consumer app.
   - Required actions, when adopting:
     - Move TOML to the Contract 031 schema, make `default.toml` environment
       neutral, delete `app.environment`, and list app tables in `app.namespaces`.
@@ -234,7 +234,7 @@ release notes after 0.13.x.
   - Impact class: `deprecation` for legacy `.txt` manifests (`additive` for
     `config/env.toml`, `--live`, `migrate`, and `assert_env_keys_declared`);
     `scripts/check-env-manifest.sh` and the `.txt` example templates are removed.
-  - Affected consumers: `underlay-reference`, `acowtancy`.
+  - Affected consumers: `underlay-reference` and one other consumer app.
   - Required actions, when adopting:
     - Run `underlay-env-authority migrate --write .` to draft `config/env.toml`,
       review `consumers`, `required`, `when`, and `[blueprint_services]`, and
@@ -332,7 +332,7 @@ release notes after 0.13.x.
 - Impact class: additive checker surface and reporting precision; no public Rust
   or TypeScript API break. `v0.11.1` had no allowance path for this rule, so a
   loop that was reported before stays reported unless its site opts in.
-- Affected consumers: `underlay-reference`, `compli-me`, `acowtancy`. The
+- Affected consumers: `underlay-reference` and two other consumer apps. The
   per-loop marker is opt-in adoption; keeping the current rule disabled or
   skipped is not the intended resolution.
 - Required actions:
@@ -359,7 +359,7 @@ release notes after 0.13.x.
 - `tools/guardrails`: fixed a module-scope scanner regression introduced in `v0.11.0` where inline object type literals in function return annotations (such as `Promise<{ token: string; fetchFn: typeof fetch } | null>` or `{ credential: string; sessionId: string } | null`) prematurely closed `functionDepth`, causing function bodies to be scanned as module scope. Also treated direct `typeof <identifier>` operands and `typeof localStorage` / `typeof sessionStorage` checks as guarded SSR contexts.
 
 ### Changed
-- Documentation: recorded the operator ruling retiring `songsprout` from the active consumer-app sweep family (`underlay-reference`, `compli-me`, `acowtancy`).
+- Documentation: recorded the operator ruling retiring a consumer app from the active consumer-app sweep family.
 
 ## [0.11.0] - 2026-11-23
 
@@ -409,7 +409,7 @@ release notes after 0.13.x.
   `@inflatable-cookie/nightfire` `>=0.6.0 <0.7`).
 - Impact class: `breaking`.
 - Affected consumers: all Rust and TypeScript consumers adopting `0.11.0`
-  (`underlay-reference`, `acowtancy`, `compli-me`, `songsprout`).
+  (`underlay-reference` and three other consumer apps).
 - Required actions:
 - Pin the `v0.11.0` tag on every Underlay Rust and TypeScript declaration,
   update Nightfire pins to `v0.6.0` / `>=0.6.0 <0.7`, ensure Rust toolchain
@@ -525,7 +525,7 @@ release notes after 0.13.x.
   stack (`default.toml`, the environment overlay and `local.toml`).
 - Affected consumers: monorepo consumers that call
   `discover_config_dir(None)` from a nested app directory, including Underlay
-  Reference and compli-me. Apps with `./config` or `../config`, or a config
+  Reference and one other consumer app. Apps with `./config` or `../config`, or a config
   directory environment variable, are unchanged.
 - Required actions:
 - Pin the new tag on every Underlay Rust and TypeScript declaration and

@@ -213,13 +213,6 @@ Current live admin coverage includes:
 
 - `underlay-reference/apps/acme-admin`
   - media trash
-- `acowtancy/dairy`
-  - content trash
-  - learning trash
-  - media trash
-- `contact-patch/cp-admin`
-  - media trash
-  - chapter trash
 
 ## See also
 

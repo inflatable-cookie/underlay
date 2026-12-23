@@ -20,8 +20,6 @@ export ADMIN_REPO="/path/to/myapp-admin"
 export WEB_REPO="/path/to/myapp-web"
 ```
 
-Acowtancy mapping: `underlay`, `dairy`, `cream`.
-
 ---
 
 ## Step 1 - Build interactive surface inventory

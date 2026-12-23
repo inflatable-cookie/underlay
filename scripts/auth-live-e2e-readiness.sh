@@ -12,15 +12,16 @@ read_local_path() (
 
 UNDERLAY_REFERENCE_DIR="${UNDERLAY_REFERENCE_DIR:-$(read_local_path UNDERLAY_REFERENCE_DIR)}"
 : "${UNDERLAY_REFERENCE_DIR:?Set UNDERLAY_REFERENCE_DIR to the consumer root}"
-ACOWTANCY_DIR="${ACOWTANCY_DIR:-$(read_local_path ACOWTANCY_DIR)}"
-: "${ACOWTANCY_DIR:?Set ACOWTANCY_DIR to the consumer root}"
+SECOND_APP_DIR="${SECOND_APP_DIR:-$(read_local_path SECOND_APP_DIR)}"
+: "${SECOND_APP_DIR:?Set SECOND_APP_DIR to the second consumer root}"
 
 REFERENCE_API_ORIGIN="${REFERENCE_API_ORIGIN:-https://api.acme.test}"
 REFERENCE_ADMIN_ORIGIN="${REFERENCE_ADMIN_ORIGIN:-https://admin.acme.test}"
 REFERENCE_FRONT_ORIGIN="${REFERENCE_FRONT_ORIGIN:-https://acme.test}"
-FARMYARD_ORIGIN="${FARMYARD_ORIGIN:-https://farmyard.acowtancy.test}"
-DAIRY_ORIGIN="${DAIRY_ORIGIN:-https://dairy.acowtancy.test}"
-CREAM_ORIGIN="${CREAM_ORIGIN:-https://acowtancy.test}"
+SECOND_APP_ENV_CONSUMER="${SECOND_APP_ENV_CONSUMER:-api}"
+SECOND_APP_API_ORIGIN="${SECOND_APP_API_ORIGIN:-https://api.other.test}"
+SECOND_APP_ADMIN_ORIGIN="${SECOND_APP_ADMIN_ORIGIN:-https://admin.other.test}"
+SECOND_APP_FRONT_ORIGIN="${SECOND_APP_FRONT_ORIGIN:-https://other.test}"
 SKIP_GOOGLE_OAUTH_CHECKS="${SKIP_GOOGLE_OAUTH_CHECKS:-0}"
 PASS=0
 FAIL=0
@@ -71,14 +72,14 @@ http_check 'Acme API passkey login' "$REFERENCE_API_ORIGIN/v1/auth/passkeys/logi
 http_check 'Acme admin login' "$REFERENCE_ADMIN_ORIGIN/login" '^(200|30[12378])$'
 http_check 'Acme front login' "$REFERENCE_FRONT_ORIGIN/login" '^(200|30[12378])$'
 
-printf '\n## Acowtancy: Farmyard, Dairy, Cream\n'
-check_posture "$ACOWTANCY_DIR" Acowtancy farmyard-api
-http_check 'Farmyard login' "$FARMYARD_ORIGIN/v1/auth/login" '^(400|401|403|405|415|422)$'
-http_check 'Farmyard passkey login' "$FARMYARD_ORIGIN/v1/auth/passkeys/login/start" '^(400|401|403|405|415|422)$'
+printf '\n## Second app: API, admin, front\n'
+check_posture "$SECOND_APP_DIR" 'Second app' "$SECOND_APP_ENV_CONSUMER"
+http_check 'Second app API login' "$SECOND_APP_API_ORIGIN/v1/auth/login" '^(400|401|403|405|415|422)$'
+http_check 'Second app API passkey login' "$SECOND_APP_API_ORIGIN/v1/auth/passkeys/login/start" '^(400|401|403|405|415|422)$'
 if [[ "$SKIP_GOOGLE_OAUTH_CHECKS" != 1 ]]; then
-  http_check 'Farmyard Google OAuth start' "$FARMYARD_ORIGIN/v1/auth/oauth/google/start" '^(200|30[12378]|400|401|403|405|422)$'
+  http_check 'Second app API Google OAuth start' "$SECOND_APP_API_ORIGIN/v1/auth/oauth/google/start" '^(200|30[12378]|400|401|403|405|422)$'
 fi
-http_check 'Dairy login' "$DAIRY_ORIGIN/login" '^(200|30[12378])$'
-http_check 'Cream login' "$CREAM_ORIGIN/login" '^(200|30[12378])$'
+http_check 'Second app admin login' "$SECOND_APP_ADMIN_ORIGIN/login" '^(200|30[12378])$'
+http_check 'Second app front login' "$SECOND_APP_FRONT_ORIGIN/login" '^(200|30[12378])$'
 printf '\nSummary: %s pass, %s blocked\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 2
