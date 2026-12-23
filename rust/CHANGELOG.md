@@ -6,6 +6,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Account stored shapes, step 1 of the shared sign-in flows (additive, apart from
+  the rename below).** `underlay-auth` gains an `accounts` feature with the flow types,
+  `check_schema` and `security_changed`. Migration `0004_account_stored_shapes.sql`
+  adds the tables, columns, checks and indexes in
+  [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#stored-shapes).
+  It renames the plural auth tables, which a build using those names cannot run on, so
+  read the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-stored-shapes)
+  before copying it. `underlay-jobs` gains `postgres::tasks::accounts`, with clean-up
+  jobs for the new names; its `accounts` feature adds the inactive-account job. The older
+  jobs are unchanged.
 - **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
   now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
   shutdown variants for `JobRunner`, the Postgres notification runner, and

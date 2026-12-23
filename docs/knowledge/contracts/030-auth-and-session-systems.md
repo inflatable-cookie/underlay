@@ -18,7 +18,7 @@ This contract covers:
 - shared auth state persistence seams
 - browser auth commands, token/session stores, and retained auth workflow shells
 - whole sign-in and account flows, their stored shapes, and how consumers adopt
-  them ([Account Flows](#account-flows), decided but not built)
+  them ([Account Flows](#account-flows), being built in steps)
 
 It does not define app-local route structure, role policy, user-profile shape,
 or product-specific account UX. Those depend on this layer and belong elsewhere.
@@ -46,6 +46,8 @@ Primary:
 - [`rust/crates/underlay-auth/src/totp/mod.rs`](../../../rust/crates/underlay-auth/src/totp/mod.rs)
 - [`rust/crates/underlay-auth/src/email_totp/mod.rs`](../../../rust/crates/underlay-auth/src/email_totp/mod.rs)
 - [`rust/crates/underlay-auth/src/webauthn/mod.rs`](../../../rust/crates/underlay-auth/src/webauthn/mod.rs)
+- [`rust/crates/underlay-auth/src/accounts/mod.rs`](../../../rust/crates/underlay-auth/src/accounts/mod.rs)
+- [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
 - [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
@@ -63,7 +65,7 @@ Supporting:
 - [`docs/knowledge/architecture/055-account-database-schema.md`](../architecture/055-account-database-schema.md)
 
 If these diverge, the shared code wins, except in [Account Flows](#account-flows),
-which describes code not yet written. The schema docs are evidence, not current
+which also describes steps not yet written. The schema docs are evidence, not current
 authority.
 
 ## Contract Goal
@@ -574,7 +576,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22, not built. [Build steps](#build-steps) gives the
+Status: decided 2026-12-22. Step 1 is built. [Build steps](#build-steps) gives the
 order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -665,10 +667,10 @@ These changes raise the version in their own transaction:
 | Sign out everywhere, or support ending sessions | Those chosen end |
 
 Raising it also closes the account's other unfinished codes, challenges and action
-proofs, and every unfinished `entry` and `google_confirm` code sent to its address. The
-change claims its own proof first, so that proof has done its work.
-Sessions store no version, so a session meant to stay, stays. Anything the change
-creates afterwards takes the new version.
+proofs, and every unfinished `entry`, `google_confirm` and `contact_confirm` code sent
+to its address. The change claims its own proof first, so that proof has done its
+work. Sessions store no version, so a session meant to stay, stays. Anything the
+change creates afterwards takes the new version.
 
 Adding a method, raising a session, unlocking and opening set-up do not raise it.
 What they affect is read again under the lock.
@@ -909,6 +911,7 @@ One store and one service for every emailed code.
 | Purpose | Code | Action proof |
 | --- | --- | --- |
 | `entry`, `google_confirm` | To an address that may have no account | None |
+| `contact_confirm` | To an address someone gives for optional mail | None |
 | `login` | Second step after a password | None |
 | `email_verify` | Proves the account's address in a session | None |
 | `email_new_address` | To the new address in an address change | None |
@@ -923,20 +926,26 @@ on something bigger. `sensitive_action` is not a shared purpose, and no shared a
 accepts it. A product's own code may use it until the step that moves that action.
 
 States: `live` → `used`, `expired`, `used up` or `replaced`. The subject is the
-address for `entry` and `google_confirm`, and the account for everything else.
+address for `entry`, `google_confirm` and `contact_confirm`, and the account for
+everything else.
 
-- `entry`, `google_confirm` and `password_reset` can be started without signing in. They
-  use attempt IDs and allow several live codes, as
-  [email entry](#flow-email-entry-with-or-without-an-account) describes, so nobody can
-  kill another person's code by starting again. A reset request returns an attempt ID
-  whether or not there is an account.
+- `entry`, `google_confirm`, `contact_confirm` and `password_reset` can be started
+  without signing in. They use attempt IDs and allow several live codes, as [email
+  entry](#flow-email-entry-with-or-without-an-account) describes, so nobody can kill
+  another person's code by starting again. A reset request returns an attempt ID whether
+  or not there is an account.
 - Everything else has one live code per purpose and subject.
 - A code [stops counting](#when-a-proof-stops-counting) when the account changes.
-- `entry` and `google_confirm` codes never store an account or version, even if the
-  address has an account: it may be created, or move to another address, before the code
-  is used. Raising the version closes them by address instead. Finish claims the code
-  with the account locked, and only if it is still open, so one already being checked
-  fails too. A code to an address the account has left no longer leads to it.
+- `entry`, `google_confirm` and `contact_confirm` codes never store an account or
+  version, even if the address has an account: it may be created, or move to another
+  address, before the code is used. Raising the version closes them by address instead.
+  Finish claims the code with the account locked, and only if it is still open, so one
+  already being checked fails too. A code to an address the account has left no longer
+  leads to it.
+- A correct `contact_confirm` code proves only that the person held that address when
+  they used it. It never creates an account, starts or raises a session, verifies an
+  account's address or counts as any sign-in proof. The time it was used is the
+  `address_proved_at` of a [consent record](061-message-delivery-and-consent.md#consent-change).
 
 | Refusal | When |
 | --- | --- |
@@ -1596,8 +1605,9 @@ once.
 - Delete authenticators that were never finished. Give a finished one with no
   `auth.totp_credential` row an empty one, so it stays on, without recovery codes.
 - Where a session's `is_active` and `status` disagree, end it.
-- Copy a product's own second-factor columns on the session into `auth_methods`.
-  Drop them once nothing reads them.
+- Copy a product's own second-factor columns on the session into `auth_methods`. The
+  canonical migration reads `mfa_method` and `mfa_verified_at`; a product with other
+  names edits its copy. Drop them once nothing reads them.
 - `email_verified_at` starts empty, so the next emailed sign-in counts as a
   [first proof](#unproved-addresses) and clears older passwords and some passkeys.
   Fill it only from evidence that a code was used at that address.
@@ -1706,7 +1716,7 @@ tables:
 | Column | Type | Null | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | `UUID` | No | `gen_random_uuid()` | Primary key. Also the attempt ID, so it is random, never time-ordered |
-| `user_id` | `UUID` | Yes | None | Null for `entry` and `google_confirm`, always. Set for every other purpose |
+| `user_id` | `UUID` | Yes | None | Null for `entry`, `google_confirm` and `contact_confirm`, always. Set for every other purpose |
 | `email` | `TEXT` | No | None | Where the code went, folded |
 | `purpose` | `TEXT` | No | None | [The list](#flow-one-time-codes) |
 | `target_id` | `TEXT` | Yes | None | What the action is on, copied to the action proof |
@@ -1722,7 +1732,8 @@ tables:
 - Unique index: `(user_id, purpose)` where `user_id` is not null, `used_at` is null and
   `purpose` is not `password_reset`.
 - Indexes, not unique: `(purpose, lower(email COLLATE "C"))` where `user_id` and
-  `used_at` are null, which finds, counts and closes `entry` and `google_confirm` codes;
+  `used_at` are null, which finds, counts and closes `entry`, `google_confirm` and
+  `contact_confirm` codes;
   `user_id` where it is not null;
   `expires_at`.
 
@@ -1795,7 +1806,7 @@ minutes, so a later redesign loses only those in flight.
 | `refresh_token_version` | `INTEGER` | No | None | |
 | `access_token_expires_at`, `refresh_token_expires_at` | `TIMESTAMPTZ` | No | None | |
 | `ip_address`, `user_agent` | `TEXT` | Yes | None | |
-| `auth_methods` | `JSONB` | No | `[]` | New. Proofs used, as `{method, at}`: at sign-in, then each raise. Empty means an older session, which is basic |
+| `auth_methods` | `JSONB` | No | `[]` | New. Proofs used, as `{method, at}`: at sign-in, then each raise. A method is `password`, `email_totp`, `totp`, `recovery_code`, `passkey` or `oauth_google`. Empty means an older session, which is basic |
 | `authenticated_at` | `TIMESTAMPTZ` | Yes | None | New. Last full sign-in or raise. Null falls back to `created_at` |
 | `absolute_expires_at` | `TIMESTAMPTZ` | Yes | None | New. Latest end. Null falls back to the setting |
 | `idle_timeout_secs` | `INTEGER` | Yes | None | New. Null means no idle limit. Counted from `last_used_at` |
@@ -1908,7 +1919,9 @@ and 5, not with the build steps below.
 It lives in `underlay_auth::accounts`, behind an `accounts` feature. It uses the
 existing `session`, `password`, `totp`, `webauthn`, `oauth` and `ratelimit`
 modules, and Postgres directly. Names may be tidied while building; the split
-may not.
+may not. Step 1 has the plain types, `check_schema` and `security_changed`. The two
+traits, and the message and alert types they take, come with the steps that first
+call them.
 
 ```rust
 /// What the product supplies. `conn` is the flow's open transaction.
@@ -2194,8 +2207,10 @@ New tests, in Underlay, on real Postgres:
   sessions end or stay as the table says
 - a password being checked, a second step waiting and a passkey being checked while the
   password changes, the account is suspended or the passkey is removed: no session
-- `entry` and `google_confirm` codes sent before each such change, with one already being
-  checked: closed, also when the account was created after the code was sent
+- `entry`, `google_confirm` and `contact_confirm` codes sent before each such change, with
+  one already being checked: closed, also when the account was created after the code was sent
+- a correct `contact_confirm` code: no account, session or raise, nothing verified, and
+  refused by every sign-in flow; an `entry` or `google_confirm` code does not pass for it
 - a reset proof finished after an address change: refused, and nothing is verified
 - a row for a known account with no version, as an older build writes it: refused
 - pairs of flows on one account in both orders, two accounts swapping addresses, a
@@ -2374,9 +2389,9 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 
 | Step | Underlay adds | The product |
 | --- | --- | --- |
-| 1. Shapes | Migration, types, schema check, singular names, `security_changed` | Runs the [counts](#stored-shapes) first. Migrates. Moves its clean-up schedules. Confirms every environment has an encryption key |
+| 1. Shapes (built) | Migration, types, schema check, singular names, `security_changed` | Runs the [counts](#stored-shapes) first. Migrates. Moves its clean-up schedules. Confirms every environment has an encryption key |
 | 2. Sessions | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
-| 3. Codes | One code store, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
+| 3. Codes | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
 | 4. Email entry | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |

@@ -765,6 +765,18 @@ registry.register(
 | RecoverAbandonedJobsJob | `recover_abandoned_jobs` | Every 5 min | 5-min stall timeout |
 | PurgeErrorLogsJob | `purge_error_logs` | Daily 4 AM | 90-day retention |
 
+Once an app has applied `underlay-auth` migration `0004`, the auth tables have
+singular names. Schedule these from `tasks::accounts` instead of the older auth jobs,
+in the same release as the migration:
+
+| Task | Job Type | Recommended Schedule | Replaces |
+|------|----------|---------------------|----------|
+| PurgeSessionsJob | `purge_account_sessions` | Every 15 min | `purge_expired_sessions` |
+| PurgeSignInStatesJob | `purge_account_states` | Hourly | `purge_auth_states` |
+| PurgeActionProofsJob | `purge_account_action_proofs` | Hourly | `purge_verification_sessions` |
+| PurgeLoginAttemptsJob | `purge_account_login_attempts` | Daily 3 AM | `purge_login_attempts` |
+| SuspendInactiveAccountsJob (`accounts` feature) | `suspend_quiet_accounts` | Daily | `suspend_inactive_accounts` |
+
 ### Example: Full Registration
 
 ```rust
@@ -796,7 +808,7 @@ pub fn scheduled_task_definitions() -> Vec<ScheduledTaskDefinition> {
 }
 ```
 
-These tasks use standard Underlay table names (`auth.sessions`, `platform.job`, etc.) and work with any Underlay application that has run the standard migrations.
+These tasks use standard Underlay table names (`auth.sessions` or `auth.session`, `platform.job`, etc.) and work with any Underlay application that has run the standard migrations.
 
 ## Outbox Pattern for Domain Events
 

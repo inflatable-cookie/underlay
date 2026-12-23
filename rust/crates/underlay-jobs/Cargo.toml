@@ -15,6 +15,7 @@ sqlx = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 tracing = { workspace = true }
+underlay-auth = { path = "../underlay-auth", optional = true }
 underlay-core = { workspace = true }
 uuid = { workspace = true, optional = true }
 
@@ -24,6 +25,7 @@ underlay-testing = { path = "../underlay-testing" }
 
 [features]
 default = []
+accounts = ["postgres", "dep:underlay-auth", "underlay-auth/accounts"]
 events = []
 postgres = [
   "events",

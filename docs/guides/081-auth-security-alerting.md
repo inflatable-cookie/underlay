@@ -110,6 +110,12 @@ Behavior:
 - status transitions to `suspended` with `auth.users.suspension_reason = inactive_account_auto_suspend`,
 - active sessions are revoked with reason `inactive_account_auto_suspend`.
 
+After `underlay-auth` migration `0004`, use
+`tasks::accounts::SuspendInactiveAccountsJob` (`accounts` feature) instead. It reads
+no role column: your `InactiveAccountPolicy` says which accounts may be suspended, so
+leave staff out there. The alert tables are then `auth.login_attempt` and
+`auth.security_alert_event`.
+
 Reactivation policy:
 
 - self-service password reset should only unsuspend accounts with `suspension_reason = inactive_account_auto_suspend`,

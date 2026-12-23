@@ -42,6 +42,40 @@ Check with `effigy rust:test:db -- -p underlay-delivery`. Way back: the previous
 leaving the empty tables. Rules:
 [contract 061](../knowledge/contracts/061-message-delivery-and-consent.md).
 
+## Unreleased: account stored shapes
+
+Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames
+the plural auth tables, and `sync-migrations` copies it. Do not apply it until the
+app's own queries use the new names. The previous build cannot run after a rename, so
+agree a way back first.
+
+| Old | New |
+| --- | --- |
+| `auth.credentials` | `auth.credential` |
+| `auth.sessions` | `auth.session` |
+| `auth.auth_state` | `auth.state` |
+| `auth.verification_sessions` | `auth.verification_session` |
+| `auth.login_attempts` | `auth.login_attempt` |
+| `auth.security_alert_events` | `auth.security_alert_event` |
+
+1. Apply migration `0003` first, or your port of it.
+2. Try `0004` on a copy of your data. It stops, with a count and no change, if
+   addresses clash once `A`–`Z` is folded, a passkey or Google link has no ID, or two
+   links share a Google ID. It warns about addresses with outer spaces or other
+   capitals.
+3. Change `ON CONFLICT` clauses, and error handling, that name the old address rule. The
+   only uniqueness rule left is `lower(email COLLATE "C")`.
+4. Update queries, views, functions and triggers that name the old tables. Pass
+   `auth.state` to `AuthStateStore`, and schedule the
+   [new clean-up jobs](./055-background-jobs.md#recommended-schedules).
+5. If your app relied on Underlay's default role, set the role itself: `0004` drops that
+   default and list. It keeps them if you changed the list.
+6. If your session table holds a second factor in columns other than `mfa_method` and
+   `mfa_verified_at`, edit your copy of the migration to read them.
+7. Clear any `email_verified_at` that did not come from a code used at that address.
+8. Call `underlay_auth::accounts::check_schema` at start-up. It names each table and
+   column that is wrong.
+
 ## Upgrading to 0.21.5
 
 Additive. Pin `rust-v0.21.5` and `ts-v0.21.5` together.

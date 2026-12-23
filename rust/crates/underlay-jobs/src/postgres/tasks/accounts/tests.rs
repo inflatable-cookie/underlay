@@ -1,0 +1,238 @@
+//! Postgres tests for the account clean-up jobs. `#[ignore]`d by default:
+//!
+//! ```bash
+//! effigy rust:test:db -- -p underlay-jobs tasks::accounts::
+//! ```
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::json;
+use sqlx::migrate::{Migration, MigrationType, Migrator};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, SqlSafeStr};
+use underlay_core::{RawUuid, Uuid};
+use underlay_testing::{TestDatabase, TestDbServer};
+
+use super::*;
+use crate::{Job, JobHandler, JobHandlerError, JobStatus};
+
+const STORED_SHAPES: &str =
+    include_str!("../../../../../underlay-auth/migrations/0004_account_stored_shapes.sql");
+
+async fn database() -> TestDatabase {
+    TestDbServer::new()
+        .await
+        .expect("test database server")
+        .create_database(&Migrator::with_migrations(vec![Migration::new(
+            1,
+            "account stored shapes".into(),
+            MigrationType::Simple,
+            STORED_SHAPES.into_sql_str(),
+            false,
+        )]))
+        .await
+        .expect("database")
+}
+
+async fn exec(pool: &PgPool, sql: impl Into<String>) {
+    sqlx::raw_sql(AssertSqlSafe(sql.into()))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn ids(pool: &PgPool, sql: &str) -> Vec<String> {
+    sqlx::query_scalar(AssertSqlSafe(sql.to_string()))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+async fn handle(job: &dyn JobHandler) -> Result<(), JobHandlerError> {
+    let now = Utc::now();
+    job.handle(Job {
+        id: Uuid::new_v7(),
+        job_type: job.job_type().to_string(),
+        status: JobStatus::Running,
+        payload: json!({}),
+        attempts: 1,
+        max_attempts: 1,
+        scheduled_for: None,
+        priority: 0,
+        claimed_at: Some(now),
+        claimed_by: None,
+        started_at: Some(now),
+        finished_at: None,
+        heartbeat_at: None,
+        progress: None,
+        last_error: None,
+        created_at: now,
+        updated_at: now,
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn purge_jobs_delete_only_what_is_over() {
+    let db = database().await;
+    let pool = db.pool();
+    exec(
+        pool,
+        "INSERT INTO auth.users (id, email) VALUES (gen_random_uuid(), 'robin@acme.example');
+         INSERT INTO auth.session (id, user_id, roles, is_active, status, user_agent,
+             access_token_fingerprint, refresh_token_fingerprint, refresh_token_id,
+             refresh_token_version, access_token_expires_at, refresh_token_expires_at)
+         SELECT gen_random_uuid(), u.id, '[]', v.live, v.status, v.label, 'a', 'r', u.id, 1, now(),
+                now() + v.expires
+         FROM auth.users u, (VALUES
+             (TRUE, 'active', 'live', interval '1 day'),
+             (FALSE, 'revoked', 'ended', interval '1 day'),
+             (TRUE, 'active', 'over', interval '-1 minute')
+         ) AS v (live, status, label, expires);
+         INSERT INTO auth.state (id, state_type, state, expires_at) VALUES
+             (gen_random_uuid(), 'live', '{}', now() + interval '1 minute'),
+             (gen_random_uuid(), 'over', '{}', now() - interval '1 minute');
+         INSERT INTO auth.verification_session (user_id, purpose, method, expires_at, used_at)
+         SELECT u.id, v.label, 'totp', now() + v.expires, v.used
+         FROM auth.users u, (VALUES
+             ('live', interval '1 minute', NULL::timestamptz),
+             ('over', interval '-1 minute', NULL),
+             ('used', interval '1 minute', now())
+         ) AS v (label, expires, used);
+         INSERT INTO auth.login_attempt (failure_reason, attempted_at) VALUES
+             ('recent', now() - interval '29 days'), ('locked', now() - interval '31 days');
+         INSERT INTO auth.login_attempt (failure_reason, attempted_at)
+         SELECT 'old', now() - interval '31 days' FROM generate_series(1, 2100);",
+    )
+    .await;
+
+    // A row someone holds is left for the next run instead of waited for.
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM auth.login_attempt WHERE failure_reason = 'locked' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    handle(&PurgeSessionsJob::new(pool.clone())).await.unwrap();
+    handle(&PurgeSignInStatesJob::new(pool.clone()))
+        .await
+        .unwrap();
+    handle(&PurgeActionProofsJob::new(pool.clone()))
+        .await
+        .unwrap();
+    handle(&PurgeLoginAttemptsJob::new(pool.clone()))
+        .await
+        .unwrap();
+    holder.rollback().await.unwrap();
+
+    for (sql, left) in [
+        (
+            "SELECT user_agent FROM auth.session ORDER BY 1",
+            vec!["ended", "live"],
+        ),
+        ("SELECT state_type FROM auth.state", vec!["live"]),
+        (
+            "SELECT purpose FROM auth.verification_session",
+            vec!["live"],
+        ),
+        (
+            "SELECT failure_reason FROM auth.login_attempt ORDER BY 1",
+            vec!["locked", "recent"],
+        ),
+    ] {
+        assert_eq!(ids(pool, sql).await, left, "{sql}");
+    }
+    db.cleanup().await.unwrap();
+}
+
+/// Refuses staff, as the product knows them.
+struct NoStaff;
+
+#[async_trait]
+impl InactiveAccountPolicy for NoStaff {
+    async fn may_suspend(
+        &self,
+        conn: &mut PgConnection,
+        candidates: &[Uuid],
+    ) -> Result<Vec<Uuid>, JobHandlerError> {
+        let candidates: Vec<RawUuid> = candidates.iter().map(|id| id.into_inner()).collect();
+        let allowed: Vec<RawUuid> = sqlx::query_scalar(
+            "SELECT id FROM auth.users WHERE id = ANY ($1) AND email NOT LIKE 'staff%'",
+        )
+        .bind(candidates)
+        .fetch_all(conn)
+        .await
+        .map_err(|e| JobHandlerError::new(e.to_string()))?;
+        Ok(allowed.into_iter().map(Uuid::from).collect())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn quiet_accounts_are_suspended_only_where_the_product_agrees() {
+    let db = database().await;
+    let pool = db.pool();
+    // More staff than one page, all before the others by ID.
+    exec(
+        pool,
+        "INSERT INTO auth.users (id, email, created_at)
+         SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+                'staff' || n || '@acme.example', now() - interval '5 years'
+         FROM generate_series(1, 150) AS n;
+         INSERT INTO auth.users (id, email, created_at)
+         SELECT ('10000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+                name || '@acme.example', now() - age
+         FROM (VALUES
+             (1, 'quiet', interval '5 years'), (2, 'session', interval '5 years'),
+             (3, 'passkey', interval '5 years'), (4, 'attempt', interval '5 years'),
+             (5, 'new', interval '1 day'), (6, 'quiet2', interval '5 years'),
+             (7, 'quiet3', interval '5 years')
+         ) AS v (n, name, age);
+         INSERT INTO auth.session (id, user_id, roles, is_active, last_used_at,
+             access_token_fingerprint, refresh_token_fingerprint, refresh_token_id,
+             refresh_token_version, access_token_expires_at, refresh_token_expires_at)
+         SELECT u.id, u.id, '[]', TRUE,
+                now() - CASE WHEN u.email LIKE 'quiet%' THEN interval '4 years' ELSE interval '1 day' END,
+                'a', 'r', u.id, 1, now(), now() + interval '1 day'
+         FROM auth.users u WHERE u.email IN ('quiet@acme.example', 'session@acme.example');
+         INSERT INTO auth.credential (id, user_id, type, secret_encrypted, metadata, last_used_at)
+         SELECT u.id, u.id, 'passkey', 'x', '{\"credential_id\": \"c\"}', now() - interval '1 day'
+         FROM auth.users u WHERE u.email = 'passkey@acme.example';
+         INSERT INTO auth.login_attempt (user_id, success, attempted_at)
+         SELECT u.id, u.email LIKE 'attempt%', now() - interval '1 day'
+         FROM auth.users u WHERE u.email IN ('attempt@acme.example', 'quiet@acme.example');",
+    )
+    .await;
+
+    let job = SuspendInactiveAccountsJob::new(pool.clone(), Arc::new(NoStaff)).with_batch_limit(2);
+    handle(&job).await.unwrap();
+    let suspended = "SELECT split_part(email, '@', 1) FROM auth.users \
+                     WHERE status = 'suspended' AND security_version = 1 \
+                       AND suspension_reason = 'inactive_account_auto_suspend' ORDER BY 1";
+    assert_eq!(ids(pool, suspended).await, ["quiet", "quiet2"]);
+    assert_eq!(
+        ids(
+            pool,
+            "SELECT split_part(u.email, '@', 1) FROM auth.session s \
+             JOIN auth.users u ON u.id = s.user_id WHERE s.is_active"
+        )
+        .await,
+        ["session"]
+    );
+
+    // An account in the middle of a sign-in is skipped, not waited for.
+    let mut sign_in = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM auth.users WHERE email = 'quiet3@acme.example' FOR NO KEY UPDATE")
+        .execute(&mut *sign_in)
+        .await
+        .unwrap();
+    handle(&job).await.unwrap();
+    assert_eq!(ids(pool, suspended).await, ["quiet", "quiet2"]);
+    sign_in.rollback().await.unwrap();
+
+    handle(&job).await.unwrap();
+    assert_eq!(ids(pool, suspended).await, ["quiet", "quiet2", "quiet3"]);
+    db.cleanup().await.unwrap();
+}

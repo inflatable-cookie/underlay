@@ -2,6 +2,7 @@
 //!
 //! These job handlers clean up expired data from standard Underlay tables:
 //! - `auth.*` tables (sessions, auth state, login attempts, TOTP codes)
+//! - the same tables under their names from auth migration `0004` ([`accounts`])
 //! - `platform.*` tables (jobs, error logs, captured emails)
 //!
 //! # Usage
@@ -34,6 +35,7 @@
 //! }
 //! ```
 
+pub mod accounts;
 mod auth_cleanup;
 mod job_maintenance;
 mod log_cleanup;

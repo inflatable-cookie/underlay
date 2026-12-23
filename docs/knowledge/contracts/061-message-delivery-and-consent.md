@@ -686,8 +686,8 @@ account. A public handler replies without waiting for `send_code`, and does the 
 before replying for every address. The send counts as work in hand at shutdown.
 
 A code names the person when the flow that asks for it is for a known account. Export and
-erasure then find it even when it goes to an address they are changing to. An `entry` or
-`google_confirm` code names nobody, because
+erasure then find it even when it goes to an address they are changing to. An `entry`,
+`google_confirm` or `contact_confirm` code names nobody, because
 [contract 030](030-auth-and-session-systems.md#flow-one-time-codes) stores no account with
 it. It is found by its address.
 
@@ -878,8 +878,9 @@ them up and undo their stop.
 - **A contact** needs proof that they control the address, such as a code used there in
   the last 15 minutes and after any stop it would lift. Without it the answer is
   `address_not_proved`: nothing is recorded and no stop is lifted. The product sends the
-  code with `send_code` and limits sends and guesses as
-  [contract 030](030-auth-and-session-systems.md#flow-one-time-codes) does.
+  code with `send_code`. It is a `contact_confirm` code, with the limits in
+  [contract 030](030-auth-and-session-systems.md#flow-one-time-codes), and the time it was
+  used is `address_proved_at`.
 - **Someone signed in** can agree without it. The product passes `email_verified_at`, or
   the time of a later emailed code they used, if there is one. It is needed only for
   [coming back](#coming-back).
