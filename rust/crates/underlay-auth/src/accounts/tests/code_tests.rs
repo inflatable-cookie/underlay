@@ -60,35 +60,49 @@ impl Mailbox {
     pub fn last(&self, address: &str) -> (String, Option<Uuid>) {
         let sent = self.sent.lock().unwrap();
         let message = sent.iter().rev().find(|m| m.address == address);
-        let MessageContent::Code {
-            code, attempt_id, ..
-        } = &message.expect("nothing was sent there").content;
-        (code.expose().to_string(), *attempt_id)
+        match &message.expect("nothing was sent there").content {
+            MessageContent::Code {
+                code, attempt_id, ..
+            } => (code.expose().to_string(), *attempt_id),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The last code sent for one purpose, if there is one.
-    fn code_for(&self, purpose: &Purpose) -> Option<String> {
+    pub fn code_for(&self, purpose: &Purpose) -> Option<String> {
         let sent = self.sent.lock().unwrap();
-        sent.iter().rev().find_map(|message| {
-            let MessageContent::Code {
-                purpose: sent_for,
-                code,
-                ..
-            } = &message.content;
-            (sent_for == purpose).then(|| code.expose().to_string())
-        })
+        sent.iter()
+            .rev()
+            .find_map(|message| match &message.content {
+                MessageContent::Code {
+                    purpose: sent_for,
+                    code,
+                    ..
+                } if sent_for == purpose => Some(code.expose().to_string()),
+                _ => None,
+            })
     }
 
     pub fn code(&self, address: &str) -> String {
         self.last(address).0
     }
 
+    /// The methods named in the last message to an address, if it was about those.
+    pub fn named(&self, address: &str) -> Option<Vec<Method>> {
+        let sent = self.sent.lock().unwrap();
+        let last = sent.iter().rev().find(|m| m.address == address)?;
+        match &last.content {
+            MessageContent::AddressVerified { methods } => Some(methods.clone()),
+            _ => None,
+        }
+    }
+
     fn all_codes(&self) -> Vec<String> {
         let sent = self.sent.lock().unwrap();
         sent.iter()
-            .map(|message| {
-                let MessageContent::Code { code, .. } = &message.content;
-                code.expose().to_string()
+            .filter_map(|message| match &message.content {
+                MessageContent::Code { code, .. } => Some(code.expose().to_string()),
+                _ => None,
             })
             .collect()
     }
@@ -1374,11 +1388,24 @@ async fn a_code_is_never_stored_logged_or_printed() {
         let contact = accounts.contact_confirm_start(me(), address, None).await;
         accounts.finish_sending().await;
         printed += &format!("{sent:?}{refused:?}{checked:?}{proof:?}{reset:?}{contact:?}");
+        let sasha = "sasha@acme.example";
+        let entry = accounts.email_entry_start(me(), sasha, None).await.unwrap();
+        accounts.finish_sending().await;
+        let answers = Answers::default();
+        for typed in [wrong(&mail.code(sasha)), mail.code(sasha)] {
+            let entered = accounts
+                .email_entry_finish(me(), entry.attempt_id, &typed, None, Some(&answers))
+                .await;
+            printed += &format!("{entered:?}");
+        }
     }
     printed += &format!("{:?}", mail.sent.lock().unwrap());
     drop(listening);
     let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
-    assert!(logged.contains("was not known to be sent"), "{logged}");
+    assert!(
+        logged.contains("a message was not known to be sent"),
+        "{logged}"
+    );
     let stored: String = sqlx::query_scalar(
         "SELECT string_agg(query_to_xml(format('SELECT * FROM %s', oid::regclass), \
                                         TRUE, TRUE, '')::text, '') \
@@ -1396,7 +1423,7 @@ async fn a_code_is_never_stored_logged_or_printed() {
             .collect::<std::collections::HashSet<_>>()
     };
     let codes = mail.all_codes();
-    assert_eq!(codes.len(), 9);
+    assert_eq!(codes.len(), 12);
     for (place, text) in [
         ("log", &logged),
         ("output", &printed),
@@ -1408,7 +1435,7 @@ async fn a_code_is_never_stored_logged_or_printed() {
             assert!(!words.contains(code), "a code is in the {place}");
         }
     }
-    assert!(!logged.contains(address), "{logged}");
+    assert!(!logged.contains("@acme.example"), "{logged}");
     let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM auth.rate_limit_counters")
         .fetch_all(pool)
         .await

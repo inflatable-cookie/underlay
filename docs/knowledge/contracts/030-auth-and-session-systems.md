@@ -577,7 +577,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 3 are built.
+Status: decided 2026-12-22. Steps 1 to 4 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -839,12 +839,23 @@ States: `none` → `code sent` → `signed in` (new or existing account), or
    authenticator or recovery code. Without it the reply is `auth.2fa_required`,
    and the emailed code stays usable.
 4. New account: the product's gate runs before any row is written. A refusal
-   leaves the code usable, so the person can answer and retry.
+   leaves the code usable, so the person can answer and retry. If the gate refuses and
+   the address has an account by then, finish starts again: another request may have
+   used up the same invitation.
 5. Two finishes with the same code: one wins. The other gets
    `auth.email_entry.invalid` and no session.
 6. Two different proofs racing to create one account, such as an email code and
    Google: each is used once. One creates the account. The other finds it and
    signs in under the usual proof rules, or is refused by them.
+
+- **Text that cannot be one address** is refused at start with `auth.bad_request`: a
+  space, a control character, a list, or no single `@`. A mail provider may read those
+  differently from the product's gate.
+- **An authenticator or recovery code** sent for an address with no authenticator is
+  wrong, so the reply is `auth.2fa_invalid`. An account that may not sign in this way
+  gets `auth.email_entry.invalid`, whatever the second code was or however many were tried.
+- **An address stored with outer spaces** by older code is still found, by reading every
+  account. That happens only after a correct code, when the index finds nobody.
 
 One address can have as many live codes as it can have sends in an hour. Start
 counts them under a lock on the folded address, and refuses one more with
@@ -883,13 +894,16 @@ An address nobody has proved gives no lasting access:
   before it: passwords, Google links, sessions, and passkeys that are not a second
   factor under the account's policy. The reply says so. A Google sign-in then adds,
   or keeps, only the link it just proved.
+- **What removing covers.** An authenticator that was never finished goes too. So does
+  the stored address of a Google link that went. A product's own kinds of credential are
+  its own to remove. Sessions end with the reason `address_first_proved`.
 - **It never removes a second factor,** and never opens the
   [set-up window](#flow-first-enrolment-from-an-emailed-code). With one on the
   account, a first proof goes like this:
 
 | First proof by | With a second factor on the account |
 | --- | --- |
-| Email entry | Refused with `auth.2fa_required`, under `ForAreas` too. With the account's authenticator or recovery code as well, it verifies the address and removes nothing |
+| Email entry | Refused with `auth.2fa_required`, under `ForAreas` too. With the account's authenticator or recovery code as well, it verifies the address and removes nothing: sessions stay too, and the version is not raised |
 | Google | Joining is refused with `auth.2fa_required`. A Google ID already linked signs in as usual, but verifies and removes nothing |
 | Reset | Goes ahead and leaves the second factor on. The reply and an email name what stayed, so someone who does not recognise it asks support |
 
@@ -898,8 +912,10 @@ An address nobody has proved gives no lasting access:
 - **A code entered by someone already recognised** verifies the address and removes
   nothing, because the same person has shown both. That is a code after a correct
   password, or through `verify_email` in a live session. If the account has a second
-  factor, the session must have proved it. The email about it names every method on
-  the account.
+  factor, the session must have proved it recently enough to be raised. The email about it
+  names every method on the account. If that email is not sent, the address is still
+  verified. Until step 5 has the second step of sign-in, a code after a password
+  verifies nothing.
 - One function, `address_proved`, does all this, and every flow that can verify an
   address calls it. A new sign-in method cannot skip it.
 
@@ -908,12 +924,12 @@ Verified means proved by a code, or by Google where Google
 sign-in whose address differs from the account's proves nothing about it.
 
 **Who may set `email_verified_at`.** From step 1, only `address_proved`, or code that
-creates the account in the same transaction. Until step 4 ships that function, an
-existing account stays unverified. From step 4, a product's own reset and Google code
-calls it too, before steps 8 and 9 replace them. Otherwise a password that came from
-the mailbox could later pass for a separate proof, and older methods would never be
-cleared. Anything that changes an address clears the column, unless the same
-transaction proves the new one.
+creates the account in the same transaction. From step 4, a product's own reset and
+Google code calls it too, until steps 8 and 9 replace them. Otherwise a password that
+came from the mailbox could later pass for a separate proof, and older methods would
+never be cleared. The call says which of the two it was. For Google it also passes the
+version read when the account was found, and an old one is refused. Anything that changes
+an address clears the column, unless the same transaction proves the new one.
 
 Before adopting this, a product counts older accounts with a password or passkey
 and no verified address. Those people may have to set them up again once.
@@ -2038,7 +2054,8 @@ existing `session`, `password`, `totp`, `webauthn`, `oauth` and `ratelimit`
 modules, and Postgres directly. Names may be tidied while building; the split
 may not. Step 1 has the plain types, `check_schema` and `security_changed`. Step 2 has
 `AccountProduct`, `Accounts` and its session methods. Step 3 has `AccountMailer` and the
-code and action-proof methods. `may_create` and `created` are not called before step 4.
+code and action-proof methods. Step 4 has email entry, `verify_email`, `address_proved`
+and the address helpers, and is the first to call `may_create` and `created`.
 `security_alert` and its types come with the step that first calls it.
 
 ```rust
@@ -2058,11 +2075,11 @@ pub trait AccountProduct: Send + Sync + 'static {
     /// Underlay combines the answers.
     fn policy_for(&self, role: &str) -> Option<SignInPolicy>;
 
-    /// The address is already proved. Refuse with the product's own code.
+    /// The address is already proved. Refuse with the product's own code. Writes nothing.
     async fn may_create(&self, conn: &mut PgConnection, who: &ProvedIdentity,
         answers: Option<&Self::SignUp>) -> Result<(), ProductRefusal>;
 
-    /// Fill product columns, profile and events. An error undoes the account.
+    /// Fill product columns, roles, profile and events. An error undoes the account.
     async fn created(&self, conn: &mut PgConnection, account: Uuid,
         who: &ProvedIdentity, answers: Option<&Self::SignUp>) -> AuthResult<()>;
 
@@ -2174,7 +2191,8 @@ pub enum FlowError {
 
 `Accounts<P>` is built once from pool, keys, settings and product. `with_mailer` adds the
 mailer and the secret that hides addresses in the limit keys; without it, every code
-method is `Unavailable`. Each method takes a `Caller`:
+method is `Unavailable`. `with_authenticator` adds the key and settings that authenticators
+were set up with; without it, a sign-in that must check one is `Unavailable`. Each method takes a `Caller`:
 
 - `email_entry_start`, `email_entry_finish`; `verify_email_start`,
   `verify_email_finish`
@@ -2220,7 +2238,8 @@ of these lock the account, so they come before anything else of its that is lock
 person gave another proof too.
 
 Exported for a product's own code: `security_changed`, `lock_accounts`,
-`check_policies`, the address folding, and the check that an address is free.
+`check_policies`, `fold_address`, and `address_is_free`, which reads every account when
+the answer is yes.
 
 Rules:
 
@@ -2550,7 +2569,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 1. Shapes (built) | Migration, types, schema check, singular names, `security_changed` | Runs the [counts](#stored-shapes) first. Migrates. Moves its clean-up schedules. Confirms every environment has an encryption key |
 | 2. Sessions (built) | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
 | 3. Codes (built) | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
-| 4. Email entry | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
+| 4. Email entry (built) | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |
 | 7. Passkeys | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
@@ -2595,6 +2614,12 @@ Notes:
 - **Step 5** is the first to enforce the set-up window. From then until steps 6 and 7,
   a product's own authenticator and passkey code calls the same check. The previous
   build does not look at the window, so going back locks nobody out.
+- **Step 4, one release.** Email entry moves together with the product's reset and Google
+  code, so every first proof follows the same rule from then on.
+- **Step 4, adding methods.** Until steps 6 to 9, the product's own code that adds a method
+  calls `lock_accounts` first and refuses an account whose address is not verified.
+- **Step 4, removed methods.** A first proof deletes them until step 2 of contract 063
+  brings `auth.removed_credential`.
 - **Step 4, other registration routes.** Everything that calls one, including tests
   and scripts, moves first in a change of its own. A product may have closed the
   route before this step; either order works.

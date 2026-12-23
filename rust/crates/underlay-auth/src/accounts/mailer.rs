@@ -7,15 +7,15 @@ use chrono::{DateTime, Utc};
 use tokio::sync::watch;
 use underlay_core::Uuid;
 
-use super::types::Purpose;
+use super::types::{Method, Purpose};
 
 /// Renders and sends one message. Called after commit, never in a transaction.
 #[async_trait]
 pub trait AccountMailer: Send + Sync + 'static {
     /// `Ok` means the mail provider accepted it.
     ///
-    /// Keep the message in memory: do not store, queue or log it. It holds the
-    /// code, and a crash is meant to lose it.
+    /// Keep the message in memory: do not store, queue or log it. It can hold
+    /// a code, and a crash is meant to lose it.
     async fn send(&self, message: AccountMessage) -> Result<(), MailError>;
 }
 
@@ -63,6 +63,19 @@ pub enum MessageContent {
         /// of theirs holds it. Put it in the link to the page that takes the code.
         attempt_id: Option<Uuid>,
     },
+    /// Someone signed in proved this address with a code. Name every method, so that
+    /// a person who does not recognise one can act. There is one entry for each.
+    AddressVerified { methods: Vec<Method> },
+}
+
+impl MessageContent {
+    /// For logs.
+    pub(super) fn kind(&self) -> &str {
+        match self {
+            Self::Code { purpose, .. } => purpose.as_str(),
+            Self::AddressVerified { .. } => "address_verified",
+        }
+    }
 }
 
 /// A code in the clear. It exists only between being made and being sent.

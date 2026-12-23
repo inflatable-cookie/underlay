@@ -278,10 +278,10 @@ impl<P: AccountProduct> Accounts<P> {
         if !purpose.is_action() && !matches!(purpose, Purpose::Login | Purpose::EmailVerify) {
             return Err(refused("auth.bad_request", "purpose_has_its_own_method"));
         }
-        let message = self
+        let (message, expires_at) = self
             .account_code(caller, account, purpose, target, None)
             .await?;
-        self.send_now(message).await
+        self.send_now(message, expires_at).await
     }
 
     /// Send a code to an address the account may change to. It works only for the
@@ -296,7 +296,7 @@ impl<P: AccountProduct> Accounts<P> {
         account: Uuid,
         address: &str,
     ) -> Result<CodeSent, FlowError> {
-        let message = self
+        let (message, expires_at) = self
             .account_code(
                 caller,
                 account,
@@ -305,7 +305,7 @@ impl<P: AccountProduct> Accounts<P> {
                 Some(address),
             )
             .await?;
-        self.send_now(message).await
+        self.send_now(message, expires_at).await
     }
 
     /// Send another `login` code to someone whose password was accepted earlier.
@@ -317,7 +317,7 @@ impl<P: AccountProduct> Accounts<P> {
     ///
     /// As for [`request_code`](Self::request_code), but never `NotSent`.
     pub async fn resend_login_code(&self, caller: &Caller, account: Uuid) -> Result<(), FlowError> {
-        let message = self
+        let (message, _) = self
             .account_code(caller, account, &Purpose::Login, None, None)
             .await?;
         self.send_behind_the_reply(message)
@@ -338,10 +338,10 @@ impl<P: AccountProduct> Accounts<P> {
         caller: &Caller,
         account: Uuid,
     ) -> Result<CodeSent, FlowError> {
-        let message = self
+        let (message, expires_at) = self
             .account_code(caller, account, &Purpose::PasswordReset, None, None)
             .await?;
-        self.send_now(message).await
+        self.send_now(message, expires_at).await
     }
 
     /// Count the send, make the code and store it. What is left is to send it.
@@ -352,7 +352,7 @@ impl<P: AccountProduct> Accounts<P> {
         purpose: &Purpose,
         target: Option<&str>,
         new_address: Option<&str>,
-    ) -> Result<AccountMessage, FlowError> {
+    ) -> Result<(AccountMessage, DateTime<Utc>), FlowError> {
         check_target(purpose, target)?;
         let parts = self.parts()?;
         let count = parts.limits.count(
@@ -378,7 +378,7 @@ impl<P: AccountProduct> Accounts<P> {
             purpose = purpose.as_str(),
             "made an emailed code"
         );
-        Ok(AccountMessage {
+        let message = AccountMessage {
             account: Some(account),
             address,
             content: MessageContent::Code {
@@ -387,7 +387,8 @@ impl<P: AccountProduct> Accounts<P> {
                 expires_at,
                 attempt_id: (*purpose == Purpose::PasswordReset).then_some(id),
             },
-        })
+        };
+        Ok((message, expires_at))
     }
 
     async fn try_store(
@@ -472,8 +473,11 @@ impl<P: AccountProduct> Accounts<P> {
         .await
     }
 
-    async fn send_now(&self, message: AccountMessage) -> Result<CodeSent, FlowError> {
-        let MessageContent::Code { expires_at, .. } = message.content;
+    async fn send_now(
+        &self,
+        message: AccountMessage,
+        expires_at: DateTime<Utc>,
+    ) -> Result<CodeSent, FlowError> {
         let delivery = match self.parts()?.mailer.send(message).await {
             Ok(()) => Delivery::Accepted,
             Err(MailError::Unknown) => Delivery::Unknown,
@@ -611,12 +615,12 @@ impl<P: AccountProduct> Accounts<P> {
 }
 
 impl CodeParts {
-    /// For a public flow, where a failed send is nobody's to know but ours.
+    /// For a public flow, where a failed send is nobody's to know but ours, and for a
+    /// notice about something already done.
     pub(super) async fn send_and_log(&self, message: AccountMessage) {
-        let MessageContent::Code { purpose, .. } = &message.content;
-        let purpose = purpose.clone();
+        let kind = message.content.kind().to_string();
         if let Err(error) = self.mailer.send(message).await {
-            tracing::warn!(purpose = purpose.as_str(), %error, "a code was not known to be sent");
+            tracing::warn!(purpose = kind, %error, "a message was not known to be sent");
         }
     }
 }

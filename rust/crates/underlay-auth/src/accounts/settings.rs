@@ -40,6 +40,9 @@ pub struct CodeSettings {
     pub sends_per_ip: u32,
     /// Public guesses per hour from one IP. Default 120.
     pub guesses_per_ip: u32,
+    /// Authenticator and recovery codes one account may try in an hour, wherever they
+    /// are asked for. Default 10, from 5 to 30.
+    pub authenticator_guesses_per_hour: u32,
     /// How long an action proof works. Default 5 minutes, 15 at most.
     pub action_proof_life: Duration,
     /// Values of `suspension_reason` that a password reset may lift. Default none:
@@ -58,6 +61,7 @@ impl Default for CodeSettings {
             contact_sends_per_ip_and_address: 3,
             sends_per_ip: 60,
             guesses_per_ip: 120,
+            authenticator_guesses_per_hour: 10,
             action_proof_life: HOUR / 12,
             reset_lifts: Vec::new(),
         }
@@ -90,6 +94,9 @@ impl CodeSettings {
         }
         if self.sends_per_ip == 0 || self.guesses_per_ip == 0 {
             return fail("an IP must be allowed at least 1 send and 1 guess an hour");
+        }
+        if !(5..=30).contains(&self.authenticator_guesses_per_hour) {
+            return fail("an account must be allowed 5 to 30 authenticator guesses an hour");
         }
         Ok(())
     }

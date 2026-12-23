@@ -366,6 +366,63 @@ Way back: the previous build. There is no migration, and sessions work in both. 
 action proofs from one build are unknown to the other, so someone may have to ask for
 another code.
 
+## Unreleased: email entry
+
+Additive, with no migration. `Accounts` signs people in with an emailed code, creates
+accounts for new addresses, and records when an address was proved, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-email-entry-with-or-without-an-account).
+
+First, teach your web apps to keep the `attempt_id` that email entry returns, and to send
+finish again with both codes after `auth.2fa_required`. Release that before the server
+change.
+
+**Count these people first.** An account with a password, passkey or Google link and an
+empty `email_verified_at` loses those the first time its address is proved, and its
+sessions end. They set them up again once. An account with a second factor keeps
+everything, and needs that factor to come in by email. If its only one is a passkey, it
+signs in with that instead.
+
+Then, in one release:
+
+1. Move the work of creating an account into `AccountProduct`. `may_create` decides and
+   writes nothing. `created` fills your columns, gives the account its role and uses up
+   an invitation. Both can run again if a request is tried twice.
+2. If anyone has an authenticator, add `.with_authenticator(totp, cipher)` where you
+   build `Accounts`, with the `TotpService` and `SecretCipher` you use now. The stored
+   secret must be the Base32 text in the `enc:v1:` format.
+3. Replace your email entry with `email_entry_start` and `email_entry_finish`. Show what
+   `first_proof` says was removed.
+4. Call `address_proved` in your own reset and Google code:
+
+   | You have | Call |
+   | --- | --- |
+   | A reset | After `claim_reset_proof`, before the new password is stored. `AddressProof::Reset` |
+   | Google, joining an account by its address | After you lock the account, before the link is stored. `GoogleJoin` |
+   | Google, already linked | Before `start_session`. `GoogleLinked` |
+
+   Call it every time, not only when `email_verified_at` is empty. Call it for Google only
+   when Google
+   [speaks for the address](../knowledge/contracts/030-auth-and-session-systems.md#flow-google).
+   Pass the `security_version` it returns to `start_session`. Remove your own kinds of
+   credential when it returns a `first_proof`, and tell the person what went and what
+   stayed.
+5. Set `email_verified_at` nowhere else, except when you create an account from a proved
+   address in the same transaction. Clear it whenever you change an address.
+6. In your code that adds a method, call `lock_accounts`, then refuse an account whose
+   address is not verified. Offer `verify_email_start` and `verify_email_finish` to
+   someone signed in.
+7. Handle `MessageContent::AddressVerified` in your mailer. It has no code, and names
+   every method on the account.
+8. Close every other way to register. Where staff create accounts, store the address with
+   `fold_address`, and check it with `address_is_free`.
+
+Ten authenticator and recovery codes an hour are allowed for each account
+(`authenticator_guesses_per_hour`). Your own sign-in keeps its own count until step 5.
+
+Way back: the previous build. Accounts, sessions and verified addresses work in both. A code
+sent by one build is unknown to the other. Methods that a first proof removed do not come
+back.
+
 ## Upgrading to 0.21.5
 
 Additive. Pin `rust-v0.21.5` and `ts-v0.21.5` together.
