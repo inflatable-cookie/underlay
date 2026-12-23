@@ -505,10 +505,16 @@ one. Someone who comes back is a new person or contact, with new consent.
 
 ### Whose rows
 
-A row belongs to the erasure if it names the person, or if it names nobody and its
-address or hash matches one given, under any kept key. Attempts, clicks and matched
-events follow their message. A row that names someone else is never touched, even at
-the same address. A row already in another erasure stays with that one.
+A row belongs to the erasure if it names the person. A row that names nobody belongs
+only if its address or hash matches one given, under any kept key, **and** it was
+created within the time given for that address. An address given with no time matches
+no such rows: it only gets the stops above. An address can have earlier and later
+owners, so [contract
+063](063-privacy-requests-retention-and-audit.md#rows-that-name-nobody) says who may
+give a time. The start marks the rows it matched, and nothing looks by address again.
+Attempts, clicks and matched events follow their message. A row that names someone else
+is never touched, even at the same address. A row already in another erasure stays with
+that one.
 
 The product passes every address it knows is theirs. `subject_addresses` lists those
 on the person's own rows, including codes sent to an address they were changing to, so
@@ -620,16 +626,16 @@ them in every delivery table. It changes nothing, and needs a repeatable-read
 transaction so that all the rows are from one moment. It works during an erasure and
 returns what is still held.
 
-- **Which rows.** The same as [whose rows](#whose-rows), plus rows already in an
-  erasure. Rows with only a hash are found by hashing each address given under every
-  kept key. This includes stops, events with no message, and rows kept from a deleted
-  account.
+- **Which rows.** The same as [whose rows](#whose-rows), times included, plus rows
+  already in an erasure. Rows with only a hash are found by hashing each address given
+  under every kept key. This includes stops, events with no message, and rows kept from
+  a deleted account.
 - **How each was found.** Every row says `person`, `address` or `hash`. A row in the
   person's own erasure says `person`, even once cleared. An address can change hands, so a
-  row found only by address or hash may be about someone else. The product decides
-  whether to pass it on.
-- **Other people.** Rows that name someone else are left out. A flag tells staff that
-  there are some. It is not for the person asking.
+  row found only by address or hash is returned only within the time given. The product
+  decides whether to pass it on.
+- **Other people.** Rows that name someone else, or name nobody outside the time given,
+  are left out. A flag tells staff that there are some. It is not for the person asking.
 - **Consent** comes with the exact words shown.
 - **Left out:** tokens, every hash, key and import IDs, link signatures and staff IDs. A
   row that has a hash says "kept as a hash", and a staff action says "support".
@@ -1099,7 +1105,11 @@ impl Delivery {
 }
 
 /// At least one of the two. Cannot be printed.
-pub struct Subject { /* person: Option<Uuid>, addresses: Vec<EmailAddress> */ }
+pub struct Subject { /* person: Option<Uuid>, addresses: Vec<SubjectAddress> */ }
+
+/// `theirs`: when staff confirmed that this person alone held the address.
+/// `None` matches no row that names nobody.
+pub struct SubjectAddress { /* address: EmailAddress, theirs: Option<(from, to)> */ }
 
 pub enum EraseKind {
     Messages,

@@ -1389,7 +1389,9 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
   an open [set-up window](#flow-first-enrolment-from-an-emailed-code).
 - **Remove:** always an action proof, claimed in the same transaction as the
   removal, with the account locked. A refused removal leaves the proof usable.
-  The person is told by email.
+  The person is told by email. The old method moves to
+  [`auth.removed_credential`](#removed-methods-authremoved_credential), where it cannot be
+  used. The same goes for a replaced one.
 - **Last [way in](#words-used-here):** cannot be removed. What is left must be able to
   satisfy the policy, including any second factor it asks for. Turning off an
   authenticator is exempt, because it is not a way in by itself.
@@ -1571,11 +1573,11 @@ States: `invited` (no credentials) → `password set by code` → `password prov
 These are the hardest to change after launch, so they are fixed first.
 
 **Names.** `auth.users` stays, and the rest are singular: `auth.credential`,
-`auth.totp_credential`, `auth.session`, `auth.state`, `auth.email_code`,
-`auth.verification_session`, `auth.login_attempt` and `auth.security_alert_event`,
-plus `auth.rate_limit_counters`. The canonical migration uses plural names today
-and renames. There are no table-name settings, so the SQL can be fixed and tested
-once.
+`auth.totp_credential`, `auth.removed_credential`, `auth.session`, `auth.state`,
+`auth.email_code`, `auth.verification_session`, `auth.login_attempt` and
+`auth.security_alert_event`, plus `auth.rate_limit_counters`. The canonical
+migration uses plural names today and renames. There are no table-name settings, so
+the SQL can be fixed and tested once.
 
 **Growing safely:**
 
@@ -1718,6 +1720,38 @@ Grows by: a new `type` value and, if needed, a side table like
 `totp_credential`. The `enc:` version allows a new key or cipher without a new
 column. The password hash carries its own settings, so it can be strengthened at
 the next sign-in.
+
+#### Removed methods: `auth.removed_credential`
+
+New, and added with step 2 of [contract 063](063-privacy-requests-retention-and-audit.md).
+It keeps a removed method as evidence for long enough to place a legal hold, and for as
+long as one lasts.
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | `gen_random_uuid()` | Primary key. A changed password moves more than once under one `credential_id` |
+| `credential_id` | `UUID` | No | None | The `auth.credential` ID it had. No foreign key |
+| `user_id` | `UUID` | No | None | |
+| `type`, `secret_encrypted`, `metadata`, `verified`, `display_name` | As in `auth.credential` | | None | Copied as they were |
+| `added_at` | `TIMESTAMPTZ` | No | None | The old `created_at` |
+| `last_used_at` | `TIMESTAMPTZ` | Yes | None | |
+| `last_counter`, `backup_code_hashes` | `BIGINT`, `JSONB` | Yes | None | From `auth.totp_credential` |
+| `removed_at` | `TIMESTAMPTZ` | No | now | |
+| `reason` | `TEXT` | No | None | `CHECK`: `removed`, `replaced`, `reset`, `closed` |
+
+- `CHECK`: `last_counter` and `backup_code_hashes` are both null or both set, and set only
+  for `totp`.
+- Indexes, not unique: `user_id`; `credential_id`; `removed_at`. With no unique index, the
+  same passkey or Google account can be added to another account at once.
+- **Every flow that removes a method, or replaces its secret, moves the old one here** in
+  the same transaction, with the account and credential locked. That covers removing,
+  changing a password, new recovery codes, a two-factor reset and closing the account.
+  Strengthening the hash of the same password is not a change. A product with its own
+  column on `auth.credential` adds it here too, and it is copied.
+- **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working
+  the moment it is removed, whether or not a hold is live.
+- The clean-up deletes a row a day after `removed_at`, unless a hold covers it. It counts
+  no live method as due or undated.
 
 #### Challenges
 
@@ -1885,18 +1919,18 @@ and 4, not with the build steps below.
 
 | Call | Does |
 | --- | --- |
-| `close_account` | Locks the account, sets `deleted` and calls `security_changed`. Every session ends and every open code closes. Nothing is deleted |
-| `forget_account` | Takes the class to clear: `records`, `methods` or `account`. Deletes and blanks its rows as below, and returns row counts. Refuses an account that is not closed, and `account` while a `methods` row is left. A repeat finds nothing and succeeds |
+| `close_account` | Locks the account, sets `deleted` and calls `security_changed`. Every session ends, every open code closes, and every method moves to `removed_credential`. Nothing is lost |
+| `forget_account` | Takes the class to clear: `records`, `methods`, `challenges` or `account`. Deletes and blanks its rows as below, and returns row counts. Refuses an account that is not closed. No class waits for another. A repeat finds nothing and succeeds |
 | `export_account` | Returns the rows below, without hashes, secrets, fingerprints or challenge contents |
 | `remove_shell` | Deletes the shell, by itself in a transaction. Locks it `FOR UPDATE`, so no row can start pointing at it, then looks in every table with a foreign key to it. Refuses if any has a row |
 
 | Table | Class | When forgotten | In an export |
 | --- | --- | --- | --- |
 | `users` | `account` | Kept as a shell: `id`, `status`, `security_version` and dates. `email` becomes `deleted-<id>@deleted.invalid`, which frees the address. Every other column [listed above](#accounts-authusers) is cleared | Address, dates, status |
-| `credential`, `totp_credential` | `methods` | Deleted | Kinds, names and dates |
+| `credential`, `totp_credential`, `removed_credential` | `methods` | Deleted | Kinds, names and dates |
 | `session` | `records` | Deleted | Dates, IP, browser |
-| `state`, `verification_session` | `methods` | Deleted | Left out: gone in minutes |
-| `email_code` | `methods` | Deleted, by account and by address | Left out: gone in minutes |
+| `state`, `verification_session` | `challenges` | Deleted | Left out: gone in minutes |
+| `email_code` | `challenges` | Rows for the account deleted. Rows with only an address may be someone else's, and go by time | Left out: gone in minutes |
 | `login_attempt` | `records` | Rows for the account deleted. Rows for an unknown address have only an IP, and go by time | Dates, IP, result |
 | `security_alert_event` | `records` | Rows about the account deleted. Rows about an IP go by time | Dates and kind |
 | `rate_limit_counters` | None | Left. A keyed hash that ends with its window | Left out |
@@ -1908,9 +1942,10 @@ and 4, not with the build steps below.
   cascades on `user_id` never delete anything.
 - A product's own columns on these tables are the product's to register. See
   [Columns on another part's table](063-privacy-requests-retention-and-audit.md#columns-on-another-parts-table).
-- **One class at a time,** so a legal hold on `records` stops only those rows. `methods` goes
-  before `account`, because emailed codes are found by the address. `methods` cannot be held:
-  an owner must always be able to remove a stolen passkey.
+- **One class at a time,** so a legal hold on `records`, `methods` or `account` stops only
+  those rows, and the other two are still cleared. Held methods cannot be used: the account
+  is closed, and they are in `removed_credential`. `challenges` cannot be held, because
+  using one deletes it.
 - `account` runs last, after everything else that is not held, and frees the address.
   Someone who signs up again gets a new account.
 

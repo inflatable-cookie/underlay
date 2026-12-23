@@ -10,10 +10,10 @@ Depends on: `021-database-migration-and-schema-workflow.md`,
 
 ## Purpose
 
-Answer "send me my data" and "delete my data", delete records when their time is up, keep what
-the law requires, and prove what was done. Underlay owns this under the [Who owns
-what](../architecture/product-guardrails.md#who-owns-what) ruling. What each product adopts and
-deletes is planned with that product, not in this public file.
+Export and delete a person's data, delete records when their time is up, keep what the law
+requires, and prove what was done. Underlay owns this under the [Who owns
+what](../architecture/product-guardrails.md#who-owns-what) ruling. Each product's own plan is
+kept with that product, not in this public file.
 
 ## Words Used Here
 
@@ -58,7 +58,7 @@ unless a `CHECK` is named.
 | --- | --- | --- | --- |
 | `kind` | `TEXT` | No | `CHECK`: `export`, `deletion` |
 | `person_id` | `UUID` | Yes | Null for someone with no account |
-| `known_as` | `JSONB` | Yes | List of `{kind, value, proved_at, how}`. `kind` is `address` or `old_id`. Only one with `proved_at` finds rows |
+| `known_as` | `JSONB` | Yes | List of `{kind, value, proved_at, how, from, to}`. `kind` is `address` or `old_id`. `from` and `to` are the time staff [confirmed](#rows-that-name-nobody) it was theirs, and are null otherwise |
 | `asked_by` | `TEXT` | No | `CHECK`: `person`, `staff`, `schedule` |
 | `rule` | `TEXT` | Yes | The [whole-people rule](#whole-people) that asked |
 | `state` | `TEXT` | No | Default `received`. See [the flows](#flows) |
@@ -91,8 +91,7 @@ Unique: `(person_id, kind)` where `closed_at` is null; `(erasure_id)`. Other ind
 set and `logged_at` is null.
 
 The person is given the `id` as a reference. Someone with no account can have two open
-requests; the second only repeats work. There is no free-text box, because nobody would find
-what was typed in it again.
+requests; the second only repeats work. There is no free-text box.
 
 ### Step: `privacy.step`
 
@@ -107,7 +106,7 @@ class)`.
 | `action`, `kept_reason` | `TEXT` | Yes | `CHECK`: `deleted`, `blanked`, `kept` or `nothing`, with a reason exactly when `kept` |
 | `counts` | `JSONB` | Yes | How many rows in each table. Never a row ID |
 | `register_hash` | `BYTEA` | Yes | Which rules ran |
-| `outside_ids` | `JSONB` | Yes | IDs a [provider step](#copies-elsewhere) needs after our rows are gone |
+| `outside_ids` | `JSONB` | Yes | What is needed after our rows are gone: IDs for a [provider step](#copies-elsewhere), and the storage keys of a class's files |
 | `calling_at` | time | Yes | A provider call may be under way since then |
 | `attempts`, `last_error` | `INTEGER`, `TEXT` | No; yes | Default 0. An error code, never the message |
 | `cleared_at`, `done_at` | time | Yes | `done` means counted again, with nothing left |
@@ -182,13 +181,26 @@ Unique: `(request_id)` where `deleted_at` is null. Other index: `(expires_at)` w
 | --- | --- | --- | --- |
 | `store`, `storage_key` | `TEXT` | No | Primary key: both. `store` names a file store |
 | `request_id` | `UUID` | Yes | Foreign key, `ON DELETE RESTRICT`. Null for a scheduled run. Indexed |
+| `removing_at` | time | Yes | Set once nothing names the file and storage may be called |
 | `attempts`, `last_error` | `INTEGER`, `TEXT` | No; yes | Default 0. An error code |
 
 A deletion that drops a row naming a stored file adds the file to `file_removal` in the same
 transaction. A job deletes the file, then the row, once storage confirms. **It first checks
-every registered `File` column.** If another row names the file, only the removal row goes.
-Code that copies a key to a new row locks the row it copies from, so the job always sees the
-copy.
+every registered `File` column.** If another row names the file, only the removal row goes. A
+step's saved storage keys join `file_removal` when its class is cleared, never while it is held.
+
+**The file lock** stops a new row from naming a file that is being removed. It is an advisory
+lock on the store and key, held to the end of the transaction:
+
+- **Every transaction that adds or removes a row naming a file takes it, shared,** through one
+  helper. With it held, a copy checks that its source row still names the file. An upload saves
+  its row before it sends the file. Both get `privacy.file_going` if `removing_at` is set.
+- **The job takes it alone,** checks the columns, then drops the removal row or sets
+  `removing_at`, and commits. Only then does it call storage, with no lock held.
+
+So a new row is either seen by the check or refused. After a crash the job deletes the file
+again. It leaves a new removal row for the [settling
+time](#settings), so an upload under way has landed.
 
 ### Restore mark: `privacy.restore_mark`
 
@@ -208,17 +220,16 @@ counts as restored. An app whose number is already above 0 runs
 | --- | --- | --- |
 | All their requests, ended holds | What happened, when, by which rules, counts and staff IDs. No person. With no account, a request loses the person 30 days after closing | The [proof period](../questions.md#q-011--how-long-do-we-keep-proof-of-privacy-requests) |
 | Audit rows | Staff ID, action, request ID. What the person did says `person`, with no ID | The product's audit period |
-| Outside log | Person ID, addresses, old IDs, sealed | As long as the oldest backup, plus 7 days |
+| Outside log | Person ID, addresses, old IDs, provider IDs and storage keys, sealed | As long as the oldest backup, plus 7 days |
 | Shell, stops, consent evidence | See [030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) and [061](061-message-delivery-and-consent.md#kinds) | The same |
 | Payment records | Amounts, dates and Stripe IDs. **Not anonymous:** they [lead to a person at Stripe](#stripe) | See [062](062-payment-event-intake.md#personal-data-and-deleting-a-person) |
 
 **What can still be joined.** 061 keeps the erasure ID beside the person until its message
-history time has passed, and the log names them until its entry expires. Until then someone
-with the database, or the log, could tell whose request this was, and guess at their payments
-from matching times. We say so rather than claim otherwise.
+history time has passed, and the log names them until its entry expires. Until then either
+could show whose request this was, and matching times could suggest their payments.
 
 Each call to 062's `forget_person` gets a new random ID, used for nothing else and not stored
-here. Beside the person, it would keep the link that was just cleared.
+here, or it would keep the link just cleared.
 
 ## The Register
 
@@ -234,16 +245,29 @@ for a shared library's classes too.
 | Order | Which classes must go before it |
 | Can be held | Yes, if every delete of it [asks first](#asking-before-a-delete). Or no, and why |
 
-**A renamed or moved class lists its old names,** before any row is copied. The product gives
-them, because Underlay's classes cannot know them. Holds, locks and steps under an old name
-count for every class that lists it, so moving messages to a new class cannot drop their legal
-hold. A hold also follows a table that has left its class.
+**A renamed or moved class lists its old names,** given by the product, before any row is
+copied. Holds, locks and steps under an old name count for every class that lists it, so a move
+cannot drop a legal hold. A hold also follows a table that has left its class.
 
-**Rows found by address or old ID** can belong to the next owner of a mailbox. So such a class
-names the column that says when a row was written. Clearing, counting and a restore touch only
-rows that name nobody and were written before `started_at`. A row written by an earlier owner
-cannot be told apart and is deleted too. `known_as` is emptied, if there is a `person_id`, once
-no unfinished class needs it. Messages are counted by erasure ID, never by address.
+### Rows that name nobody
+
+Some rows hold only an address or old ID, such as a message to someone with no account. **An
+address alone never shows whose they are:** a mailbox can have earlier and later owners, or be
+shared. Proof today says nothing about last year.
+
+- Such a row is theirs only if a record that names this person points at it, or it was written
+  between the `from` and `to` that staff confirmed for that address.
+- **Staff confirm a time only with recorded evidence** that this person alone held the address
+  throughout, never for a shared mailbox, and before approval. `to` is not in the future.
+- An old ID follows the same rule, unless the app's own record ties it to this account.
+- **Every other row is left alone** by clearing, counting, exporting and a restore. The plan
+  says how many each class has, so staff can look. It is never a leftover, so it cannot keep a
+  deletion open. It goes at its class's time limit, or the class says why it has none, and the
+  person is told. If no staff member looks at a request, all such rows wait for that limit.
+
+A class with such rows names the column that says when one was written. `known_as` is emptied,
+if there is a `person_id`, once no unfinished class needs it. Messages are marked with the
+erasure ID at the start and counted by it, never by address.
 
 ### Columns on another part's table
 
@@ -267,9 +291,8 @@ product lists the columns it adds:
 | `MayLose` | A link that empties when the row it points at goes, even under a hold |
 | `Plain` | Not personal |
 
-**The check cannot see inside JSON or text,** so whoever adds a key answers for it. Blanking a
-JSON column keeps only keys listed as `Plain`, an export writes only listed keys, and a daily
-run counts unlisted keys and alerts.
+**The check cannot see inside JSON or text.** Blanking a JSON column keeps only keys listed as
+`Plain`, an export writes only listed keys, and a daily run alerts on unlisted ones.
 
 ### The check
 
@@ -291,8 +314,9 @@ It compares the register with the real database. In a product's tests it fails i
 | `SET NULL`, `SET DEFAULT` | Refused unless the column is `MayLose`, because it edits a held row |
 | Any other, if B deletes rows | B lists A in its order. A deletes its rows or blanks the key, so it is not `Keep`. Both rows lead to one person, or B is `Blank`; otherwise one person's reply stops another's deletion for ever. If A can be held, so can B |
 
-**A hold on A also covers B** for the same people, and whatever B depends on. The plan and
-`place_hold` say so.
+**A hold on A also covers B** for the same people, and whatever B depends on, unless B's row is
+only blanked. So a hold on sign-in methods or records does not hold the account. The plan and
+`place_hold` say what is covered.
 
 **At start-up, something unlisted never stops the app,** or a new column would keep the
 previous build from restarting. It alerts, and pauses exports, deletion starts and scheduled
@@ -308,7 +332,7 @@ decides.
 
 | Part | Classes | Clear and export |
 | --- | --- | --- |
-| Sign-in | Records: `session`, `login_attempt`, `security_alert_event`. Methods: `credential`, `totp_credential`, `email_code`, `state`, `verification_session`. Account: `users`. Limits: `rate_limit_counters`, by time only | [Contract 030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account), one class at a time |
+| Sign-in | Records: `session`, `login_attempt`, `security_alert_event`. Methods: `credential`, `totp_credential`, `removed_credential`. Account: `users`. These three can each be held. Challenges, which cannot: `email_code`, `state`, `verification_session`. Limits: `rate_limit_counters`, by time only | [Contract 030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account), one class at a time |
 | Profile | `account.user_profile` | This crate |
 | Messages | One per [kind](061-message-delivery-and-consent.md#kinds). The erasure tables, by time only | `start_erasure`, `erase`, `export_subject` |
 | Payments | Payment link | `forget_person`, `export_person` |
@@ -316,7 +340,12 @@ decides.
 | Audit | The product's audit table | IP and the person's own details blanked. The row stays for its period |
 | This crate | Requests, holds, files | This crate |
 
-**Sign-in methods cannot be held.** Their owner must always be able to remove a stolen passkey.
+**A stolen passkey can be removed under a hold.** Removing or replacing a method moves it to
+[`removed_credential`](030-auth-and-session-systems.md#removed-methods-authremoved_credential)
+in the same transaction. Nothing there can sign in, and the evidence stays. Moving asks no
+hold; deleting the moved row, a day later, does. Challenges end in minutes and are deleted as
+they are used.
+
 The links to a message from stops, tokens and throttles are `MayLose`.
 
 ## Holds
@@ -339,16 +368,14 @@ deleting a record, a clean-up job, and old deletion code.
 ### Placing and ending
 
 - **`place_hold`** returns how many rows it covers now. If none, it refuses with
-  `privacy.covers_nothing`, which catches a mistyped person, unless told to hold future rows
-  for everyone or for a live account.
+  `privacy.covers_nothing`, unless told to hold future rows for everyone or a live account.
 - **It reports success only once the outside log has it.** Otherwise it returns
   `privacy.hold_not_logged`, the hold stands, and a job keeps trying.
 - It says if the class was already cleared, or if a provider call has begun and it may be too
   late for that copy.
 - **`end_hold`** changes only the hold. A job then wakes the deletions waiting on it. No hold
-  ends by itself, because a case can overrun its date.
-- Held rows are used for nothing else. The person is told what is kept and why, unless the law
-  forbids saying.
+  ends by itself.
+- Held rows are used for nothing else. The person is told, unless the law forbids it.
 
 ## Locks
 
@@ -356,9 +383,11 @@ deleting a record, a clean-up job, and old deletion code.
    it. Several in ID order.
 2. Requests in ID order, then their steps.
 3. Class locks, in name order.
-4. The app's [list of deleted people](#imports), if it has one.
+4. The app's [list of deleted people](#imports), if it has one. New accounts are inserted after
+   it.
 5. One part's own locks, in that part's order.
 6. The product's rows.
+7. [File locks](#files-privacyexport_file-and-privacyfile_removal), in key order.
 
 - **One part per transaction,** because 061 and 062 each have their own order after the
   account. The one exception is the start, which follows the order above and never locks a
@@ -413,18 +442,20 @@ A stale `If-Match` gets the product's usual 412.
 - **Cannot sign in:** account recovery first. If that fails, staff check, and record how.
 - **No account:** staff check that they control the address.
 - **Someone acting for them:** staff check both people and the authority.
-- The reply is a reference. It shows the state and dates only, so it can work after the account
-  is gone. A second open request gets `privacy.already_asked`.
+- The reply is a reference, which shows only state and dates and works after the account is
+  gone. A second open request gets `privacy.already_asked`.
 - An address counts as theirs only if they proved it. Others that
   [`subject_addresses`](061-message-delivery-and-consent.md#whose-rows) finds are shown to
-  staff, because one may be a typing mistake that belongs to a stranger. An old ID counts only
-  if the product's own record ties it to this account or to a proved address.
+  staff, because one may be a typing mistake that belongs to a stranger. Counting as theirs
+  carries over their unsubscribes for it. It does not make [rows that name
+  nobody](#rows-that-name-nobody) theirs.
 
 ### Approve
 
 Only a deletion needs approval. Its steps are written once identity is checked. Staff can then
-see a plan: each class, how many rows, what happens and why, any concern, and where else to
-[look](#free-text). Seeing it is audited. The product says who approves: nobody, or one person.
+see a plan: each class, how many rows, how many more name nobody but have their address, what
+happens and why, any concern, and where else to [look](#free-text). Seeing it is audited. The
+product says who approves: nobody, or one person.
 
 **A concern always needs a person,** whatever the setting. It alerts, and they place a hold or
 approve. There are two:
@@ -467,8 +498,8 @@ empty, or left out and why. The person is told it is ready, with no link in the 
 **Left out,** and named on the page with how to ask staff for the rest:
 
 - text that may be about other people
-- rows found only by address or hash, which may be about the mailbox's last owner. For someone
-  with no account they are included, because a named staff member reads the file before passing
+- rows with their address that [name nobody](#rows-that-name-nobody) and are not shown to be
+  theirs. For someone with no account, a named staff member also reads the file before passing
   it on
 - copies at providers, with what they hold
 
@@ -501,15 +532,19 @@ open checkouts at Stripe. Then it locks the account and request and checks it al
 
 **The start** is one transaction, in this order:
 
-1. Close the account: status `deleted`, version raised, sessions and codes ended.
+1. Close the account: status `deleted`, version raised, sessions and codes ended, methods moved
+   to `removed_credential`.
 2. Mark the request `running`, with its `erasure_id`.
 3. Call the app's [deleted-people hook](#imports). If it fails, so does the start.
 4. `start_erasure` for messages, so nothing sends.
 5. The product's `stop`: cancel grading, bookings, invitations and jobs waiting for this
-   person, and save the IDs that provider steps will need.
+   person.
+6. Save in each step's `outside_ids` the provider IDs and storage keys it will need.
 
 From here it cannot be undone, but no data has been deleted. The job then writes the start to
-the outside log and saves `logged_at`. **Clearing refuses to run without that.**
+the outside log, with those IDs, and saves `logged_at`. **Clearing refuses to run without
+that.** If a provider ID turns up later, say from a checkout that finished during the start,
+saving it empties `logged_at`, so nothing more is cleared or called until the log has it too.
 
 **Clearing.** Each class is one transaction: lock the account if it is a sign-in class, then
 the request, take the class lock, read the holds, clear, save the counts, mark the step
@@ -519,8 +554,8 @@ the request, take the class lock, read the holds, clear, save the counts, mark t
    in case a checkout finished during the start.
 2. Product and library classes, in the register's order.
 3. Messages, by kind.
-4. Sign-in records, methods, then the account, because everything before finds the person by
-   it.
+4. Sign-in records, methods, challenges, then the account, because everything before finds the
+   person by it. None of the four waits for another that is held.
 
 [Copies elsewhere](#copies-elsewhere) and files go at any time after the log. They use saved
 IDs, so a provider that is down holds up nothing else. A held class with rows for this person
@@ -539,7 +574,7 @@ requests and their ended holds, and it is `done`.
 | Crash or failure | What happens |
 | --- | --- |
 | Before the start commits | Nothing here changed. `prepared_at` says if something outside did |
-| Before the log is confirmed | It is written again under the same name |
+| Before the log is confirmed | The same part is written again under the same name |
 | During a class or a provider call | The class rolls back whole, or the call repeats. "Already gone" counts as success |
 | One class fails 5 times | Alerts and keeps trying. Classes that must follow it wait. A subscription found still live alerts at once |
 
@@ -562,14 +597,13 @@ of 500 is one transaction: class lock, holds, delete, counts.
 | Order that matters | A class may bring its own code. Marks go before the answers they grade, and answers before the attempt |
 | Text stored twice | Both copies are blanked in one transaction. If they do not match, neither is touched and it alerts |
 | Not running | Alerts when a class with a period has had no finished real run for 2 days |
-| Crash | The next run carries on with the same row and cutoff |
+| Crash | The next run carries on |
 
 #### Whole people
 
 "Delete members two years after they leave" makes an ordinary deletion request each, with
 `asked_by` set to `schedule`. The product's rule says who is due. Someone who signed in, or
-whose last request was withdrawn or `no_longer_due`, counts from that day if it is later. So
-nobody who comes back is deleted, and nobody who says no is asked again the next morning.
+whose last request was withdrawn or `no_longer_due`, counts from that day if it is later.
 
 ## Imports
 
@@ -590,15 +624,18 @@ cleared. A restore calls it again, so it must be safe to repeat.
 
 Acme Sailing, an invented club, copies members from an old system each night. One batch:
 
-1. Lock every member's account, found by old ID and by address, in ID order. For each new
-   member, set a savepoint and insert the account.
-2. Take the list's lock, shared, and read the list by old ID and address.
-3. On a match, go back to any savepoint for that member, count them and skip.
-4. Otherwise fill gaps only, comparing with the rows as they are now.
+1. Find every account that exists, by old ID and by address, and lock them in ID order.
+2. Take the list's lock, shared, and read the list for **every** member, new ones included.
+3. Drop and count each match. Nothing has been written, so there is nothing to undo.
+4. For the rest, insert the new accounts in address order, then fill gaps only, comparing with
+   the rows as they are now.
+
+If an insert finds that the address now has an account, the whole batch rolls back and starts
+again, so that step 1 can lock it. Inserting after the list's lock is safe, because nobody can
+be waiting for an account that does not exist yet. A sign-up that also claims an old account
+takes the list's lock in 030's `may_create`, before its account is inserted.
 
 ## Free Text
-
-Nobody can reliably find names in text by machine, so nothing here tries.
 
 - **What they wrote for themselves, or others wrote for them to read,** such as answers and
   feedback, goes with its row in every copy, or is blanked where the row stays. It is exported,
@@ -606,11 +643,10 @@ Nobody can reliably find names in text by machine, so nothing here tries.
 - **What they wrote where others are named,** such as messages, goes the same way, but an
   export leaves it out. Staff who need it place a hold.
 - **What someone else's record says about them** cannot be found from their ID. The plan lists
-  likely places for staff to look. Where nobody approves, nobody looks, and the privacy notice
-  says so.
+  likely places to look. Where nobody approves, nobody looks, and the privacy notice says so.
 - **Text given to a machine,** such as an error message, is kept for days at most.
 
-Unlinking text from its writer is not deletion, because it can still name them.
+Unlinking text from its writer is not deletion.
 
 ## Copies Elsewhere
 
@@ -628,11 +664,10 @@ takes the class lock, reads the holds and saves `calling_at`.
 ### Stripe
 
 Payment records [must be
-kept](062-payment-event-intake.md#personal-data-and-deleting-a-person), and anyone with access
-to our Stripe account can go from their IDs to a name and card details. So they are unlinked,
-not anonymous, and the privacy notice says so. The Stripe step [deletes the
+kept](062-payment-event-intake.md#personal-data-and-deleting-a-person), and their IDs lead to a
+name and card details at Stripe. The privacy notice says so. The Stripe step [deletes the
 customer](https://docs.stripe.com/api/customers/delete), which removes saved cards and stops
-new charges. The payments, and what was typed at checkout, stay at Stripe.
+new charges. The payments, and what was typed at checkout, stay there.
 
 **Clearing old payment records stays off** until
 [Q-012](../questions.md#q-012--should-we-ask-stripe-for-its-redaction-tool) is settled.
@@ -648,8 +683,8 @@ them.**
 
 | The outside log | |
 | --- | --- |
-| Entries | Deletion started, hold placed. Each has all the columns of its row |
-| Where | Private storage, apart from the database and its backups, under different access. One [create-only](../../../rust/crates/underlay-storage/src/blob/adapter.rs) file per entry, named by kind and row ID. A name already there must hold the same entry, or it alerts |
+| Entries | Deletion started, hold placed. Each has all the columns of its row. A start also has every step's class and `outside_ids`. An ID found later goes in a numbered further part, and the parts are read as one entry |
+| Where | Private storage, apart from the database and its backups, under different access. One [create-only](../../../rust/crates/underlay-storage/src/blob/adapter.rs) file per part, named by kind, row ID and number. A name already there must hold the same content, or it alerts |
 | Protected by | Sealed and signed with one secret from settings, so a planted or changed file is refused. An older secret stays in settings while an entry made with it exists |
 | Kept | As long as the oldest backup that could be restored, plus 7 days. See [Q-010](../questions.md#q-010--how-long-do-we-keep-backups-and-where-does-the-deletion-log-live) |
 
@@ -686,26 +721,30 @@ app was only switched off. That is audited, and refused while anything logged is
 3. sends each approved deletion that had not started, and has no entry, back to `checked`, with
    a new warning and wait. So one withdrawn since the backup is not simply carried out
 4. runs the start again for each entry the database has not started, with its first
-   `erasure_id` and `started_at`, and without the checks it passed the first time. It first
-   closes that person's other open requests as `replaced`. Someone missing from the backup has
+   `erasure_id`, `started_at` and confirmed times, and without the checks it passed the first
+   time. It first closes that person's other open requests as `replaced`. The request and its
+   steps are made from the entry if the backup lacks them. Someone missing from the backup has
    no account to close, and the rest of the start still runs
-5. clears, as [above](#delete)
-6. saves the number and opens the door, once nothing is left to clear but held classes and
+5. **adds the logged `outside_ids` to each step,** beside any the restored rows give, in that
+   same transaction. So a Stripe customer or file made after the backup is still removed, though
+   no row or account here mentions it. A start the database has, but has not finished, gets them
+   too, and a step already `done` runs again. `logged_at` is set, and nothing is written again
+6. clears, as [above](#delete). A provider step runs from its saved IDs alone
+7. saves the number and opens the door, once nothing is left to clear but held classes and
    providers that have not answered
 
 If the log cannot be read, the door stays shut unless someone opens it with a named, audited
-override. If log and database are both lost, recent deletions are unknown: a personal data
-breach to assess. Requests, approvals and withdrawals made since the backup are always lost,
-and the product tells people to ask again.
+override. If log and database are both lost, that is a personal data breach to assess.
+Requests, approvals and withdrawals made since the backup are always lost, and the product
+tells people to ask again.
 
-Practise it before the first real deletion, and once a year.
+Practise it before the first real deletion, and yearly.
 
 ## The Seam
 
-The product owns its classes, periods, reasons, wording and screens, who may approve, and calls
-to providers. Moving people from active to lapsed, and correcting data, stay there too.
-Underlay owns the rest. It lives in a new crate, `underlay-privacy`. Names may be tidied while
-building; the split may not.
+The product owns its classes, periods, reasons, wording and screens, who may approve, calls to
+providers, and correcting data. Underlay owns the rest, in a new crate, `underlay-privacy`.
+Names may be tidied while building; the split may not.
 
 ```rust
 pub struct Class {
@@ -726,9 +765,9 @@ its own only when order or a provider matters.
 | `classes`, `joined` | Its classes, and columns it added to a row its owner deletes |
 | `concerns` | Why a person must approve, and when each reason was recorded |
 | `prepare` | Outside any transaction: cancel what could still charge. Deletes nothing |
-| `stop` | In the start: stop what is waiting to happen. Returns the IDs for providers |
+| `stop` | In the start: stop what is waiting to happen. Returns the IDs for providers and the storage keys. Someone with no rows is not an error |
 | `clear_outside` | Outside any transaction: delete a provider's copy |
-| `count` | Rows still to clear, and rows kept by rule. Only the first are leftovers |
+| `count` | Rows still to clear, rows kept by rule, and rows that name nobody and may be someone else's. Only the first are leftovers |
 | `clear`, `export` | One class for one person, on the open transaction |
 | `remove_old` | One batch older than a cutoff, without held rows, as a dry or real run |
 
@@ -745,13 +784,13 @@ which does nothing by default.
   `open_export`, `place_hold`, `end_hold`, `confirm_run`
 - for operators: `run_schedule`, `restore`, `not_restored`
 
-Job handlers, staff list queries, a command line and TypeScript types for the lists come with
-the crate. `Subject`, `Work` and `ExportWriter` cannot be printed or logged. A `testing`
-feature stops the process between any two steps.
+Job handlers, staff list queries, a command line and TypeScript types come with the crate.
+Types that hold personal data cannot be printed or logged. A `testing` feature stops the
+process between any two steps.
 
 ## Three Unlike Apps
 
-All three are invented to test the seam. They are not planned products.
+All three are invented to test the seam.
 
 | | Harbour Rowing Union: membership body | Larkfield: evening classes | Brightwell: workplace training |
 | --- | --- | --- | --- |
@@ -781,14 +820,14 @@ change that is safe to adopt alone. Consumers pin the merged commit under the [t
 pin](023-release-and-compatibility-rollout.md#temporary-commit-pin). One release
 follows step 5.
 
-**A condition of adoption: no app deletes a real person before it adopts step 4.** Nothing here
-can log or repeat a deletion made by other code. Earlier requests wait, and the person is told
-when. Proof of adoption is on the local stack, with made-up people in every class.
+**A condition of adoption: no app deletes a real person before it adopts step 4,** because
+nothing here can log or repeat a deletion made by other code. Earlier requests wait, and the
+person is told when. Adoption is proved on the local stack, with made-up people.
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
 | 1. Register | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Nothing |
-| 2. Time and holds | Outside log, holds, `may_delete`, schedule, file removal, the door, and `restore` for holds | The log and its secret, the runbook, `may_delete` in every other delete, then one class at a time | Each clean-up job as its class moves |
+| 2. Time and holds | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
 | 3. Export | Requests, identity checks, the file. [030's export](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
 | 4. Deletion | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |
 | 5. Clean up | Clean-up of old proof | A last comparison | Its old request tables |
@@ -827,19 +866,30 @@ real Postgres:
 - **Crash and repeat.** Stop between every two statements of a deletion, export and restore.
   Run every call twice, and twice at once. Storage, Stripe and the log each fail, time out, and
   succeed without telling us
+- **Holds.** Hold sign-in records, methods and account, each alone. The other two are cleared,
+  the held one is complete and signs nobody in, and it clears once the hold ends. While methods
+  are held, a new account can use the same address, Google account and passkey. Under a hold, a
+  removed passkey, changed password or replaced authenticator fails at once and is kept
+- **Files.** Copy, upload and delete at every point of the removal job, with a crash either side
+  of the storage call. No row is left naming a deleted file, and no unnamed file stays
 - **Races.** A hold, job, webhook, payment, sign-up, import, sign-in, withdrawal and dispute at
   every point of a deletion. All lock users of 030, 061, 062 and this contract together: no
   deadlock is left unresolved. Rename, split and move a class under a live hold
-- **Other people.** Delete someone whose rows are held, give their address to a new person who
-  writes in, end the hold, then restore: the new rows stay. Export for a recycled address.
+- **Other people.** One address with an earlier owner, this person, then a later one, all with
+  rows that name nobody. Clear, count, export and restore, with and without a confirmed time,
+  and with a hold that ends later: only rows inside it are touched, and the deletion finishes.
   Fetch with a wrong person, session, target or used proof
 - **Coming back.** The Acme import before, during and after a deletion, with a changed address,
-  and with no account. A scheduled deletion for someone who comes back
+  and with no account. A batch with a match before, between and after new members: every new one
+  is saved. A batch beside another, and beside a sign-up, with one new address. A scheduled
+  deletion for someone who comes back
 - **Time.** Either side of a cutoff, and a wrong period in a class of 400
 - **Restore.** A backup from before a deletion, a hold, a hold ending, a withdrawal, a changed
   address, a second request, a cancelled subscription, and the person's own sign-up. The same
   without raising the number, from a day-old and a ten-minute-old backup. A changed, planted or
-  missing entry
+  missing entry. An account, Stripe customer and file made after the backup, and a customer
+  found after the start: all are gone, with a crash between any two steps, and after a second
+  restore
 - **The three apps above,** Harbour with no staff action at all
 
 ## Security and Privacy Review
@@ -850,9 +900,9 @@ serious finding stops the next step.
 **Review A, before step 1 is merged.** Every table with its nulls, keys, indexes and checks;
 what each kept record gives away, alone and joined to others; the outside log; the class form
 and what the check cannot see; the lock order against 030, 061 and 062. The same reviewer reads
-step 4 before it is merged. They try to get someone else's data deleted or exported, held data
-deleted, someone brought back, a deletion that never ends, a deadlock, or a deletion planted in
-the log.
+step 4, and the file lock in step 2, before each is merged. They try to get someone else's data
+deleted or exported, held data deleted, someone brought back, a deletion that never ends, a
+deadlock, or a deletion planted in the log.
 
 **Review B, after step 4 and before step 5 and full launch.** On the local stack, for each
 product:
@@ -862,7 +912,6 @@ product:
 - one made-up person's export, read by a human for other people's data, then their full
   deletion and a search of the database, files, logs and Stripe's test account
 - the runbook, followed by someone who did not write it, with imports and claims run after
-- what each provider still holds, against what the privacy notice says
+- what each provider still holds, against the privacy notice
 
-Out of scope: the providers themselves, the hosting platform, and legal advice. A lawyer
-confirms the periods and reasons.
+Out of scope: providers, hosting and legal advice. A lawyer confirms the periods and reasons.
