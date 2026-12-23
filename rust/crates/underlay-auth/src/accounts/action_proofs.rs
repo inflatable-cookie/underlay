@@ -78,7 +78,7 @@ fn invalid(reason: &'static str) -> FlowError {
 /// policy accepts in its place does.
 ///
 /// A product decides for itself which methods its own actions accept.
-fn method_counts(
+pub(super) fn method_counts(
     method: Method,
     purpose: &Purpose,
     policy: &SignInPolicy,
@@ -237,7 +237,7 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(locked)
     }
 
-    async fn live_session(
+    pub(super) async fn live_session(
         &self,
         conn: &mut PgConnection,
         account: Uuid,

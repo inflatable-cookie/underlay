@@ -97,7 +97,19 @@ impl Mailbox {
         }
     }
 
-    fn all_codes(&self) -> Vec<String> {
+    /// The methods an address was told were added.
+    pub fn added(&self, address: &str) -> Vec<Method> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .filter(|message| message.address == address)
+            .filter_map(|message| match &message.content {
+                MessageContent::MethodAdded { method } => Some(*method),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn all_codes(&self) -> Vec<String> {
         let sent = self.sent.lock().unwrap();
         sent.iter()
             .filter_map(|message| match &message.content {
@@ -1337,7 +1349,7 @@ async fn someone_signed_in_is_told_what_became_of_the_send() {
 
 /// Everything logged on this thread.
 #[derive(Clone, Default)]
-struct Logged(Arc<Mutex<Vec<u8>>>);
+pub(super) struct Logged(pub Arc<Mutex<Vec<u8>>>);
 
 impl Write for Logged {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

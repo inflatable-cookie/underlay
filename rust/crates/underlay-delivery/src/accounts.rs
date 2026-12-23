@@ -15,7 +15,7 @@ use underlay_email::{EmailAddress, EmailContent};
 use crate::error::DeliveryResult;
 use crate::{CodeMessage, CodeOutcome, Delivery};
 
-/// A notice has no expiry of its own. It is no use long after the proof it reports,
+/// A notice has no expiry of its own. It is no use long after the change it reports,
 /// and a row left by a crash is closed by the sweep once this has passed.
 const NOTICE_LASTS: TimeDelta = TimeDelta::minutes(10);
 
@@ -45,7 +45,9 @@ where
         // No catch-all: a new kind of message must be decided here, not dropped.
         let ends_at = match &message.content {
             MessageContent::Code { expires_at, .. } => *expires_at,
-            MessageContent::AddressVerified { .. } => Utc::now() + NOTICE_LASTS,
+            MessageContent::AddressVerified { .. } | MessageContent::MethodAdded { .. } => {
+                Utc::now() + NOTICE_LASTS
+            }
         };
         let to = EmailAddress::new(&message.address).map_err(|_| crate::AddressError)?;
         let account = message.account.map(underlay_core::Uuid::into_inner);

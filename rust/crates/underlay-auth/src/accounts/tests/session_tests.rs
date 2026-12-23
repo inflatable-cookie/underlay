@@ -202,6 +202,25 @@ impl AccountProduct for Acme {
         )
         .await
     }
+
+    async fn security_alert(
+        &self,
+        conn: &mut PgConnection,
+        alert: &SecurityAlert,
+    ) -> AuthResult<()> {
+        let SecurityAlert {
+            kind,
+            scope_key,
+            failed_attempts,
+            distinct_accounts,
+            ..
+        } = alert;
+        self.hear(
+            conn,
+            format!("alert {kind:?} [{scope_key}] {failed_attempts} {distinct_accounts}"),
+        )
+        .await
+    }
 }
 
 pub(super) struct World {
@@ -1692,7 +1711,7 @@ async fn a_role_with_areas_leaves_ordinary_sign_in_alone() {
     let session = world.sign_in(&who).await;
     assert_eq!(
         world.area(who.id, session.session).await,
-        "auth.mfa_enrolment_required"
+        "auth.mfa_enrolment_closed"
     );
     let raise = world
         .raise(

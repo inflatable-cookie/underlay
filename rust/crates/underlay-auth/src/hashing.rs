@@ -59,6 +59,28 @@ impl Argon2Hasher {
         }
     }
 
+    /// Whether a hash is weaker than this hasher makes. Unlike
+    /// [`needs_rehash`](PasswordHasherExt::needs_rehash), it is false for a stronger one,
+    /// so nothing is made weaker by rehashing.
+    #[cfg(feature = "accounts")]
+    pub(crate) fn is_weaker(&self, hash: &str) -> bool {
+        let Ok(parsed) = PasswordHash::new(hash) else {
+            return true;
+        };
+        if parsed.algorithm.as_str() != "argon2id" || parsed.version != Some(0x13) {
+            return true;
+        }
+        let param = |name| -> u64 {
+            parsed
+                .params
+                .get(name)
+                .and_then(|value| value.as_str().parse().ok())
+                .unwrap_or(0)
+        };
+        let work = u64::from(self.memory_cost) * u64::from(self.iterations);
+        param("m").saturating_mul(param("t")) < work
+    }
+
     fn params(&self) -> Result<argon2::Params, io::Error> {
         argon2::Params::new(self.memory_cost, self.iterations, self.parallelism, None).map_err(
             |e| {

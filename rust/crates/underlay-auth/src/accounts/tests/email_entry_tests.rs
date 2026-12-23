@@ -31,9 +31,9 @@ pub(super) fn whole(accounts: Accounts<Acme>) -> (Accounts<Acme>, Mailbox) {
 
 /// An authenticator that is on, and its recovery codes.
 pub(super) struct Phone {
-    id: Uuid,
+    pub id: Uuid,
     secret: TotpSecret,
-    recovery: Vec<String>,
+    pub recovery: Vec<String>,
 }
 
 impl Phone {
@@ -66,7 +66,7 @@ impl Phone {
     }
 
     /// The code for a time step near now.
-    fn shows(&self, step: i64) -> String {
+    pub fn shows(&self, step: i64) -> String {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let counter = (now.as_secs() / 30).checked_add_signed(step).unwrap();
         let code = totp_code(&self.secret.bytes, counter, 6, TotpAlgorithm::Sha1);
@@ -74,7 +74,7 @@ impl Phone {
     }
 
     /// Let the same code work again, as a later one would.
-    async fn next(&self, world: &World) -> String {
+    pub async fn next(&self, world: &World) -> String {
         exec(
             world.pool(),
             "UPDATE auth.totp_credential SET last_counter = 0".into(),
@@ -137,12 +137,12 @@ impl Sent {
     }
 }
 
-async fn verified(world: &World, account: Uuid) -> bool {
+pub(super) async fn verified(world: &World, account: Uuid) -> bool {
     let row = format!("auth.users WHERE id = '{account}' AND email_verified_at IS NOT NULL");
     count(world.pool(), &row).await == 1
 }
 
-async fn verify(world: &World, account: Uuid) {
+pub(super) async fn verify(world: &World, account: Uuid) {
     exec(
         world.pool(),
         format!("UPDATE auth.users SET email_verified_at = now() WHERE id = '{account}'"),

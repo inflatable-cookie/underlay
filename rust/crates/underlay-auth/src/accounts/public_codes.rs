@@ -54,7 +54,7 @@ impl<P: AccountProduct> Accounts<P> {
         let purpose = Purpose::PasswordReset;
         let address = fold_address(address);
         let parts = Arc::clone(self.parts()?);
-        self.take(&self.public_send(caller, &purpose, &address)?)
+        self.take_public(caller, &self.public_send(caller, &purpose, &address)?)
             .await?;
         let (code, hash) = parts.new_code().await.map_err(FlowError::Unavailable)?;
         let attempt_id = Uuid::from(RawUuid::new_v4());
@@ -240,7 +240,7 @@ impl<P: AccountProduct> Accounts<P> {
         if !can_be_an_address(&address) {
             return Err(refused("auth.bad_request", "not_an_address"));
         }
-        self.take(&self.public_send(caller, purpose, &address)?)
+        self.take_public(caller, &self.public_send(caller, purpose, &address)?)
             .await?;
         let (code, hash) = self
             .parts()?
@@ -329,12 +329,8 @@ impl<P: AccountProduct> Accounts<P> {
         typed: &str,
     ) -> Result<CheckedCode, FlowError> {
         let parts = self.parts()?;
-        let guesses = parts.limits.count(
-            "ip_guess",
-            &[group(purpose), &source(caller)],
-            self.settings.codes().guesses_per_ip,
-        );
-        self.take(&[guesses]).await?;
+        let guesses = self.ip_guess(caller, purpose)?;
+        self.take_public(caller, &[guesses]).await?;
         // A commit of its own. If this fails, the count above stands and the code is
         // never compared, so the caller learns nothing.
         let guessed: Option<Guessed> = sqlx::query_as(
@@ -370,6 +366,15 @@ impl<P: AccountProduct> Accounts<P> {
                 Err(code_refused(purpose, reason))
             }
         }
+    }
+
+    /// The count of public guesses from one source.
+    pub(super) fn ip_guess(&self, caller: &Caller, purpose: &Purpose) -> Result<Count, FlowError> {
+        Ok(self.parts()?.limits.count(
+            "ip_guess",
+            &[group(purpose), &source(caller)],
+            self.settings.codes().guesses_per_ip,
+        ))
     }
 
     /// The counts a public send takes a place in, widest first.

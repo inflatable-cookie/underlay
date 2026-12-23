@@ -8,6 +8,7 @@ use underlay_core::{RawUuid, Uuid};
 
 use super::authenticator::AuthenticatorParts;
 use super::codes::CodeParts;
+use super::factor_setup::Adding;
 use super::live::StoredSession;
 use super::policy::policy_for_roles;
 use super::product::AccountProduct;
@@ -51,11 +52,27 @@ impl<P> Clone for Accounts<P> {
 /// and Read Committed: tokens leave only after the real commit, and the session
 /// limit counts what other sign-ins have committed.
 #[derive(Debug)]
-pub struct AccountTx(Transaction<'static, Postgres>);
+pub struct AccountTx {
+    tx: Transaction<'static, Postgres>,
+    /// The second factor this transaction may store. It is kept here so that it goes
+    /// when the transaction does.
+    pub(super) adding: Option<Adding>,
+}
 
 impl AccountTx {
     pub(super) async fn commit(self) -> Result<(), Stop> {
-        Ok(self.0.commit().await?)
+        Ok(self.tx.commit().await?)
+    }
+
+    /// Adding a second factor has its own last step, which tells the person.
+    pub(super) fn check_not_adding(&self) -> Result<(), FlowError> {
+        if self.adding.is_none() {
+            Ok(())
+        } else {
+            Err(FlowError::Unavailable(AuthError::Internal(
+                "finish adding a second factor with `second_factor_added`".into(),
+            )))
+        }
     }
 }
 
@@ -63,13 +80,13 @@ impl Deref for AccountTx {
     type Target = PgConnection;
 
     fn deref(&self) -> &PgConnection {
-        &self.0
+        &self.tx
     }
 }
 
 impl DerefMut for AccountTx {
     fn deref_mut(&mut self) -> &mut PgConnection {
-        &mut self.0
+        &mut self.tx
     }
 }
 
@@ -94,6 +111,10 @@ pub(super) struct LockedAccount {
     /// Folded.
     pub address: String,
     pub address_verified: bool,
+    /// Seconds until lockout ends, if it is on.
+    pub locked_out: Option<f64>,
+    /// Whether the set-up window is open.
+    pub setup_open: bool,
     /// The database's clock, after the lock was held.
     pub now: DateTime<Utc>,
 }
@@ -163,7 +184,10 @@ impl<P: AccountProduct> Accounts<P> {
     }
 
     pub(super) async fn open(&self) -> Result<AccountTx, Stop> {
-        Ok(AccountTx(self.pool.begin_with(READ_COMMITTED).await?))
+        Ok(AccountTx {
+            tx: self.pool.begin_with(READ_COMMITTED).await?,
+            adding: None,
+        })
     }
 
     /// Check an access token against its stored session.
@@ -243,18 +267,29 @@ impl LockedAccount {
         if found.is_none() {
             return Ok(None);
         }
-        let (status, suspension_reason, security_version, address, address_verified, now) =
-            sqlx::query_as(
-                r#"
+        let (
+            status,
+            suspension_reason,
+            security_version,
+            address,
+            address_verified,
+            locked_out,
+            setup_open,
+            now,
+        ) = sqlx::query_as(
+            r#"
             SELECT status, suspension_reason, security_version,
                    lower(btrim(email) COLLATE "C"), email_verified_at IS NOT NULL,
+                   CASE WHEN lockout_until > clock_timestamp()
+                        THEN EXTRACT(EPOCH FROM lockout_until - clock_timestamp())::float8 END,
+                   COALESCE(factor_setup_until > clock_timestamp(), FALSE),
                    clock_timestamp()
             FROM auth.users WHERE id = $1
             "#,
-            )
-            .bind(account.into_inner())
-            .fetch_one(&mut *conn)
-            .await?;
+        )
+        .bind(account.into_inner())
+        .fetch_one(&mut *conn)
+        .await?;
         Ok(Some(Self {
             id: account,
             status,
@@ -262,6 +297,8 @@ impl LockedAccount {
             security_version,
             address,
             address_verified,
+            locked_out,
+            setup_open,
             now,
         }))
     }

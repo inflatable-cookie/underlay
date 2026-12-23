@@ -157,14 +157,15 @@ impl SignInProofs {
         }
     }
 
-    /// An emailed code with an authenticator or recovery code beside it.
-    pub(super) fn is_code_with_second(&self) -> bool {
+    /// Whether someone the account already knows gave the emailed code: a password, or
+    /// its authenticator or recovery code, came with it.
+    pub(super) fn shows_more_than_the_mailbox(&self) -> bool {
         matches!(
             self,
             Self::EmailCode {
                 second: Some(_),
                 ..
-            }
+            } | Self::Password { .. }
         )
     }
 

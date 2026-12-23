@@ -39,6 +39,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `address_is_free` are exported, and mailers get a new `MessageContent::AddressVerified`.
   The `accounts` feature now includes `totp`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-email-entry).
+- **Password sign-in, step 5 of the shared sign-in flows (additive).** `Accounts` gains
+  `password_sign_in` with lockout and limits, `second_factor`, `second_factor_by_email`,
+  `open_factor_setup` and `open_factor_setup_for_existing` for the set-up window, and
+  `add_factor_in_session`, `add_factor_at_sign_in`, `factor_setup_account` and
+  `second_factor_added` for a product's own set-up code. `AccountProduct` gains
+  `security_alert`, which does nothing by default. `SignIn` gains `NeedsFactorSetup`, and
+  mailers get a new `MessageContent::MethodAdded`, which `CodeMailer` sends. An account
+  with no second factor and a closed window now gets `auth.mfa_enrolment_closed` from
+  `require_second_factor`, and that code, `auth.email_not_verified` and
+  `auth.recent_sign_in_required` have status 403. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-password-sign-in).
 - **Notices through `CodeMailer`, and review fixes (additive).** `CodeMailer` sends the
   address-verified notice as well as codes, through `send_code`, so it has the same
   stops, restore hold and outcomes; it does not survive a crash. `MessageContent` is no

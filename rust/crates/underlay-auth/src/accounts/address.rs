@@ -55,7 +55,7 @@ pub struct AddressProved {
 
 /// What a proof removes with it.
 #[derive(Clone, Copy)]
-enum Older {
+pub(super) enum Older {
     /// Someone the account already knows proved it.
     Stays,
     /// All but second factors, and this Google link.
@@ -208,8 +208,8 @@ impl<P: AccountProduct> Accounts<P> {
         })
     }
 
-    /// The first proof of an address, by email entry. `second` says that the account's
-    /// authenticator or recovery code came with it.
+    /// The first proof of an address, in a sign-in. `second` says that something else
+    /// from the account came with the code.
     pub(super) async fn proved_by_entry(
         &self,
         conn: &mut PgConnection,
@@ -256,11 +256,12 @@ impl<P: AccountProduct> Accounts<P> {
     /// and the address is verified.
     ///
     /// Until Underlay adds methods itself, the product's own code calls it first in the
-    /// transaction that stores one. Checking the session before that is not enough: the
-    /// address may be proved for the first time in between, which ends the sessions of
-    /// whoever was there before. It does not check for a recent sign-in or a second
-    /// factor, which can also change until the account is locked. Check those after this
-    /// call, in the same transaction.
+    /// transaction that stores a password or Google link. For an authenticator or passkey
+    /// it calls [`add_factor_in_session`](Self::add_factor_in_session) instead. Checking
+    /// the session before that is not enough: the address may be proved for the first
+    /// time in between, which ends the sessions of whoever was there before. It does not
+    /// check for a recent sign-in or a second factor, which can also change until the
+    /// account is locked. Check those after this call, in the same transaction.
     ///
     /// # Errors
     ///
@@ -400,7 +401,7 @@ impl<P: AccountProduct> Accounts<P> {
 /// The one place that verifies the address of an account that exists. Its first proof
 /// also removes what is `older`, puts everything proved so far out of date and ends
 /// every session.
-async fn set_verified(
+pub(super) async fn set_verified(
     conn: &mut PgConnection,
     locked: &LockedAccount,
     policy: &SignInPolicy,

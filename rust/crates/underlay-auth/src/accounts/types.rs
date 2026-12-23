@@ -233,6 +233,44 @@ pub struct ProvedIdentity {
     pub display_name: Option<String>,
 }
 
+/// What a [`SecurityAlert`] is about.
+///
+/// Stored in `auth.security_alert_event.alert_type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SecurityAlertKind {
+    /// Many failed password sign-ins from one source.
+    FailuresFromIp,
+    /// Failed password sign-ins at many accounts from one source.
+    ManyAccountsFromIp,
+    /// Someone has the password of a suspended account.
+    SuspendedAccountPassword,
+    /// Requests arrive with no IP address, so the app is not resolving them.
+    NoIpAddress,
+}
+
+stored_text!(SecurityAlertKind {
+    FailuresFromIp => "login_failures_from_ip",
+    ManyAccountsFromIp => "multi_account_failures_from_ip",
+    SuspendedAccountPassword => "suspended_account_password",
+    NoIpAddress => "requests_without_ip",
+});
+
+/// An alert that has been stored. The same one is not stored again for half an hour.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityAlert {
+    pub id: Uuid,
+    pub kind: SecurityAlertKind,
+    /// The IP (or IPv6 /64) or the account ID it is about. Empty if neither.
+    pub scope_key: String,
+    pub ip: Option<IpAddr>,
+    /// Since `window_started_at`.
+    pub failed_attempts: i64,
+    pub distinct_accounts: i64,
+    pub window_started_at: DateTime<Utc>,
+    pub window_ended_at: DateTime<Utc>,
+}
+
 /// Whether a sign-in created the account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -338,6 +376,9 @@ impl Default for SignInPolicy {
 pub enum SignIn {
     Done(SignedIn),
     NeedsSecondFactor(PendingLogin),
+    /// The account must have a second factor and has none. Nobody is signed in until
+    /// one is added.
+    NeedsFactorSetup(PendingSetup),
     /// Google only.
     NeedsEmailCode(PendingCode),
 }
@@ -347,7 +388,15 @@ pub enum SignIn {
 pub struct PendingLogin {
     /// The challenge to answer.
     pub login_state_id: Uuid,
+    /// `Authenticator` takes a recovery code too. `EmailCode` alone means that a code
+    /// has been sent. Beside `Authenticator`, it has to be asked for.
     pub choices: Vec<Method>,
+}
+
+/// A sign-in waiting for a first second factor to be added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSetup {
+    pub setup_state_id: Uuid,
 }
 
 /// A sign-in waiting for an emailed code.

@@ -490,11 +490,73 @@ Then, in one release:
    request, because it says who has an account.
 
 Ten authenticator and recovery codes an hour are allowed for each account
-(`authenticator_guesses_per_hour`). Your own sign-in keeps its own count until step 5.
+(`authenticator_guesses_per_hour`). Your own sign-in keeps its own count until you move
+[password sign-in](#unreleased-password-sign-in).
 
 Way back: the previous build. Accounts, sessions and verified addresses work in both. A code
 sent by one build is unknown to the other. Methods that a first proof removed do not come
 back.
+
+## Unreleased: password sign-in
+
+Additive, with no migration. `Accounts` signs people in with a password and a second step,
+locks out guessing, raises alerts, and enforces the
+[set-up window](../knowledge/contracts/030-auth-and-session-systems.md#flow-first-enrolment-from-an-emailed-code)
+for a first second factor. Ship it alone.
+
+First, teach your web apps the new replies, and release that before the server change:
+
+| Reply | Page |
+| --- | --- |
+| `NeedsSecondFactor` | Ask for a code and send it with `login_state_id`. If `EmailCode` is the only choice, one has been sent. Beside `Authenticator`, offer it as a button. Use the new `login_state_id` that button returns |
+| `NeedsFactorSetup` | Set up an authenticator or passkey with `setup_state_id`. There is no session yet |
+| `auth.mfa_enrolment_closed` | Say that support has to open set-up |
+
+Then, in one release:
+
+1. Pass your own limits in `AccountSettings::with_passwords`. Sign-in needs `with_mailer`,
+   and `with_authenticator` if anyone has one on.
+2. Replace your password sign-in with `password_sign_in`, `second_factor` and
+   `second_factor_by_email`. They count, lock out, record each try in `auth.login_attempt`
+   and send the codes, so remove your own. Pass the caller's real IP and user agent: a
+   second step works only from the ones that gave the password.
+3. In your code that adds an authenticator or passkey, open the transaction with `begin`
+   and call `add_factor_in_session` in place of `may_add_method`. After
+   `NeedsFactorSetup`, call `add_factor_at_sign_in`. Check the first code or passkey,
+   store it, and end with `second_factor_added`. That raises or starts the session, so
+   remove your own call for that, and your own message to the person.
+4. When you create an account that needs a second factor, grant a role that does, or reset
+   someone's second factor after checking who they are, call `open_factor_setup` in the
+   same transaction. Email the person. If it stays closed, show what it returns to whoever
+   is granting the role. Nothing else opens the window, so without this call they cannot
+   get in.
+5. In `changed`, tell whoever granted the role when a `MethodAdded` arrives.
+6. Handle `MessageContent::MethodAdded` in your mailer.
+7. Use `security_alert` for audit rows and to tell staff. Move any alerting you have from
+   the plural tables, and stop running both.
+8. Have your own reset and support unlock clear `failed_login_count` and `lockout_until`.
+
+**People you already have.** `open_factor_setup_for_existing` opens the window for each
+active account whose policy says `Always`, or `ForAreas` with `WhileOpen`, that has no
+second factor and whose window was never opened. It returns those it opened. Until they add
+one, their mailbox is enough to do it.
+
+1. Email those people first, and tell them how long they have.
+2. Run it once just before this release goes live, from a one-off task built with it. The
+   old build does not look at the window.
+3. Run it again just after the old build has stopped, for accounts it made in between.
+   Repeating it extends nothing.
+4. When the window closes, give support the list of who is left. Support checks who they
+   are, then calls `open_factor_setup`.
+
+`require_second_factor` now says `auth.mfa_enrolment_closed` instead of
+`auth.mfa_enrolment_required` when the window has to be opened first. That code,
+`auth.email_not_verified` and `auth.recent_sign_in_required` now have status 403, as the
+contract says.
+
+Way back: the previous build. Passwords, lockout and sessions work in both, and the old
+build ignores the window, so it locks nobody out. Someone halfway through a second step
+starts again. Going forward again, run `open_factor_setup_for_existing` once more.
 
 ## Upgrading to 0.21.5
 

@@ -83,23 +83,34 @@ impl CodeParts {
         .map_err(failed)
     }
 
+    pub(super) async fn hash(&self, text: String) -> Result<String, AuthError> {
+        self.hashing(move |hasher| hasher.hash_password(text.as_bytes()))
+            .await
+    }
+
     /// Six digits, and what is stored of them.
     pub(super) async fn new_code(&self) -> Result<(SecretCode, String), AuthError> {
         let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
-        let bytes = code.clone().into_bytes();
-        let hash = self
-            .hashing(move |hasher| hasher.hash_password(&bytes))
-            .await?;
+        let hash = self.hash(code.clone()).await?;
         Ok((SecretCode::new(code), hash))
     }
 
-    /// Compare what was typed. With no code it does the same work and says no.
+    /// Compare a typed code. With no hash it does the same work and says no.
     pub(super) async fn matches(
         &self,
         typed: &str,
         hash: Option<String>,
     ) -> Result<bool, AuthError> {
-        let typed = typed.trim().as_bytes().to_vec();
+        self.compare(typed.trim(), hash).await
+    }
+
+    /// [`matches`](Self::matches) for exactly this text.
+    pub(super) async fn compare(
+        &self,
+        typed: &str,
+        hash: Option<String>,
+    ) -> Result<bool, AuthError> {
+        let typed = typed.as_bytes().to_vec();
         let real = hash.is_some();
         let hash = hash.unwrap_or_else(|| self.decoy.clone());
         let same = self
@@ -257,8 +268,8 @@ impl<P: AccountProduct> Accounts<P> {
 
     /// Send a code to the account's own address, for one purpose.
     ///
-    /// Use it in a session, or for `login` after a correct password. It replaces
-    /// the account's earlier code for that purpose. `target` names what a
+    /// Use it in a session. [`password_sign_in`](Self::password_sign_in) sends its own
+    /// `login` codes. It replaces the account's earlier code for that purpose. `target` names what a
     /// `passkey_remove` or `product.*` action is on.
     ///
     /// # Errors
@@ -308,7 +319,9 @@ impl<P: AccountProduct> Accounts<P> {
         self.send_now(message, expires_at).await
     }
 
-    /// Send another `login` code to someone whose password was accepted earlier.
+    /// Send another `login` code to someone whose password the product's own code
+    /// accepted earlier. After [`password_sign_in`](Self::password_sign_in), use
+    /// [`second_factor_by_email`](Self::second_factor_by_email) instead.
     ///
     /// Anyone holding the sign-in challenge can ask, so the reply does not wait for
     /// the send, and a failed one is only logged.
@@ -355,12 +368,7 @@ impl<P: AccountProduct> Accounts<P> {
     ) -> Result<(AccountMessage, DateTime<Utc>), FlowError> {
         check_target(purpose, target)?;
         let parts = self.parts()?;
-        let count = parts.limits.count(
-            "account_send",
-            &[purpose.as_str(), &account.to_string()],
-            self.settings.codes().sends_per_hour,
-        );
-        self.take(&[count]).await?;
+        self.count_account_send(account, purpose).await?;
         let (code, hash) = parts.new_code().await.map_err(FlowError::Unavailable)?;
         let new_address = new_address.map(fold_address);
         let id = Uuid::from(RawUuid::new_v4());
@@ -391,6 +399,20 @@ impl<P: AccountProduct> Accounts<P> {
         Ok((message, expires_at))
     }
 
+    /// Count a code for a known account, and commit it.
+    pub(super) async fn count_account_send(
+        &self,
+        account: Uuid,
+        purpose: &Purpose,
+    ) -> Result<(), FlowError> {
+        let count = self.parts()?.limits.count(
+            "account_send",
+            &[purpose.as_str(), &account.to_string()],
+            self.settings.codes().sends_per_hour,
+        );
+        self.take(&[count]).await
+    }
+
     async fn try_store(
         &self,
         id: Uuid,
@@ -416,14 +438,7 @@ impl<P: AccountProduct> Accounts<P> {
                 let enrolled = Enrolled::read(&mut tx, account).await?;
                 email_counts(purpose, &policy, &enrolled)?;
             }
-            sqlx::query(
-                "UPDATE auth.email_code SET used_at = now() \
-                 WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL",
-            )
-            .bind(account.into_inner())
-            .bind(purpose.as_str())
-            .execute(&mut *tx)
-            .await?;
+            close_codes(&mut tx, account, purpose).await?;
         }
         let address = new_address.unwrap_or(&locked.address);
         let expires_at = self
@@ -473,7 +488,7 @@ impl<P: AccountProduct> Accounts<P> {
         .await
     }
 
-    async fn send_now(
+    pub(super) async fn send_now(
         &self,
         message: AccountMessage,
         expires_at: DateTime<Utc>,
@@ -612,6 +627,23 @@ impl<P: AccountProduct> Accounts<P> {
         tx.commit().await?;
         Ok(taken?)
     }
+}
+
+/// Close the code an account has for a purpose, before another is stored.
+pub(super) async fn close_codes(
+    conn: &mut PgConnection,
+    account: Uuid,
+    purpose: &Purpose,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE auth.email_code SET used_at = now() \
+         WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL",
+    )
+    .bind(account.into_inner())
+    .bind(purpose.as_str())
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 impl CodeParts {

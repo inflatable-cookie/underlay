@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = []
-accounts = ["session", "hashing", "ratelimit-postgres", "totp", "dep:sqlx", "underlay-core/secret", "uuid/v4"]
+accounts = ["session", "hashing", "ratelimit-postgres", "totp", "dep:sqlx", "tokio/macros", "underlay-core/secret", "uuid/v4"]
 axum = ["dep:axum"]
 config = ["dep:underlay-config"]
 hashing = ["dep:argon2", "dep:getrandom"]

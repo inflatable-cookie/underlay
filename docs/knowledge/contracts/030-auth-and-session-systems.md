@@ -577,7 +577,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 4 are built.
+Status: decided 2026-12-22. Steps 1 to 5 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -635,8 +635,8 @@ public file.
    no role, gets the [strictest policy](#one-policy-from-several-roles).
 9. **Limits live inside the flow.** A product cannot forget to add them to a
    route. Products may add their own on top. On a public flow, a request with no
-   IP counts as coming from one shared address with one IP's limits. It is logged,
-   and from step 5 raises an alert, because it means the product is not resolving
+   IP counts as coming from one shared address with one IP's limits. It is logged
+   and raises an [alert](#flow-lockout), because it means the product is not resolving
    addresses. An IPv6 /64 counts as one address, because one customer holds all of it.
 
 ### When a proof stops counting
@@ -916,8 +916,7 @@ An address nobody has proved gives no lasting access:
   factor, the session must have proved it recently enough to be raised. The email about it
   names every method on the account. If that email is not sent, the address is still
   verified. A session that is gone, or not raised where the account needs it, is refused
-  before the code is checked, so it counts no guess at the code. Until step 5 has the second step of sign-in, a code after a password
-  verifies nothing.
+  before the code is checked, so it counts no guess at the code.
 - One function, `address_proved`, does all this, and every flow that can verify an
   address calls it. A new sign-in method cannot skip it.
 
@@ -1050,7 +1049,9 @@ States of the password: `none` → `set` → `changed` or `removed`. States of a
 reset: `requested` → `code proved` (action proof given) → `done`, or `expired`.
 
 - **Sign in.** Always run one hash check, even for unknown addresses. A wrong
-  password is refused the same way whatever the account's state.
+  password is refused the same way whatever the account's state. Outer spaces are
+  ignored, but a password stored with them still works. A hash weaker than new ones is
+  replaced after the reply, only if it is still the one that was checked.
 - **First password.** Needs a verified address and a fresh sign-in or
   `password_set` proof.
 - **Change.** Needs the current password, or a `password_change` action proof.
@@ -1170,7 +1171,9 @@ sign-in: `password proved` → `waiting for code` → `signed in`, or `expired`,
 - **At sign-in.** Correct password → challenge (5 minutes, 10 for email) → code
   → session. The challenge is tied to a hash of IP and user agent, allows 5
   attempts, and is claimed once.
-- **Email fallback.** Swaps the challenge for an email one if the policy allows.
+- **Email fallback.** Swaps the challenge for an email one if the policy allows. If
+  email is the only choice, sign-in does this itself. The code works only for that
+  challenge. Asking for another keeps the challenge and its count of attempts.
 - **First set-up.** For an account that must have a second factor, may not use
   email for it, and has none yet: password plus email code opens a set-up challenge,
   not a session. Adding a method finishes the sign-in. This works only while the
@@ -1274,7 +1277,7 @@ sign-in.
 | --- | --- |
 | `auth.mfa_required` | Area: the session is basic and a second factor is enrolled |
 | `auth.mfa_enrolment_required` | Area: none is enrolled, and one can be now |
-| `auth.mfa_enrolment_closed` | Area: none is enrolled, and the [set-up window](#flow-first-enrolment-from-an-emailed-code) is closed. Until step 5 the reply is `auth.mfa_enrolment_required` either way |
+| `auth.mfa_enrolment_closed` | Area: none is enrolled, and the [set-up window](#flow-first-enrolment-from-an-emailed-code) is closed |
 | `auth.2fa_not_set_up` | Raising with a method that is not enrolled |
 | `auth.2fa_invalid` | Wrong, old or used code |
 | `auth.challenge_invalid`, `auth.passkey_*` | As for [passkeys](#flow-passkeys) |
@@ -1608,11 +1611,21 @@ Lockout covers password sign-in only.
 | `auth.wrong_credentials` (400) | Wrong password, locked or not, including the one that locks |
 | `auth.rate_limited` (429) | Correct password while locked. `Retry-After` header and `retry_after_seconds` give the seconds left |
 
+Status is checked before lockout. Neither shows until the password is right, and an
+account whose policy does not allow a password always gets `auth.wrong_credentials`.
+
 There is no separate "locked" code. Rust keeps `AccountLocked`, which already
 maps to `auth.rate_limited`.
 
-Every attempt is recorded. Many failures or many accounts from one IP raise an
-alert, with a cooldown. So does a correct password on a suspended account.
+Every attempt is recorded. These raise an alert, stored after the reply in
+`auth.security_alert_event`. The same one is not repeated for 30 minutes:
+
+| `alert_type` | When | `scope_key` |
+| --- | --- | --- |
+| `login_failures_from_ip` | 20 failures from one IP in 10 minutes | The IP, or IPv6 /64 |
+| `multi_account_failures_from_ip` | Failures at 5 accounts from one IP in 10 minutes | The same |
+| `suspended_account_password` | A correct password on a suspended account | Account ID |
+| `requests_without_ip` | A public request with no IP | Empty |
 
 | Attack | Stopped by |
 | --- | --- |
@@ -2060,7 +2073,7 @@ may not. Step 1 has the plain types, `check_schema` and `security_changed`. Step
 `AccountProduct`, `Accounts` and its session methods. Step 3 has `AccountMailer` and the
 code and action-proof methods. Step 4 has email entry, `verify_email`, `address_proved`,
 `may_add_method` and the address helpers, and is the first to call `may_create` and `created`.
-`security_alert` and its types come with the step that first calls it.
+Step 5 has password sign-in, its second step, the set-up window and `security_alert`.
 
 ```rust
 /// What the product supplies. `conn` is the flow's open transaction.
@@ -2096,7 +2109,8 @@ pub trait AccountProduct: Send + Sync + 'static {
     async fn changed(&self, conn: &mut PgConnection, event: &AccountEvent)
         -> AuthResult<()> { Ok(()) }
 
-    /// A security alert was stored. For audit rows. Default: nothing.
+    /// A security alert was stored. For audit rows. Runs after the reply.
+    /// Default: nothing.
     async fn security_alert(&self, conn: &mut PgConnection, alert: &SecurityAlert)
         -> AuthResult<()> { Ok(()) }
 }
@@ -2167,6 +2181,7 @@ pub struct SignInPolicy {
 pub enum SignIn {
     Done(SignedIn),
     NeedsSecondFactor(PendingLogin), // challenge ID and the choices
+    NeedsFactorSetup(PendingSetup),  // set-up challenge ID: no session until one is added
     NeedsEmailCode(PendingCode),     // Google only: attempt ID
 }
 
@@ -2217,6 +2232,9 @@ were set up with; without it, a sign-in that must check one is `Unavailable`. Ea
   `roles_changed`, `open_factor_setup`, `change_email`, `unlock`,
   `reset_two_factor`, `end_sessions`, `address_proved`
 - `open_factor_setup_for_existing`, once at [adoption](#flow-first-enrolment-from-an-emailed-code)
+- until steps 6 and 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
+  `second_factor_added`, around the product's own code that stores an authenticator or
+  passkey. `factor_setup_account` says whose set-up challenge it is
 
 The `in_tx` forms return what they changed, so the product can audit it: whether
 the account was locked, which factors were removed or found, how many passkeys, the
@@ -2274,13 +2292,15 @@ see.
 
 `underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends every
 kind through `send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages):
-a code for as long as it works, and the address-verified notice, which has no code and no
-expiry of its own, for ten minutes. Both get the same stops, restore hold, pause and
-outcomes as other service mail. A notice is not queued, so a crash after the proof is
-committed and before the provider takes it loses the notice and nothing sends it again.
-That is acceptable because the notice reports a change that has already happened and
-protects nothing by itself: the first proof has removed the older methods and ended their
-sessions before it is sent. A product that cannot accept the loss gives its own mailer.
+a code for as long as it works, and the address-verified and method-added notices, which
+have no code and no expiry of their own, for ten minutes. All get the same stops, restore
+hold, pause and outcomes as other service mail. A notice is not queued, so a crash after
+the change is committed and before the provider takes it loses the notice and nothing sends
+it again. That is acceptable because a notice reports a change that has already happened
+and protects nothing by itself. A first proof has removed the older methods and ended their
+sessions before its notice is sent. For a first second factor the product also hears
+through `changed`, in the same transaction, and tells whoever granted the role. A product
+that cannot accept the loss gives its own mailer.
 A product can still give its own sender.
 
 #### Web
@@ -2367,10 +2387,12 @@ design. Stop and revisit if that happens.
 | Session latest end | 30 days | Shared devices: 24 hours at most |
 | Idle time | None | At least twice the access-token life |
 | Wrong passwords before lockout, and length | 5, 15 minutes | 3–10, 5–60 minutes |
+| Password tries per hour: at one address, and from one IP at it | 30; 10 | The second at least 1, and lower than the first |
+| Failures, and accounts, from one IP in 10 minutes that raise an [alert](#flow-lockout) | 20; 5 | At least 1 |
 | Code life, guesses, sends per address or account per hour, for each purpose | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
 | Public sends per address and IP per hour | 3 | Lower than the limit per address |
 | The same two counts for `contact_confirm` | 5 and 3, [counted apart](#limits-on-contact_confirm) | As above |
-| Public sends, and public guesses, per IP per hour | 60; 120 | At least 1. Raise them where many people share one IP |
+| Public sends, and public guesses with password tries, per IP per hour | 60; 120 | At least 1. Raise them where many people share one IP |
 | Per account per hour: authenticator and recovery guesses; password guesses in a session | 10; 10 | 5 to 30 each |
 | Action proof life; fresh sign-in | 5 minutes; 15 minutes | 15 minutes at most each |
 | How long a raise lasts | 12 hours | 15 minutes to 24 hours |
@@ -2587,7 +2609,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 2. Sessions (built) | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
 | 3. Codes (built) | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
 | 4. Email entry (built) | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
-| 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
+| 5. Password sign-in (built) | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |
 | 7. Passkeys | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
@@ -2629,12 +2651,14 @@ Notes:
   moves in step 8 and Google in step 9. Until then the product's own code for both
   calls [`address_proved`](#unproved-addresses).
 - **Step 5** is the first to enforce the set-up window. From then until steps 6 and 7,
-  a product's own authenticator and passkey code calls the same check. The previous
-  build does not look at the window, so going back locks nobody out.
+  a product's own authenticator and passkey code calls the same check, through
+  `add_factor_in_session` or `add_factor_at_sign_in`. The previous build does not look at
+  the window, so going back locks nobody out.
 - **Step 4, one release.** Email entry moves together with the product's reset and Google
   code, so every first proof follows the same rule from then on.
 - **Step 4, adding methods.** Until steps 6 to 9, the product's own code that adds a method
-  calls `may_add_method` first in the transaction that stores it. That locks the
+  calls `may_add_method` first in the transaction that stores it. From step 5, an
+  authenticator or passkey goes through `add_factor_in_session` instead. Either locks the
   account, then refuses a session that is no longer live and an address that is not
   verified. Checking the session only before the lock lets a request that was waiting
   add a method just after the owner's first proof.

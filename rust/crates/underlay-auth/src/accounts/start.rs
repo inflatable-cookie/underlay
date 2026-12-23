@@ -63,13 +63,15 @@ impl<P: AccountProduct> Accounts<P> {
         mut tx: AccountTx,
         new: NewSession,
     ) -> Result<SignedIn, FlowError> {
+        tx.check_not_adding()?;
         let signed_in = self.start(&mut tx, new, false).await?;
         tx.commit().await?;
         Ok(signed_in)
     }
 
     /// [`start_session`](Self::start_session) without the commit. `proves_address` is
-    /// for email entry: it verifies an address that nobody had proved.
+    /// for a sign-in that used an emailed code: it verifies an address that nobody had
+    /// proved.
     pub(super) async fn start(
         &self,
         tx: &mut PgConnection,
@@ -108,7 +110,7 @@ impl<P: AccountProduct> Accounts<P> {
                     &locked,
                     &policy,
                     &enrolled,
-                    proofs.is_code_with_second(),
+                    proofs.shows_more_than_the_mailbox(),
                 )
                 .await?;
             Some(proved)
