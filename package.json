@@ -123,6 +123,11 @@
 			"types": "./ts/src/nightfire/media/context.ts",
 			"default": "./ts/src/nightfire/media/context.ts"
 		},
+		"./nightfire/content-card": {
+			"svelte": "./ts/src/nightfire/ContentCard.svelte",
+			"types": "./ts/src/nightfire/ContentCard.svelte",
+			"default": "./ts/src/nightfire/ContentCard.svelte"
+		},
 		"./styles": {
 			"svelte": "./ts/src/styles/index.ts",
 			"types": "./ts/src/styles/index.ts",
@@ -272,7 +277,7 @@
 		"svelte": ">=5.57.1 <6",
 		"vite": "^8.0.12",
 		"zod": "^3.25.0 || ^4.0.0",
-		"@inflatable-cookie/nightfire": ">=0.7.1 <0.8",
+		"@inflatable-cookie/nightfire": ">=0.7.1 <0.8 || >=1.0.0-rc.1 <2",
 		"@inflatable-cookie/poodle-svelte": ">=0.6.2 <0.9"
 	},
 	"peerDependenciesMeta": {
