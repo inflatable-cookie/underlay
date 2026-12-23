@@ -15,7 +15,7 @@ pub struct Tables {
     /// Columns this part added to a row its owner deletes. They go, or are held,
     /// with the row. Only the name and columns of each table are read.
     ///
-    /// On a row that is kept and blanked, use a class of your own with
+    /// On a row that stays, use a class of your own with
     /// [`Table::columns_only`] instead.
     pub joined: Vec<Table>,
 }
@@ -60,7 +60,8 @@ impl Class {
 pub enum OnDelete {
     Unsorted,
     Delete,
-    /// Clear the columns marked [`Column::blanked`] and keep the row.
+    /// Clear the columns marked [`Column::blanked`] and keep the row, except in
+    /// tables marked [`Table::rows_deleted`].
     Blank,
     /// The reason is shown to the person.
     Keep {
@@ -136,12 +137,14 @@ pub struct Table {
     pub name: &'static str,
     pub leads_to: LeadsTo,
     pub columns: Vec<Column>,
-    /// SQL that is true for this class's rows, when several classes of one part
-    /// share the table. Each row must match exactly one.
+    /// SQL that is true for these rows, when several classes of one part share the
+    /// table, or one class lists it twice. Each row must match exactly one.
     pub condition: Option<&'static str>,
     pub counts_from: Option<&'static str>,
     /// Triggers and rules that run on a delete.
     pub delete_triggers: Vec<&'static str>,
+    /// These rows are deleted, although the class is [`OnDelete::Blank`].
+    pub deletes_rows: bool,
     /// False for a class that has only some columns on another part's table.
     pub owns_rows: bool,
 }
@@ -155,6 +158,7 @@ impl Table {
             condition: None,
             counts_from: None,
             delete_triggers: Vec::new(),
+            deletes_rows: false,
             owns_rows: true,
         }
     }
@@ -186,6 +190,12 @@ impl Table {
         self
     }
 
+    /// Delete these rows, although the class blanks its others.
+    pub fn rows_deleted(mut self) -> Self {
+        self.deletes_rows = true;
+        self
+    }
+
     /// These are columns of ours on a table whose rows another part owns.
     pub fn columns_only(mut self) -> Self {
         self.owns_rows = false;
@@ -202,6 +212,9 @@ pub struct Column {
     pub exported: bool,
     /// The row this key points at is always the same person's.
     pub same_person: bool,
+    /// The row this key points at is always in this class, although other classes
+    /// share its table.
+    pub same_class: bool,
 }
 
 /// What a [`OnDelete::Blank`] class does with a column.
@@ -247,6 +260,7 @@ impl From<Kind> for Column {
             on_blank: None,
             exported: false,
             same_person: false,
+            same_class: false,
         }
     }
 }
@@ -272,6 +286,11 @@ impl Column {
 
     pub fn same_person(mut self) -> Self {
         self.same_person = true;
+        self
+    }
+
+    pub fn same_class(mut self) -> Self {
+        self.same_class = true;
         self
     }
 
@@ -301,5 +320,9 @@ impl Kind {
 
     pub fn same_person(self) -> Column {
         Column::from(self).same_person()
+    }
+
+    pub fn same_class(self) -> Column {
+        Column::from(self).same_class()
     }
 }

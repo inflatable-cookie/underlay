@@ -233,7 +233,9 @@ fn message() -> Table {
         "address_key_id group_id not_before expires_at reason",
         Plain,
     )
-    .columns("status_at forgotten_at", Plain)
+    .columns("status_at", Plain)
+    // The database wants this set as the person goes.
+    .columns("forgotten_at", Plain.blanked_by_own_code())
     .columns(
         "channel kind purpose status read_at created_at",
         Plain.exported(),
@@ -245,14 +247,32 @@ fn message() -> Table {
     .counts_from("status_at")
 }
 
+/// Deleted, even where the message is only blanked.
 fn click() -> Table {
-    // The rows are deleted, even where the message is only blanked.
     Table::new("delivery.click", OF_MESSAGE)
-        .columns("id message_id count", Plain)
-        .columns(
-            "link first_at last_at",
-            Personal.exported().blanked_by_own_code(),
-        )
+        .columns("id count", Plain)
+        // The condition says which class, so the message is always in the same one.
+        .columns("message_id", Plain.same_class())
+        .columns("link first_at last_at", Personal.exported())
+        .rows_deleted()
+}
+
+fn stop() -> Table {
+    Table::new(
+        "delivery.suppression",
+        LeadsTo::PersonOrAddress {
+            person: "person_id",
+            address: "address",
+            written_at: "created_at",
+        },
+    )
+    .columns("id address_key_id source released_at release_reason", Plain)
+    .columns("scope reason created_at stopped_at", Plain.exported())
+    .columns("person_id", Person.blanked_by_own_code())
+    .columns("address", Personal.exported().blanked_by_own_code())
+    .columns("import_key", Personal.blanked_by_own_code())
+    .columns("address_hash erasure_id released_by", Personal.stays())
+    .columns("message_id", MayLose.blanked_by_own_code())
 }
 
 const OF_MESSAGE: LeadsTo = LeadsTo::Row {
@@ -260,8 +280,9 @@ const OF_MESSAGE: LeadsTo = LeadsTo::Row {
     table: "delivery.message",
 };
 
-/// The same table for a class that deletes its rows.
+/// The same table where its rows are deleted.
 fn deleted(mut table: Table) -> Table {
+    table.deletes_rows = true;
     for column in &mut table.columns {
         column.on_blank = None;
     }
@@ -285,7 +306,9 @@ pub fn messages(history: Period) -> Tables {
                 tables: vec![
                     message().condition("channel <> 'in_app'"),
                     Table::new("delivery.attempt", OF_MESSAGE)
-                        .columns("id message_id number provider stream", Plain)
+                        .columns("id number provider stream", Plain)
+                        // An in-app message has no attempts and no provider.
+                        .columns("message_id", Plain.same_class())
                         .columns("started_at lease_until finished_at outcome reason", Plain)
                         .columns("address_key_id content_key_id", Plain.blanked_by_own_code())
                         .columns("address", Personal.exported().blanked_by_own_code())
@@ -293,7 +316,8 @@ pub fn messages(history: Period) -> Tables {
                         .columns("provider_message_id", Personal.blanked_by_own_code()),
                     // One that matched no message goes by time.
                     Table::new("delivery.provider_event", OF_MESSAGE)
-                        .columns("id provider event_key_id message_id", Plain)
+                        .columns("id provider event_key_id", Plain)
+                        .columns("message_id", Plain.same_class())
                         .columns("received_at applied_at", Plain)
                         .columns("kind occurred_at", Plain.exported())
                         .columns("address_key_id", Plain.blanked_by_own_code())
@@ -317,7 +341,7 @@ pub fn messages(history: Period) -> Tables {
             Class {
                 tables: vec![
                     deleted(message()).condition("channel = 'in_app'"),
-                    deleted(click()).condition(
+                    click().condition(
                         "EXISTS (SELECT 1 FROM delivery.message m
                          WHERE m.id = message_id AND m.channel = 'in_app')",
                     ),
@@ -330,14 +354,9 @@ pub fn messages(history: Period) -> Tables {
             },
             Class {
                 tables: vec![
-                    Table::new("delivery.suppression", own_or_address("created_at"))
-                        .columns("id address_key_id source released_at release_reason", Plain)
-                        .columns("scope reason created_at stopped_at", Plain.exported())
-                        .columns("person_id", Person.blanked_by_own_code())
-                        .columns("address", Personal.exported().blanked_by_own_code())
-                        .columns("import_key", Personal.blanked_by_own_code())
-                        .columns("address_hash erasure_id released_by", Personal.stays())
-                        .columns("message_id", MayLose.blanked_by_own_code()),
+                    stop().condition("released_at IS NULL"),
+                    // Lifted, so nothing needs it once its person goes.
+                    deleted(stop()).condition("released_at IS NOT NULL"),
                 ],
                 on_delete: OnDelete::Blank,
                 limit: Limit::None {
@@ -476,10 +495,8 @@ pub fn payments() -> Tables {
         classes: vec![Class {
             tables: vec![
                 Table::new("payment.payment", LeadsTo::Person("person_id"))
-                    .columns(
-                        "id account_id source record_kind asks_again erasure_id",
-                        Plain,
-                    )
+                    .columns("id account_id source record_kind asks_again", Plain)
+                    .columns("erasure_id", Plain.blanked_by_own_code())
                     .columns("expected_currency amount_expected amount_rule", Plain)
                     .columns("attention asked_at read_ticket applied_ticket", Plain)
                     .columns("applied_read_at version told_version updated_at", Plain)
@@ -584,12 +601,19 @@ pub fn jobs(kept: Period) -> Tables {
                     .columns("duration_ms created_at", Plain)
                     .columns("payload last_error", OthersText)
                     .counts_from("created_at"),
-                table("platform.job_dead_letter")
-                    .columns("id original_job_id job_type attempts max_attempts", Plain)
-                    .columns("priority failed_at retried_at retried_job_id", Plain)
-                    .columns("archived_at created_at updated_at", Plain)
-                    .columns("payload last_error error_history", OthersText)
-                    .counts_from("failed_at"),
+                // It goes with the job that failed.
+                Table::new(
+                    "platform.job_dead_letter",
+                    LeadsTo::Row {
+                        key: "original_job_id",
+                        table: "platform.job",
+                    },
+                )
+                .columns("id original_job_id job_type attempts max_attempts", Plain)
+                .columns("priority failed_at retried_at retried_job_id", Plain)
+                .columns("archived_at created_at updated_at", Plain)
+                .columns("payload last_error error_history", OthersText)
+                .counts_from("failed_at"),
                 table("platform.job_outcome_resolution")
                     .columns("job_id attempts claimed_by claimed_at outcome", Plain)
                     .columns(
@@ -660,6 +684,19 @@ pub fn errors(kept: Period) -> Tables {
     }
 }
 
+/// `privacy.hold`, with what happens to the columns that say who it is for.
+fn hold(clear: fn(Column) -> Column) -> Table {
+    Table::new("privacy.hold", LeadsTo::Person("person_id"))
+        .columns("id class tables scope reason review_on placed_at", Plain)
+        .columns("ended_at end_reason logged_at created_at", Plain)
+        .columns("person_id", clear(Person.into()))
+        .columns("case_ref", clear(Personal.into()))
+        // The database wants this set as the person goes.
+        .columns("person_cleared_at", clear(Plain.into()))
+        .columns("placed_by ended_by", Personal.stays())
+        .counts_from("ended_at")
+}
+
 /// This crate's own tables. `proof` is how long to keep what shows that a request
 /// or hold was handled.
 pub fn privacy(proof: Period) -> Tables {
@@ -693,14 +730,15 @@ pub fn privacy(proof: Period) -> Tables {
                     )
                     .columns("rule version register_hash due_at", Plain)
                     .columns("check_method start_after prepared_at", Plain)
-                    .columns("started_at logged_at log_parts subject_cleared_at", Plain)
-                    .columns("created_at", Plain)
+                    .columns("started_at logged_at log_parts created_at", Plain)
                     .columns("id kind asked_by state received_at", Plain.exported())
                     .columns(
                         "checked_at approved_at closed_at close_reason",
                         Plain.exported(),
                     )
-                    // The person goes at the finish, with `subject_cleared_at`.
+                    // The person goes once it is closed, and the database wants
+                    // this set with that.
+                    .columns("subject_cleared_at", Plain.blanked_by_own_code())
                     .columns("person_id", Person.blanked_by_own_code())
                     .columns("known_as", Column::from(known_as).blanked_by_own_code())
                     .columns("notice_ids erasure_id approved_by", Personal.stays())
@@ -726,14 +764,11 @@ pub fn privacy(proof: Period) -> Tables {
                 ..Class::unsorted("privacy.requests")
             },
             Class {
-                tables: vec![Table::new("privacy.hold", LeadsTo::Person("person_id"))
-                    .columns("id class tables scope reason review_on placed_at", Plain)
-                    .columns("ended_at end_reason logged_at person_cleared_at", Plain)
-                    .columns("created_at", Plain)
-                    .columns("person_id", Person.blanked_by_own_code())
-                    .columns("case_ref", Personal.blanked_by_own_code())
-                    .columns("placed_by ended_by", Personal.stays())
-                    .counts_from("ended_at")],
+                tables: vec![
+                    hold(Column::blanked_by_own_code).condition("ended_at IS NOT NULL"),
+                    // A live one must still say who it is for.
+                    hold(Column::stays).condition("ended_at IS NULL"),
+                ],
                 on_delete: OnDelete::Blank,
                 limit: Limit::After(proof),
                 export: Export::LeftOut {
@@ -763,7 +798,8 @@ pub fn privacy(proof: Period) -> Tables {
                 tables: vec![Table::new("privacy.schedule_run", LeadsTo::Nobody)
                     .columns("id class rule cutoff dry_run started_at finished_at", Plain)
                     .columns("result total found deleted held blocked undated", Plain)
-                    .columns("confirmed_at uses_run created_at", Plain)
+                    .columns("confirmed_at created_at", Plain)
+                    .columns("uses_run", MayLose)
                     .columns("confirmed_by", Personal)
                     .counts_from("started_at")],
                 on_delete: OnDelete::Keep {

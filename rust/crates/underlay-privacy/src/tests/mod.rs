@@ -4,6 +4,7 @@
 //! effigy rust:test:db -- -p underlay-privacy
 //! ```
 
+mod blanking;
 mod check;
 mod database;
 mod draft;

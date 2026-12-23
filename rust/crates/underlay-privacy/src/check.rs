@@ -56,7 +56,7 @@ impl Problem {
             Self::NoOwner => "has columns listed, but no part owns its rows",
             Self::WrongPlace => {
                 "is another part's table: join a row its owner deletes, or blank your own \
-                 columns on one its owner blanks"
+                 columns on one that stays"
             }
             Self::UnknownClass => "is named, but no part has that class",
             Self::OrderLoops => "waits for itself",
@@ -194,6 +194,7 @@ impl Register {
             let may_lose = columns.iter().any(|column| column.kind == Kind::MayLose);
             let hangs_on = matches!(from.table.leads_to, LeadsTo::Row { key: by, table }
                 if table == key.target && key.columns.iter().any(|column| column == by));
+            let same_class = columns.iter().any(|column| column.same_class);
             let same_person = hangs_on || columns.iter().any(|column| column.same_person);
             // What deleting the other row would do to this one.
             let refused = match key.on_delete.as_str() {
@@ -201,40 +202,45 @@ impl Register {
                 "n" | "d" => Some((!may_lose, Problem::KeyChangesRows)),
                 _ => None,
             };
-            let targets: Vec<_> = targets.filter_map(|to| to.class).collect();
+            let targets: Vec<_> = targets.filter_map(|to| Some((to, to.class?))).collect();
             if let (true, Some((wrong, problem))) = (targets.is_empty(), refused) {
                 found.add_if(wrong, problem, &at);
             }
 
-            // A row goes to the class of the row it hangs on, so only that one counts.
-            let own = |b: &Class| b.name == a.name;
-            let inside = hangs_on && targets.iter().any(|b| own(b));
-            for b in targets {
-                let only_blanked =
-                    b.on_delete == OnDelete::Blank && matches!(b.limit, Limit::None { .. });
-                let nobody = own(b) && !leads_to_person(entries, from.table);
-                if only_blanked || inside || (own(b) && (same_person || nobody)) {
+            let stays_inside = same_class && targets.iter().any(|(_, b)| b.name == a.name);
+            // Nobody's deletion waits for such a row, and no hold can be on it.
+            let by_time_only = matches!((a.limit, a.hold), (Limit::After(_), CanHold::No { .. }))
+                && !leads_to_person(entries, from.table);
+            for (to, b) in targets {
+                let own = b.name == a.name;
+                let target_goes = to.on_delete() == Some(OnDelete::Delete);
+                let target_blanked = to.on_delete() == Some(OnDelete::Blank);
+                let only_blanked = target_blanked && matches!(b.limit, Limit::None { .. });
+                // Both rows go together, unless only the target is deleted.
+                let left_behind = target_goes && from.on_delete() != Some(OnDelete::Delete);
+                let together = own && same_person && !left_behind;
+                let waits = own && by_time_only && refused.is_none();
+                if only_blanked || together || waits || (stays_inside && !own) {
                     continue;
                 }
                 if let Some((wrong, problem)) = refused {
                     found.add_if(wrong, problem, &at);
                     continue;
                 }
-                let deletes = b.on_delete == OnDelete::Delete
-                    || matches!(b.limit, Limit::After(_) | Limit::WithRow(_));
+                let deletes = target_goes || matches!(b.limit, Limit::After(_) | Limit::WithRow(_));
                 if !deletes {
                     continue;
                 }
                 let clears_key = columns.iter().any(|column| is_blanked(column));
-                let lets_go = match a.on_delete {
-                    OnDelete::Delete => true,
-                    OnDelete::Blank => clears_key,
+                let lets_go = match from.on_delete() {
+                    Some(OnDelete::Delete) => true,
+                    Some(OnDelete::Blank) => clears_key,
                     _ => false,
                 };
                 found.add_if(!lets_go, Problem::KeyBlocksForEver, &at);
-                let ordered = own(b) || self.is_before(a.name, b.name);
+                let ordered = own || self.is_before(a.name, b.name);
                 found.add_if(!ordered, Problem::KeyOutOfOrder, &at);
-                let other = !same_person && b.on_delete != OnDelete::Blank;
+                let other = !same_person && !target_blanked;
                 found.add_if(other, Problem::KeyToOtherPerson, &at);
                 let unshared = a.hold == CanHold::Yes && b.hold != CanHold::Yes;
                 found.add_if(unshared, Problem::KeyHoldNotShared, &at);
@@ -405,9 +411,11 @@ fn check_owners(register: &Register, entries: &[Entry<'_>], found: &mut Findings
             let owners = owners(table);
             found.add_if(owners.is_empty(), Problem::NoOwner, table);
             let kept = one.class.is_some_and(|class| {
-                class.on_delete != OnDelete::Delete && !matches!(class.limit, Limit::After(_))
+                one.on_delete() != Some(OnDelete::Delete) && !matches!(class.limit, Limit::After(_))
             });
-            let row_stays = owners.iter().all(|o| o.class.is_none() || blanks(o));
+            let row_stays = !owners
+                .iter()
+                .any(|o| o.on_delete() == Some(OnDelete::Delete));
             found.add_if(!kept || !row_stays, Problem::WrongPlace, table);
         }
     }
@@ -417,14 +425,14 @@ fn check_owners(register: &Register, entries: &[Entry<'_>], found: &mut Findings
             .filter(|e| e.table.name == joined.name && e.table.owns_rows)
             .peekable();
         found.add_if(owners.peek().is_none(), Problem::NoOwner, joined.name);
-        found.add_if(owners.any(blanks), Problem::WrongPlace, joined.name);
+        let row_stays =
+            owners.any(|o| matches!(o.on_delete(), Some(OnDelete::Blank | OnDelete::Keep { .. })));
+        found.add_if(row_stays, Problem::WrongPlace, joined.name);
     }
 }
 
 fn blanks(entry: &Entry<'_>) -> bool {
-    entry
-        .class
-        .is_some_and(|class| class.on_delete == OnDelete::Blank)
+    entry.on_delete() == Some(OnDelete::Blank)
 }
 
 fn is_unsorted(kind: &Kind) -> bool {
@@ -440,6 +448,8 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
     let table = entry.table;
     if let Some(class) = entry.class {
         let undecided = table.leads_to == LeadsTo::Unsorted;
+        let clash = table.deletes_rows && matches!(class.on_delete, OnDelete::Keep { .. });
+        found.add_if(clash, Problem::Undecided, table.name);
         found.add_if(undecided, Problem::Undecided, table.name);
         let clears = matches!(class.on_delete, OnDelete::Delete | OnDelete::Blank);
         let nobody = clears && !undecided && !leads_to_person(entries, table);

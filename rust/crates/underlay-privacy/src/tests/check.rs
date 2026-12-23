@@ -459,6 +459,16 @@ async fn two_owners_of_a_table_column_or_name_are_named() {
     let mut expected = wrong_place.to_vec();
     expected.push(("acme.a.theme", Undecided));
     bench.expect(sql, &joined, &expected).await;
+    // A kept row stays too, so a column of ours cannot go with it.
+    let mut by_law = base();
+    by_law.on_delete = OnDelete::Keep { reason: "law" };
+    let joined = with_joined(vec![by_law.clone()], theme());
+    bench.expect(sql, &joined, &wrong_place).await;
+    let own = parts(vec![
+        ("owner", vec![by_law]),
+        ("acme", vec![ours(mark.clone())]),
+    ]);
+    bench.expect(sql, &own, &[]).await;
     // And the other way round, or if we would delete the owner's row.
     let own = parts(vec![
         ("owner", vec![base()]),
@@ -712,6 +722,140 @@ async fn a_key_inside_one_class_to_another_persons_row_is_refused() {
     let child = "CREATE TABLE acme.child (a_id UUID REFERENCES acme.a (id) ON DELETE CASCADE);";
     let sql = format!("{A}{child}");
     bench.expect(&sql, &register(vec![both]), &[]).await;
+    bench.done().await;
+}
+
+/// `acme.note` hangs on `acme.a`, whose rows two classes share.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn each_class_that_shares_the_other_table_is_judged_by_itself() {
+    let bench = Bench::new().await;
+    let sql =
+        format!("{A} CREATE TABLE acme.note (a_id UUID REFERENCES acme.a (id) ON DELETE CASCADE);");
+    let shared = |key: crate::Column| {
+        let mut one = decided("a", owned("acme.a").condition("person_id IS NULL"));
+        let hangs = LeadsTo::Row {
+            key: "a_id",
+            table: "acme.a",
+        };
+        one.tables
+            .push(Table::new("acme.note", hangs).columns("a_id", key));
+        let two = decided("b", owned("acme.a").condition("person_id IS NOT NULL"));
+        register(vec![one, two])
+    };
+    let other = [("acme.note.a_id", KeyDeletesRows)];
+    bench
+        .expect(&sql, &shared(Kind::Plain.into()), &other)
+        .await;
+    let same_person = shared(Kind::Plain.same_person());
+    bench.expect(&sql, &same_person, &other).await;
+    bench
+        .expect(&sql, &shared(Kind::Plain.same_class()), &[])
+        .await;
+
+    // The mark means nothing if the class has no row there.
+    let mut elsewhere = shared(Kind::Plain.same_class());
+    elsewhere.parts[0].classes[0].tables.remove(0);
+    elsewhere.parts[0].classes[1].tables[0].condition = None;
+    bench.expect(&sql, &elsewhere, &other).await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn rows_that_go_by_time_alone_may_wait_for_each_other_and_nothing_more() {
+    let bench = Bench::new().await;
+    let sql = |on_delete: &str| {
+        format!(
+            "CREATE TABLE acme.run (id UUID PRIMARY KEY, ended_at TIMESTAMPTZ,
+                 before UUID REFERENCES acme.run (id) {on_delete});"
+        )
+    };
+    let run = |key: Kind, change: fn(&mut Class)| {
+        let table = Table::new("acme.run", LeadsTo::Nobody)
+            .columns("id ended_at", Kind::Plain)
+            .columns("before", key)
+            .counts_from("ended_at");
+        let mut class = decided("run", table);
+        class.on_delete = OnDelete::Keep { reason: "a log" };
+        class.limit = Limit::After(Period::Days(9));
+        change(&mut class);
+        register(vec![class])
+    };
+    let at = "acme.run.before";
+    let as_is = || run(Kind::Plain, |_| {});
+    bench.expect(&sql(""), &as_is(), &[]).await;
+    let cascade = sql("ON DELETE CASCADE");
+    bench
+        .expect(&cascade, &as_is(), &[(at, KeyDeletesRows)])
+        .await;
+    let set_null = sql("ON DELETE SET NULL");
+    bench
+        .expect(&set_null, &as_is(), &[(at, KeyChangesRows)])
+        .await;
+    bench
+        .expect(&set_null, &run(Kind::MayLose, |_| {}), &[])
+        .await;
+
+    let blocks = [(at, KeyBlocksForEver), (at, KeyToOtherPerson)];
+    let held = run(Kind::Plain, |class| class.hold = CanHold::Yes);
+    bench.expect(&sql(""), &held, &blocks).await;
+    let names_someone = run(Kind::Plain, |class| {
+        class.tables[0].leads_to = LeadsTo::Person("id");
+    });
+    bench.expect(&sql(""), &names_someone, &blocks).await;
+    bench.done().await;
+}
+
+/// One class may blank some rows and delete others.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_blanked_class_may_delete_some_of_its_rows() {
+    let bench = Bench::new().await;
+    let live = || {
+        Table::new("acme.a", LeadsTo::Person("person_id"))
+            .columns("id", Kind::Plain)
+            .columns("person_id", Kind::Person.blanked())
+            .condition("id IS NULL")
+    };
+    let gone = || owned("acme.a").condition("id IS NOT NULL").rows_deleted();
+    let mixed = |tables| {
+        let mut class = decided("a", live());
+        class.on_delete = OnDelete::Blank;
+        class.tables = tables;
+        class
+    };
+    bench
+        .expect(A, &register(vec![mixed(vec![live(), gone()])]), &[])
+        .await;
+    // Nothing on a deleted row is blanked.
+    let both = live().condition("id IS NOT NULL").rows_deleted();
+    let marked = register(vec![mixed(vec![live(), both])]);
+    bench
+        .expect(A, &marked, &[("acme.a.person_id", Undecided)])
+        .await;
+    let mut kept = decided("a", owned("acme.a").rows_deleted());
+    kept.on_delete = OnDelete::Keep { reason: "law" };
+    bench
+        .expect(A, &register(vec![kept]), &[("acme.a", Undecided)])
+        .await;
+
+    // A row that stays cannot hang on one that goes.
+    let sql =
+        format!("{A} CREATE TABLE acme.note (a_id UUID REFERENCES acme.a (id) ON DELETE CASCADE);");
+    let note = |goes: bool| {
+        let hangs = LeadsTo::Row {
+            key: "a_id",
+            table: "acme.a",
+        };
+        let mut note = Table::new("acme.note", hangs).columns("a_id", Kind::Plain);
+        note.deletes_rows = goes;
+        register(vec![mixed(vec![live(), gone(), note])])
+    };
+    bench
+        .expect(&sql, &note(false), &[("acme.note.a_id", KeyDeletesRows)])
+        .await;
+    bench.expect(&sql, &note(true), &[]).await;
     bench.done().await;
 }
 

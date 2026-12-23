@@ -122,7 +122,8 @@ closed. Nothing deletes, holds or exports yet, so keep your own clean-up and del
    you what is true, so read [what the check cannot
    see](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#what-the-check-cannot-see).
    Move tables with nothing personal to `plain`. Add columns to `joined` if the owner deletes
-   the row, and keep them in a class of your own with `columns_only` if it blanks the row.
+   the row, and keep them in a class of your own with `columns_only` if the row stays. For each
+   table you blank, test that clearing a real row works.
 4. Register `auth.users.role`, your audit table and any captured mail table yourself. Say
    `CanHold::No` everywhere until step 2.
 5. Fail your database tests unless the check finds nothing:

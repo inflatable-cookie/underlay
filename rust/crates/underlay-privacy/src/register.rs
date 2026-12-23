@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::class::{Class, Column, LeadsTo, Table, Tables};
+use crate::class::{Class, Column, LeadsTo, OnDelete, Table, Tables};
 
 /// The full list of classes, tables and columns in one product.
 #[derive(Debug, Clone, Default)]
@@ -24,6 +24,14 @@ pub(crate) struct Entry<'a> {
 impl Entry<'_> {
     pub fn is_class(&self, name: &str) -> bool {
         self.class.is_some_and(|class| class.name == name)
+    }
+
+    /// What a deletion does with these rows.
+    pub fn on_delete(&self) -> Option<OnDelete> {
+        self.class.map(|class| match class.on_delete {
+            OnDelete::Blank if self.table.deletes_rows => OnDelete::Delete,
+            other => other,
+        })
     }
 
     pub fn column(&self, name: &str) -> Option<&Column> {

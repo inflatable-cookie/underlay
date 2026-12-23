@@ -31,7 +31,7 @@ fn sql_files(folder: &Path, found: &mut Vec<PathBuf>) {
 }
 
 /// Every migration in every crate, in the order they would run.
-fn migrations() -> Vec<String> {
+pub(super) fn migrations() -> Vec<String> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = Vec::new();
     for krate in std::fs::read_dir(crates).unwrap() {

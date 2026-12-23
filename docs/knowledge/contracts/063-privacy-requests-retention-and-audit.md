@@ -244,8 +244,8 @@ for a shared library's classes too.
 
 | Each class states | Choices |
 | --- | --- |
-| Tables, and how a row leads to a person | Every column by name, with a [type](#column-types). A table may serve several classes of one part if a condition sends each row to exactly one |
-| On deletion | `Delete`. `Blank` named columns and keep the row. `Keep`, with a reason shown to the person |
+| Tables, and how a row leads to a person | Every column by name, with a [type](#column-types). A table may serve several classes of one part, or be listed twice by one class, if a condition sends each row to exactly one |
+| On deletion | `Delete`. `Blank` named columns and keep the row, except in tables it says are deleted, such as a message's clicks or a lifted stop. `Keep`, with a reason shown to the person |
 | Time limit | A period and the column it counts from. `WithRow`: it goes with the row it hangs on. Or a stated reason for having none |
 | Export | Which columns, or a reason to leave them out |
 | Order | Which classes must go before it |
@@ -281,8 +281,8 @@ erasure ID at the start and counted by it, never by address.
 **The part whose migration makes a table owns its rows, and only that part deletes them.** A
 product lists the columns it adds:
 
-- **On a row that is kept and blanked,** such as `auth.users`, they are a class of the
-  product's own, blanked before the account class. It can be held or kept by itself.
+- **On a row that stays,** kept whole or blanked, such as `auth.users`, they are a class of the
+  product's own, blanked before the owner's class. It can be held or kept by itself.
 - **On a row that is deleted,** such as `auth.session`, they join the owner's class, and go or
   are held with the row. The product gives their type and whether they are exported.
 
@@ -300,7 +300,8 @@ product lists the columns it adds:
 
 Each column also says if it is exported and, in a `Blank` class, if it is cleared, cleared by
 the part's own code, or stays on purpose. A key says if the row it points at is always the
-same person's.
+same person's or, where classes share a table, always in the same class. Where the database
+ties a cleared column to another, such as a date that says it was cleared, both are marked.
 
 **The check cannot see inside JSON or text.** Blanking a JSON column keeps only keys listed as
 `Plain`, an export writes only listed keys, and a daily run alerts on unlisted ones.
@@ -331,7 +332,14 @@ It compares the register with the real database. In a product's tests it fails i
 
 Within one class, a row may point at another person's, such as a reply to a post. The same
 table applies unless the row hangs on the one it points at, or the key says it is always the
-same person's.
+same person's. It applies even then if the class deletes the target and keeps A's row.
+
+- **If classes share B's table, each is judged by itself,** unless the key says its row is
+  always in A's own class.
+- **One exception, for a class that goes by time only,** names nobody and cannot be held: a key
+  between its own rows may stop a delete. No person's deletion waits for it and no hold is on
+  it. The older row counts as [`blocked`](#timed-deletion) until the newer one goes. Cascades
+  and `SET NULL` follow the table as usual.
 
 **A hold on A also covers B** for the same people, and whatever B depends on, unless B's row is
 only blanked. So a hold on sign-in methods or records does not hold the account. The plan and
@@ -351,9 +359,10 @@ fails until someone decides. A finding names a table, column or class, never wha
 
 People must look for these when they review a register:
 
-- whether a type, a reason or "always the same person's" is true
+- whether a type, a reason, "always the same person's" or "always in the same class" is true
 - anything inside JSON or text, and data outside the database
-- a `CHECK` that a blanked row would break, or an update trigger that copies the old values
+- a `CHECK` that a blanked row would break, or an update trigger that copies the old values.
+  Underlay's tests clear a real row in each table it blanks; a product should do the same
 - whether the conditions on a shared table send each row to exactly one class
 - a link to a person with no foreign key, and who uses it
 - a delete that does not [ask first](#asking-before-a-delete)
@@ -379,7 +388,8 @@ People must look for these when they review a register:
 - **The product registers** its captured mail and audit tables, because no migration here makes
   them, and `auth.users.role`, because the role is the product's own.
 - **Consent** has no limit and is deleted. A product that sets a keep date changes it to
-  `Blank` and marks the columns.
+  `Blank` and marks the columns, `forgotten_at` and `keep_until` included.
+- **A live hold keeps its person.** Only an ended one is cleared.
 
 **A stolen passkey can be removed under a hold.** Removing or replacing a method moves it to
 [`removed_credential`](030-auth-and-session-systems.md#removed-methods-authremoved_credential)
