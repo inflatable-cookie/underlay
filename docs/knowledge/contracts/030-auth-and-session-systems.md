@@ -641,7 +641,9 @@ A proof is checked before the account is locked, and may be used minutes later.
 `auth.users.security_version` shows whether it is still good by then.
 
 - Every challenge, code and action proof for a known account stores its `user_id`
-  and the version. A password check reads the version in the same query as the hash.
+  and the version. Codes whose subject is an address
+  [are closed instead](#flow-one-time-codes). A password check reads the version in the
+  same query as the hash.
 - The function that uses the proof compares versions with the account locked. If
   they differ, or the row has none, the proof is refused as if it were wrong or
   used. A password refused this way does not count towards lockout.
@@ -663,7 +665,8 @@ These changes raise the version in their own transaction:
 | Sign out everywhere, or support ending sessions | Those chosen end |
 
 Raising it also closes the account's other unfinished codes, challenges and action
-proofs. The change claims its own proof first, so that proof has done its work.
+proofs, and every unfinished `entry` and `google_confirm` code sent to its address. The
+change claims its own proof first, so that proof has done its work.
 Sessions store no version, so a session meant to stay, stays. Anything the change
 creates afterwards takes the new version.
 
@@ -922,12 +925,18 @@ accepts it. A product's own code may use it until the step that moves that actio
 States: `live` → `used`, `expired`, `used up` or `replaced`. The subject is the
 address for `entry` and `google_confirm`, and the account for everything else.
 
-- `entry` and `password_reset` are public, so a stranger can start them. Both use
-  attempt IDs and allow several live codes, as
-  [email entry](#flow-email-entry-with-or-without-an-account) describes. A reset
-  request returns an attempt ID whether or not there is an account.
+- `entry`, `google_confirm` and `password_reset` can be started without signing in. They
+  use attempt IDs and allow several live codes, as
+  [email entry](#flow-email-entry-with-or-without-an-account) describes, so nobody can
+  kill another person's code by starting again. A reset request returns an attempt ID
+  whether or not there is an account.
 - Everything else has one live code per purpose and subject.
 - A code [stops counting](#when-a-proof-stops-counting) when the account changes.
+- `entry` and `google_confirm` codes never store an account or version, even if the
+  address has an account: it may be created, or move to another address, before the code
+  is used. Raising the version closes them by address instead. Finish claims the code
+  with the account locked, and only if it is still open, so one already being checked
+  fails too. A code to an address the account has left no longer leads to it.
 
 | Refusal | When |
 | --- | --- |
@@ -945,6 +954,7 @@ reset [hide the reason](#refusal-codes).
 | Using a code for another purpose, target or account | All three are part of the lookup |
 | Locking someone out by asking for codes | A capped request sends nothing and leaves the live code working |
 | Database error used to get free guesses, or to burn someone's guesses | The guess counts; on a storage failure the sign-in challenge's attempt is given back |
+| Holding a sign-in code from before the owner reset the password or signed out everywhere | That change closed every open code to the address |
 | Reading codes from storage or the mail queue | Only a hash is stored. The mail outbox holds no message body |
 
 ### Flow: passwords
@@ -1696,12 +1706,12 @@ tables:
 | Column | Type | Null | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | `UUID` | No | `gen_random_uuid()` | Primary key. Also the attempt ID, so it is random, never time-ordered |
-| `user_id` | `UUID` | Yes | None | Null only where the subject is an address |
+| `user_id` | `UUID` | Yes | None | Null for `entry` and `google_confirm`, always. Set for every other purpose |
 | `email` | `TEXT` | No | None | Where the code went, folded |
 | `purpose` | `TEXT` | No | None | [The list](#flow-one-time-codes) |
 | `target_id` | `TEXT` | Yes | None | What the action is on, copied to the action proof |
 | `code_hash` | `TEXT` | No | None | Argon2 |
-| `security_version` | `INTEGER` | Yes | None | The account's when sent |
+| `security_version` | `INTEGER` | Yes | None | The account's when sent. Null when `user_id` is |
 | `attempts` | `INTEGER` | No | `0` | |
 | `max_attempts` | `INTEGER` | No | `5` | |
 | `expires_at` | `TIMESTAMPTZ` | No | None | |
@@ -1712,7 +1722,8 @@ tables:
 - Unique index: `(user_id, purpose)` where `user_id` is not null, `used_at` is null and
   `purpose` is not `password_reset`.
 - Indexes, not unique: `(purpose, lower(email COLLATE "C"))` where `user_id` and
-  `used_at` are null, which is the one `entry` uses; `user_id` where it is not null;
+  `used_at` are null, which finds, counts and closes `entry` and `google_confirm` codes;
+  `user_id` where it is not null;
   `expires_at`.
 
 `auth.state` holds sign-in, passkey, authenticator set-up, Google and address-change
@@ -2149,6 +2160,8 @@ New tests, in Underlay, on real Postgres:
   sessions end or stay as the table says
 - a password being checked, a second step waiting and a passkey being checked while the
   password changes, the account is suspended or the passkey is removed: no session
+- `entry` and `google_confirm` codes sent before each such change, with one already being
+  checked: closed, also when the account was created after the code was sent
 - a reset proof finished after an address change: refused, and nothing is verified
 - a row for a known account with no version, as an older build writes it: refused
 - pairs of flows on one account in both orders, two accounts swapping addresses, a
@@ -2176,9 +2189,13 @@ New tests, in Underlay, on real Postgres:
   started on one and finished on the other, is refused and used up, in both
   directions, and also when only the signed origin differs
 - address change: each row of its proof table, and confirm from another session; a
-  taken and a free address give the same replies and timing, at start and at confirm
+  taken and a free address give the same replies and timing at start, and at confirm
+  for every wrong code. An address taken after its code was sent is refused with
+  `auth.email_change.address_unavailable` only once the correct code is entered
 - a session raised by an emailed code, once a factor is enrolled elsewhere: basic under
   `WhenNoneEnrolled`
+- adding a passkey asks for a discoverable one as preferred by default and as required
+  when set; passkeys added before still sign in
 - a passkey answer with a decoy, an unknown ID, a bad signature and a wrong origin:
   same refusal and similar timing
 - migration from the plural names, with a nullable display name and no role column; it
@@ -2209,7 +2226,8 @@ New tests, in Underlay, on real Postgres:
 - session limit with an ended, idle and past-its-end session present: none counts,
   and no live session is pushed out
 - a stranger starting and guessing from another browser and IP: the person's code
-  still works. The live-code limit holds under parallel starts
+  still works, for email entry, reset and the code after Google. The live-code limit
+  holds under parallel starts
 - same code finished twice: one session, one refusal. Email code and Google
   racing for a new address: one account, each proof used once
 - every support function: rolls back with the product's transaction, refuses a
@@ -2328,7 +2346,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 4. Email entry | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |
-| 7. Passkeys | Add, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
+| 7. Passkeys | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google | Link, create, sign in, status, disconnect | Google routes |
 | 10. Web | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
@@ -2348,7 +2366,8 @@ Notes:
   that code states which proofs it checked, for sign-in and for raises, and the
   security version it read when it began. That trust ends at step 9.
 - **Step 2, product tables.** `security_changed` closes rows only in the shared tables.
-  Until step 3 a product closes its own codes and proofs in the same place it calls it.
+  A product closes its own codes and proofs in the same place it calls it: until step 4
+  for email entry, and until step 3 for the rest.
 - **Steps 3 and 4:** codes sent by one build are unknown to the other. Around a
   release or a way back, a person may need a new code. Hourly counts restart
   once.
