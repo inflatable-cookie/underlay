@@ -263,10 +263,13 @@ because one may be a typing mistake that belongs to someone else.
 | | Provider event | Provider message ID and address hash cleared. The event key stays, so a repeat is still a repeat |
 | | Click | Deleted |
 | `InApp` | In-app message and its clicks | Deleted |
-| `Stops` | Suppression | Person, address and message link cleared. Hash, scope and reason stay, or we would mail someone who told us to stop |
-| `Consent` | Consent record | With a keep date: `forgotten_at` and `keep_until` set. Person, address and evidence cleared. Hash, purpose, wording, time, place and action stay until that date ([Q-006](../questions.md)), then the row goes. With no date: deleted now |
+| `Stops` | Suppression | Person, address and message link cleared. Hash, scope and reason stay for as long as the product sends mail, or we would mail someone who told us to stop |
+| `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address and evidence cleared. Hash, purpose, wording, time, place and action stay until that date, then the row goes |
 | `Tokens` | Unsubscribe token | Person and address cleared. Hashes stay, so an old email's link still works |
 | `Throttles` | Throttle claim | Deleted. A "once ever" throttle does not outlive the person |
+
+By default only the stops outlast normal clean-up. A product sets a keep date for
+consent only if its lawyer says it needs the evidence. (Tom, 2026-12-23.)
 
 What must go together, and how that is enforced:
 
@@ -645,7 +648,8 @@ impl Delivery {
     /// Clears one kind.
     pub async fn erase(&self, conn: &mut PgConnection, id: ErasureId,
         kind: EraseKind) -> DeliveryResult<ErasureReceipt>;
-    /// `start_erasure`, then `erase` for every kind.
+    /// `start_erasure`, then `erase` for every kind. `keep_consent_until` is
+    /// normally `None`, which deletes consent records now.
     pub async fn forget_person(&self, conn: &mut PgConnection, id: ErasureId,
         subject: &Subject, keep_consent_until: Option<DateTime<Utc>>)
         -> DeliveryResult<Vec<ErasureReceipt>>;
@@ -772,6 +776,7 @@ What this shaped:
 | Unsubscribe token life | 2 years | 1 year at least |
 | Click link life | 90 days | 1 year at most |
 | Require a test account | None. The product must say yes or no for each provider | [Test-mail guard](#test-mail-guard) |
+| Keep consent records after deletion | No. They are deleted | A period the product's lawyer asks for, passed as `keep_consent_until` |
 | Message and attempt history | Product sets it | 30 days at least, so a replayed event still finds its key |
 
 Bad settings stop start-up. Token, click and address-hash secrets are separate, and
@@ -853,6 +858,8 @@ Notes:
   suppression and pass our message ID, so provider events reach their screens through
   `changed`. A late event for an older send still stops the address but may match no
   message.
+- **Step 3, deletion.** Consent records go with the person unless the product sets a
+  period. The stop is written first, so nothing waits on that choice.
 - **Step 3, copied consent.** Every past decision is copied in order with its time,
   source and wording version. Where the exact words are not known, the wording row says
   so. Nothing is filled in by guesswork. Old opt-outs become `withdrawn` records with
@@ -940,7 +947,9 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - the test-mail guard: `test` starts; `live`, `unknown`, an error, a timeout and an
   unreadable reply do not; the error holds no credential. For Postmark, from recorded
   server details
-- a kept consent row does not answer for a new contact with no account
+- with no keep date, no consent row is left and every stop still blocks
+- with a keep date, the row is cleared, goes on that date, and does not answer for a new
+  contact with no account
 - a stop made under an old hash key still blocks, and is not added twice
 - the three apps above as test products
 

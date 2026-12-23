@@ -37,10 +37,7 @@ owns the rule.
 
 ## Q-006 — How long do we keep consent records and stops after deleting someone?
 
-[Deletion](contracts/061-message-delivery-and-consent.md#deleting-a-person) removes
-the name and address and keeps a keyed hash.
-
-Recommendation: keep stops for as long as the app sends mail, because dropping one
-could mean mailing someone who said no. Keep consent records for six years, the usual
-limit for contract claims in England, once a lawyer agrees. Each product sets its own
-period, so this blocks step 3 only.
+Answer: consent records are deleted with the person, unless a product's lawyer says
+it needs them for a set period. Stops stay for as long as the product sends mail.
+[Deleting a person](contracts/061-message-delivery-and-consent.md#deleting-a-person)
+owns the rule.
