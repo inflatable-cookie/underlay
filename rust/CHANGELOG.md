@@ -58,6 +58,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   thumbnails, quality 80, rendition name `thumb_128`, previews off). Impact
   class: `breaking` for callers of the previous name, which must move to the
   new constructor; no behavior change for other callers.
+- The config contract moves from 3.0 to 3.1 because only sample values in the
+  `origin-rewrite` config fixture changed; no config keys, bindings, or loader
+  behaviour changed, and consumers need do nothing. Impact class: `additive`.
+  See the [combined changelog](../CHANGELOG.md).
 
 ## [0.21.5] - 2026-12-21
 
