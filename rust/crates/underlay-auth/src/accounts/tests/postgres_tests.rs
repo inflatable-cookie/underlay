@@ -649,7 +649,11 @@ async fn older_spellings_and_rules_become_the_stored_shapes() {
          ALTER TABLE auth.session ALTER COLUMN status DROP DEFAULT,
              ALTER COLUMN status TYPE VARCHAR(32), ALTER COLUMN status SET DEFAULT 'active',
              ADD CHECK (is_active = (status = 'active')),
+             ALTER COLUMN revocation_reason SET DEFAULT NULL::varchar,
              ADD CHECK (revocation_reason IN ('signed_out'));
+         CREATE UNIQUE INDEX acme_key ON auth.session (id, user_id);
+         ALTER TABLE auth.users ADD COLUMN profile JSONB;
+         CREATE UNIQUE INDEX acme_profile ON auth.users ((profile ->> 'email'));
          ALTER TABLE auth.verification_session
              ADD COLUMN session_id UUID REFERENCES auth.session (id);
          CREATE FUNCTION public.gen_random_uuid() RETURNS uuid LANGUAGE sql
@@ -661,7 +665,14 @@ async fn older_spellings_and_rules_become_the_stored_shapes() {
     run(
         pool,
         "INSERT INTO auth.users (id, email, display_name)
-         VALUES (gen_random_uuid(), 'robin@acme.example', 'Robin')",
+         VALUES (gen_random_uuid(), 'robin@acme.example', 'Robin');
+         ALTER TABLE auth.session DROP CONSTRAINT session_check;
+         INSERT INTO auth.session (id, user_id, roles, is_active, status,
+             access_token_fingerprint, refresh_token_fingerprint, refresh_token_id,
+             refresh_token_version, access_token_expires_at, refresh_token_expires_at)
+         SELECT id, id, '[]', FALSE, 'active', 'a', 'r', id, 1, now(), now() FROM auth.users;
+         ALTER TABLE auth.session
+             ADD CONSTRAINT session_check CHECK (is_active = (status = 'active')) NOT VALID;",
     )
     .await
     .unwrap();
@@ -674,6 +685,20 @@ async fn older_spellings_and_rules_become_the_stored_shapes() {
         "INSERT INTO auth.users (id, email) VALUES (gen_random_uuid(), 'ROBIN@acme.example')";
     assert!(run(pool, again).await.is_err());
     assert_eq!(count(pool, "auth.users").await, 1);
+    // The reason is one the older list refused.
+    assert_eq!(
+        count(
+            pool,
+            "auth.session WHERE status = 'revoked' \
+             AND revocation_reason = 'session_state_mismatch'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(pool, "pg_indexes WHERE indexname = 'acme_profile'").await,
+        1
+    );
     db.cleanup().await.unwrap();
 }
 

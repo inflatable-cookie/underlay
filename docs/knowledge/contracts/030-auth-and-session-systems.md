@@ -1601,7 +1601,8 @@ once.
   a plain `UNIQUE` on `email`. First count addresses that would clash, have outer
   spaces, or hold capitals outside `A`–`Z`. SQL that names the old rule in
   `ON CONFLICT` changes first.
-- Stop if a Google link or passkey has no ID, or two links share a Google ID.
+- Stop if a Google link or passkey has no ID or shares one, or an account has two
+  passwords, authenticators or Google links.
 - Delete authenticators that were never finished. Give a finished one with no
   `auth.totp_credential` row an empty one, so it stays on, without recovery codes.
 - Where a session's `is_active` and `status` disagree, end it.

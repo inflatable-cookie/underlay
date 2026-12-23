@@ -62,7 +62,9 @@ agree a way back first.
 2. Try `0004` on a copy of your data. It stops, with a count and no change, if
    addresses clash once `A`–`Z` is folded, a passkey or Google link has no ID or shares
    one, or an account has two passwords, authenticators or Google links. It warns about
-   addresses with outer spaces or letters outside ASCII.
+   addresses with outer spaces or letters outside ASCII. A view or trigger on a
+   `VARCHAR` column, or a foreign key to the old address rule, also stops it; drop those
+   first.
 3. Change `ON CONFLICT` clauses, and error handling, that name the old address rule. The
    only uniqueness rule left is `lower(email COLLATE "C")`. Write a login attempt's IP
    as `INET`, and its time as `attempted_at`.

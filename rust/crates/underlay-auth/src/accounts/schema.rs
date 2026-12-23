@@ -618,7 +618,10 @@ fn report(
 
 /// Whether an index key uses `column`, on its own or in an expression.
 fn names(key: &str, column: &str) -> bool {
-    key.split(|c: char| !c.is_alphanumeric() && c != '_')
+    // Every second piece is inside quotes, such as a JSON key.
+    key.split('\'')
+        .step_by(2)
+        .flat_map(|code| code.split(|c: char| !c.is_alphanumeric() && c != '_'))
         .any(|word| word == column)
 }
 
@@ -711,11 +714,16 @@ fn check_keys(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>) {
         );
     }
 
-    if found.constraints.iter().any(|link| {
+    let has_session = table
+        .columns
+        .iter()
+        .any(|column| column.name == "session_id");
+    let linked_session = found.constraints.iter().any(|link| {
         link.table_name == table.name
             && link.kind == "f"
             && link.columns.iter().any(|column| column == "session_id")
-    }) {
+    });
+    if has_session && linked_session {
         report(
             problems,
             table.name,
@@ -845,6 +853,10 @@ fn check_indexes(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>
                 Some("email"),
                 format!("{} is another uniqueness rule on the address", index.name),
             );
+            continue;
+        }
+        // One that covers the primary key can never refuse a row.
+        if index.keys.iter().any(|key| key == table.key) {
             continue;
         }
         // One that also covers a product column is the product's own rule.

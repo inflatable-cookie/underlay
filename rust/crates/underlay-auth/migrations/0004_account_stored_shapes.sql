@@ -5,7 +5,9 @@
 -- database, from the plural names in 0001, or from the singular names, and is
 -- safe to run again.
 --
--- Everything that can stop it is checked first, before anything changes. Apart
+-- Rows that would stop it are counted first, before anything changes. A view or
+-- trigger on a VARCHAR column, or a foreign key to the old address rule, stops it
+-- later, so run it in one transaction. Apart
 -- from the rename it only adds or loosens, so a build that already uses the
 -- singular names keeps working. Three things such a build changes first, if it has
 -- them: ON CONFLICT naming the old address rule, a login attempt's IP written as
@@ -520,6 +522,20 @@ BEGIN
         EXECUTE format('ALTER TABLE auth.%I ALTER COLUMN %I SET DEFAULT %s',
             item.tbl, item.col, item.def);
     END LOOP;
+
+    -- A default that spells out NULL is no default.
+    FOR item IN
+        SELECT c.relname AS tbl, a.attname AS col
+        FROM pg_attrdef AS d
+        JOIN pg_class AS c ON c.oid = d.adrelid
+        JOIN pg_attribute AS a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+        WHERE c.relnamespace = 'auth'::regnamespace
+          AND c.relname IN ('users', 'credential', 'email_code', 'state', 'verification_session',
+              'session', 'login_attempt', 'security_alert_event')
+          AND pg_get_expr(d.adbin, d.adrelid) ~ '^NULL(::[a-z ]+)?$'
+    LOOP
+        EXECUTE format('ALTER TABLE auth.%I ALTER COLUMN %I DROP DEFAULT', item.tbl, item.col);
+    END LOOP;
 END
 $$;
 
@@ -569,16 +585,6 @@ SELECT c.id, 0, '[]'::jsonb
 FROM auth.credential AS c
 WHERE c.type = 'totp'
 ON CONFLICT (credential_id) DO NOTHING;
-
--- A session is live only if both columns say so. End the ones that disagree.
-UPDATE auth.session
-SET is_active = FALSE,
-    revoked_at = CASE WHEN status = 'active' THEN COALESCE(revoked_at, now()) ELSE revoked_at END,
-    revocation_reason = CASE WHEN status = 'active'
-        THEN COALESCE(revocation_reason, 'session_state_mismatch') ELSE revocation_reason END,
-    status = CASE WHEN status = 'active' THEN 'revoked' ELSE status END,
-    updated_at = now()
-WHERE is_active <> (status = 'active');
 
 UPDATE auth.security_alert_event
 SET scope_key = host(ip_address)
@@ -723,6 +729,18 @@ BEGIN
 END
 $$;
 
+-- A session is live only if both columns say so. End the ones that disagree.
+-- This waits until the older rules are gone: one that refused the new values would
+-- stop the migration and print the row.
+UPDATE auth.session
+SET is_active = FALSE,
+    revoked_at = CASE WHEN status = 'active' THEN COALESCE(revoked_at, now()) ELSE revoked_at END,
+    revocation_reason = CASE WHEN status = 'active'
+        THEN COALESCE(revocation_reason, 'session_state_mismatch') ELSE revocation_reason END,
+    status = CASE WHEN status = 'active' THEN 'revoked' ELSE status END,
+    updated_at = now()
+WHERE is_active <> (status = 'active');
+
 -- =========================================
 -- 8. Indexes
 -- =========================================
@@ -826,8 +844,10 @@ BEGIN
           AND i.indexrelid <> address_rule
           AND EXISTS (
               SELECT 1 FROM generate_series(1, i.indnkeyatts) AS k (n)
-              WHERE pg_get_indexdef(i.indexrelid, k.n, FALSE) ~ '\memail\M')
+              WHERE regexp_replace(pg_get_indexdef(i.indexrelid, k.n, FALSE), $r$'[^']*'$r$, '', 'g')
+                  ~ '\memail\M')
     LOOP
+        RAISE NOTICE 'underlay-auth migration 0004: dropped address rule %', item.index_name;
         IF item.conname IS NOT NULL THEN
             EXECUTE format('ALTER TABLE auth.users DROP CONSTRAINT %I', item.conname);
         ELSE
