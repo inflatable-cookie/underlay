@@ -504,6 +504,64 @@ async fn a_guess_counts_whatever_happens_next() {
 
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_public_guess_counts_when_the_database_fails_between_its_counts() {
+    let world = World::new().await;
+    let pool = world.pool();
+    let (accounts, mail) = with_mailbox(world.accounts.clone());
+    world.person("robin", &[]).await;
+    let address = "robin@acme.example";
+    exec(
+        pool,
+        "CREATE FUNCTION auth.fail() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'no'; END $$"
+            .into(),
+    )
+    .await;
+    // The write of the attempt's count fails, or its commit does.
+    for trigger in [
+        "TRIGGER fail BEFORE UPDATE ON auth.email_code",
+        "CONSTRAINT TRIGGER fail AFTER UPDATE ON auth.email_code DEFERRABLE INITIALLY DEFERRED",
+    ] {
+        for purpose in [Purpose::PasswordReset, Purpose::ContactConfirm] {
+            next_hour(&world).await;
+            let started = if purpose == Purpose::PasswordReset {
+                accounts.reset_start(stranger(1), address, None).await
+            } else {
+                accounts
+                    .contact_confirm_start(stranger(1), address, None)
+                    .await
+            };
+            let attempt = started.unwrap().attempt_id;
+            accounts.finish_sending().await;
+            let typed = mail.code(address);
+            next_hour(&world).await;
+            exec(
+                pool,
+                format!("CREATE {trigger} FOR EACH ROW EXECUTE FUNCTION auth.fail()"),
+            )
+            .await;
+            let mut said = Vec::new();
+            for (n, guess) in [wrong(&typed), typed.clone()].iter().enumerate() {
+                let failed = accounts.check_attempt(me(), attempt, &purpose, guess).await;
+                assert!(matches!(failed, Err(FlowError::Unavailable(_))));
+                said.push(format!("{failed:?}"));
+                let counted = format!("auth.rate_limit_counters WHERE count = {}", n + 1);
+                assert_eq!(count(pool, &counted).await, 1, "{purpose:?} {trigger}");
+            }
+            assert_eq!(said[0], said[1]);
+            exec(pool, "DROP TRIGGER fail ON auth.email_code".into()).await;
+            // The code was neither compared nor used, and works once storage does.
+            accounts
+                .check_attempt(me(), attempt, &purpose, &typed)
+                .await
+                .unwrap();
+        }
+    }
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn a_change_to_the_account_closes_codes_even_while_they_are_checked() {
     let world = World::new().await;
     let pool = world.pool();

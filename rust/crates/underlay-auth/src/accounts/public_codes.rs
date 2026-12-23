@@ -313,8 +313,9 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(expires_at)
     }
 
-    /// Count a guess at one attempt, then compare it. Whatever is wrong with the
-    /// attempt, it does the same work: one commit and one hash.
+    /// Count a guess for the IP, then against its attempt, then compare it. Each count
+    /// commits before the next move. Whatever is wrong with the attempt, it does the
+    /// same work.
     pub(super) async fn check_attempt(
         &self,
         caller: &Caller,
@@ -328,27 +329,22 @@ impl<P: AccountProduct> Accounts<P> {
             &[group(purpose), &source(caller)],
             self.settings.codes().guesses_per_ip,
         );
-        let mut tx = self.open().await?;
-        let taken = parts.limits.take(&mut tx, &[guesses]).await?;
-        let guessed: Option<Guessed> = if taken.is_ok() {
-            sqlx::query_as(
-                r#"
-                UPDATE auth.email_code SET attempts = attempts + 1
-                WHERE id = $1 AND purpose = $2 AND used_at IS NULL
-                  AND attempts < max_attempts AND expires_at > clock_timestamp()
-                RETURNING id, user_id, email, code_hash
-                "#,
-            )
-            .bind(attempt_id.into_inner())
-            .bind(purpose.as_str())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(Stop::from)?
-        } else {
-            None
-        };
-        tx.commit().await?;
-        taken?;
+        self.take(&[guesses]).await?;
+        // A commit of its own. If this fails, the count above stands and the code is
+        // never compared, so the caller learns nothing.
+        let guessed: Option<Guessed> = sqlx::query_as(
+            r#"
+            UPDATE auth.email_code SET attempts = attempts + 1
+            WHERE id = $1 AND purpose = $2 AND used_at IS NULL
+              AND attempts < max_attempts AND expires_at > clock_timestamp()
+            RETURNING id, user_id, email, code_hash
+            "#,
+        )
+        .bind(attempt_id.into_inner())
+        .bind(purpose.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Stop::from)?;
 
         let hash = guessed.as_ref().map(|guessed| guessed.code_hash.clone());
         let same = parts.matches(typed, hash).await;

@@ -968,7 +968,9 @@ everything else.
   what someone needs in a session or after a password. A reset sent by support or as an
   invitation has its own count per account too.
 - **Checking comes first.** The guess is counted and committed, then the hash is
-  compared. With no code to compare, a public check hashes against a decoy, so it takes
+  compared. On a public check the count for the IP commits first, then the one for the
+  attempt. If the second fails, the first stands, nothing is compared, and the reply is
+  a storage failure whether the code was right or wrong. With no code to compare, a public check hashes against a decoy, so it takes
   as long.
 - **Claiming comes last.** A correct code allows nothing until it is claimed in the
   transaction that uses it. The claim checks the account, version, address and expiry
