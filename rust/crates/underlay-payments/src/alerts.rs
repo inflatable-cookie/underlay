@@ -5,7 +5,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use crate::settings::AccountName;
-use crate::view::PaymentId;
+use crate::view::{PaymentId, SubscriptionId};
 use crate::words::Attention;
 
 /// Where alerts go. The product decides who sees them.
@@ -62,6 +62,11 @@ pub enum PaymentProblem {
     ReadRefused,
     /// A payment now has a flag that staff should see at once.
     PaymentFlagged { payment: PaymentId, flag: Attention },
+    /// So does a subscription.
+    SubscriptionFlagged {
+        subscription: SubscriptionId,
+        flag: Attention,
+    },
 }
 
 impl PaymentProblem {
@@ -83,15 +88,17 @@ impl PaymentProblem {
             Self::EventDiffers { .. } => "payments.event_differs",
             Self::EventStuck { .. } => "payments.event_stuck",
             Self::ReadRefused => "payments.read_refused",
-            Self::PaymentFlagged { flag, .. } => match flag {
-                Attention::Unmatched => "payments.unmatched",
-                Attention::LostRow => "payments.lost_row",
-                Attention::CurrencyDiffers => "payments.currency_differs",
-                Attention::PaidTwice => "payments.paid_twice",
-                Attention::UnknownStatus => "payments.unknown_status",
-                Attention::NotTold => "payments.not_told",
-                _ => "payments.flagged",
-            },
+            Self::PaymentFlagged { flag, .. } | Self::SubscriptionFlagged { flag, .. } => {
+                match flag {
+                    Attention::Unmatched => "payments.unmatched",
+                    Attention::LostRow => "payments.lost_row",
+                    Attention::CurrencyDiffers => "payments.currency_differs",
+                    Attention::PaidTwice => "payments.paid_twice",
+                    Attention::UnknownStatus => "payments.unknown_status",
+                    Attention::NotTold => "payments.not_told",
+                    _ => "payments.flagged",
+                }
+            }
         }
     }
 
@@ -118,6 +125,9 @@ impl fmt::Display for PaymentAlert {
         }
         if let PaymentProblem::PaymentFlagged { payment, .. } = &self.problem {
             write!(f, ", payment {payment}")?;
+        }
+        if let PaymentProblem::SubscriptionFlagged { subscription, .. } = &self.problem {
+            write!(f, ", subscription {subscription}")?;
         }
         Ok(())
     }

@@ -6,6 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::PaymentResult;
+use crate::rows::HAS_SUBSCRIPTIONS;
 use crate::settings::AccountName;
 use crate::staff::Actor;
 use crate::start::{check_reason, ACCOUNT, BEGIN};
@@ -62,7 +63,8 @@ impl Payments {
     ///
     /// After a restore, first let missed events arrive, run the deletions made
     /// since the backup again, and close or match what has no record. The ask
-    /// may have been forgotten for any payment that is still live, so each now
+    /// may have been forgotten for any payment that is still live, and any
+    /// subscription that has not started, so each now
     /// counts as asked for when it was made.
     ///
     /// # Errors
@@ -84,6 +86,17 @@ impl Payments {
             .await?;
         if !self.hold(&mut tx, live.id).await?.is_on() {
             return Ok(());
+        }
+        if HAS_SUBSCRIPTIONS {
+            sqlx::query(
+                "UPDATE payment.subscription SET asked_at = created_at, updated_at = now()
+                 WHERE id IN (SELECT id FROM payment.subscription
+                     WHERE account_id = $1 AND asked_at IS NULL AND status = 'expected'
+                     ORDER BY id FOR NO KEY UPDATE)",
+            )
+            .bind(live.id)
+            .execute(&mut *tx)
+            .await?;
         }
         sqlx::query(
             "UPDATE payment.payment SET asked_at = created_at, updated_at = now()

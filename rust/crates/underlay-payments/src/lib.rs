@@ -15,8 +15,9 @@
 //! An event only says that something changed. What Stripe says now is what is
 //! true, so late, repeated and reordered events end the same way.
 //!
-//! Subscriptions, catching up on missed events, and clean-up are later steps.
-//! See
+//! The `subscriptions` feature adds subscriptions, and needs
+//! `SUBSCRIPTION_TABLES_SQL` copied too. Catching up on missed events and
+//! clean-up are later steps. See
 //! [contract 062](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/062-payment-event-intake.md).
 
 mod alerts;
@@ -40,6 +41,9 @@ mod signature;
 mod staff;
 mod start;
 mod stripe;
+#[cfg(feature = "subscriptions")]
+mod subscription_calls;
+mod subscriptions;
 mod support;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -64,6 +68,8 @@ pub use jobs::sweep_task;
 pub use moving::Moving;
 pub use people::{ErasureId, ErasureReceipt, Imported, ImportedPayment, PersonPayments};
 pub use receive::{EventHandler, EventId, Received, StoredEvent};
+#[cfg(feature = "subscriptions")]
+pub use schema::SUBSCRIPTION_TABLES_SQL;
 pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL};
 pub use settings::{
     AccountMustBe, AccountName, AccountSettings, PaymentSettings, Product, Stage, UnknownMustBe,
@@ -71,17 +77,26 @@ pub use settings::{
 pub use staff::{Actor, EventFilter, EventPage, EventRow, PaymentFilter, PaymentPage};
 pub use start::{retire_account, retire_closed_account};
 pub use stripe::{STRIPE_API_VERSION, STRIPE_CALL_TIME};
+#[cfg(feature = "subscriptions")]
+pub use subscription_calls::{
+    ExpectedSubscription, SubscriptionFilter, SubscriptionPage, SUBSCRIPTION_ID_METADATA,
+};
 pub use underlay_db::RestoreNumber;
+pub use view::SubscriptionId;
 pub use view::{
     DisputeView, ExpectedAmount, Money, PaymentChange, PaymentId, PaymentProduct, PaymentView,
     RecordRef, RefundView, StripeObject, Told, Why,
 };
+#[cfg(feature = "subscriptions")]
+pub use view::{SubscriptionChange, SubscriptionItem, SubscriptionLink, SubscriptionView};
 #[cfg(feature = "axum")]
 pub use web::receive_request;
 pub use words::{
     AmountRule, Attention, DisputeStage, DisputeStatus, EventSource, EventStatus, Mode, ObjectKind,
     PaymentSource, PaymentStatus, RefundStatus,
 };
+#[cfg(feature = "subscriptions")]
+pub use words::{BillingReason, CollectionMethod, SubscriptionStatus};
 
 /// Payment accounts that passed their start-up checks.
 ///
@@ -143,9 +158,27 @@ impl Payments {
         }
     }
 
-    fn has_old_subscriptions(&self) -> bool {
-        self.product()
-            .is_ok_and(|product| product.old_subscriptions)
+    /// Do we read and record subscriptions? Without the feature, never.
+    fn takes_subscriptions(&self) -> bool {
+        rows::HAS_SUBSCRIPTIONS && self.product().is_ok()
+    }
+
+    /// The events that a job of ours reads, as SQL.
+    fn owned(&self) -> &'static str {
+        if self.takes_subscriptions() {
+            "object_id IS NOT NULL"
+        } else {
+            "object_id IS NOT NULL AND kind NOT LIKE 'customer.subscription.%'"
+        }
+    }
+
+    /// The events that old code finished and that we have not read, as SQL.
+    fn unread(&self) -> String {
+        let owned = self.owned();
+        format!(
+            "status = 'applied' AND settled_at IS NULL AND {owned}
+             AND coalesce(reason, '') <> 'accepted'"
+        )
     }
 
     /// Write down who did something, and why.

@@ -254,7 +254,8 @@ impl Payments {
         // From Ready on, a job reads the payment. It is queued with the event, so
         // one is never stored without the other.
         let moved = !matches!(self.inner.stage, Stage::Receive);
-        let has_job = ours && moved && !kind_is_subscription(&facts.kind);
+        let is_subscriptions = kind_is_subscription(&facts.kind);
+        let has_job = ours && moved && (!is_subscriptions || self.takes_subscriptions());
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         let made: Option<EventId> = sqlx::query_scalar(
             "INSERT INTO payment.provider_event
@@ -367,13 +368,12 @@ impl Payments {
     /// [`PaymentError::NotClaimed`] unless this transaction claimed the event.
     pub async fn finish_event(&self, conn: &mut PgConnection, event: EventId) -> PaymentResult<()> {
         // `settled_at` is left alone: only our own read may set it. So is the time
-        // of that read, unless it already found that the event is old code's.
+        // of that read, if it is still to come.
         let finished = sqlx::query(
             "UPDATE payment.provider_event
              SET status = 'applied',
                  reason = CASE WHEN settled_at IS NULL THEN reason END,
-                 next_attempt_at = CASE WHEN reason IS DISTINCT FROM 'old_code'
-                     THEN next_attempt_at END,
+                 next_attempt_at = CASE WHEN settled_at IS NULL THEN next_attempt_at END,
                  updated_at = now()
              WHERE id = $1 AND status IN ('received', 'stuck')
                  AND strpos(coalesce(current_setting('payment.claimed_events', TRUE), ''),
@@ -407,7 +407,7 @@ fn is_finished(status: &str) -> PaymentResult<bool> {
     }
 }
 
-/// A subscription's own events stay with old code.
+/// Is it about a subscription itself, and not about money?
 pub(crate) fn kind_is_subscription(kind: &str) -> bool {
     kind.starts_with("customer.subscription.")
 }

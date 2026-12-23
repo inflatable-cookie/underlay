@@ -286,6 +286,36 @@ async fn someone_deleted_while_buying_is_on_no_row() {
     }
 }
 
+/// The feature was turned off after someone subscribed. Their rows
+/// are still there.
+#[cfg(not(feature = "subscriptions"))]
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_subscription_row_is_cleared_with_the_feature_off() {
+    let shop = Shop::open().await;
+    let tables = include_str!("../../migrations/0002_create_subscription_tables.sql");
+    sqlx::raw_sql(tables).execute(shop.pool()).await.unwrap();
+    let person = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payment.subscription (id, account_id, source, status, person_id)
+         SELECT $1, id, 'found', 'active', $1 FROM payment.account",
+    )
+    .bind(person)
+    .execute(shop.pool())
+    .await
+    .unwrap();
+    forget(&shop, ErasureId(Uuid::now_v7()), person).await;
+    let cleared: bool = sqlx::query_scalar(
+        "SELECT person_id IS NULL AND erasure_id IS NOT NULL AND status = 'active'
+         FROM payment.subscription",
+    )
+    .fetch_one(shop.pool())
+    .await
+    .unwrap();
+    assert!(cleared);
+    shop.close().await;
+}
+
 /// So that a new one cannot be missed: every column that could hold a person is
 /// named here, and is cleared and exported above.
 #[tokio::test]
@@ -300,7 +330,9 @@ async fn only_one_column_holds_a_person() {
     .fetch_all(shop.pool())
     .await
     .unwrap();
-    assert_eq!(columns, ["account.name", "payment.person_id"]);
+    let mut expected = vec!["account.name", "payment.person_id"];
+    expected.extend(cfg!(feature = "subscriptions").then_some("subscription.person_id"));
+    assert_eq!(columns, expected);
     shop.close().await;
 }
 

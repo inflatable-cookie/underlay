@@ -5,7 +5,9 @@ use std::sync::atomic::Ordering;
 use serde_json::{json, Value};
 
 use super::main_account;
-use super::objects::{applied, intent, invoice, refund, session, with};
+#[cfg(not(feature = "subscriptions"))]
+use super::objects::{applied, invoice};
+use super::objects::{intent, refund, session, with};
 use super::shop::{flags, kept, staff, At, Shop, FAILS, WORKS};
 use crate::{EventFilter, ObjectKind, PaymentStatus};
 
@@ -280,72 +282,29 @@ async fn staff_can_accept_an_event_that_cannot_be_read() {
     shop.close().await;
 }
 
-/// An invoice of a subscription, paid.
-fn billed(shop: &Shop, bill: &str, pi: &str) -> Value {
-    shop.stripe.put(intent(pi, "succeeded", 900));
-    shop.stripe.put(applied(bill, pi, "paid"));
-    with(
-        invoice(bill, "paid", None),
-        json!({ "parent": { "type": "subscription_details",
-            "subscription_details": { "subscription": "sub_1" } } }),
-    )
-}
-
+/// The subscription's own events are left to the product's handler.
+#[cfg(not(feature = "subscriptions"))]
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_subscriptions_payments_stay_with_old_code() {
-    let mut shop = Shop::open().await;
-    shop.happen("invoice.paid", billed(&shop, "in_1", "pi_1"))
-        .await;
+async fn without_the_feature_a_subscriptions_payment_is_unmatched() {
+    let shop = Shop::open().await;
+    shop.stripe.put(intent("pi_1", "succeeded", 900));
+    shop.stripe.put(applied("in_1", "pi_1", "paid"));
+    let bill = with(
+        invoice("in_1", "paid", None),
+        json!({ "parent": { "type": "subscription_details",
+            "subscription_details": { "subscription": "sub_1" } } }),
+    );
+    shop.happen("invoice.paid", bill).await;
     shop.happen("refund.created", refund("re_1", "pi_1", 900, "succeeded"))
         .await;
-    // The subscription's own events never leave the request.
-    assert_eq!(
-        shop.send("customer.subscription.updated", json!({ "id": "sub_1" }))
-            .await,
-        200
-    );
+    shop.send("customer.subscription.updated", json!({ "id": "sub_1" }))
+        .await;
+    shop.run_jobs().await;
+    let view = shop.all().await.remove(0);
+    assert_eq!((flags(&view), kept(&view)), (vec!["unmatched".into()], 0));
     assert_eq!(super::count(shop.pool(), "product.fulfilled").await, 1);
-    shop.run_jobs().await;
-    assert_eq!(super::count(shop.pool(), "product.fulfilled").await, 3);
-    assert!(shop.all().await.is_empty());
-    let events = shop.events().await;
-    for event in events
-        .iter()
-        .filter(|event| !event.kind.starts_with("customer."))
-    {
-        assert_eq!(
-            (event.status.as_str(), event.reason.as_deref()),
-            ("applied", Some("old_code"))
-        );
-        assert!(event.settled_at.is_none());
-    }
-    // They do not keep the hook off, now or after another start.
     assert_eq!(moving(&shop).await, (0, 0));
-    shop.restart(At::Switch).await;
-    shop.run_jobs().await;
-    assert_eq!(most_handled(&shop).await, 1);
-
-    // Old code that fails is tried again.
-    shop.old.fails.store(FAILS, Ordering::Relaxed);
-    shop.happen("invoice.paid", billed(&shop, "in_2", "pi_2"))
-        .await;
-    shop.run_jobs().await;
-    assert_eq!(moving(&shop).await.1, 1);
-    shop.old.fails.store(WORKS, Ordering::Relaxed);
-    shop.run_later().await;
-    assert_eq!(moving(&shop).await.1, 0);
-
-    // A product with no subscriptions of its own records one as unmatched.
-    let mut settings = shop.settings_at(At::Switch);
-    if let crate::Stage::Switch(product) = &mut settings.stage {
-        product.old_subscriptions = false;
-    }
-    shop.restart_with(settings).await;
-    shop.happen("invoice.paid", billed(&shop, "in_3", "pi_3"))
-        .await;
-    shop.run_jobs().await;
-    assert_eq!(flags(&shop.all().await[0]), ["unmatched"]);
     shop.close().await;
 }
 

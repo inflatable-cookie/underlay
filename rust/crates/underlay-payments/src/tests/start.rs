@@ -5,11 +5,13 @@ use std::time::Duration;
 use serde_json::json;
 use sqlx::PgPool;
 
-use super::{count, database, everything_stored, main_account, settings, Alerts, PRODUCT_TABLES};
+use super::{
+    count, database, everything_stored, main_account, settings, Alerts, PRODUCT_TABLES, TABLES,
+};
 use crate::testing::{Play, ScriptedStripe};
 use crate::{
     retire_account, AccountMustBe, AccountName, AccountSettings, Actor, PaymentError,
-    PaymentSetupError, Payments, RestoreNumber, PAYMENT_TABLES_SQL,
+    PaymentSetupError, Payments, RestoreNumber,
 };
 use std::sync::Arc;
 use underlay_db::audit::AuditTable;
@@ -29,7 +31,7 @@ struct Desk {
 impl Desk {
     async fn new() -> Self {
         Self {
-            db: database(&[PRODUCT_TABLES, PAYMENT_TABLES_SQL]).await,
+            db: database(&[PRODUCT_TABLES, TABLES]).await,
             alerts: Arc::default(),
         }
     }

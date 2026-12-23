@@ -42,7 +42,7 @@ pub enum PaymentError {
     Busy,
     #[error("payments.reason_missing: say why")]
     ReasonMissing,
-    #[error("payments.account_in_use: the account has a live payment")]
+    #[error("payments.account_in_use: the account has a live payment or subscription")]
     AccountInUse,
     #[error("payments.not_ready: settings leave payments with the product's own code")]
     NotReady,
@@ -50,6 +50,12 @@ pub enum PaymentError {
     HookOff,
     #[error("payments.payment_unknown: there is no such payment")]
     PaymentUnknown,
+    #[error("payments.subscription_unknown: there is no such subscription")]
+    SubscriptionUnknown,
+    #[error("payments.already_subscribed: this record has a subscription that is not over")]
+    AlreadySubscribed,
+    #[error("payments.subscription_live: this person has a subscription that can still charge")]
+    SubscriptionLive,
     #[error("payments.invalid: {0}")]
     Invalid(&'static str),
     #[error("payments.held: nobody may be asked to pay while the account is held")]
@@ -118,6 +124,9 @@ impl PaymentError {
             Self::NotReady => "payments.not_ready",
             Self::HookOff => "payments.hook_off",
             Self::PaymentUnknown => "payments.payment_unknown",
+            Self::SubscriptionUnknown => "payments.subscription_unknown",
+            Self::AlreadySubscribed => "payments.already_subscribed",
+            Self::SubscriptionLive => "payments.subscription_live",
             Self::Invalid(_) => "payments.invalid",
             Self::Held => "payments.held",
             Self::ExpectedDiffers => "payments.expected_differs",

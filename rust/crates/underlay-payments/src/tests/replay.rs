@@ -132,8 +132,8 @@ fn stranger(n: &str, _: &str) -> History {
     ]
 }
 
-/// Every order of `0..n`, or a spread of them when there are too many.
-fn orders(n: usize) -> Vec<Vec<usize>> {
+/// Every order of `0..n`, or a spread of about `most` when there are too many.
+pub(super) fn orders(n: usize, most: usize) -> Vec<Vec<usize>> {
     let mut all = vec![vec![]];
     for next in 0..n {
         let grown = all.iter().flat_map(|order: &Vec<usize>| {
@@ -145,7 +145,7 @@ fn orders(n: usize) -> Vec<Vec<usize>> {
         });
         all = grown.collect();
     }
-    let step = all.len().div_ceil(120);
+    let step = all.len().div_ceil(most);
     all.into_iter().step_by(step).collect()
 }
 
@@ -178,7 +178,7 @@ async fn check(name: &str, story: Story) {
     let shop = Shop::open().await;
     let length = story("x", "x").len();
     let mut runs: Vec<(Vec<usize>, bool)> = vec![((0..length).collect(), true)];
-    for order in orders(length) {
+    for order in orders(length, 120) {
         runs.push((order, false));
     }
     for one in 0..length {

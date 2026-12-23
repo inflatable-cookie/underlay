@@ -87,6 +87,50 @@ stored_words! {
         Lost => "lost",
         Closed => "closed",
     }
+
+    /// Where a subscription has got to: our own two words, then Stripe's.
+    SubscriptionStatus {
+        /// Stripe has not made it, as far as we know.
+        Expected => "expected",
+        /// Its checkout can no longer be used.
+        NeverStarted => "never_started",
+        Trialing => "trialing",
+        /// This does not mean paid.
+        Active => "active",
+        PastDue => "past_due",
+        Unpaid => "unpaid",
+        Paused => "paused",
+        Incomplete => "incomplete",
+        IncompleteExpired => "incomplete_expired",
+        Canceled => "canceled",
+        /// Stripe gave a status we do not know. It gives nothing.
+        Unknown => "unknown",
+    }
+
+    /// How a subscription is paid.
+    CollectionMethod {
+        ChargeAutomatically => "charge_automatically",
+        SendInvoice => "send_invoice",
+    }
+
+    /// Why a subscription made an invoice.
+    BillingReason {
+        First => "first",
+        Renewal => "renewal",
+        /// A change to its plan.
+        Change => "change",
+        Manual => "manual",
+    }
+}
+
+impl SubscriptionStatus {
+    /// Is it over? Coming back is a new subscription.
+    pub fn is_final(self) -> bool {
+        matches!(
+            self,
+            Self::NeverStarted | Self::IncompleteExpired | Self::Canceled
+        )
+    }
 }
 
 /// Staff lists and exports show the stored word.
@@ -117,14 +161,17 @@ macro_rules! shown_as_stored {
 shown_as_stored!(
     AmountRule,
     Attention,
+    BillingReason,
+    CollectionMethod,
     DisputeStage,
     DisputeStatus,
     ObjectKind,
     PaymentStatus,
-    RefundStatus
+    RefundStatus,
+    SubscriptionStatus
 );
 
-/// Why staff should look at a payment.
+/// Why staff should look at a payment or a subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attention {
     Unmatched,

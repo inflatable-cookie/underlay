@@ -1,14 +1,14 @@
 //! The few fields read from each Stripe object. There is none for a card, a
 //! name, an address or free text, so none can be stored.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::event::is_plain_id;
 use crate::stripe::Listed;
-use crate::view::{is_currency, DisputeView, Money, RefundView};
-use crate::words::{DisputeStage, DisputeStatus, PaymentStatus, RefundStatus};
+use crate::view::{is_currency, DisputeView, Money, RefundView, SubscriptionItem};
+use crate::words::{BillingReason, DisputeStage, DisputeStatus, PaymentStatus, RefundStatus};
 
 /// A Stripe ID. Anything else makes the whole reply unreadable.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -69,11 +69,17 @@ impl TryFrom<i64> for Time {
 pub(crate) struct Metadata {
     #[serde(default)]
     underlay_payment_id: Option<String>,
+    #[serde(default)]
+    underlay_subscription_id: Option<String>,
 }
 
 impl Metadata {
     pub(crate) fn payment(&self) -> Option<Uuid> {
         self.underlay_payment_id.as_deref()?.parse().ok()
+    }
+
+    pub(crate) fn subscription(&self) -> Option<Uuid> {
+        self.underlay_subscription_id.as_deref()?.parse().ok()
     }
 }
 
@@ -82,32 +88,19 @@ pub(crate) struct Session {
     pub id: Id,
     pub livemode: bool,
     pub mode: String,
-    status: String,
+    pub status: String,
     payment_status: String,
     pub currency: Option<Currency>,
     pub payment_intent: Option<Id>,
     pub invoice: Option<Id>,
     pub subscription: Option<Id>,
-    pub recovered_from: Option<Id>,
     total_details: Option<TotalDetails>,
-    after_expiration: Option<AfterExpiration>,
     pub metadata: Option<Metadata>,
 }
 
 #[derive(Debug, Deserialize)]
 struct TotalDetails {
     amount_discount: Amount,
-}
-
-#[derive(Debug, Deserialize)]
-struct AfterExpiration {
-    recovery: Option<Recovery>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Recovery {
-    enabled: bool,
-    expires_at: Option<Time>,
 }
 
 impl Session {
@@ -117,21 +110,10 @@ impl Session {
             .map_or(0, |details| details.amount_discount.0)
     }
 
-    /// Until when an expired checkout can still lead to a new one. A checkout
-    /// started at the last moment gets a day more.
-    pub(crate) fn recovery_until(&self) -> Option<DateTime<Utc>> {
-        let recovery = self.after_expiration.as_ref()?.recovery.as_ref()?;
-        let expires = recovery.expires_at.filter(|_| recovery.enabled)?;
-        (self.status == "expired").then(|| expires.0 + Duration::days(1))
-    }
-
     /// `intent` is the status of its payment intent, if it has one.
-    pub(crate) fn status(&self, intent: Option<&str>, now: DateTime<Utc>) -> PaymentStatus {
+    pub(crate) fn status(&self, intent: Option<&str>) -> PaymentStatus {
         match (self.status.as_str(), self.payment_status.as_str()) {
             ("open", _) => PaymentStatus::Open,
-            ("expired", _) if self.recovery_until().is_some_and(|until| now < until) => {
-                PaymentStatus::Open
-            }
             ("expired", _) => PaymentStatus::Ended,
             ("complete", "paid" | "no_payment_required") => PaymentStatus::Paid,
             // A finished checkout whose payment failed cannot be paid again.
@@ -206,7 +188,11 @@ pub(crate) struct Invoice {
     pub id: Id,
     pub livemode: bool,
     status: String,
+    pub created: Time,
     pub currency: Currency,
+    total: i64,
+    billing_reason: Option<String>,
+    lines: Option<Lines>,
     starting_balance: i64,
     ending_balance: Option<i64>,
     total_discount_amounts: Option<Vec<Discount>>,
@@ -235,7 +221,75 @@ struct InvoiceParent {
 }
 
 #[derive(Debug, Deserialize)]
-struct SubscriptionDetails {}
+struct SubscriptionDetails {
+    subscription: Option<Id>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Lines {
+    pub has_more: bool,
+    data: Vec<Line>,
+}
+
+/// An invoice in a list. Only the first of its lines are there.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ListedInvoice {
+    pub id: Id,
+    pub status: String,
+    pub created: Time,
+    pub lines: Lines,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Line {
+    id: Id,
+    period: LinePeriod,
+    parent: Option<LineParent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LinePeriod {
+    start: Time,
+    end: Time,
+}
+
+#[derive(Debug, Deserialize)]
+struct LineParent {
+    #[serde(rename = "type")]
+    kind: String,
+    subscription_item_details: Option<ItemDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ItemDetails {
+    #[serde(default)]
+    proration: bool,
+}
+
+impl LineParent {
+    /// Is it for the plan itself, and not for part of a period?
+    fn is_plan(&self) -> bool {
+        let details = self.subscription_item_details.as_ref();
+        self.kind == "subscription_item_details" && !details.is_some_and(|item| item.proration)
+    }
+}
+
+impl Lines {
+    fn has_plan(&self) -> bool {
+        let mut parents = self.data.iter().filter_map(|line| line.parent.as_ref());
+        parents.any(LineParent::is_plan)
+    }
+
+    /// What these pay for, in time. A line for the plan says it best, and one
+    /// that also settles an earlier change is for the later time.
+    pub(crate) fn period(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let line = self.data.iter().max_by_key(|line| {
+            let is_plan = line.parent.as_ref().is_some_and(LineParent::is_plan);
+            (is_plan, line.period.end.0)
+        })?;
+        Some((line.period.start.0, line.period.end.0))
+    }
+}
 
 impl Invoice {
     /// `processing` is whether one of its payments is on its way.
@@ -274,6 +328,47 @@ impl Invoice {
         self.parent
             .as_ref()
             .is_some_and(|parent| parent.subscription_details.is_some())
+    }
+
+    pub(crate) fn subscription(&self) -> Option<&Id> {
+        let details = self.parent.as_ref()?.subscription_details.as_ref()?;
+        details.subscription.as_ref()
+    }
+
+    /// What it asks for in all: its total, and any debt it collects from the
+    /// customer's balance, less any it leaves there. Stripe marks an invoice too
+    /// small to charge as paid, and adds it to the balance.
+    pub(crate) fn asked(&self) -> i64 {
+        let debt = |balance: i64| balance.max(0);
+        let left = self.ending_balance.map_or(0, |ending| {
+            debt(ending).saturating_sub(debt(self.starting_balance))
+        });
+        self.total.saturating_sub(left).max(0)
+    }
+
+    pub(crate) fn has_more_lines(&self) -> bool {
+        self.lines.as_ref().is_some_and(|lines| lines.has_more)
+    }
+
+    pub(crate) fn set_lines(&mut self, data: Vec<Line>) {
+        self.lines = Some(Lines {
+            has_more: false,
+            data,
+        });
+    }
+
+    /// What it pays for, in time. An invoice's own period is not that.
+    pub(crate) fn period(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        self.lines.as_ref()?.period()
+    }
+
+    pub(crate) fn reason(&self) -> BillingReason {
+        match self.billing_reason.as_deref() {
+            Some("subscription_create" | "quote_accept") => BillingReason::First,
+            Some("subscription_cycle") => BillingReason::Renewal,
+            Some("subscription_update" | "subscription_threshold") => BillingReason::Change,
+            _ => BillingReason::Manual,
+        }
     }
 }
 
@@ -426,7 +521,119 @@ macro_rules! listed {
     )+};
 }
 
-listed!(CreditNote, Dispute, InvoicePayment, Refund);
+/// A subscription, with its items. Stripe keeps periods on those.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Subscription {
+    pub id: Id,
+    pub livemode: bool,
+    pub status: String,
+    pub collection_method: Option<String>,
+    pub latest_invoice: Option<Id>,
+    cancel_at: Option<Time>,
+    cancel_at_period_end: bool,
+    ended_at: Option<Time>,
+    /// A change that waits for its invoice to be paid. If it never is, Stripe
+    /// voids the invoice and keeps the plan as it was.
+    pending_update: Option<serde::de::IgnoredAny>,
+    pub items: Items,
+    pub metadata: Option<Metadata>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Items {
+    pub has_more: bool,
+    pub data: Vec<Item>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Item {
+    id: Id,
+    price: Price,
+    quantity: Option<i64>,
+    current_period_start: Time,
+    current_period_end: Time,
+}
+
+#[derive(Debug, Deserialize)]
+struct Price {
+    /// The seller may have chosen it, so it can hold anything.
+    id: String,
+}
+
+impl Subscription {
+    /// Does an invoice say whether the time it is in now is paid for? It was made
+    /// since then began, or ends when that does.
+    ///
+    /// Money back for a plan they have left is not about now. An invoice for one
+    /// that they still owe is: Stripe gives credit for it even so.
+    pub(crate) fn is_for_now(&self, status: &str, made: Time, lines: &Lines) -> bool {
+        let ends = lines.period().map(|(_, end)| end);
+        let is_owed = !matches!(status, "paid" | "void");
+        let began = (self.items.data.iter()).map(|item| item.current_period_start.0);
+        let is_since = |began| made.0 >= began || (is_owed && ends > Some(began));
+        ends.is_some_and(|end| self.ends(end)) || began.max().is_some_and(is_since)
+    }
+
+    fn ends(&self, at: DateTime<Utc>) -> bool {
+        let mut items = self.items.data.iter();
+        items.any(|item| item.current_period_end.0 == at)
+    }
+
+    /// The same, for one that was read whole. Not a void one that staff made. Not
+    /// one for a change that Stripe has not made, and may never: it waits to be
+    /// paid, or is void and the plan is not in the period it was for.
+    pub(crate) fn counts(&self, bill: &Invoice) -> bool {
+        if bill.status == "void" && bill.billing_reason.as_deref() == Some("manual") {
+            return false;
+        }
+        let is_latest = self.latest_invoice.as_ref() == Some(&bill.id);
+        if bill.reason() == BillingReason::Change {
+            let waits = is_latest && self.pending_update.is_some();
+            let was_made = || {
+                let lines = bill.lines.as_ref().filter(|lines| lines.has_plan());
+                let period = lines.and_then(Lines::period);
+                period.is_some_and(|(_, end)| self.ends(end))
+            };
+            if waits || (bill.status == "void" && !was_made()) {
+                return false;
+            }
+        }
+        let is_for_now = |lines| self.is_for_now(&bill.status, bill.created, lines);
+        is_latest || bill.lines.as_ref().is_some_and(is_for_now)
+    }
+
+    pub(crate) fn items(&self) -> Vec<SubscriptionItem> {
+        let items = self.items.data.iter().map(|item| SubscriptionItem {
+            price: item.price.id.clone(),
+            quantity: item.quantity,
+            period_start: item.current_period_start.0,
+            period_end: item.current_period_end.0,
+        });
+        items.collect()
+    }
+
+    /// Stripe does not promise a time for one that ends with its period.
+    pub(crate) fn cancel_at(&self) -> Option<DateTime<Utc>> {
+        let last = || self.items.data.iter().map(|item| item.current_period_end.0);
+        let period_end = self.cancel_at_period_end.then(|| last().max()).flatten();
+        self.cancel_at.map(|time| time.0).or(period_end)
+    }
+
+    pub(crate) fn ended_at(&self) -> Option<DateTime<Utc>> {
+        self.ended_at.map(|time| time.0)
+    }
+}
+
+listed!(
+    CreditNote,
+    Dispute,
+    InvoicePayment,
+    Item,
+    Line,
+    ListedInvoice,
+    Refund,
+    Session
+);
 
 /// Enough of a listed object to see whether it carries our ID.
 #[derive(Debug, Deserialize)]

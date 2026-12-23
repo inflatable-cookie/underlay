@@ -5,9 +5,8 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::error::PaymentResult;
-use crate::read::UNREAD;
 use crate::receive::EventId;
-use crate::rows::{self, Lock};
+use crate::rows::{self, Lock, HAS_SUBSCRIPTIONS};
 use crate::settings::AccountName;
 use crate::view::{PaymentView, RecordRef};
 use crate::words::{Attention, EventStatus, PaymentStatus};
@@ -68,6 +67,8 @@ pub struct EventRow {
     /// When our own payment rows came to include it.
     pub settled_at: Option<DateTime<Utc>>,
     pub payment_id: Option<Uuid>,
+    #[cfg(feature = "subscriptions")]
+    pub subscription_id: Option<Uuid>,
     /// When Stripe says it happened. Nothing is ordered by it.
     pub occurred_at: DateTime<Utc>,
     pub received_at: DateTime<Utc>,
@@ -81,7 +82,7 @@ pub struct EventPage {
     pub total: u64,
 }
 
-const MAX_PAGE: u32 = 200;
+pub(crate) const MAX_PAGE: u32 = 200;
 
 impl Payments {
     /// List stored events for staff, newest first. A page holds at most 200.
@@ -105,7 +106,7 @@ impl Payments {
                  AND ($4::text IS NULL OR e.event_id = $4)
                  {}",
             if filter.unread {
-                format!("AND {UNREAD}")
+                format!("AND {}", self.unread())
             } else {
                 String::new()
             }
@@ -114,9 +115,14 @@ impl Payments {
         let status = filter.status.map(EventStatus::as_str);
         let rows = format!(
             "SELECT e.id, a.name AS account, e.event_id, e.kind, e.object_id, e.source, e.status,
-                    e.reason, e.attempts, e.next_attempt_at, e.settled_at, e.payment_id,
+                    e.reason, e.attempts, e.next_attempt_at, e.settled_at, e.payment_id, {}
                     e.occurred_at, e.received_at
-             {matches} ORDER BY e.received_at DESC, e.id DESC LIMIT $5 OFFSET $6"
+             {matches} ORDER BY e.received_at DESC, e.id DESC LIMIT $5 OFFSET $6",
+            if HAS_SUBSCRIPTIONS {
+                "e.subscription_id,"
+            } else {
+                ""
+            }
         );
         let events = sqlx::query_as(sqlx::AssertSqlSafe(rows))
             .bind(account)

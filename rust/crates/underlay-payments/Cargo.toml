@@ -11,6 +11,8 @@ default = []
 axum = ["dep:axum", "dep:http-body-util"]
 # OpenAPI schemas for the staff lists.
 openapi = ["dep:utoipa"]
+# Subscriptions: two more tables, a hook and the calls. For products that have them.
+subscriptions = []
 # A scripted Stripe and a signer, for tests only.
 testing = ["tokio/io-util", "tokio/net", "tokio/rt", "tokio/sync"]
 

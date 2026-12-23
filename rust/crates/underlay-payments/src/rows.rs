@@ -8,13 +8,18 @@ use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
 use crate::settings::AccountName;
+use crate::subscriptions;
 use crate::view::{
-    DisputeView, ExpectedAmount, Money, PaymentId, PaymentView, RecordRef, RefundView, StripeObject,
+    DisputeView, ExpectedAmount, Money, PaymentId, PaymentView, RecordRef, RefundView,
+    StripeObject, SubscriptionLink, SUBSCRIPTION,
 };
 use crate::words::{
     AmountRule, Attention, DisputeStage, DisputeStatus, ObjectKind, PaymentSource, PaymentStatus,
     RefundStatus,
 };
+
+/// Without the feature, the subscription tables may not exist.
+pub(crate) const HAS_SUBSCRIPTIONS: bool = cfg!(feature = "subscriptions");
 
 /// A payment row, with everything that belongs to it.
 #[derive(Debug, Clone)]
@@ -22,7 +27,8 @@ pub(crate) struct Row {
     pub account_id: Uuid,
     pub source: PaymentSource,
     pub asks_again: bool,
-    pub erased: bool,
+    /// Whose person was cleared, by the ID of the deletion.
+    pub erasure: Option<Uuid>,
     pub asked_at: Option<DateTime<Utc>>,
     pub read_ticket: i64,
     pub applied_ticket: i64,
@@ -31,6 +37,9 @@ pub(crate) struct Row {
     pub told_version: i64,
     pub merged_into: Option<Uuid>,
     pub created_at: DateTime<Utc>,
+    /// A subscription's own payment. It takes its record and person from there.
+    pub is_subscriptions: bool,
+    pub link: Option<SubscriptionLink>,
     pub view: PaymentView,
 }
 
@@ -48,7 +57,7 @@ impl Row {
             account_id,
             source,
             asks_again: false,
-            erased: false,
+            erasure: None,
             asked_at: None,
             read_ticket: 0,
             applied_ticket: 0,
@@ -57,6 +66,8 @@ impl Row {
             told_version: 0,
             merged_into: None,
             created_at,
+            is_subscriptions: false,
+            link: None,
             view: PaymentView {
                 id: PaymentId(Uuid::now_v7()),
                 account,
@@ -74,8 +85,16 @@ impl Row {
                 disputes: Vec::new(),
                 objects: Vec::new(),
                 flags: Vec::new(),
+                #[cfg(feature = "subscriptions")]
+                subscription: None,
             },
         }
+    }
+
+    pub(crate) fn set_link(&mut self, link: SubscriptionLink) {
+        #[cfg(feature = "subscriptions")]
+        self.view.subscription.clone_from(&Some(link.clone()));
+        self.link = Some(link);
     }
 
     /// Could someone already be able to pay it? A held account may have
@@ -120,7 +139,7 @@ struct Columns {
     purpose: String,
     asks_again: bool,
     person_id: Option<Uuid>,
-    erased: bool,
+    erasure_id: Option<Uuid>,
     expected_currency: Option<String>,
     amount_expected: Option<i64>,
     amount_rule: Option<String>,
@@ -143,12 +162,13 @@ struct Columns {
     created_at: DateTime<Utc>,
 }
 
-fn known<T>(word: Option<T>) -> PaymentResult<T> {
+pub(crate) fn known<T>(word: Option<T>) -> PaymentResult<T> {
     word.ok_or(PaymentError::StatusUnknown)
 }
 
 impl Columns {
     fn into_row(self) -> PaymentResult<Row> {
+        let is_subscriptions = self.purpose == SUBSCRIPTION;
         let record = match (self.record_kind, self.record_id) {
             (Some(kind), Some(id)) => Some(RecordRef {
                 kind,
@@ -173,7 +193,7 @@ impl Columns {
             account_id: self.account_id,
             source: known(PaymentSource::parse(&self.source))?,
             asks_again: self.asks_again,
-            erased: self.erased,
+            erasure: self.erasure_id,
             asked_at: self.asked_at,
             read_ticket: self.read_ticket,
             applied_ticket: self.applied_ticket,
@@ -182,6 +202,8 @@ impl Columns {
             told_version: self.told_version,
             merged_into: self.merged_into,
             created_at: self.created_at,
+            is_subscriptions,
+            link: None,
             view: PaymentView {
                 id: PaymentId(self.id),
                 account: AccountName::stored(self.account),
@@ -206,6 +228,8 @@ impl Columns {
                     .iter()
                     .filter_map(|flag| Attention::parse(flag))
                     .collect(),
+                #[cfg(feature = "subscriptions")]
+                subscription: None,
             },
         })
     }
@@ -218,7 +242,8 @@ pub(crate) enum Lock {
 }
 
 /// Read these payments, with all that belongs to them. Missing ones are left
-/// out. Locks are taken in order of ID.
+/// out. Locks are taken in order of ID, after those of the subscriptions they
+/// belong to.
 pub(crate) async fn load(
     conn: &mut PgConnection,
     ids: impl IntoIterator<Item = Uuid>,
@@ -229,10 +254,21 @@ pub(crate) async fn load(
     if ids.is_empty() {
         return Ok(rows);
     }
+    if HAS_SUBSCRIPTIONS && lock == Lock::Yes {
+        sqlx::query(
+            "SELECT 1 FROM payment.subscription WHERE id IN (
+                 SELECT subscription_id FROM payment.subscription_payment
+                 WHERE payment_id = ANY($1))
+             ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(&ids)
+        .execute(&mut *conn)
+        .await?;
+    }
     let sql = format!(
         "SELECT p.id, p.account_id, a.name AS account, p.source, p.record_kind, p.record_id,
-                p.purpose, p.asks_again, p.person_id, p.erasure_id IS NOT NULL AS erased,
-                p.expected_currency, p.amount_expected, p.amount_rule, p.status, p.currency,
+                p.purpose, p.asks_again, p.person_id, p.erasure_id, p.expected_currency,
+                p.amount_expected, p.amount_rule, p.status, p.currency,
                 p.amount_paid, p.amount_credit, p.amount_discount, p.amount_credited_back,
                 p.paid_at, p.paid_outside, p.attention, p.asked_at, p.read_ticket,
                 p.applied_ticket, p.applied_read_at, p.version, p.told_version, p.merged_into,
@@ -250,6 +286,13 @@ pub(crate) async fn load(
         .await?;
     for columns in columns {
         rows.insert(columns.id, columns.into_row()?);
+    }
+    if HAS_SUBSCRIPTIONS {
+        for (payment, link) in subscriptions::links_of(conn, &ids).await? {
+            if let Some(row) = rows.get_mut(&payment) {
+                row.set_link(link);
+            }
+        }
     }
 
     let objects: Vec<(Uuid, String, String)> = sqlx::query_as(
@@ -337,7 +380,8 @@ pub(crate) async fn find(conn: &mut PgConnection, id: PaymentId) -> PaymentResul
     rows.remove(&id.0).ok_or(PaymentError::PaymentUnknown)
 }
 
-/// Every payment for these records and purposes, from any account.
+/// Every payment for these records and purposes, from any account. Those of a
+/// subscription are no concern of each other's.
 pub(crate) async fn ids_for_records(
     conn: &mut PgConnection,
     records: &[RecordRef],
@@ -349,7 +393,8 @@ pub(crate) async fn ids_for_records(
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.id FROM payment.payment p
          JOIN unnest($1::text[], $2::text[], $3::text[]) AS r (kind, id, purpose)
-             ON p.record_kind = r.kind AND p.record_id = r.id AND p.purpose = r.purpose",
+             ON p.record_kind = r.kind AND p.record_id = r.id AND p.purpose = r.purpose
+         WHERE p.purpose <> 'subscription'",
     )
     .bind(column(RecordRef::kind))
     .bind(column(RecordRef::id))
@@ -372,9 +417,9 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()
               expected_currency, amount_expected, amount_rule, status, currency, amount_paid,
               amount_credit, amount_discount, amount_credited_back, paid_at, paid_outside,
               attention, asked_at, read_ticket, applied_ticket, applied_read_at, version,
-              told_version, merged_into, created_at)
+              told_version, merged_into, created_at, erasure_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+                 $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
          ON CONFLICT (id) DO UPDATE SET
              record_kind = EXCLUDED.record_kind, record_id = EXCLUDED.record_id,
              purpose = EXCLUDED.purpose, person_id = EXCLUDED.person_id,
@@ -388,14 +433,19 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()
              asked_at = EXCLUDED.asked_at, read_ticket = EXCLUDED.read_ticket,
              applied_ticket = EXCLUDED.applied_ticket, applied_read_at = EXCLUDED.applied_read_at,
              version = EXCLUDED.version, told_version = EXCLUDED.told_version,
-             merged_into = EXCLUDED.merged_into, updated_at = now()",
+             merged_into = EXCLUDED.merged_into, erasure_id = EXCLUDED.erasure_id,
+             updated_at = now()",
     )
     .bind(view.id)
     .bind(row.account_id)
     .bind(row.source.as_str())
     .bind(record.map(RecordRef::kind))
     .bind(record.map(RecordRef::id))
-    .bind(record.map_or("main", RecordRef::purpose))
+    .bind(if row.is_subscriptions {
+        SUBSCRIPTION
+    } else {
+        record.map_or("main", RecordRef::purpose)
+    })
     .bind(row.asks_again)
     .bind(view.person)
     .bind(expected.map(ExpectedAmount::currency))
@@ -418,6 +468,7 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()
     .bind(row.told_version)
     .bind(row.merged_into)
     .bind(row.created_at)
+    .bind(row.erasure)
     .execute(conn)
     .await?;
     Ok(())

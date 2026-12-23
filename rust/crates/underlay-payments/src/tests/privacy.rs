@@ -10,9 +10,10 @@ use underlay_jobs::JobConfig;
 
 use super::{
     database, everything_stored, main_account, start, Alerts, Bench, OldHandler, PRODUCT_TABLES,
+    TABLES,
 };
 use crate::testing::{EventSigner, ScriptedStripe};
-use crate::{EventHandler, HookError, StoredEvent, PAYMENT_TABLES_SQL};
+use crate::{EventHandler, HookError, StoredEvent};
 
 /// Every value in `events.json` that must not be kept has one of these in it.
 /// Numbers are long, so a timing or an ID cannot match by chance. The last is in
@@ -101,7 +102,7 @@ async fn no_personal_or_card_data_reaches_a_table_log_alert_or_error() {
 
     let db = database(&[
         PRODUCT_TABLES,
-        PAYMENT_TABLES_SQL,
+        TABLES,
         include_str!("../../../underlay-jobs/migrations/0001_create_job_tables.sql"),
         include_str!("../../../underlay-jobs/migrations/0002_add_job_notify.sql"),
         include_str!("../../../underlay-jobs/migrations/0004_add_job_dead_letters.sql"),
