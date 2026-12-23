@@ -1,3 +1,4 @@
 # Allowed direct third-party normal dependencies.
 [features]
 no-default-features = ["async-trait", "chrono", "serde", "serde_json", "sha2", "sqlx", "thiserror", "tokio", "tracing", "uuid"]
+accounts = ["async-trait", "chrono", "serde", "serde_json", "sha2", "sqlx", "thiserror", "tokio", "tracing", "uuid"]

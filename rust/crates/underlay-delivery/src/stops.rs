@@ -16,6 +16,7 @@ use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, StopAdded};
 use crate::purposes::StoredPurposes;
+use crate::restore::is_held;
 use crate::words::{ErasureKind, SuppressionReason, SuppressionScope, SuppressionSource};
 
 /// The reason on a stop that another already covers. It is never copied back.
@@ -131,6 +132,9 @@ pub enum StopCheck {
     Stopped,
     /// The person's records are being deleted.
     Erased,
+    /// The database came back from a backup, and mail of this kind has not been
+    /// released since. Keep the message and try later.
+    Held,
 }
 
 /// One live stop, for support.
@@ -353,29 +357,13 @@ impl Delivery {
         }
         let purposes = StoredPurposes::read(conn).await?;
         let kind = self.purposes.kind(&purposes, purpose)?;
-        let live: Vec<(String, String)> = {
-            let lookup = keys.address_lookup([&canonical]);
-            sqlx::query_as(
-                "SELECT scope, reason FROM delivery.suppression
-                 WHERE released_at IS NULL AND (address_key_id, address_hash) IN
-                     (SELECT * FROM unnest($1::text[], $2::bytea[]))",
-            )
-            .bind(&lookup.keys)
-            .bind(&lookup.hashes)
-            .fetch_all(conn)
-            .await?
-        };
-        let chain = purposes.chain(purpose);
-        Ok(
-            if live
-                .iter()
-                .any(|(scope, reason)| blocks(scope, reason, kind, &chain))
-            {
-                StopCheck::Stopped
-            } else {
-                StopCheck::Clear
-            },
-        )
+        if stopped(conn, &keys, &canonical, kind, &purposes.chain(purpose)).await? {
+            Ok(StopCheck::Stopped)
+        } else if is_held(conn, kind, self.settings.restore).await? {
+            Ok(StopCheck::Held)
+        } else {
+            Ok(StopCheck::Clear)
+        }
     }
 
     /// Every live stop at an address, for support.
@@ -601,6 +589,30 @@ impl Delivery {
             }
         }
     }
+}
+
+/// Whether a live stop at this address holds back such a message. Needs the
+/// address lock.
+pub(crate) async fn stopped(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    canonical: &CanonicalAddress,
+    kind: MessageKind,
+    purposes: &[&str],
+) -> DeliveryResult<bool> {
+    let lookup = keys.address_lookup([canonical]);
+    let live: Vec<(String, String)> = sqlx::query_as(
+        "SELECT scope, reason FROM delivery.suppression
+         WHERE released_at IS NULL AND (address_key_id, address_hash) IN
+             (SELECT * FROM unnest($1::text[], $2::bytea[]))",
+    )
+    .bind(&lookup.keys)
+    .bind(&lookup.hashes)
+    .fetch_all(conn)
+    .await?;
+    Ok(live
+        .iter()
+        .any(|(scope, reason)| blocks(scope, reason, kind, purposes)))
 }
 
 /// The erasure this person's records are in. Needs their lock.

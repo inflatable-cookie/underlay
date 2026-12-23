@@ -41,7 +41,7 @@ fn test_build_message_text_only() {
         .build()
         .unwrap();
 
-    let message = SmtpAdapter::build_message(&email).unwrap();
+    let message = SmtpAdapter::build_message(&email, false).unwrap();
     assert_eq!(message.headers().get_raw("X-Trace"), Some("smtp-test"));
 }
 
@@ -56,7 +56,7 @@ fn test_build_message_multipart() {
         .build()
         .unwrap();
 
-    let message = SmtpAdapter::build_message(&email).unwrap();
+    let message = SmtpAdapter::build_message(&email, false).unwrap();
     assert!(message.headers().get_raw("Subject").is_some());
 }
 
@@ -118,7 +118,7 @@ mod deliver {
 
     use super::super::*;
     use crate::tests_support::{closed_port, optional_mail, sender, service_mail, RECIPIENT};
-    use crate::MessageKind;
+    use crate::{EmailContent, MessageKind};
 
     /// What a scripted server does when it reaches a step.
     #[derive(Clone, Copy, PartialEq)]
@@ -245,6 +245,44 @@ mod deliver {
         ] {
             assert!(content.contains(&expected), "{expected}\n{content}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_repeat_to_a_server_that_refuses_duplicates_is_the_same_to_the_byte() {
+        let content = EmailContent::new("Receipt", "Thank you")
+            .unwrap()
+            .with_html("<p>Thank you</p>");
+        let to = EmailAddress::new(RECIPIENT).unwrap();
+        let message = OutgoingEmail::service(uuid::Uuid::now_v7(), to, content).unwrap();
+        let mut sent = Vec::new();
+        for on in [true, true, false] {
+            let (port, seen) = server("", Then::Close).await;
+            let mut config = SmtpConfig::new("127.0.0.1")
+                .with_port(port)
+                .with_tls_mode(TlsMode::None)
+                .with_credentials("mailer", "smtp-password");
+            if on {
+                config = config.with_resend_refusing_duplicates();
+            }
+            let adapter = SmtpAdapter::new(&config).unwrap();
+            assert_eq!(adapter.supports().refuses_duplicates_for.is_some(), on);
+            adapter.deliver(&sender(), &message).await;
+            let content = seen
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|line| line.contains("Subject:"))
+                .cloned();
+            sent.push(content.unwrap());
+            if sent.len() == 1 {
+                // The time in the header must not follow the clock.
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+            }
+        }
+        let key = format!("Resend-Idempotency-Key: {}", message.message_id());
+        assert!(sent[0].contains(&key), "{}", sent[0]);
+        assert_eq!(sent[0], sent[1]);
+        assert!(!sent[2].contains("Idempotency"), "off unless asked for");
     }
 
     #[tokio::test]

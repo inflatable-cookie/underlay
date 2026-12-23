@@ -2243,9 +2243,10 @@ Rules:
   support carries its attempt ID. A public flow never returns `NotSent`; see
   [failed sends](#refusal-codes).
 
-An `AccountMailer` calls whatever sender the product has, and `send_code` once
-[contract 061](061-message-delivery-and-consent.md#queue) has it. It keeps the message in
-memory: it never stores, queues or logs it.
+An `AccountMailer` keeps the message in memory: it never stores, queues or logs it.
+`underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends through
+`send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages). A product
+can still give its own sender.
 
 #### Web
 

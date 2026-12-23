@@ -83,6 +83,57 @@ is 0. That counts stops kept only as a hash, which the previous build would not 
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 
+## Adopting message delivery, step 2b: service mail
+
+Not yet in a release. It changes 2a's API: `Delivery::start` takes `SendSettings`, and
+`DeliveryProduct` needs `has_template`, `render` and `check`. No new migration, but
+`underlay-jobs` tables must be there. The service stream must support `deliver`. Adopt it in
+two builds.
+
+**Ready**, still queuing the old way:
+
+1. Start with `Build::Ready` and the restore number. Call `register_jobs`, and schedule
+   `sweep_task`. Without the sweep, a lost job or crashed send is never settled.
+2. In the old code, call `lock_recipients` before locking its row. Call `record_old_send`
+   where it queues and at each result, and `check_old_send` before every try. Add
+   the old row only if `new` is true. Send only on `Send`, and give the provider that message
+   ID. On `Wait` keep the row for later, and on `Close` close it. Build the key exactly as you will for
+   `queue`.
+3. Report `Refused` only when the provider certainly did not take it. Anything else is
+   `Unclear`. An `Unclear` message is never sent again.
+4. In `queued`, write the key to the old outbox as sent, over whatever is there.
+5. Send codes with `send_code`, after commit, or through `CodeMailer` if you use
+   `underlay_auth::accounts`. It works in both builds. On public pages reply
+   without waiting for it. Never send again by itself after `Unknown`.
+6. Move from `suppress` to `record_event` for provider events about service mail. Keep
+   matching campaign events yourself, and call `suppress` for them, until step 4. Pass `accepted_as` with old
+   sends, or their later bounces are kept only as a hash and close the way back.
+7. In `check`, skip an address that your own stop table stops. The previous build may still
+   be adding to it.
+8. At each start, copy stops both ways as in 2a, then pass at least 30 days of old sends to
+   `copy_old_sends`, finished ones included.
+
+**Between them,** make sure no process of the previous build is left. Then run `finish_copy`
+from Ready. It takes a minute. A product with no old outbox runs it too, returning 0.
+
+**Switch** queues with `queue`, in the same transaction as the change it reports. Keep the
+old sender until its messages are finished. `render` must give the same content each time.
+
+**After restoring a backup,** raise the restore number before any process starts. Run lost
+erasures and `recover_stops`, then `release_after_restore` for each kind. Waiting messages of
+that kind end `unknown`. Campaign senders must treat `StopCheck::Held` as "not now".
+
+**Way back.** From Switch, deploy Ready; it sends what is queued. From Ready, copy stops
+back, stop every process, run `prepare_way_back`, and deploy the previous build at once. It
+refuses while messages are unfinished or stops are uncopied, and for good once any stop is
+kept only as a hash.
+
+**Resend over SMTP:** leave `with_resend_refusing_duplicates` off until a test account has
+shown that it refuses a duplicate. Before changing to another provider account with it on,
+stop the workers and let open attempts finish.
+
+Check with `effigy rust:test:db -- -p underlay-delivery`.
+
 ## Adopting payment events, step 1
 
 Additive, and not yet in a release. Do not pin it before Review A in
@@ -329,7 +380,10 @@ emailed codes, and gives one-use proofs for sensitive actions, by the rules in
 First, teach your web apps to keep the `attempt_id` a reset request returns and to send it
 back with the code. Release that before the server change. Then:
 
-1. Implement `AccountMailer` with the sender you have. Never store, queue or log the
+1. If you send service mail through `underlay-delivery`, turn on its `accounts` feature and
+   use `CodeMailer`, with the service purpose for codes and a function that writes the
+   message. Your `check` must answer with `message.address` when it is set, or codes for a
+   new address are refused. Otherwise implement `AccountMailer` with the sender you have. Never store, queue or log the
    message: it holds the code. Return `MailError::Unknown` when the provider may have
    taken it, such as after a timeout, and `NotSent` only when it did not.
 2. Add `.with_mailer(mailer, secret)` where you build `Accounts`. The secret is 32 random
@@ -356,7 +410,9 @@ back with the code. Release that before the server change. Then:
    likes.
 8. Schedule `PurgeEmailCodesJob`, `PurgeRateLimitCountersJob` and `PurgeActionProofsJob`
    from `underlay_jobs::postgres::tasks::accounts`.
-9. At shutdown, once requests have stopped, wait for `finish_sending` with a time limit.
+9. At shutdown, once requests have stopped, wait for `finish_sending` with a time limit. With
+   `CodeMailer`, signal the shutdown in `SendSettings` only after that, because no new call
+   starts once it is given.
 
 `security_changed` with `SessionEffect::Lower` now also makes those sessions no longer a
 fresh sign-in. `check_policies` now refuses an app that mixes `WhenEnrolled` and

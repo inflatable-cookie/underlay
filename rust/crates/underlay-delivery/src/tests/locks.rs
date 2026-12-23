@@ -4,16 +4,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::Connection;
-use underlay_email::ProviderStops;
+use underlay_email::{EmailContent, ProviderStops};
 use uuid::Uuid;
 
 use super::product::{address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO};
+use super::send::receipt;
 use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
-    Agreeing, Channel, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult, HashKey,
-    HashKeys, KeyUse, Purpose, PurposeList, PurposeRule, PurposeShape, Recipient, StartError, Stop,
-    StopCheck, StopOwner, Subject,
+    Agreeing, Channel, CodeMessage, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
+    HashKey, HashKeys, KeyUse, OldSend, OldState, Purpose, PurposeList, PurposeRule, PurposeShape,
+    Recipient, StartError, Stop, StopCheck, StopOwner, Subject,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -213,6 +214,8 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
+const CALLS: usize = 12;
+
 /// Each call the crate has, for Ann and a contact at one inbox.
 async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryError> {
     let delivery = &bench.delivery;
@@ -229,7 +232,7 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             }
         }
         3 => {
-            let message = sqlx::query_scalar("SELECT id FROM delivery.message LIMIT 1")
+            let message = sqlx::query_scalar("SELECT id FROM delivery.message ORDER BY id LIMIT 1")
                 .fetch_one(bench.pool())
                 .await?;
             let one = event(EventKind::Complaint, &key, Some(message), INBOX);
@@ -248,9 +251,33 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
                 crate::OldStop::new("old", off(StopOwner::Contact, "offers"), chrono::Utc::now());
             delivery.copy_stops(&[old]).await.map(drop)
         }
-        _ => {
+        7 => {
             let who = Recipient::person(ANN, Some(address(INBOX)));
             committed!(bench, |conn| delivery.check_stops(conn, &who, "offers")).map(drop)
+        }
+        8 => {
+            let queued = committed!(bench, |conn| delivery.queue(conn, &receipt(&key)));
+            match queued {
+                Ok(queued) => delivery.send_queued(queued.id).await,
+                Err(DeliveryError::PersonErased) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        9 => {
+            let content = EmailContent::new("Your code", "1").unwrap();
+            let end = chrono::Utc::now() + chrono::TimeDelta::minutes(1);
+            let code = CodeMessage::new("sign_in", Some(ANN), address(INBOX), content, end);
+            match delivery.send_code(code).await {
+                Ok(_) | Err(DeliveryError::PersonErased) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        10 => delivery.sweep().await,
+        _ => {
+            let who = Recipient::person(ANN, Some(address(INBOX)));
+            let (at, state) = (chrono::Utc::now(), OldState::Refused);
+            let old = OldSend::new(&key, "sign_in", who, at, state);
+            committed!(bench, |conn| delivery.check_old_send(conn, &old)).map(drop)
         }
     }
 }
@@ -259,8 +286,8 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
 #[ignore = "requires Postgres"]
 async fn every_pair_of_calls_can_meet() {
     let bench = bench().await;
-    for first in 0..8 {
-        for second in first..8 {
+    for first in 0..CALLS {
+        for second in first..CALLS {
             bench
                 .run(
                     "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
@@ -269,6 +296,8 @@ async fn every_pair_of_calls_can_meet() {
                 )
                 .await;
             bench.message(Some(ANN), INBOX, "offers", "sent").await;
+            // Its lease is long over, so a sweep has something to close.
+            bench.message(Some(ANN), INBOX, "sign_in", "sending").await;
             suppress(&bench, off(StopOwner::Contact, "offers"))
                 .await
                 .unwrap();

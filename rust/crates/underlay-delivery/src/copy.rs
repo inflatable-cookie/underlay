@@ -73,6 +73,13 @@ pub struct CopiedStops {
     pub already: u64,
 }
 
+impl CopiedStops {
+    /// How many were not here yet.
+    pub const fn changed(&self) -> u64 {
+        self.added + self.merged + self.lifted
+    }
+}
+
 /// What the old table lacks.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
@@ -197,6 +204,9 @@ impl Delivery {
         let mut copied = CopiedStops::default();
         self.copy_all(&lifted, &mut copied).await?;
         self.copy_all(&live, &mut copied).await?;
+        if copied.changed() > 0 {
+            self.not_copied().await?;
+        }
         Ok(copied)
     }
 

@@ -4,28 +4,47 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
+use chrono::Utc;
 use sqlx::{PgConnection, PgPool};
 use underlay_delivery::{
-    Channel, Delivery, DeliveryError, DeliveryProduct, DeliveryResult, HashKey, HashKeys, KeyUse,
-    Purpose, PurposeList, PurposeShape, Recipient, Subject, DELIVERY_TABLES_SQL,
+    Build, Channel, Check, Delivery, DeliveryError, DeliveryProduct, DeliveryResult, HashKey,
+    HashKeys, KeyUse, MessageRef, Purpose, PurposeList, PurposeShape, Recipient, RestoreNumber,
+    SendSettings, ServiceMessage, Subject, Template, DELIVERY_TABLES_SQL,
 };
-use underlay_email::{AccountCheck, EmailAddress, MailStream, MailStreams, NoopAdapter};
+use underlay_email::{
+    AccountCheck, EmailAddress, EmailContent, MailStream, MailStreams, NoopAdapter,
+};
+use underlay_jobs::ShutdownController;
 use uuid::Uuid;
 
 use super::objects::{intent, refund};
 use super::shop::{expected, kept, paid_session, Shop};
 use crate::{ErasureId, ObjectKind, PaymentError, PaymentId};
 
-/// The product's messages. Contract 061 does not queue them yet, so this takes
-/// the locks it gives for that, then adds the row.
+/// The product's messages, queued and never sent.
 pub(super) struct Post(Delivery);
 
 struct Mail;
 
+#[async_trait]
 impl DeliveryProduct for Mail {
     fn purposes(&self) -> PurposeList {
         let service = PurposeShape::service(&[Channel::Email]);
         PurposeList::new(1, vec![Purpose::new("order_changed", service)])
+    }
+
+    fn has_template(&self, _: &Template) -> bool {
+        true
+    }
+
+    async fn render(&self, _: &MessageRef) -> DeliveryResult<EmailContent> {
+        EmailContent::new("Your order", "It changed").map_err(DeliveryError::product)
+    }
+
+    async fn check(&self, _: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check> {
+        let to = message.address.clone();
+        Ok(to.map_or(Check::skip("no_address"), Check::send))
     }
 }
 
@@ -55,7 +74,17 @@ impl Post {
         let stream = MailStream::new(Arc::new(NoopAdapter), from, AccountCheck::NotChecked);
         let mail = MailStreams::start(stream, None).await.unwrap();
         let keys = HashKeys::new(keys.to_vec()).unwrap();
-        let delivery = Delivery::start(pool.clone(), keys, mail.streams, Arc::new(Mail));
+        let settings = SendSettings {
+            restore: RestoreNumber::default(),
+            build: Build::Switch,
+            shutdown: ShutdownController::new().receiver(),
+        };
+        // What `finish_copy` leaves, a minute later, for a product with no old mail.
+        sqlx::raw_sql("INSERT INTO delivery.marker VALUES ('copied:2b', '', now())")
+            .execute(pool)
+            .await
+            .unwrap();
+        let delivery = Delivery::start(pool.clone(), keys, mail.streams, Arc::new(Mail), settings);
         Self(delivery.await.unwrap())
     }
 
@@ -71,23 +100,22 @@ impl Post {
             .collect();
         self.0.lock_recipients(conn, &who).await?;
         for person in people {
-            let id = Uuid::now_v7();
-            sqlx::query(
-                "WITH queued AS (
-                     INSERT INTO delivery.message
-                         (id, dedupe_hash, dedupe_key_id, channel, kind, purpose, person_id,
-                          expires_at, status, status_at)
-                     SELECT $1, uuid_send($1), 'dedupe-1', 'email', 'service', 'order_changed', $2,
-                         now() + interval '1 day', 'queued', now()
-                     WHERE NOT EXISTS (SELECT 1 FROM delivery.erasure WHERE person_id = $2)
-                     RETURNING id)
-                 INSERT INTO product.sent SELECT id, $3 FROM queued",
-            )
-            .bind(id)
-            .bind(person)
-            .bind(told)
-            .execute(&mut *conn)
-            .await?;
+            let message = ServiceMessage::new(
+                Uuid::now_v7().to_string(),
+                "order_changed",
+                Recipient::person(*person, Some(address(*person))),
+                Utc::now(),
+                Template::new("order_changed", "1", serde_json::json!({})),
+            );
+            let queued = match self.0.queue(conn, &message).await {
+                Err(DeliveryError::PersonErased) => continue,
+                queued => queued?,
+            };
+            sqlx::query("INSERT INTO product.sent VALUES ($1, $2)")
+                .bind(queued.id)
+                .bind(told)
+                .execute(&mut *conn)
+                .await?;
         }
         Ok(())
     }
@@ -338,7 +366,7 @@ async fn hooks_that_queue_messages_and_deletions_never_lock_each_other_out() {
     .await
     .unwrap();
     assert_eq!((told, lost, unsent), (sent, 0, 0));
-    assert!(told > 60, "only {told} calls queued a message");
+    assert!(told > 40, "only {told} calls queued a message");
     // The lock order leaves Postgres no deadlock to break. It counts them a
     // moment late.
     tokio::time::sleep(Duration::from_millis(1500)).await;

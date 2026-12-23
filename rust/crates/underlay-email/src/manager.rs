@@ -136,6 +136,8 @@ pub struct SmtpConfig {
     tls_mode: TlsMode,
     /// Socket/operation timeout for SMTP connections.
     timeout: Duration,
+    /// Whether the server is trusted to refuse duplicates.
+    resend_refuses_duplicates: bool,
 }
 
 /// TLS mode for SMTP connections.
@@ -168,6 +170,7 @@ impl Default for SmtpConfig {
             password: None,
             tls_mode: TlsMode::Required,
             timeout: DEFAULT_SMTP_TIMEOUT,
+            resend_refuses_duplicates: false,
         }
     }
 }
@@ -217,6 +220,7 @@ impl std::fmt::Debug for SmtpConfig {
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
             .field("tls_mode", &self.tls_mode)
             .field("timeout", &self.timeout)
+            .field("resend_refuses_duplicates", &self.resend_refuses_duplicates)
             .finish()
     }
 }
@@ -257,6 +261,21 @@ impl SmtpConfig {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
+    }
+
+    /// The server is Resend's, which refuses a second copy of a message for 24 hours.
+    /// An attempt nobody heard the end of may then be repeated.
+    ///
+    /// Off by default. Turn it on only once your own test account has been seen
+    /// refusing a duplicate: with any other server it sends the message twice.
+    pub fn with_resend_refusing_duplicates(mut self) -> Self {
+        self.resend_refuses_duplicates = true;
+        self
+    }
+
+    /// Whether the server is trusted to refuse duplicates.
+    pub fn resend_refuses_duplicates(&self) -> bool {
+        self.resend_refuses_duplicates
     }
 
     /// Return the SMTP host.

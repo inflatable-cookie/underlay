@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# `CodeMailer`, which sends the codes of `underlay_auth::accounts`.
+accounts = ["dep:underlay-auth"]
+
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
@@ -15,14 +19,15 @@ sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }
+underlay-auth = { path = "../underlay-auth", features = ["accounts"], optional = true }
 underlay-core = { workspace = true, features = ["secret"] }
 underlay-db = { path = "../underlay-db" }
 underlay-email = { path = "../underlay-email" }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
-underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

@@ -130,6 +130,28 @@ impl PurposeList {
         })
     }
 
+    /// Refuse a purpose that a new service email may not be for.
+    pub(crate) fn for_service_email(
+        &self,
+        stored: &StoredPurposes,
+        key: &str,
+    ) -> DeliveryResult<()> {
+        if self.kind(stored, key)? != MessageKind::Service {
+            return Err(DeliveryError::NotService { key: key.into() });
+        }
+        let own = self.get(key).map(|own| &own.shape);
+        let row = stored.get(key).map(|row| &row.shape);
+        let usable = own
+            .into_iter()
+            .chain(row)
+            .all(|shape| !shape.retired && shape.channels.contains(Channel::Email.as_str()));
+        if usable {
+            Ok(())
+        } else {
+            Err(DeliveryError::PurposeUnknown { key: key.into() })
+        }
+    }
+
     fn check(&self) -> Result<(), PurposeListError> {
         if self.version == 0 {
             return Err(PurposeListError::BadVersion);

@@ -21,7 +21,7 @@ use crate::words::{
 const PROVIDER_BLOCKED: &str = "provider_blocked";
 
 /// How often to start again when a message changes hands while we wait for it.
-const MAX_LOOKS: u32 = 5;
+pub(crate) const MAX_LOOKS: u32 = 5;
 
 /// What became of an event. Answer 200 to all of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,11 +134,12 @@ impl Delivery {
         if let Some(message) = message {
             if event.kind() == EventKind::ProviderBlocked {
                 alert = Some(DeliveryAlert::ProviderBlocked {
-                    provider: event.provider(),
+                    provider: event.provider().to_owned(),
                     message_id: message.id,
                 });
             }
-            self.settle(conn, event, message).await?;
+            self.settle(conn, event.kind(), event.provider_message_id(), message)
+                .await?;
         }
         tx.commit().await?;
         if let Some(alert) = alert {
@@ -151,12 +152,13 @@ impl Delivery {
     async fn settle(
         &self,
         conn: &mut PgConnection,
-        event: &ProviderEvent,
+        event: EventKind,
+        provider_message_id: Option<&str>,
         message: Matched,
     ) -> DeliveryResult<()> {
         let before = MessageStatus::parse(&message.status);
-        let after = before.and_then(|status| next(status, event.kind()));
-        let blocked = event.kind() == EventKind::ProviderBlocked;
+        let after = before.and_then(|status| next(status, event));
+        let blocked = event == EventKind::ProviderBlocked;
         let reason = blocked.then_some(PROVIDER_BLOCKED);
         if let Some(status) = after {
             sqlx::query(
@@ -170,7 +172,7 @@ impl Delivery {
             .execute(&mut *conn)
             .await?;
         }
-        if event.kind() != EventKind::ProviderUnblocked {
+        if event != EventKind::ProviderUnblocked {
             let outcome = if blocked {
                 AttemptOutcome::Refused
             } else {
@@ -187,7 +189,7 @@ impl Delivery {
             .bind(outcome.as_str())
             .bind(reason)
             .bind(message.forgotten)
-            .bind(event.provider_message_id())
+            .bind(provider_message_id)
             .execute(&mut *conn)
             .await?;
         }
@@ -203,9 +205,62 @@ impl Delivery {
                 .and_then(|address| EmailAddress::new(address).ok()),
             status: after.or(before),
             status_changed: after.is_some(),
-            event: Some(event.kind()),
+            event: Some(event),
         };
         self.product.changed(conn, &change).await
+    }
+
+    /// Apply the events that came before we knew this provider message ID. Their
+    /// stops were added when they came.
+    pub(crate) async fn apply_waiting(
+        &self,
+        conn: &mut PgConnection,
+        provider: &str,
+        provider_message_id: &str,
+        message: Uuid,
+    ) -> DeliveryResult<Vec<DeliveryAlert>> {
+        let waiting: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, kind FROM delivery.provider_event
+             WHERE message_id IS NULL AND provider = $1 AND provider_message_id = $2
+             ORDER BY received_at, id FOR NO KEY UPDATE",
+        )
+        .bind(provider)
+        .bind(provider_message_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut alerts = Vec::new();
+        for (id, kind) in waiting {
+            sqlx::query(
+                "UPDATE delivery.provider_event v
+                 SET message_id = m.id, applied_at = clock_timestamp(),
+                     erasure_id = coalesce(v.erasure_id, m.erasure_id)
+                 FROM delivery.message m WHERE v.id = $1 AND m.id = $2",
+            )
+            .bind(id)
+            .bind(message)
+            .execute(&mut *conn)
+            .await?;
+            let Some(kind) = EventKind::parse(&kind) else {
+                continue;
+            };
+            if kind == EventKind::ProviderBlocked {
+                alerts.push(DeliveryAlert::ProviderBlocked {
+                    provider: provider.to_owned(),
+                    message_id: message,
+                });
+            }
+            let matched = sqlx::query_as(
+                "SELECT id, kind, purpose, person_id, address, status, erasure_id,
+                        forgotten_at IS NOT NULL AS forgotten
+                 FROM delivery.message WHERE id = $1",
+            )
+            .bind(message)
+            .fetch_one(&mut *conn)
+            .await?;
+            self.settle(conn, kind, Some(provider_message_id), matched)
+                .await?;
+        }
+        Ok(alerts)
     }
 }
 
