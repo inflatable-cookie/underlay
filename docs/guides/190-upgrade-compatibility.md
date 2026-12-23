@@ -83,6 +83,57 @@ is 0. That counts stops kept only as a hash, which the previous build would not 
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 
+## Adopting message delivery, step 2b: service mail
+
+Not yet in a release. It changes 2a's API: `Delivery::start` takes `SendSettings`, and
+`DeliveryProduct` needs `has_template`, `render` and `check`. No new migration, but
+`underlay-jobs` tables must be there. The service stream must support `deliver`. Adopt it in
+two builds.
+
+**Ready**, still queuing the old way:
+
+1. Start with `Build::Ready` and the restore number. Call `register_jobs`, and schedule
+   `sweep_task`. Without the sweep, a lost job or crashed send is never settled.
+2. In the old code, call `lock_recipients` before locking its row. Call `record_old_send`
+   where it queues and at each result, and `check_old_send` before every try. Add
+   the old row only if `new` is true. Send only on `Send`, and give the provider that message
+   ID. On `Wait` keep the row for later, and on `Close` close it. Build the key exactly as you will for
+   `queue`.
+3. Report `Refused` only when the provider certainly did not take it. Anything else is
+   `Unclear`. An `Unclear` message is never sent again.
+4. In `queued`, write the key to the old outbox as sent, over whatever is there.
+5. Send codes with `send_code`, after commit, or through `CodeMailer` if you use
+   `underlay_auth::accounts`. It works in both builds. On public pages reply
+   without waiting for it. Never send again by itself after `Unknown`.
+6. Move from `suppress` to `record_event` for provider events about service mail. Keep
+   matching campaign events yourself, and call `suppress` for them, until step 4. Pass `accepted_as` with old
+   sends, or their later bounces are kept only as a hash and close the way back.
+7. In `check`, skip an address that your own stop table stops. The previous build may still
+   be adding to it.
+8. At each start, copy stops both ways as in 2a, then pass at least 30 days of old sends to
+   `copy_old_sends`, finished ones included.
+
+**Between them,** make sure no process of the previous build is left. Then run `finish_copy`
+from Ready. It takes a minute. A product with no old outbox runs it too, returning 0.
+
+**Switch** queues with `queue`, in the same transaction as the change it reports. Keep the
+old sender until its messages are finished. `render` must give the same content each time.
+
+**After restoring a backup,** raise the restore number before any process starts. Run lost
+erasures and `recover_stops`, then `release_after_restore` for each kind. Waiting messages of
+that kind end `unknown`. Campaign senders must treat `StopCheck::Held` as "not now".
+
+**Way back.** From Switch, deploy Ready; it sends what is queued. From Ready, copy stops
+back, stop every process, run `prepare_way_back`, and deploy the previous build at once. It
+refuses while messages are unfinished or stops are uncopied, and for good once any stop is
+kept only as a hash.
+
+**Resend over SMTP:** leave `with_resend_refusing_duplicates` off until a test account has
+shown that it refuses a duplicate. Before changing to another provider account with it on,
+stop the workers and let open attempts finish.
+
+Check with `effigy rust:test:db -- -p underlay-delivery`.
+
 ## Adopting payment events, step 1
 
 Additive, and not yet in a release. Do not pin it before Review A in
@@ -376,11 +427,128 @@ by the rules in
 9. Schedule `SettleSessionsJob` beside `PurgeSessionsJob`.
 
 Two policy points to check. A passkey is a second factor under `Always` and `ForAreas`,
-not under `WhenEnrolled`. Someone with a `WhenEnrolled` role and a `ForAreas` role gets
-`ForAreas`, so sign-in stops asking for their authenticator and the area asks instead.
+not under `WhenEnrolled`. Use `WhenEnrolled` or `ForAreas` throughout your app, never
+both: someone with a role of each kind would sign in without their authenticator.
+`check_policies` reports an app that mixes them.
 
 Way back: the previous build. Sessions made by either build work in the other, but the
 previous build knows nothing of raises, idle time or the session limit.
+
+## Unreleased: emailed codes and action proofs
+
+Additive. The older email-code service stays. `Accounts` sends, checks and uses up
+emailed codes, and gives one-use proofs for sensitive actions, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-one-time-codes).
+
+First, teach your web apps to keep the `attempt_id` a reset request returns and to send it
+back with the code. Release that before the server change. Then:
+
+1. If you send service mail through `underlay-delivery`, turn on its `accounts` feature and
+   use `CodeMailer`, with the service purpose for codes and a function that writes the
+   message. Your `check` must answer with `message.address` when it is set, or codes for a
+   new address are refused. Otherwise implement `AccountMailer` with the sender you have. Never store, queue or log the
+   message: it holds the code. Return `MailError::Unknown` when the provider may have
+   taken it, such as after a timeout, and `NotSent` only when it did not.
+2. Add `.with_mailer(mailer, secret)` where you build `Accounts`. The secret is 32 random
+   bytes or more, the same in every process. Set limits with
+   `AccountSettings::with_codes`, and list in `reset_lifts` any suspension reason a reset
+   may lift.
+3. Give every public call the caller's real IP. Without one, everybody shares one limit.
+4. Move each purpose in one release, both earning and spending:
+
+   | You have | Call |
+   | --- | --- |
+   | A code after a password | `request_code` with `Purpose::Login`, `check_code`, then `claim_code` between `begin` and `start_session` |
+   | A sensitive action | `request_code` and `prove_by_code`, or `give_proof` for a password, authenticator or passkey you checked. Then `claim_proof` in the action's transaction |
+   | A password reset | `reset_start`, `reset_verify`, then `claim_reset_proof` in the transaction that stores the password |
+   | A reset sent by support, or an invitation | `send_reset_code`. Put the message's `attempt_id` in the link |
+   | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent. Text that is not one address is `auth.bad_request` |
+
+5. Claim a proof before the change and before `security_changed`, which closes every open
+   proof. Roll back if a claim is refused. In a transaction that also claims a challenge
+   of your own, call `lock_accounts` first.
+6. For your own `product.*` actions, look at the method `claim_proof` returns and refuse
+   any you do not accept. Call `require_second_factor` too if the action belongs to an area.
+7. Accept only purposes from a fixed list in your routes, never one the page sends as it
+   likes.
+8. Schedule `PurgeEmailCodesJob`, `PurgeRateLimitCountersJob` and `PurgeActionProofsJob`
+   from `underlay_jobs::postgres::tasks::accounts`.
+9. At shutdown, once requests have stopped, wait for `finish_sending` with a time limit. With
+   `CodeMailer`, signal the shutdown in `SendSettings` only after that, because no new call
+   starts once it is given.
+
+`security_changed` with `SessionEffect::Lower` now also makes those sessions no longer a
+fresh sign-in. `check_policies` now refuses an app that mixes `WhenEnrolled` and
+`ForAreas`.
+
+Way back: the previous build. There is no migration, and sessions work in both. Codes and
+action proofs from one build are unknown to the other, so someone may have to ask for
+another code.
+
+## Unreleased: email entry
+
+Additive, with no migration. `Accounts` signs people in with an emailed code, creates
+accounts for new addresses, and records when an address was proved, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-email-entry-with-or-without-an-account).
+
+First, teach your web apps to keep the `attempt_id` that email entry returns, and to send
+finish again with both codes after `auth.2fa_required`. Release that before the server
+change.
+
+**Count these people first.** An account with a password, passkey or Google link and an
+empty `email_verified_at` loses those the first time its address is proved, and its
+sessions end. They set them up again once. An account with a second factor keeps
+everything, and needs that factor to come in by email. If its only one is a passkey, it
+signs in with that instead.
+
+Then, in one release:
+
+1. Move the work of creating an account into `AccountProduct`. `may_create` decides and
+   writes nothing. `created` fills your columns, gives the account its role and uses up
+   an invitation. Both can run again if a request is tried twice.
+2. If anyone has an authenticator, add `.with_authenticator(totp, cipher)` where you
+   build `Accounts`, with the `TotpService` and `SecretCipher` you use now. The stored
+   secret must be the Base32 text in the `enc:v1:` format.
+3. Replace your email entry with `email_entry_start` and `email_entry_finish`. Show what
+   `first_proof` says was removed.
+4. Call `address_proved` in your own reset and Google code:
+
+   | You have | Call |
+   | --- | --- |
+   | A reset | After `claim_reset_proof`, before the new password is stored. `AddressProof::Reset` |
+   | Google, joining an account by its address | After you lock the account, before the link is stored. `GoogleJoin` |
+   | Google, already linked | Before `start_session`. `GoogleLinked` |
+
+   Call it every time, not only when `email_verified_at` is empty. Call it for Google only
+   when Google
+   [speaks for the address](../knowledge/contracts/030-auth-and-session-systems.md#flow-google).
+   Pass the `security_version` it returns to `start_session`. Remove your own kinds of
+   credential when it returns a `first_proof`, and tell the person what went and what
+   stayed. After a reset, a passkey that stayed under `ForAreas` or `Always` still signs in
+   by itself, so say how to have it removed.
+5. Set `email_verified_at` nowhere else, except when you create an account from a proved
+   address in the same transaction. Clear it whenever you change an address.
+6. In your code that adds a method, call `may_add_method` first in the transaction that
+   stores it. Checking the session or the address earlier is not enough: whoever was
+   there before the owner could still add a way in. If you ask for a recent sign-in or a
+   second factor, check that after the call, in the same transaction. A reset and a Google
+   join follow point 4 instead, and store the method in that transaction. Any other flow
+   without a session calls `lock_accounts`, then refuses an address that is not verified,
+   and a `security_version` that is missing or not the one stored when the flow began.
+   Offer `verify_email_start` and `verify_email_finish` to
+   someone signed in.
+7. Handle `MessageContent::AddressVerified` in your mailer. It has no code, and names
+   every method on the account.
+8. Close every other way to register. Where staff create accounts, store the address with
+   `fold_address`, and check it with `address_is_free`. Never call that for a public
+   request, because it says who has an account.
+
+Ten authenticator and recovery codes an hour are allowed for each account
+(`authenticator_guesses_per_hour`). Your own sign-in keeps its own count until step 5.
+
+Way back: the previous build. Accounts, sessions and verified addresses work in both. A code
+sent by one build is unknown to the other. Methods that a first proof removed do not come
+back.
 
 ## Upgrading to 0.21.5
 

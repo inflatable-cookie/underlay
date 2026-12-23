@@ -157,6 +157,17 @@ impl SignInProofs {
         }
     }
 
+    /// An emailed code with an authenticator or recovery code beside it.
+    pub(super) fn is_code_with_second(&self) -> bool {
+        matches!(
+            self,
+            Self::EmailCode {
+                second: Some(_),
+                ..
+            }
+        )
+    }
+
     pub(super) fn email_code(&self) -> Option<Uuid> {
         match self {
             Self::EmailCode { code, .. }
@@ -287,7 +298,9 @@ impl SignInProofs {
     }
 }
 
-/// The stored form of an address: trimmed, and only `A`–`Z` folded.
-fn fold_address(address: &str) -> String {
+/// The stored form of an address: outer spaces trimmed, and only `A`–`Z` folded.
+///
+/// Use it before you store an address or look one up in `auth.users.email`.
+pub fn fold_address(address: &str) -> String {
     address.trim_matches(' ').to_ascii_lowercase()
 }

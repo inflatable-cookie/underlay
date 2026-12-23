@@ -23,6 +23,22 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   roles, and `check_policies`.
   `underlay-jobs` gains `SettleSessionsJob`. The older session service is unchanged. See
   the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-sessions).
+- **Emailed codes and action proofs, step 3 of the shared sign-in flows (additive).**
+  `Accounts::with_mailer` adds one store for every emailed code, password reset requests,
+  `contact_confirm` codes with their own limits, one-use action proofs and the
+  `AccountMailer` trait. `underlay-jobs` gains `PurgeEmailCodesJob` and
+  `PurgeRateLimitCountersJob`. `check_policies` now reports an app whose roles use both
+  `WhenEnrolled` and `ForAreas`, and a session made basic by `security_changed` no longer
+  counts as a fresh sign-in. The older email-code service is unchanged. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-emailed-codes-and-action-proofs).
+- **Email entry, step 4 of the shared sign-in flows (additive).** `Accounts` gains
+  `email_entry_start` and `email_entry_finish`, which sign in or create an account through
+  the product's `may_create` and `created`, `with_authenticator` for accounts that need a
+  second factor, `verify_email_start` and `verify_email_finish`, `address_proved` and `may_add_method`. The
+  first proof of an address removes older methods and sessions. `fold_address` and
+  `address_is_free` are exported, and mailers get a new `MessageContent::AddressVerified`.
+  The `accounts` feature now includes `totp`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-email-entry).
 - **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
   now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
   shutdown variants for `JobRunner`, the Postgres notification runner, and
@@ -85,6 +101,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   feature), which check and translate webhooks, and `EmailAdapter::stops_since`. Nothing
   queues or sends yet. Impact class: `additive`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2a-stops-and-events).
+- **Service mail, queued and sent (additive to the last release).** Step 2b of
+  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
+  `Delivery` gains `queue`, `send_code`, retries, a minute sweep, the restore hold with
+  `release_after_restore`, and the calls that move a product's own outbox across and back.
+  Its `accounts` feature adds `CodeMailer`, which sends the codes of
+  `underlay_auth::accounts`.
+  A product that already pins step 2a must change: `Delivery::start` takes
+  `SendSettings`, `DeliveryProduct` needs `has_template`, `render` and `check`, and
+  `StopCheck` gains `Held`. `underlay-email` gains
+  `SmtpConfig::with_resend_refusing_duplicates`, off by default. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2b-service-mail).
 - **Payment events, received and stored once (additive).** Step 1 of
   [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The new
   `underlay-payments` crate holds the `payment` tables, a schema check, start-up checks

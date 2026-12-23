@@ -7,7 +7,7 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// A setting outside its limits. Stop start-up on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettingsError(String);
+pub struct SettingsError(pub(super) String);
 
 impl fmt::Display for SettingsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -16,6 +16,91 @@ impl fmt::Display for SettingsError {
 }
 
 impl std::error::Error for SettingsError {}
+
+/// Settings for emailed codes and action proofs. Start from the default and change
+/// what differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CodeSettings {
+    /// How long a code works. Default 10 minutes, 15 at most.
+    pub code_life: Duration,
+    /// Wrong guesses before a code stops working. Default 5, which is the most.
+    pub guesses: u32,
+    /// Sends per hour for each purpose: to one address on a public flow, and for
+    /// one account otherwise. Default 5, 10 at most.
+    pub sends_per_hour: u32,
+    /// The same on a public flow, from one IP to one address. Default 3. It must
+    /// be lower, so that one source cannot use up someone's sends.
+    pub sends_per_ip_and_address: u32,
+    /// The same two for `contact_confirm`. Defaults 5 and 3.
+    pub contact_sends_per_hour: u32,
+    pub contact_sends_per_ip_and_address: u32,
+    /// Public sends per hour from one IP, to any address. Default 60. Raise it if
+    /// many people share one office's IP.
+    pub sends_per_ip: u32,
+    /// Public guesses per hour from one IP. Default 120.
+    pub guesses_per_ip: u32,
+    /// Authenticator and recovery codes one account may try in an hour, wherever they
+    /// are asked for. Default 10, from 5 to 30.
+    pub authenticator_guesses_per_hour: u32,
+    /// How long an action proof works. Default 5 minutes, 15 at most.
+    pub action_proof_life: Duration,
+    /// Values of `suspension_reason` that a password reset may lift. Default none:
+    /// a suspended account gets no reset code.
+    pub reset_lifts: Vec<String>,
+}
+
+impl Default for CodeSettings {
+    fn default() -> Self {
+        Self {
+            code_life: HOUR / 6,
+            guesses: 5,
+            sends_per_hour: 5,
+            sends_per_ip_and_address: 3,
+            contact_sends_per_hour: 5,
+            contact_sends_per_ip_and_address: 3,
+            sends_per_ip: 60,
+            guesses_per_ip: 120,
+            authenticator_guesses_per_hour: 10,
+            action_proof_life: HOUR / 12,
+            reset_lifts: Vec::new(),
+        }
+    }
+}
+
+impl CodeSettings {
+    fn check(&self) -> Result<(), SettingsError> {
+        let fail = |message: &str| Err(SettingsError(message.into()));
+        let life = Duration::from_secs(1)..=HOUR / 4;
+        if !life.contains(&self.code_life) || !life.contains(&self.action_proof_life) {
+            return fail("a code and an action proof must each last 15 minutes at most");
+        }
+        if !(1..=5).contains(&self.guesses) {
+            return fail("a code must allow 1 to 5 guesses");
+        }
+        for (each, from_one_ip) in [
+            (self.sends_per_hour, self.sends_per_ip_and_address),
+            (
+                self.contact_sends_per_hour,
+                self.contact_sends_per_ip_and_address,
+            ),
+        ] {
+            if each > 10 || from_one_ip == 0 || from_one_ip >= each {
+                return fail(
+                    "an address must allow 10 sends an hour at most, and fewer, but at least 1, \
+                     from one IP",
+                );
+            }
+        }
+        if self.sends_per_ip == 0 || self.guesses_per_ip == 0 {
+            return fail("an IP must be allowed at least 1 send and 1 guess an hour");
+        }
+        if !(5..=30).contains(&self.authenticator_guesses_per_hour) {
+            return fail("an account must be allowed 5 to 30 authenticator guesses an hour");
+        }
+        Ok(())
+    }
+}
 
 /// Settings for [`Accounts`](super::Accounts). [`Accounts::new`](super::Accounts::new)
 /// checks them.
@@ -26,6 +111,7 @@ pub struct AccountSettings {
     shared_latest_end: Duration,
     shared_idle_time: Option<Duration>,
     raise_lifetime: Duration,
+    codes: CodeSettings,
 }
 
 impl Default for AccountSettings {
@@ -36,6 +122,7 @@ impl Default for AccountSettings {
             shared_latest_end: 24 * HOUR,
             shared_idle_time: None,
             raise_lifetime: 12 * HOUR,
+            codes: CodeSettings::default(),
         }
     }
 }
@@ -74,6 +161,17 @@ impl AccountSettings {
     pub fn with_raise_lifetime(mut self, raise_lifetime: Duration) -> Self {
         self.raise_lifetime = raise_lifetime;
         self
+    }
+
+    /// Emailed codes and action proofs.
+    #[must_use]
+    pub fn with_codes(mut self, codes: CodeSettings) -> Self {
+        self.codes = codes;
+        self
+    }
+
+    pub(super) fn codes(&self) -> &CodeSettings {
+        &self.codes
     }
 
     pub(super) fn session(&self) -> &SessionServiceConfig {
@@ -134,6 +232,6 @@ impl AccountSettings {
         if self.raise_lifetime < HOUR / 4 || self.raise_lifetime > 24 * HOUR {
             return fail("a raise must last between 15 minutes and 24 hours".into());
         }
-        Ok(())
+        self.codes.check()
     }
 }

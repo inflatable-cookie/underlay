@@ -344,6 +344,25 @@ impl<'a> LiveKeys<'a> {
         )
     }
 
+    /// The hash to store for the product's name for a message.
+    pub(crate) fn dedupe(&self, name: &str) -> DeliveryResult<KeyedHash> {
+        let current = self.current(KeyUse::Dedupe)?;
+        Ok(current.hash("dedupe", name.as_bytes()))
+    }
+
+    pub(crate) fn dedupe_lookup(&self, name: &str) -> Lookup {
+        self.lookup(KeyUse::Dedupe, "dedupe", [name.as_bytes()])
+    }
+
+    /// The hash to store for what an attempt sends.
+    pub(crate) fn content(&self, content: &[u8]) -> DeliveryResult<KeyedHash> {
+        Ok(self.current(KeyUse::Event)?.hash("content", content))
+    }
+
+    pub(crate) fn content_lookup(&self, content: &[u8]) -> Lookup {
+        self.lookup(KeyUse::Event, "content", [content])
+    }
+
     /// The hashes to store for an event: its key and its content, under one key.
     pub(crate) fn event(
         &self,

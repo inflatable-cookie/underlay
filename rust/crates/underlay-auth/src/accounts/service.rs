@@ -6,11 +6,13 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use underlay_core::{RawUuid, Uuid};
 
+use super::authenticator::AuthenticatorParts;
+use super::codes::CodeParts;
 use super::live::StoredSession;
 use super::policy::policy_for_roles;
 use super::product::AccountProduct;
 use super::refusal::{refused, Stop};
-use super::settings::{AccountSettings, SettingsError};
+use super::settings::{AccountSettings, CodeSettings, SettingsError};
 use super::types::{DeviceKind, FlowError, SignInPolicy};
 use crate::jwt::JwtService;
 use crate::{AuthError, AuthProvider, AuthResult, Principal, RoleSet};
@@ -23,6 +25,10 @@ pub struct Accounts<P> {
     pub(super) jwt: JwtService,
     pub(super) product: Arc<P>,
     pub(super) settings: AccountSettings,
+    /// Set by [`with_mailer`](Self::with_mailer).
+    pub(super) codes: Option<Arc<CodeParts>>,
+    /// Set by [`with_authenticator`](Self::with_authenticator).
+    pub(super) authenticator: Option<Arc<AuthenticatorParts>>,
 }
 
 impl<P> Clone for Accounts<P> {
@@ -32,6 +38,8 @@ impl<P> Clone for Accounts<P> {
             jwt: self.jwt.clone(),
             product: Arc::clone(&self.product),
             settings: self.settings.clone(),
+            codes: self.codes.clone(),
+            authenticator: self.authenticator.clone(),
         }
     }
 }
@@ -79,10 +87,13 @@ pub struct AccountSession {
 
 /// An account row, locked.
 pub(super) struct LockedAccount {
+    pub id: Uuid,
     status: String,
+    suspension_reason: Option<String>,
     pub security_version: i32,
     /// Folded.
     pub address: String,
+    pub address_verified: bool,
     /// The database's clock, after the lock was held.
     pub now: DateTime<Utc>,
 }
@@ -132,6 +143,8 @@ impl<P: AccountProduct> Accounts<P> {
             jwt,
             product: Arc::new(product),
             settings,
+            codes: None,
+            authenticator: None,
         })
     }
 
@@ -230,25 +243,49 @@ impl LockedAccount {
         if found.is_none() {
             return Ok(None);
         }
-        let (status, security_version, address, now) = sqlx::query_as(
-            r#"
-            SELECT status, security_version, lower(btrim(email) COLLATE "C"), clock_timestamp()
+        let (status, suspension_reason, security_version, address, address_verified, now) =
+            sqlx::query_as(
+                r#"
+            SELECT status, suspension_reason, security_version,
+                   lower(btrim(email) COLLATE "C"), email_verified_at IS NOT NULL,
+                   clock_timestamp()
             FROM auth.users WHERE id = $1
             "#,
-        )
-        .bind(account.into_inner())
-        .fetch_one(&mut *conn)
-        .await?;
+            )
+            .bind(account.into_inner())
+            .fetch_one(&mut *conn)
+            .await?;
         Ok(Some(Self {
+            id: account,
             status,
+            suspension_reason,
             security_version,
             address,
+            address_verified,
             now,
         }))
     }
 
     pub(super) fn check_status(&self) -> Result<(), (&'static str, &'static str)> {
         account_status(&self.status)
+    }
+
+    /// As [`check_status`](Self::check_status), but a reset may go ahead on a
+    /// suspension it is allowed to lift.
+    pub(super) fn check_may_reset(
+        &self,
+        settings: &CodeSettings,
+    ) -> Result<(), (&'static str, &'static str)> {
+        let lifts = self.status == "suspended"
+            && self
+                .suspension_reason
+                .as_ref()
+                .is_some_and(|reason| settings.reset_lifts.contains(reason));
+        if lifts {
+            Ok(())
+        } else {
+            self.check_status()
+        }
     }
 }
 

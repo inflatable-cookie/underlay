@@ -63,12 +63,19 @@ impl<P: AccountProduct> Accounts<P> {
         mut tx: AccountTx,
         new: NewSession,
     ) -> Result<SignedIn, FlowError> {
-        let signed_in = self.start(&mut tx, new).await?;
+        let signed_in = self.start(&mut tx, new, false).await?;
         tx.commit().await?;
         Ok(signed_in)
     }
 
-    async fn start(&self, tx: &mut PgConnection, new: NewSession) -> Result<SignedIn, Stop> {
+    /// [`start_session`](Self::start_session) without the commit. `proves_address` is
+    /// for email entry: it verifies an address that nobody had proved.
+    pub(super) async fn start(
+        &self,
+        tx: &mut PgConnection,
+        new: NewSession,
+        proves_address: bool,
+    ) -> Result<SignedIn, Stop> {
         let NewSession {
             caller,
             account,
@@ -93,6 +100,21 @@ impl<P: AccountProduct> Accounts<P> {
         let enrolled = Enrolled::read(tx, account).await?;
         proofs.check_still_there(&enrolled, &locked.address)?;
         proofs.check_policy(&policy, &enrolled, second_factor_requested)?;
+        let first_proof = if proves_address && !locked.address_verified {
+            let proved = self
+                .proved_by_entry(
+                    tx,
+                    &caller,
+                    &locked,
+                    &policy,
+                    &enrolled,
+                    proofs.is_code_with_second(),
+                )
+                .await?;
+            Some(proved)
+        } else {
+            None
+        };
 
         if let Some(limit) = policy.session_limit {
             self.make_room(tx, account, limit).await?;
@@ -185,7 +207,7 @@ impl<P: AccountProduct> Accounts<P> {
             methods,
             auth_outcome,
             email_code,
-            first_proof: None,
+            first_proof,
         })
     }
 

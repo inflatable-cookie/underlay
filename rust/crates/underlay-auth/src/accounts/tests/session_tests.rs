@@ -45,6 +45,13 @@ pub(super) struct Acme {
     pub broken: Arc<Mutex<bool>>,
 }
 
+/// What someone tells Acme when they sign up.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(super) struct Answers {
+    pub role: Option<String>,
+    pub invitation: Option<String>,
+}
+
 impl Acme {
     async fn hear(&self, conn: &mut PgConnection, what: String) -> AuthResult<()> {
         sqlx::query("INSERT INTO auth.acme_audit (what) VALUES ($1)")
@@ -62,7 +69,7 @@ impl Acme {
 
 #[async_trait]
 impl AccountProduct for Acme {
-    type SignUp = ();
+    type SignUp = Answers;
 
     async fn roles(&self, conn: &mut PgConnection, account: Uuid) -> AuthResult<Vec<String>> {
         let mut roles: Vec<String> =
@@ -119,21 +126,54 @@ impl AccountProduct for Acme {
 
     async fn may_create(
         &self,
-        _: &mut PgConnection,
-        _: &ProvedIdentity,
-        _: Option<&()>,
+        conn: &mut PgConnection,
+        who: &ProvedIdentity,
+        answers: Option<&Answers>,
     ) -> Result<(), ProductRefusal> {
-        unreachable!("no flow creates accounts yet")
+        self.heard.lock().unwrap().push(format!("asked {who:?}"));
+        let refused = |code: &str| ProductRefusal {
+            code: code.to_string(),
+            http_status: 422,
+            message: "Acme says no".to_string(),
+        };
+        let answers = answers.ok_or_else(|| refused("acme.age_needed"))?;
+        if let Some(invitation) = &answers.invitation {
+            // It waits for anyone using the same one.
+            sqlx::query("SELECT 1 FROM auth.acme_invitation WHERE word = $1 FOR UPDATE")
+                .bind(invitation)
+                .fetch_optional(conn)
+                .await
+                .unwrap()
+                .ok_or_else(|| refused("acme.not_invited"))?;
+        }
+        Ok(())
     }
 
     async fn created(
         &self,
-        _: &mut PgConnection,
-        _: Uuid,
-        _: &ProvedIdentity,
-        _: Option<&()>,
+        conn: &mut PgConnection,
+        account: Uuid,
+        who: &ProvedIdentity,
+        answers: Option<&Answers>,
     ) -> AuthResult<()> {
-        unreachable!("no flow creates accounts yet")
+        let answers = answers.unwrap();
+        if let Some(role) = &answers.role {
+            sqlx::query("INSERT INTO auth.acme_role VALUES ($1, $2)")
+                .bind(account.into_inner())
+                .bind(role)
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            // As the product's own code for giving a role does.
+            security_changed(conn, account, SessionEffect::EndAll { reason: "role" }).await?;
+        }
+        sqlx::query("DELETE FROM auth.acme_invitation WHERE word = $1")
+            .bind(&answers.invitation)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        self.hear(conn, format!("created {account} {}", who.email))
+            .await
     }
 
     async fn signed_in(&self, conn: &mut PgConnection, event: &SignedInEvent) -> AuthResult<()> {
@@ -182,6 +222,7 @@ impl World {
             "CREATE TABLE auth.acme_role (user_id UUID NOT NULL REFERENCES auth.users (id),
                  role TEXT NOT NULL, PRIMARY KEY (user_id, role));
              CREATE TABLE auth.acme_audit (what TEXT NOT NULL);
+             CREATE TABLE auth.acme_invitation (word TEXT PRIMARY KEY);
              CREATE TABLE auth.acme_challenge (id UUID PRIMARY KEY);",
         )
         .execute(db.pool())
@@ -1294,6 +1335,21 @@ async fn a_refresh_ends_the_session_of_an_account_that_is_not_active() {
         assert!(world.live(who.id).await.is_empty());
     }
 
+    // The account's row is gone and its session was left behind.
+    let who = world.person("gone", &[]).await;
+    let session = world.sign_in(&who).await;
+    for sql in [
+        "ALTER TABLE auth.session DROP CONSTRAINT session_user_id_fkey".to_string(),
+        format!("DELETE FROM auth.users WHERE id = '{}'", who.id),
+    ] {
+        exec(world.pool(), sql).await;
+    }
+    let refresh = world
+        .accounts
+        .refresh(&caller(), &session.tokens.refresh_token)
+        .await;
+    assert_eq!(code(&refresh), "auth.session_revoked");
+
     // A strict client fingerprint refuses without ending anything.
     let strict = world.having(
         AccountSettings::new()
@@ -1306,6 +1362,50 @@ async fn a_refresh_ends_the_session_of_an_account_that_is_not_active() {
     let refresh = strict.refresh(&moved, &session.tokens.refresh_token).await;
     assert_eq!(code(&refresh), "auth.token_fingerprint_mismatch");
     assert_eq!(world.live(who.id).await, [session.session]);
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_lowered_session_is_not_a_fresh_sign_in() {
+    let world = World::new().await;
+    let who = world.person("robin", &["ForAreas/Always"]).await;
+    world.add_method(who.id, "totp").await;
+    let kept = world.sign_in(&who).await;
+    let lowered = world.sign_in(&who).await;
+    let signed_in_at = || async {
+        let mut at = Vec::new();
+        for session in [&kept, &lowered] {
+            let token = &session.tokens.access_token;
+            at.push(
+                world
+                    .accounts
+                    .authenticate(token)
+                    .await
+                    .unwrap()
+                    .authenticated_at,
+            );
+        }
+        (at[0], at[1])
+    };
+    let before = signed_in_at().await;
+    let mut tx = world.pool().begin().await.unwrap();
+    let effect = SessionEffect::Lower {
+        except: Some(kept.session),
+    };
+    security_changed(&mut tx, who.id, effect).await.unwrap();
+    tx.commit().await.unwrap();
+    // Not even as fresh as when it was created.
+    assert_eq!(
+        signed_in_at().await,
+        (before.0, DateTime::<Utc>::UNIX_EPOCH)
+    );
+    // Proving something in it makes it fresh again.
+    world
+        .raise(who.id, lowered.session, AUTHENTICATOR)
+        .await
+        .unwrap();
+    assert!(signed_in_at().await.1 >= before.1);
     world.done().await;
 }
 

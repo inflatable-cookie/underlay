@@ -232,6 +232,28 @@ impl Enrolled {
         self.authenticator || (passkey_is_second_factor(policy) && !self.passkeys.is_empty())
     }
 
+    /// Every method, one entry for each.
+    pub(super) fn methods(&self) -> Vec<Method> {
+        let one = |there: bool, method| there.then_some(method);
+        one(self.password, Method::Password)
+            .into_iter()
+            .chain(one(self.authenticator, Method::Authenticator))
+            .chain(self.passkeys.iter().map(|_| Method::Passkey))
+            .chain(self.google.iter().map(|_| Method::Google))
+            .collect()
+    }
+
+    /// Those of [`methods`](Self::methods) that are a second factor.
+    pub(super) fn second_factors(&self, policy: &SignInPolicy) -> Vec<Method> {
+        let mut methods = self.methods();
+        methods.retain(|method| match method {
+            Method::Authenticator => true,
+            Method::Passkey => passkey_is_second_factor(policy),
+            _ => false,
+        });
+        methods
+    }
+
     /// Whether an emailed code stands in for this account's second factor now.
     pub(super) fn accepts_email(&self, policy: &SignInPolicy) -> bool {
         match policy.email_as_second_factor {

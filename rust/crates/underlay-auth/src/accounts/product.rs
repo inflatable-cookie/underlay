@@ -26,9 +26,12 @@ pub trait AccountProduct: Send + Sync + 'static {
     /// Underlay combines the answers.
     fn policy_for(&self, role: &str) -> Option<SignInPolicy>;
 
-    /// The address is already proved. Refuse with the product's own code.
+    /// The address is already proved, and has no account. Refuse with the product's
+    /// own code. A refusal leaves the emailed code usable, so the person can answer
+    /// and try again.
     ///
-    /// Not called before build step 4, which brings the flows that create accounts.
+    /// Only read here, or lock the product's own rows. `created` writes. This can run
+    /// again in the same request.
     async fn may_create(
         &self,
         conn: &mut PgConnection,
@@ -36,9 +39,8 @@ pub trait AccountProduct: Send + Sync + 'static {
         answers: Option<&Self::SignUp>,
     ) -> Result<(), ProductRefusal>;
 
-    /// Fill product columns, profile and events. An error undoes the account.
-    ///
-    /// Not called before build step 4.
+    /// Fill product columns, profile and events, and give the account its roles: the
+    /// sign-in goes on under their policy. An error undoes the account.
     async fn created(
         &self,
         conn: &mut PgConnection,

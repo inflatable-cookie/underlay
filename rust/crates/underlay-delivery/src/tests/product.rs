@@ -1,26 +1,32 @@
 //! An invented product, with the previous build's tables and a stop table of its
 //! own beside the new schema.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
+use tokio::sync::Notify;
 use underlay_email::{
-    AccountCheck, Email, EmailAdapter, EmailAddress, EmailError, EmailResult, MailStream,
-    MailStreams, ProviderEvent, ProviderStops, SendResult,
+    AccountCheck, AdapterSupport, DeliveryOutcome, Email, EmailAdapter, EmailAddress, EmailContent,
+    EmailError, EmailResult, MailStream, MailStreams, MessageLookup, OutgoingEmail, ProviderEvent,
+    ProviderStops, SendResult,
 };
+use underlay_jobs::postgres::JobRepository;
+use underlay_jobs::{JobRegistry, JobRunner, ShutdownController};
 use underlay_testing::TestDatabase;
 use uuid::Uuid;
 
 use super::database::{database, insert, PREVIOUS};
 use super::{canonical, held};
 use crate::{
-    Channel, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult, EventKind,
-    HashKeys, MessageChange, Purpose, PurposeList, PurposeRule, PurposeShape, StopAdded, StopCheck,
-    DELIVERY_TABLES_SQL,
+    Build, Channel, Check, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult,
+    EventKind, HashKeys, MessageChange, MessageRef, Purpose, PurposeList, PurposeRule,
+    PurposeShape, RestoreNumber, SendSettings, StopAdded, StopCheck, Template, DELIVERY_TABLES_SQL,
 };
 
 /// Made-up rows from before the new schema existed.
@@ -31,7 +37,10 @@ const OLD_DATA: &str = "
     CREATE TABLE public.acme_stop (
         id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
         address TEXT NOT NULL, scope TEXT NOT NULL, reason TEXT NOT NULL, person_id UUID,
-        stopped_at TIMESTAMPTZ NOT NULL, lifted_at TIMESTAMPTZ);";
+        stopped_at TIMESTAMPTZ NOT NULL, lifted_at TIMESTAMPTZ);
+    CREATE TABLE public.acme_outbox (
+        key TEXT PRIMARY KEY, person_id UUID NOT NULL, state TEXT NOT NULL,
+        happened_at TIMESTAMPTZ NOT NULL DEFAULT now());";
 
 pub(super) const ANN: Uuid = Uuid::from_u128(0xa1);
 pub(super) const BO: Uuid = Uuid::from_u128(0xb0);
@@ -42,6 +51,13 @@ pub(super) struct Acme {
     pub(super) fails: AtomicBool,
     /// The old table has one row for each address.
     pub(super) one_row: bool,
+    /// Why nothing is wanted any more.
+    pub(super) unwanted: Mutex<Option<&'static str>>,
+    pub(super) no_template: AtomicBool,
+    /// How long the product takes to answer.
+    pub(super) slow: Mutex<Duration>,
+    /// What every message says.
+    pub(super) says: Mutex<String>,
     pub(super) changes: Mutex<Vec<MessageChange>>,
     pub(super) alerts: Mutex<Vec<DeliveryAlert>>,
 }
@@ -53,6 +69,10 @@ impl Acme {
             writes_old_table,
             fails: AtomicBool::new(false),
             one_row: false,
+            unwanted: Mutex::default(),
+            no_template: AtomicBool::new(false),
+            slow: Mutex::default(),
+            says: Mutex::new("Thank you".into()),
             changes: Mutex::default(),
             alerts: Mutex::default(),
         }
@@ -77,10 +97,63 @@ impl DeliveryProduct for Acme {
         self.list.clone()
     }
 
+    fn has_template(&self, template: &Template) -> bool {
+        template.key == "receipt" && !self.no_template.load(Ordering::Relaxed)
+    }
+
+    async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent> {
+        assert!(message.template.is_some(), "a code is never rendered");
+        let says = self.says.lock().unwrap().clone();
+        assert_ne!(says, "panic", "no template for ann@example.com");
+        EmailContent::new("Receipt", says).map_err(DeliveryError::product)
+    }
+
+    async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check> {
+        let slow = *self.slow.lock().unwrap();
+        tokio::time::sleep(slow).await;
+        if let Some(reason) = *self.unwanted.lock().unwrap() {
+            return Ok(Check::skip(reason));
+        }
+        if let Some(address) = &message.address {
+            return Ok(Check::send(address.clone()));
+        }
+        let email: Option<String> =
+            sqlx::query_scalar("SELECT email FROM auth.users WHERE id = $1")
+                .bind(message.person_id)
+                .fetch_optional(conn)
+                .await?;
+        Ok(match email {
+            Some(email) => Check::send(address(&email)),
+            None => Check::skip("no_account"),
+        })
+    }
+
+    async fn queued(
+        &self,
+        conn: &mut PgConnection,
+        key: &str,
+        _: &MessageRef,
+    ) -> DeliveryResult<()> {
+        sqlx::query("UPDATE public.acme_outbox SET state = 'sent' WHERE key = $1")
+            .bind(key)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(
+            "INSERT INTO public.acme_outbox (key, person_id, state)
+             VALUES ($1, gen_random_uuid(), 'sent') ON CONFLICT DO NOTHING",
+        )
+        .bind(key)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     async fn changed(&self, _: &mut PgConnection, change: &MessageChange) -> DeliveryResult<()> {
         if self.fails.load(Ordering::Relaxed) {
             return Err(DeliveryError::product("the campaign screen is broken"));
         }
+        let says = self.says.lock().unwrap().clone();
+        assert_ne!(says, "panic", "no such message");
         self.changes.lock().unwrap().push(change.clone());
         Ok(())
     }
@@ -120,8 +193,43 @@ impl DeliveryProduct for Acme {
     }
 }
 
-/// A provider that sends nothing and lists the stops it is given.
-struct Provider(ProviderStops);
+/// What the provider does with one call.
+pub(super) enum Act {
+    Say(DeliveryOutcome),
+    /// Take the message, then keep the caller waiting until told to answer.
+    Hold(Arc<Notify>, DeliveryOutcome),
+}
+
+/// A provider that follows a script, and accepts everything once it runs out.
+#[derive(Default)]
+pub(super) struct Provider {
+    pub(super) stops: Option<ProviderStops>,
+    pub(super) script: Mutex<VecDeque<Act>>,
+    /// Every call, with the message, the address and the text.
+    pub(super) calls: Mutex<Vec<(Uuid, String, String)>>,
+    pub(super) refuses_duplicates: AtomicBool,
+    pub(super) finds: AtomicBool,
+    pub(super) lookup_panics: AtomicBool,
+    /// Looks at the database during a call.
+    pub(super) watch: Mutex<Option<PgPool>>,
+}
+
+pub(super) fn accepted(id: &str) -> DeliveryOutcome {
+    DeliveryOutcome::Accepted {
+        provider_message_id: Some(id.into()),
+    }
+}
+
+impl Provider {
+    pub(super) fn will(&self, acts: impl IntoIterator<Item = DeliveryOutcome>) {
+        let mut script = self.script.lock().unwrap();
+        script.extend(acts.into_iter().map(Act::Say));
+    }
+
+    pub(super) fn sent(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
 
 #[async_trait]
 impl EmailAdapter for Provider {
@@ -131,27 +239,94 @@ impl EmailAdapter for Provider {
     fn name(&self) -> &'static str {
         "postmark"
     }
+    fn supports(&self) -> AdapterSupport {
+        let mut can = AdapterSupport::default();
+        can.lookup = self.finds.load(Ordering::Relaxed);
+        can.refuses_duplicates_for = self
+            .refuses_duplicates
+            .load(Ordering::Relaxed)
+            .then_some(Duration::from_secs(24 * 60 * 60));
+        can
+    }
+    async fn lookup(&self, id: Uuid) -> MessageLookup {
+        assert!(!self.lookup_panics.load(Ordering::Relaxed), "no lookup");
+        MessageLookup::Found {
+            provider_message_id: format!("found-{id}"),
+        }
+    }
+    async fn deliver(&self, _: &EmailAddress, message: &OutgoingEmail) -> DeliveryOutcome {
+        let watch = self.watch.lock().unwrap().clone();
+        if let Some(pool) = watch {
+            let held: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                 WHERE l.locktype = 'advisory' AND d.datname = current_database()",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(held, 0, "a call was made under a lock");
+        }
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            let (to, text) = (message.to().email.clone(), message.text().to_owned());
+            calls.push((message.message_id(), to, text));
+            calls.len()
+        };
+        let act = self.script.lock().unwrap().pop_front();
+        match act {
+            None => accepted(&format!("pm-call-{call}")),
+            Some(Act::Say(outcome)) => outcome,
+            Some(Act::Hold(until, outcome)) => {
+                until.notified().await;
+                outcome
+            }
+        }
+    }
     async fn stops_since(&self, _: DateTime<Utc>) -> ProviderStops {
-        self.0.clone()
+        self.stops.clone().unwrap_or(ProviderStops::NotSupported)
     }
 }
 
 pub(super) struct Bench {
     pub(super) db: TestDatabase,
     pub(super) acme: Arc<Acme>,
+    pub(super) provider: Arc<Provider>,
     pub(super) delivery: Delivery,
 }
 
+pub(super) fn settings(build: Build, restore: i32) -> SendSettings {
+    SendSettings {
+        restore: RestoreNumber::new(restore).unwrap(),
+        build,
+        shutdown: ShutdownController::new().receiver(),
+    }
+}
+
+/// A process that has not switched, with a provider of its own.
 pub(super) async fn started(
     pool: &PgPool,
     keys: HashKeys,
     acme: Arc<Acme>,
     stops: ProviderStops,
 ) -> Result<Delivery, crate::StartError> {
+    let provider = Arc::new(Provider {
+        stops: Some(stops),
+        ..Provider::default()
+    });
+    started_with(pool, keys, acme, provider, settings(Build::Ready, 0)).await
+}
+
+pub(super) async fn started_with(
+    pool: &PgPool,
+    keys: HashKeys,
+    acme: Arc<Acme>,
+    provider: Arc<Provider>,
+    settings: SendSettings,
+) -> Result<Delivery, crate::StartError> {
     let from = address("mail@acme.example");
-    let stream = MailStream::new(Arc::new(Provider(stops)), from, AccountCheck::NotChecked);
+    let stream = MailStream::new(provider, from, AccountCheck::NotChecked);
     let mail = MailStreams::start(stream, None).await.unwrap();
-    Delivery::start(pool.clone(), keys, mail.streams, acme).await
+    Delivery::start(pool.clone(), keys, mail.streams, acme, settings).await
 }
 
 /// The previous build's data, then the new schema, then a started process.
@@ -160,24 +335,80 @@ pub(super) async fn bench() -> Bench {
 }
 
 pub(super) async fn bench_with(acme: Acme) -> Bench {
+    let bench = unmoved(acme, Build::Ready).await;
+    bench
+        .run("INSERT INTO delivery.marker VALUES ('copied:2b', '', now())")
+        .await;
+    let delivery = bench.process(Build::Switch, 0).await;
+    Bench { delivery, ..bench }
+}
+
+/// The same before the final copy.
+pub(super) async fn unmoved(acme: Acme, build: Build) -> Bench {
     let files: Vec<_> = PREVIOUS
         .into_iter()
         .chain([OLD_DATA, DELIVERY_TABLES_SQL])
         .collect();
     let db = database(&files).await;
-    let acme = Arc::new(acme);
-    let delivery = started(
+    let (acme, provider) = (Arc::new(acme), Arc::new(Provider::default()));
+    let delivery = started_with(
         db.pool(),
         held(None),
         acme.clone(),
-        ProviderStops::NotSupported,
+        provider.clone(),
+        settings(build, 0),
     )
     .await
     .unwrap();
-    Bench { db, acme, delivery }
+    Bench {
+        db,
+        acme,
+        provider,
+        delivery,
+    }
 }
 
 impl Bench {
+    /// Another process of the same product, with the same provider.
+    pub(super) async fn process(&self, build: Build, restore: i32) -> Delivery {
+        started_with(
+            self.pool(),
+            held(None),
+            self.acme.clone(),
+            self.provider.clone(),
+            settings(build, restore),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Run every job that is due, as a worker would.
+    pub(super) async fn work(&self) {
+        self.work_as(&self.delivery).await;
+    }
+
+    pub(super) async fn work_as(&self, delivery: &Delivery) {
+        let mut registry = JobRegistry::new();
+        delivery.register_jobs(&mut registry);
+        let store = JobRepository::new(self.pool().clone());
+        let runner = JobRunner::new(store, registry);
+        while runner.run_once().await.unwrap() {}
+    }
+
+    /// Let every wait and lease run out, but not the messages themselves.
+    pub(super) async fn later(&self) {
+        self.run(
+            "UPDATE platform.job SET scheduled_for = now() WHERE scheduled_for IS NOT NULL;
+             UPDATE delivery.message SET not_before = now() WHERE not_before IS NOT NULL;
+             UPDATE delivery.message SET created_at = created_at - interval '2 minutes';
+             UPDATE delivery.marker SET set_at = set_at - interval '2 minutes'
+             WHERE name LIKE 'paused:%';
+             UPDATE delivery.attempt SET lease_until = now() - interval '1 second'
+             WHERE outcome IS NULL",
+        )
+        .await;
+    }
+
     pub(super) fn pool(&self) -> &PgPool {
         self.db.pool()
     }
