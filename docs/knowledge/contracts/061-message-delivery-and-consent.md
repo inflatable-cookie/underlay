@@ -187,7 +187,7 @@ kept as long as message history.
 | `template_key`, `template_version` | `TEXT` | Yes | What to render |
 | `inputs` | `JSONB` | Yes | |
 | `is_code` | `BOOLEAN` | No | Default false. The message exists only in memory |
-| `person_id` | `UUID` | Yes | Null for a contact. Set on a code whenever there is an account |
+| `person_id` | `UUID` | Yes | Null for a contact. For a code, see [Code messages](#code-messages) |
 | `address`, hash pair | `TEXT` | Yes | Filled only when fixed at queueing. Otherwise looked up when sending |
 | `group_id` | `UUID` | Yes | Foreign key. Set only by `queue_group` |
 | `not_before`, `expires_at` | time | Yes; no | When it may go, and when it is no longer worth sending |
@@ -669,8 +669,11 @@ the row: `unknown` if an attempt was left open past its lease, otherwise `failed
 account. A public handler replies without waiting for `send_code`, and does the same work
 before replying for every address. The send counts as work in hand at shutdown.
 
-A code names the person whenever there is an account, so it is found by export and
-erasure even when it goes to an address they are changing to.
+A code names the person when the flow that asks for it is for a known account. Export and
+erasure then find it even when it goes to an address they are changing to. An `entry` or
+`google_confirm` code names nobody, because
+[contract 030](030-auth-and-session-systems.md#flow-one-time-codes) stores no account with
+it. It is found by its address.
 
 ### Check
 
@@ -1009,7 +1012,7 @@ pub struct ServiceMessage { /* service purpose, person or fixed address,
 pub struct OptionalMessage { /* optional purpose, and the same */ }
 
 /// Finished content in memory. Cannot be serialized or printed.
-pub struct CodeMessage { /* service purpose, person if any, address, content,
+pub struct CodeMessage { /* service purpose, person if known, address, content,
     ends_at */ }
 
 /// When this address was last proved, by a code used there.
