@@ -1,11 +1,13 @@
 //! SMTP email adapter using lettre.
 
+use std::collections::BTreeMap;
 use std::error::Error as _;
 use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::DateTime;
 use lettre::message::{
     header::{ContentType, HeaderName, HeaderValue},
     Mailbox, MultiPart, SinglePart,
@@ -19,7 +21,8 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::adapter::EmailAdapter;
 use crate::deliver::{
-    DeliveryOutcome, OutcomeReason, OutgoingEmail, MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
+    AdapterSupport, DeliveryOutcome, OutcomeReason, OutgoingEmail, MESSAGE_ID_FIELD,
+    PROVIDER_CALL_TIME,
 };
 use crate::error::{EmailError, EmailResult};
 use crate::manager::{SmtpConfig, TlsMode};
@@ -30,7 +33,12 @@ pub struct SmtpAdapter {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     timeout: Duration,
     direct: DirectSmtp,
+    refuses_duplicates: bool,
 }
+
+/// Resend's header, and how long it remembers one.
+const DUPLICATE_HEADER: &str = "Resend-Idempotency-Key";
+const DUPLICATES_REFUSED_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 
 impl SmtpAdapter {
     /// Create a new SMTP adapter with the given configuration.
@@ -68,6 +76,7 @@ impl SmtpAdapter {
             transport,
             timeout,
             direct: DirectSmtp::new(config)?,
+            refuses_duplicates: config.resend_refuses_duplicates(),
         })
     }
 
@@ -81,8 +90,9 @@ impl SmtpAdapter {
         Ok(Mailbox::new(addr.name.clone(), email))
     }
 
-    /// Build a lettre Message from our Email type.
-    fn build_message(email: &Email) -> EmailResult<Message> {
+    /// Build a lettre Message from our Email type. With `same_bytes`, the same email
+    /// always gives the same message.
+    fn build_message(email: &Email, same_bytes: bool) -> EmailResult<Message> {
         email.validate_headers()?;
         let from = Self::to_mailbox(&email.from)?;
 
@@ -98,7 +108,14 @@ impl SmtpAdapter {
             .subject(&email.subject)
             .message_id(Some(format!("<{}@underlay>", email.id)));
 
-        for (name, value) in &email.headers {
+        let mut parts = MultiPart::alternative();
+        if same_bytes {
+            builder = builder.date(email.created_at.into());
+            parts = parts.boundary(email.id.simple().to_string());
+        }
+
+        // Sorted, because a map gives another order each time.
+        for (name, value) in email.headers.iter().collect::<BTreeMap<_, _>>() {
             let name = HeaderName::new_from_ascii(name.clone())
                 .map_err(|e| EmailError::ConfigError(e.to_string()))?;
             builder = builder.raw_header(HeaderValue::new(name, value.clone()));
@@ -130,7 +147,7 @@ impl SmtpAdapter {
                 // Multipart message with both text and HTML
                 builder
                     .multipart(
-                        MultiPart::alternative()
+                        parts
                             .singlepart(
                                 SinglePart::builder()
                                     .header(ContentType::TEXT_PLAIN)
@@ -176,7 +193,7 @@ impl SmtpAdapter {
 #[async_trait]
 impl EmailAdapter for SmtpAdapter {
     async fn send(&self, email: &Email) -> EmailResult<SendResult> {
-        let message = Self::build_message(email)?;
+        let message = Self::build_message(email, false)?;
 
         match tokio::time::timeout(self.timeout, self.transport.send(message)).await {
             Ok(Ok(response)) => {
@@ -208,6 +225,13 @@ impl EmailAdapter for SmtpAdapter {
         }
     }
 
+    fn supports(&self) -> AdapterSupport {
+        AdapterSupport {
+            refuses_duplicates_for: self.refuses_duplicates.then_some(DUPLICATES_REFUSED_FOR),
+            lookup: false,
+        }
+    }
+
     async fn deliver(&self, from: &EmailAddress, message: &OutgoingEmail) -> DeliveryOutcome {
         let Ok(mut email) = message.to_email(from) else {
             return DeliveryOutcome::not_ready(OutcomeReason::Sender);
@@ -219,7 +243,20 @@ impl EmailAdapter for SmtpAdapter {
         if email.from.email.parse::<lettre::Address>().is_err() {
             return DeliveryOutcome::not_ready(OutcomeReason::Sender);
         }
-        let Ok(message) = Self::build_message(&email) else {
+        if self.refuses_duplicates {
+            let key = message.message_id();
+            email
+                .headers
+                .insert(DUPLICATE_HEADER.into(), key.to_string());
+            // The ID says when the message was made, which every try has in common.
+            let made = key
+                .get_timestamp()
+                .map(|at| at.to_unix())
+                .unwrap_or_default();
+            let made = DateTime::from_timestamp(i64::try_from(made.0).unwrap_or_default(), 0);
+            email.created_at = made.unwrap_or_default();
+        }
+        let Ok(message) = Self::build_message(&email, self.refuses_duplicates) else {
             return DeliveryOutcome::refused(OutcomeReason::InvalidMessage);
         };
         self.direct.deliver(&message).await

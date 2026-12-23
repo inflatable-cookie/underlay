@@ -88,7 +88,6 @@ them, and contract 063 gains a step that asks Stripe to redact first.
 
 ## Q-013 — May a product go back to its previous build with stops kept only as a hash?
 
-The previous build reads only its own table of addresses, so it would mail those people.
-Recommendation: no, once the count is above zero, unless that build is changed to call
-`check_stops` as well. Decide before step 2b of
-[contract 061](contracts/061-message-delivery-and-consent.md#build-steps).
+Answer: no. It may go back from Switch to Ready, but not from Ready to the build before it.
+[Moving without losing or repeating](contracts/061-message-delivery-and-consent.md#moving-without-losing-or-repeating)
+owns the rule.

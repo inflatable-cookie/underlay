@@ -18,11 +18,11 @@ tracing = { workspace = true }
 underlay-core = { workspace = true, features = ["secret"] }
 underlay-db = { path = "../underlay-db" }
 underlay-email = { path = "../underlay-email" }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
-underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

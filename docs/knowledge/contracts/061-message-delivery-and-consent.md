@@ -1,7 +1,7 @@
 # Contract: Message Delivery and Consent
 
-Status: decided 2026-12-22. Steps 1 and 2a of the [build steps](#build-steps) are
-built; nothing queues or sends through them yet. Until a step lands, products keep running
+Status: decided 2026-12-22. Steps 1, 2a and 2b of the [build steps](#build-steps) are
+built: service mail can be queued and sent. Until a step lands, products keep running
 their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
@@ -126,7 +126,7 @@ the same way.
   refuse while anything names it. Keep its secret for as long as a backup could name it.
 - **Rehashing.** A job rehashes rows that still hold an address, one address at a time
   under its lock. If that makes two live stops the same, it keeps the older one, with
-  the later `stopped_at`, and marks the other `merged`. No build step has this job yet.
+  the later `stopped_at`, and marks the other `merged`. Built in step 6.
 
 **What a change of key does not do.** Rows without an address cannot be rehashed. Their
 key stays, and someone who has stolen it can test guessed addresses against them for as
@@ -180,7 +180,8 @@ one seen is kept in [`delivery.marker`](#markers-deliverymarker). At start-up:
 
 `name TEXT` (primary key), `value TEXT`, `set_at` time (the database clock when set). All not null. One row each for
 the purpose list version, the finished [copy](#moving-without-losing-or-repeating) of a
-step, and the [restore release](#restoring-a-backup) of each kind.
+step, the [restore release](#restoring-a-backup) of each kind, and each
+[paused](#send-and-retry) provider and stream.
 
 ### Group: `delivery.message_group`
 
@@ -1024,16 +1025,22 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// Every purpose, with the list's version. Read once at start-up.
     fn purposes(&self) -> PurposeList;
 
-    /// Same inputs and links must give the same content.
-    async fn render(&self, message: &MessageRef, links: &Links)
-        -> Result<Rendered, RenderError>;
+    /// Whether this build can render this version. If not, another one will.
+    fn has_template(&self, template: &Template) -> bool;
 
-    /// Is it still wanted, at what address, and with what limits? Reads only;
-    /// takes no lock.
+    /// The same message must give the same content. Step 3 adds its links.
+    async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent>;
+
+    /// Is it still wanted, and at what address? Reads only; takes no lock.
+    /// Step 5 adds limits.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef)
         -> DeliveryResult<Check>;
 
-    /// A message changed status. For counts and campaign screens.
+    /// Write the key to the old outbox as already sent, for the way back.
+    async fn queued(&self, conn: &mut PgConnection, key: &str,
+        message: &MessageRef) -> DeliveryResult<()> { Ok(()) }
+
+    /// A message ended, or a provider told us about it. For counts and screens.
     async fn changed(&self, conn: &mut PgConnection, change: &MessageChange)
         -> DeliveryResult<()> { Ok(()) }
 
@@ -1045,13 +1052,16 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     fn alert(&self, alert: &DeliveryAlert);
 }
 
-pub enum Check {
-    Send { address: Option<EmailAddress>, limits: Limits }, // no address: in-app
-    Skip(&'static str),
-}
+/// `send(address)` or `skip(reason)`.
+pub struct Check { /* .. */ }
 
-/// Content only. Recipients and headers are not the product's to set here.
-pub struct Rendered { /* subject, text, html, reply_to */ }
+/// Passed to `Delivery::start`.
+pub struct SendSettings { /* restore: RestoreNumber, build: Ready | Switch,
+    shutdown */ }
+
+/// A message in the product's old outbox: its key, purpose, person or address,
+/// time, how far it got, and the provider's ID if it was accepted.
+pub struct OldSend { /* .. */ }
 
 pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
     retired, loosened_from: exactly what it was before */ }
@@ -1108,8 +1118,26 @@ impl Delivery {
     pub async fn promote_key(&self, id: &str) -> DeliveryResult<()>;
     pub async fn recover_stops(&self, backup_at: DateTime<Utc>)
         -> DeliveryResult<Recovered>;
+    /// Optional mail needs `accepted`: what `recover_stops` could not read.
     pub async fn release_after_restore(&self, conn: &mut PgConnection,
-        kind: MessageKind, lost: AcceptedLosses) -> DeliveryResult<u64>;
+        kind: MessageKind, accepted: Option<&RecoveredStops>)
+        -> DeliveryResult<u64>;
+
+    /// The jobs that send, and the task that sweeps every minute.
+    pub fn register_jobs(&self, registry: &mut JobRegistry);
+    pub fn sweep_task() -> ScheduledTaskDefinition;
+
+    /// For the old code: when it queues, and at each result.
+    pub async fn record_old_send(&self, conn: &mut PgConnection, old: &OldSend)
+        -> DeliveryResult<Queued>;
+    /// Before each try by the old code.
+    pub async fn check_old_send(&self, conn: &mut PgConnection, old: &OldSend)
+        -> DeliveryResult<OldCheck>; // Send(id) | Wait | Close
+    pub async fn copy_old_sends(&self, old: &[OldSend]) -> DeliveryResult<u64>;
+    /// `copy` copies every old stop and send, and says how many were new.
+    pub async fn finish_copy(&self, copy: impl FnMut() -> impl Future)
+        -> DeliveryResult<()>;
+    pub async fn prepare_way_back(&self) -> DeliveryResult<()>;
 
     /// What became of these messages, and when. For the warning in contract 063,
     /// and built with its step 4.
@@ -1288,10 +1316,10 @@ What this shaped:
 
 | Setting | Default | Limits |
 | --- | --- | --- |
-| Attempts per message | 4 | 1–10 |
-| Provider call time | 10 seconds | Under half the lease |
-| Attempt lease | 60 seconds | Longer than the call and the shutdown settle time |
-| Service message end | 24 hours | Required for codes |
+| Attempts per message | 4 | Fixed |
+| Provider call time | 10 seconds | Fixed. Under half the lease |
+| Attempt lease | 60 seconds | Fixed. Longer than the call and the shutdown settle time |
+| Service message end | 24 hours | Set for each message. Required for codes |
 | Optional message end | 72 hours | 14 days at most |
 | Unsubscribe token life | 2 years | 1 year at least |
 | Click link life | 90 days | 1 year at most |
@@ -1345,7 +1373,14 @@ Each product adopts a sending step in two builds:
 | Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and moves it to `queued`. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
 | Old reason does not prove a refusal | Copied as `unknown` |
 
-**Copying again is safe.** Ready copies in both directions each time it starts.
+**In the old code,** call `lock_recipients` before locking the old row. `queue` takes them
+in that order, so the other way round could deadlock.
+
+**Copying again is safe.** Ready copies in both directions each time it starts. Sent keys
+need no copy back: `queue` has the product write each one to the old outbox as sent, in the
+same transaction. Copying never changes a message queued here, so that row cannot make a
+waiting one look sent. It also never turns `old_sender` into `takeover`: only the old code,
+with its row locked, knows that it has not begun another try.
 
 - A stop, choice or claim is known by its `import_key`, so it is added once. One written to
   both places carries the key of its old row from the start.
@@ -1382,11 +1417,12 @@ build is safe when all are true:
 - the copy back has finished, so the old tables hold every stop, choice and sent key
 - the marker is removed
 
-A stop kept only as a hash cannot be written to a table of addresses, so the copy back
-counts these. Going back to the previous build while there are any is
-[Q-013](../questions.md#q-013--may-a-product-go-back-to-its-previous-build-with-stops-kept-only-as-a-hash).
+**A stop kept only as a hash closes this way back for good** (Tom, 2026-12-23). It cannot be
+written to a table of addresses, so the previous build would mail someone who said stop.
+Going from Switch to Ready stays open.
 
-One command checks the first two and does the third. Old code goes only when no old work is
+`prepare_way_back` checks all of this, refuses and says why, or removes the marker. Every
+other process must be stopped first. Old code goes only when no old work is
 unfinished; old tables stay until step 6.
 
 ### Steps
@@ -1395,11 +1431,11 @@ unfinished; old tables stay until step 6.
 | --- | --- | --- | --- |
 | 1. Shapes and adapters (built) | `underlay-delivery` with every table, its stored words and the schema check. Key and address hashing, and the read-only key check. Adapter outcomes. Postmark adapter with lookup. Stream checks and the mail account guard | The migration, the guard, and the Postmark adapter if it uses one | Its own provider adapter |
 | 2a. Stops and events (built) | Locks, storing first keys, `promote_key` and `remove_key`, purpose list, suppression, copying stops both ways, checking and translating provider events, applying them, listing the provider's stops. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, stops in both places, webhook checks, deletion and export | Its webhook checks |
-| 2b. Service mail | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold, copying old sends, `finish_copy` and the way back | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
+| 2b. Service mail (built) | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold, copying old sends, `finish_copy` and the way back | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
 | 3. Consent and unsubscribe | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
-| 6. Clean up | Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | A last comparison of old and new tables | Old outbox, event, suppression, consent and delivery tables; double writes |
+| 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | A last comparison of old and new tables | Old outbox, event, suppression, consent and delivery tables; double writes |
 
 Notes:
 
@@ -1417,8 +1453,8 @@ Notes:
   the product still deletes and exports the rest itself. From step 3, starting an erasure
   also turns withdrawals into stops. Before that, the product adds them with `suppress`,
   naming the erasure.
-- **In no step yet:** rehashing, cleaning up old messages, and clearing the person from a
-  finished erasure.
+- **Step 2b** has a product with no old outbox run `finish_copy` once too, with nothing to
+  copy. Until step 6 nothing rehashes, so every old key's secret is still needed.
 - **Step 2, complaints.** The consent record a complaint adds starts at step 3, with its
   erasure and export. Until then the product hears of it through `changed` and records the
   withdrawal in its own tables, which step 3 copies.

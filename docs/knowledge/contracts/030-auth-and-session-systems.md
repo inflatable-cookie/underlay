@@ -2176,8 +2176,8 @@ Rules:
   support carries its attempt ID. A public flow never returns `NotSent`; see
   [failed sends](#refusal-codes).
 
-`AccountMailer` sends codes through `send_code` once
-[contract 061](061-message-delivery-and-consent.md#queue) has landed.
+`AccountMailer` sends codes through `send_code` in
+[contract 061](061-message-delivery-and-consent.md#code-messages).
 
 #### Web
 

@@ -4,8 +4,9 @@ use std::fmt;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 use sqlx::PgConnection;
-use underlay_email::{EmailAddress, EventKind, MessageKind};
+use underlay_email::{EmailAddress, EmailContent, EventKind, MessageKind};
 use uuid::Uuid;
 
 use crate::error::DeliveryResult;
@@ -20,9 +21,40 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// Every purpose, with the list's version. Read once at start-up.
     fn purposes(&self) -> PurposeList;
 
-    /// A provider told us about a message, or a message changed status.
+    /// Whether this build can render this version of a template. While old and new
+    /// builds run together, one that cannot leaves the message to the others.
+    fn has_template(&self, template: &Template) -> bool;
+
+    /// The finished content. It may be asked for again, and the same message must
+    /// give the same content. Nothing is locked and no transaction is open.
     ///
-    /// Called once for each new event, even if the status stays the same. Until
+    /// Never called for a code, whose content comes with it.
+    async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent>;
+
+    /// Is it still wanted, and at what address? Reads only; takes no lock.
+    ///
+    /// Asked just before each attempt, codes included. A contact, or a code that
+    /// names nobody, goes to `message.address`.
+    async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check>;
+
+    /// A message was queued under this key.
+    ///
+    /// While the product still has an outbox of its own, write the key there as
+    /// already sent, over whatever is there, or going back to the previous build
+    /// could repeat the message.
+    async fn queued(
+        &self,
+        _conn: &mut PgConnection,
+        _key: &str,
+        _message: &MessageRef,
+    ) -> DeliveryResult<()> {
+        Ok(())
+    }
+
+    /// A provider told us about a message, or a message came to an end.
+    ///
+    /// Called once for each new event, even if the status stays the same. Not
+    /// called when a message is queued, tried or put back for another try. Until
     /// consent lives here, record a complaint's or an unsubscribe's withdrawal in
     /// the product's own tables.
     async fn changed(
@@ -50,6 +82,86 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// Something staff should look at. It names nobody.
     fn alert(&self, alert: &DeliveryAlert) {
         tracing::error!(code = alert.code(), "{alert}");
+    }
+}
+
+/// What to render, and what to put in it.
+#[derive(Clone, PartialEq)]
+pub struct Template {
+    pub key: String,
+    pub version: String,
+    /// Stored as given. Never put a code, a link that signs someone in or any other
+    /// secret here: send those with
+    /// [`send_code`](crate::Delivery::send_code).
+    pub inputs: Value,
+}
+
+impl Template {
+    pub fn new(key: impl Into<String>, version: impl Into<String>, inputs: Value) -> Self {
+        Self {
+            key: key.into(),
+            version: version.into(),
+            inputs,
+        }
+    }
+}
+
+impl fmt::Debug for Template {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Template")
+            .field("key", &self.key)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A stored message, for the product to render or check.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct MessageRef {
+    pub id: Uuid,
+    pub purpose: String,
+    /// `None` for a contact, and for a code that names nobody.
+    pub person_id: Option<Uuid>,
+    /// Set only if it was fixed when the message was made.
+    pub address: Option<EmailAddress>,
+    /// `None` for a code.
+    pub template: Option<Template>,
+}
+
+impl fmt::Debug for MessageRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MessageRef")
+            .field("id", &self.id)
+            .field("purpose", &self.purpose)
+            .field("template", &self.template)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The product's answer just before an attempt.
+#[derive(Clone)]
+#[must_use]
+pub struct Check(pub(crate) Result<EmailAddress, &'static str>);
+
+impl Check {
+    /// Still wanted, at this address.
+    pub fn send(to: EmailAddress) -> Self {
+        Self(Ok(to))
+    }
+
+    /// No longer wanted. `reason` is a short fixed word, and is stored.
+    pub fn skip(reason: &'static str) -> Self {
+        Self(Err(reason))
+    }
+}
+
+impl fmt::Debug for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Ok(_) => f.write_str("Check::send([REDACTED])"),
+            Err(reason) => write!(f, "Check::skip({reason:?})"),
+        }
     }
 }
 
@@ -129,12 +241,17 @@ pub enum DeliveryAlert {
     /// there may leave the wrong one. Staff should compare the two tables.
     #[error("stop {stop} shares its row in the old table with another stop")]
     OldRowShared { stop: Uuid },
+    /// The provider refuses our credentials or settings. Nothing is lost: messages
+    /// wait, and one a minute goes through as a test. Codes fail until it passes.
+    #[error("{provider} stream {stream:?} is paused: {reason}")]
+    StreamPaused {
+        provider: String,
+        stream: String,
+        reason: &'static str,
+    },
     /// Lifting our stop does not lift theirs. Staff do that at the provider.
     #[error("{provider} held back message {message_id} because of its own list")]
-    ProviderBlocked {
-        provider: &'static str,
-        message_id: Uuid,
-    },
+    ProviderBlocked { provider: String, message_id: Uuid },
 }
 
 impl DeliveryAlert {
@@ -144,6 +261,7 @@ impl DeliveryAlert {
             Self::KeysWrong { .. } => "delivery.keys_wrong",
             Self::EventConflict { .. } => "delivery.event_conflict",
             Self::OldRowShared { .. } => "delivery.old_row_shared",
+            Self::StreamPaused { .. } => "delivery.stream_paused",
             Self::ProviderBlocked { .. } => "delivery.provider_blocked",
         }
     }

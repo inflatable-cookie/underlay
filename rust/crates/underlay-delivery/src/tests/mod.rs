@@ -5,8 +5,10 @@ mod erasure;
 mod events;
 mod keys;
 mod locks;
+mod moving;
 mod product;
 mod refusals;
+mod send;
 mod stops;
 mod words;
 

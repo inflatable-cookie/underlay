@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use thiserror::Error;
+use underlay_db::RestoreNumber;
 use underlay_email::{EmailAddress, MailStreams};
+use underlay_jobs::ShutdownReceiver;
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
@@ -15,14 +17,18 @@ use crate::keys::{
     any_stored, check_keys, make_current, store_first_keys, HashKeys, KeyCheckError, LiveKeys,
 };
 use crate::locks::{enter, lock_addresses, lock_keys_exclusive, lock_people, Isolation};
+use crate::moving::is_copied;
 use crate::product::{DeliveryAlert, DeliveryProduct};
 use crate::purposes::{self, PurposeList, PurposeListError};
 use crate::schema::{check_schema, SchemaCheckError};
 
+/// How long an attempt may stay open before it counts as unknown.
+const LEASE: Duration = Duration::from_secs(60);
+
 /// How often a key change tries for its lock, and how long it lets others go
 /// first in between.
-const EXCLUSIVE_TRIES: u32 = 20;
-const EXCLUSIVE_PAUSE: Duration = Duration::from_millis(250);
+pub(crate) const EXCLUSIVE_TRIES: u32 = 20;
+pub(crate) const EXCLUSIVE_PAUSE: Duration = Duration::from_millis(250);
 
 /// The most people one transaction may lock.
 const MAX_RECIPIENTS: usize = 200;
@@ -39,7 +45,7 @@ macro_rules! once_more {
 }
 pub(crate) use once_more;
 
-/// Stops, provider events, erasure and export. Cheap to clone.
+/// Sending, stops, provider events, erasure and export. Cheap to clone.
 ///
 /// A call that takes `conn` works inside the product's transaction, which must
 /// be read committed ([`export_subject`](Self::export_subject) needs repeatable
@@ -53,6 +59,30 @@ pub struct Delivery {
     pub(crate) streams: MailStreams,
     pub(crate) product: Arc<dyn DeliveryProduct>,
     pub(crate) purposes: Arc<PurposeList>,
+    pub(crate) settings: SendSettings,
+    /// How long an attempt may stay open. Only a test changes it.
+    pub(crate) lease: Duration,
+}
+
+/// What this process may send and queue.
+#[derive(Debug, Clone)]
+pub struct SendSettings {
+    /// Raised by whoever restores a database, before any process starts on it.
+    pub restore: RestoreNumber,
+    pub build: Build,
+    /// Once signalled, no new attempt starts.
+    pub shutdown: ShutdownReceiver,
+}
+
+/// Which half of the move from the product's own outbox this process is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Build {
+    /// New service mail still goes to the product's own outbox. This finishes what
+    /// is queued here, and may send codes.
+    Ready,
+    /// New service mail is queued here. Starts only once
+    /// [`finish_copy`](Delivery::finish_copy) has succeeded.
+    Switch,
 }
 
 impl fmt::Debug for Delivery {
@@ -108,6 +138,7 @@ impl Delivery {
         keys: HashKeys,
         streams: MailStreams,
         product: Arc<dyn DeliveryProduct>,
+        settings: SendSettings,
     ) -> Result<Self, StartError> {
         let purposes = product.purposes();
         let mut conn = pool.acquire().await.map_err(DeliveryError::from)?;
@@ -124,6 +155,9 @@ impl Delivery {
         let entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         LiveKeys::lock(&mut tx, &keys).await?;
         purposes::sync(&mut tx, &purposes).await?;
+        if settings.build == Build::Switch && !is_copied(&mut tx).await? {
+            return Err(StartError::NotCopied);
+        }
         entered.leave(&mut tx, Ok(())).await?;
         tx.commit().await.map_err(DeliveryError::from)?;
         Ok(Self {
@@ -132,6 +166,8 @@ impl Delivery {
             streams,
             product,
             purposes: Arc::new(purposes),
+            settings,
+            lease: LEASE,
         })
     }
 
@@ -233,7 +269,7 @@ pub(crate) async fn begin(pool: &PgPool) -> DeliveryResult<Transaction<'static, 
 }
 
 /// A transaction that holds the exclusive key lock.
-async fn exclusive(pool: &PgPool) -> DeliveryResult<Transaction<'static, Postgres>> {
+pub(crate) async fn exclusive(pool: &PgPool) -> DeliveryResult<Transaction<'static, Postgres>> {
     for _ in 1..EXCLUSIVE_TRIES {
         match try_exclusive(pool).await {
             Err(DeliveryError::Busy) => tokio::time::sleep(EXCLUSIVE_PAUSE).await,
@@ -265,6 +301,10 @@ pub enum StartError {
     Keys(KeyCheckError),
     #[error(transparent)]
     Purposes(#[from] PurposeListError),
+    #[error(
+        "the old tables are not copied: run `finish_copy` once the previous build has stopped"
+    )]
+    NotCopied,
     #[error(transparent)]
     Delivery(DeliveryError),
 }

@@ -3,6 +3,7 @@
 use std::fmt;
 
 use thiserror::Error;
+use underlay_jobs::postgres::RepoError;
 use uuid::Uuid;
 
 use crate::address::AddressError;
@@ -35,6 +36,32 @@ pub enum DeliveryError {
     PurposeUnknown { key: String },
     #[error("purpose {key:?} is for service mail, which nobody can turn off")]
     NotOptional { key: String },
+    #[error("purpose {key:?} is not for service mail")]
+    NotService { key: String },
+    #[error("this build cannot render version {version:?} of template {key:?}")]
+    TemplateUnknown { key: String, version: String },
+    /// It happened too long ago, or is no longer worth sending.
+    #[error("it is too late for this message")]
+    Expired,
+    /// This build still queues with the product's own code.
+    #[error("only the build that has switched may queue here")]
+    NotSwitched,
+    #[error("releasing optional mail needs someone to accept what was lost")]
+    LossesNotAccepted,
+    /// Something still writes to the old tables.
+    #[error("the second copy found {found} new rows: stop the previous build and copy again")]
+    CopyNotFinished { found: u64 },
+    #[error(
+        "the previous build may not start: {unfinished} messages are not finished, \
+         {stops_to_copy} stops are not copied back, and {stops_only_here} stops are kept only \
+         as a hash, which that build cannot read"
+    )]
+    NoWayBack {
+        unfinished: i64,
+        stops_to_copy: i64,
+        /// The previous build would mail these people. Waiting does not help.
+        stops_only_here: i64,
+    },
     #[error(transparent)]
     Address(#[from] AddressError),
     /// A check without the address could miss a stop.
@@ -77,6 +104,13 @@ impl DeliveryError {
             Self::KeyInUse { .. } => "delivery.key_in_use",
             Self::PurposeUnknown { .. } => "delivery.purpose_unknown",
             Self::NotOptional { .. } => "delivery.not_optional",
+            Self::NotService { .. } => "delivery.not_service",
+            Self::TemplateUnknown { .. } => "delivery.template_unknown",
+            Self::Expired => "delivery.expired",
+            Self::NotSwitched => "delivery.not_switched",
+            Self::LossesNotAccepted => "delivery.losses_not_accepted",
+            Self::CopyNotFinished { .. } => "delivery.copy_not_finished",
+            Self::NoWayBack { .. } => "delivery.no_way_back",
             Self::Address(_) => "delivery.address_unusable",
             Self::NoAddress => "delivery.no_address",
             Self::StopNotFound => "delivery.stop_not_found",
@@ -109,6 +143,15 @@ impl From<KeyCheckError> for DeliveryError {
         match error {
             KeyCheckError::Database(error) => error.into(),
             KeyCheckError::Keys(_) => Self::Keys(error),
+        }
+    }
+}
+
+impl From<RepoError> for DeliveryError {
+    fn from(error: RepoError) -> Self {
+        match error {
+            RepoError::Database(error) => error.into(),
+            error => Self::product(error),
         }
     }
 }
