@@ -470,7 +470,7 @@ take this version.
 - One person's hold on sign-in records pauses the two old purge jobs for everyone. The schedule
   skips only the held rows, so move that class early.
 - A small class with a short period often has more than 10% due, and waits for someone.
-- `forget_person` in messages is refused whole while a hold keeps either kind. If it clears by
+- `forget_person` in messages is refused whole while a hold keeps any kind. If it clears by
   address, anyone's hold on that kind stops it.
 - A machine that was off for over 6 hours starts with the door shut. Call `not_restored`.
 - After a real restore, raise the number, start, and call `restore`. Practise it once.

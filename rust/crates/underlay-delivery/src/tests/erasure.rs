@@ -685,7 +685,7 @@ async fn an_export_says_support_and_not_who() {
 
 /// Says that these people are held. Rows that name nobody are kept with them.
 #[derive(Debug)]
-struct Holds(&'static str, Vec<Uuid>);
+pub(super) struct Holds(pub(super) &'static str, pub(super) Vec<Uuid>);
 
 #[async_trait]
 impl DeleteGuard for Holds {
@@ -709,11 +709,17 @@ async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
     let _ = filled(&bench).await;
     let id = Uuid::from_u128(1);
     let _ = start(&bench, 1, &ann()).await.unwrap();
+    let keep_for_a_day = EraseKind::Consent {
+        keep_until: Some(Utc::now() + TimeDelta::days(1)),
+    };
     // Ann's own, then Bo's, who may own a row found by the address they share.
     for who in [ANN, BO] {
         for (class, kind) in [
             ("delivery.stops", EraseKind::Stops),
             ("delivery.messages", EraseKind::Messages),
+            ("delivery.consent", EraseKind::Consent { keep_until: None }),
+            ("delivery.consent", keep_for_a_day),
+            ("delivery.tokens", EraseKind::Tokens),
         ] {
             let mut settings = settings(Build::Switch, 0);
             settings.delete_guard = Some(Arc::new(Holds(class, vec![who])));
@@ -723,7 +729,12 @@ async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
             let before = (bench.rows("message").await, bench.rows("suppression").await);
             let refused = erase(&bench, 1, kind).await.unwrap_err();
             assert_eq!(refused.code(), "privacy.held");
-            let whole = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &ann()));
+            let whole = committed!(bench, |conn| bench.delivery.forget_person(
+                conn,
+                id,
+                &ann(),
+                None
+            ));
             assert_eq!(whole.unwrap_err().code(), "privacy.held");
             let after = (bench.rows("message").await, bench.rows("suppression").await);
             assert_eq!(before, after);

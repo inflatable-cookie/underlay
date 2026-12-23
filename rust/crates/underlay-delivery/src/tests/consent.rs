@@ -7,11 +7,15 @@ use underlay_email::ProviderStops;
 use uuid::Uuid;
 
 use super::choices::{choice, choice_at, import};
+use super::erasure::Holds;
 use super::held;
-use super::product::{address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO};
+use super::product::{
+    address, bench, committed, event, purposes, settings, started, started_with, Acme, Bench, ANN,
+    BO,
+};
 use super::stops::suppress;
 use crate::{
-    AddressProof, AgreedBy, Channel, ConsentChange, ConsentEntry, Decision, Delivery,
+    AddressProof, AgreedBy, Build, Channel, ConsentChange, ConsentEntry, Decision, Delivery,
     DeliveryResult, EraseKind, EventKind, Purpose, PurposeList, PurposeRule, PurposeShape,
     Recipient, Released, Stop, StopCheck, StopOwner, Subject, SubjectAddress, SuppressionSource,
     WithdrawnBy, Wording, WordingRef,
@@ -546,7 +550,7 @@ async fn a_no_without_a_stop_outlives_the_person_as_one() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_record_kept_as_evidence_names_nobody_answers_nothing_and_goes_on_its_date() {
-    let bench = bench().await;
+    let mut bench = bench().await;
     agreed(&bench, None, INBOX, "newsletter", Some(ago(0))).await;
     let day = TimeDelta::days(1);
     let theirs = SubjectAddress::new(address(INBOX)).theirs(ago(5), Utc::now() + day);
@@ -578,8 +582,16 @@ async fn a_record_kept_as_evidence_names_nobody_answers_nothing_and_goes_on_its_
              UPDATE delivery.consent_record SET keep_until = now()",
         )
         .await;
-    bench.delivery.sweep().await.unwrap();
-    assert_eq!(bench.count("delivery.consent_record").await, 0);
+    // Its owner is not known any more, so anyone's hold keeps it.
+    for (held_class, left) in [("delivery.consent", 1), ("delivery.stops", 0)] {
+        let mut settings = settings(Build::Switch, 0);
+        settings.delete_guard = Some(Arc::new(Holds(held_class, vec![])));
+        let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
+        let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
+        bench.delivery = started.unwrap();
+        bench.delivery.sweep().await.unwrap();
+        assert_eq!(bench.count("delivery.consent_record").await, left);
+    }
     bench.done().await;
 }
 

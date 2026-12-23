@@ -435,7 +435,7 @@ database. After that it is refused with `privacy.not_asked`.
   points at it, such as the message a stop came from: it is that person's.
 - It comes before the caller locks its own rows. Code that holds a later lock, such as a
   payment hook, leaves the delete to a job.
-- **So clearing one person's messages or stops by an address waits for anyone's hold** on that
+- **So clearing any kind of one person's delivery records by an address waits for anyone's hold** on that
   kind. Without an address, only their own rows are touched, and only their own hold matters.
 - The clean-up in contracts 030, 060 and 061 moves to [this schedule](#timed-deletion), a batch
   at a time under the hold lock. Until an app moves a class, its old job asks for everyone at

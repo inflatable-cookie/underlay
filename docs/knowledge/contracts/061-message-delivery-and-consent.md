@@ -507,8 +507,9 @@ not happened.
 
 Clearing a kind first asks whether [a legal hold](063-privacy-requests-retention-and-audit.md#asking-before-a-delete)
 keeps it, through the `delete_guard` in the settings. `forget_person` is the one-call form,
-and is refused whole if a hold keeps either kind. It runs step 1, then `erase` for every kind, in
-one transaction. It has no rules of its own.
+and is refused whole if a hold keeps any kind. It runs step 1, then `erase` for every kind, in
+one transaction. It has no rules of its own. Consent kept as evidence names nobody, so when
+its date comes, anyone's hold on consent keeps it until the hold ends.
 
 An erasure cannot be undone. A product with a cooling-off period waits before starting
 one. Someone who comes back is a new person or contact, with new consent.
