@@ -91,7 +91,6 @@ Current root exports:
 - `SpaFormShell`
 - SPA form result/submit/navigate types
 - contextual action controller/types
-- `createSerializedAutosave()` and its types
 
 Rule:
 
@@ -126,6 +125,13 @@ Rules:
 Underlay retains a headless save queue for work that must not be lost, such as
 timed exam answers. It is separate from form drafts, which keep a local copy of
 a form and send nothing.
+
+Export `createSerializedAutosave` and its types from
+`@inflatable-cookie/underlay/runtime/forms` so callers can use it without
+SvelteKit (see the
+[SvelteKit requirement by subpath](090-ts-runtime-and-client-orchestration.md#sveltekit-requirement-by-subpath)
+in contract 090). It is not re-exported from
+`@inflatable-cookie/underlay/patterns`.
 
 Core pieces:
 

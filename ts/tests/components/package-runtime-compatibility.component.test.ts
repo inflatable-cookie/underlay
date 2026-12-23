@@ -5,7 +5,10 @@ import { createKeyboardShortcuts } from "@inflatable-cookie/underlay/runtime/bro
 import { createClientPagination } from "@inflatable-cookie/underlay/runtime/collections";
 import { createSelectionHistory } from "@inflatable-cookie/underlay/runtime/data";
 import { createToastStore } from "@inflatable-cookie/underlay/runtime/feedback";
-import { createFormState } from "@inflatable-cookie/underlay/runtime/forms";
+import {
+	createFormState,
+	createSerializedAutosave,
+} from "@inflatable-cookie/underlay/runtime/forms";
 import { formatFileSize } from "@inflatable-cookie/underlay/runtime/media";
 import { canPreviewMedia } from "@inflatable-cookie/underlay/runtime/media/detail";
 import { MediaKind } from "@inflatable-cookie/underlay/runtime/media/types";
@@ -24,6 +27,7 @@ describe("runtime package compatibility", () => {
 		expect(typeof createSelectionHistory).toBe("function");
 		expect(typeof createToastStore).toBe("function");
 		expect(typeof createFormState).toBe("function");
+		expect(typeof createSerializedAutosave).toBe("function");
 		expect(formatFileSize(1024)).toBe("1.0 KB");
 		expect(typeof canPreviewMedia).toBe("function");
 		expect(MediaKind.Image).toBe("image");
