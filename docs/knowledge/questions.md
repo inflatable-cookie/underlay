@@ -18,15 +18,10 @@ owns the requirements. The five-root evidence is in Queue outcome
 
 ## Q-003 — Should an emailed code stand in for an authenticator, for staff?
 
-Answered for ordinary accounts: it may, as a policy setting with `Never` as the
-default. See [Flow: two-factor](contracts/030-auth-and-session-systems.md#flow-two-factor).
-
-Still open for staff accounts. It helps someone who has lost their authenticator,
-but makes the mailbox the only thing that matters.
-
-Recommendation: off for staff. They have recovery codes, and support can reset
-them. The [build](contracts/030-auth-and-session-systems.md#build-steps) does not
-depend on the answer.
+Answer: not once a staff account has an authenticator. A product may allow it for
+ordinary accounts; the default is `Never`.
+[Flow: two-factor](contracts/030-auth-and-session-systems.md#flow-two-factor) owns
+the rule.
 
 ## Q-004 — Should changing an email address need more than a fresh sign-in?
 
@@ -36,20 +31,13 @@ owns the rule and what happens when no method works.
 
 ## Q-005 — Should a spam complaint also stop sign-in codes and receipts?
 
-Marking a newsletter as spam says "stop the newsletter", not "lock me out". But some
-providers count every later message against us.
-
-Recommendation: a complaint stops all optional messages and leaves service messages
-alone. A hard bounce stops both. Each product keeps what it does today until this is
-answered. It does not block the
-[build](contracts/061-message-delivery-and-consent.md#build-steps).
+Answer: no, it stops optional messages only. A hard bounce stops both.
+[Bounce and complaint](contracts/061-message-delivery-and-consent.md#bounce-and-complaint)
+owns the rule.
 
 ## Q-006 — How long do we keep consent records and stops after deleting someone?
 
-[Deletion](contracts/061-message-delivery-and-consent.md#deleting-a-person) removes
-the name and address and keeps a keyed hash.
-
-Recommendation: keep stops for as long as the app sends mail, because dropping one
-could mean mailing someone who said no. Keep consent records for six years, the usual
-limit for contract claims in England, once a lawyer agrees. Each product sets its own
-period, so this blocks step 3 only.
+Answer: consent records are deleted with the person, unless a product's lawyer says
+it needs them for a set period. Stops stay for as long as the product sends mail.
+[Deleting a person](contracts/061-message-delivery-and-consent.md#deleting-a-person)
+owns the rule.

@@ -927,8 +927,9 @@ code, so the reply does not say which kind was tried.
 **Emailed code in place of an authenticator.** It is a policy setting with `Never`
 as the default. A product may allow it for ordinary accounts, which helps someone
 who lost their authenticator and makes the mailbox the only thing that matters.
-(Tom, 2026-12-22.) Whether staff should have it is still open:
-[Q-003](../questions.md#q-003--should-an-emailed-code-stand-in-for-an-authenticator-for-staff).
+For an account with staff access it stops once an authenticator is enrolled: the
+policy says `Never` or `WithoutAuthenticator`, not `Always`. Someone who loses
+theirs uses a recovery code or a support reset. (Tom, 2026-12-22.)
 
 ### Flow: raising a live session
 
@@ -1294,7 +1295,7 @@ States: `invited` (no credentials) → `password set by code` → `password prov
 | Promotion or demotion during sign-in or after | Roles are read under the lock; a role change ends sessions |
 | A new role nobody wrote a policy for | Unknown role gets the strictest policy |
 | Taking over an invitation | It is a reset code: one use, 10 minutes, to the invited mailbox. The second factor still applies |
-| Taking over a staff mailbox | A policy that does not accept email as the second factor. See [Q-003](../questions.md#q-003--should-an-emailed-code-stand-in-for-an-authenticator-for-staff) |
+| Taking over a staff mailbox | Once an authenticator is enrolled, an emailed code is not a second factor. See [two-factor](#flow-two-factor) |
 
 ### Stored Shapes
 
@@ -1740,7 +1741,8 @@ New tests, in Underlay, on real Postgres:
   password gets 429 and the seconds left; reset, unlock and success each clear
   the count; passkey, email entry and reset work while locked
 - recovery codes: one use, also when two arrive at once; count towards the limits
-- email fallback: refused when the policy says no; the old challenge stops working
+- email fallback: refused when the policy says no, including `WithoutAuthenticator`
+  once one is enrolled; the old challenge stops working
 - first set-up: gives no session until a method is added, and is refused once one
   is enrolled
 - a staff invitation from creation to first session, and staff refused by email
