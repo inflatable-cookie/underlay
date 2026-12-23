@@ -433,6 +433,8 @@ database. After that it is refused with `privacy.not_asked`.
 - **A row that names nobody** might be the held person's, so while a person hold is live on a
   class, all such rows count as held. A row does not name nobody if a record that names someone
   points at it, such as the message a stop came from: it is that person's.
+- **A hold stops deletion, not ordinary edits.** A changed address still replaces the old one,
+  and an import may move its key to a newer stop.
 - It comes before the caller locks its own rows. Code that holds a later lock, such as a
   payment hook, leaves the delete to a job.
 - **So clearing any kind of one person's delivery records by an address waits for anyone's hold** on that
@@ -786,6 +788,9 @@ then looks for each start, hold and part in the database. A missing start or hol
 restore, however recent. **So does a part numbered above the request's `log_parts`.** The one
 exception is the very next part while `logged_at` is null: that is a write not yet
 [confirmed](#delete), and confirming it adds its IDs before anything is cleared.
+
+The schedule looks again before each class. Between two looks a restore goes unnoticed, so stop
+every machine before you restore a backup.
 
 If the log cannot be listed, deletions wait and it alerts. A `seen_at` over 6 hours old may mean a
 restore, so that shuts it too. Someone then raises the number, or confirms with `not_restored`

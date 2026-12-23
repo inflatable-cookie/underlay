@@ -279,11 +279,13 @@ impl Privacy {
             }
         }
 
-        // Logged before the list was made, and recent enough that nothing cleared it.
+        // Logged before the list was made, and recent enough that nothing cleared it. One
+        // that `restore` put back counts from then.
         let seen: Vec<Uuid> = entries.iter().filter_map(|entry| entry.hold).collect();
         let lost: Vec<Uuid> = sqlx::query_scalar(
             "UPDATE privacy.hold SET logged_at = NULL
-             WHERE ended_at IS NULL AND logged_at < $1 AND logged_at > $2 AND id <> ALL ($3)
+             WHERE ended_at IS NULL AND logged_at < $1
+                 AND greatest(logged_at, created_at) > $2 AND id <> ALL ($3)
              RETURNING id",
         )
         .bind(began)

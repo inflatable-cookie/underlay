@@ -123,11 +123,20 @@ async fn a_changed_copied_or_planted_entry_is_noticed() {
 #[ignore = "requires Postgres"]
 async fn a_lost_entry_is_written_again() {
     let (bench, hold) = held().await;
-    bench.log.files.lock().unwrap().clear();
-    bench.privacy.watch().await.unwrap();
+    // The second is an old hold that `restore` has just put back.
+    for logged in ["now()", "now() - interval '38 days'"] {
+        bench
+            .run(format!("UPDATE privacy.hold SET logged_at = {logged}"))
+            .await;
+        bench.log.files.lock().unwrap().clear();
+        bench.privacy.watch().await.unwrap();
+        let unlogged = "privacy.hold WHERE logged_at IS NULL";
+        assert_eq!(bench.count(unlogged).await, 1, "{logged}");
+        bench.privacy.watch().await.unwrap();
+        assert_eq!(bench.log.names(), [name(hold)]);
+    }
+    // The same alert is not raised twice within a day.
     assert_eq!(bench.alerts(), [entry(name(hold), LogProblem::Gone)]);
-    bench.privacy.watch().await.unwrap();
-    assert_eq!(bench.log.names(), [name(hold)]);
     bench.done().await;
 }
 
