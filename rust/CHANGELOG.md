@@ -31,6 +31,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `WhenEnrolled` and `ForAreas`, and a session made basic by `security_changed` no longer
   counts as a fresh sign-in. The older email-code service is unchanged. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-emailed-codes-and-action-proofs).
+- **Email entry, step 4 of the shared sign-in flows (additive).** `Accounts` gains
+  `email_entry_start` and `email_entry_finish`, which sign in or create an account through
+  the product's `may_create` and `created`, `with_authenticator` for accounts that need a
+  second factor, `verify_email_start` and `verify_email_finish`, `address_proved` and `may_add_method`. The
+  first proof of an address removes older methods and sessions. `fold_address` and
+  `address_is_free` are exported, and mailers get a new `MessageContent::AddressVerified`.
+  The `accounts` feature now includes `totp`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-email-entry).
 - **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
   now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
   shutdown variants for `JobRunner`, the Postgres notification runner, and

@@ -254,6 +254,9 @@ async fn settings_outside_their_limits_stop_start_up() {
         (false, codes(&|c| c.contact_sends_per_hour = 11)),
         (false, codes(&|c| c.sends_per_ip = 0)),
         (false, codes(&|c| c.guesses_per_ip = 0)),
+        (true, codes(&|c| c.authenticator_guesses_per_hour = 30)),
+        (false, codes(&|c| c.authenticator_guesses_per_hour = 4)),
+        (false, codes(&|c| c.authenticator_guesses_per_hour = 31)),
     ] {
         assert_eq!(build(settings.clone()), ok, "{settings:?}");
     }

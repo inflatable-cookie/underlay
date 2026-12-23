@@ -45,6 +45,13 @@ pub(super) struct Acme {
     pub broken: Arc<Mutex<bool>>,
 }
 
+/// What someone tells Acme when they sign up.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(super) struct Answers {
+    pub role: Option<String>,
+    pub invitation: Option<String>,
+}
+
 impl Acme {
     async fn hear(&self, conn: &mut PgConnection, what: String) -> AuthResult<()> {
         sqlx::query("INSERT INTO auth.acme_audit (what) VALUES ($1)")
@@ -62,7 +69,7 @@ impl Acme {
 
 #[async_trait]
 impl AccountProduct for Acme {
-    type SignUp = ();
+    type SignUp = Answers;
 
     async fn roles(&self, conn: &mut PgConnection, account: Uuid) -> AuthResult<Vec<String>> {
         let mut roles: Vec<String> =
@@ -119,21 +126,54 @@ impl AccountProduct for Acme {
 
     async fn may_create(
         &self,
-        _: &mut PgConnection,
-        _: &ProvedIdentity,
-        _: Option<&()>,
+        conn: &mut PgConnection,
+        who: &ProvedIdentity,
+        answers: Option<&Answers>,
     ) -> Result<(), ProductRefusal> {
-        unreachable!("no flow creates accounts yet")
+        self.heard.lock().unwrap().push(format!("asked {who:?}"));
+        let refused = |code: &str| ProductRefusal {
+            code: code.to_string(),
+            http_status: 422,
+            message: "Acme says no".to_string(),
+        };
+        let answers = answers.ok_or_else(|| refused("acme.age_needed"))?;
+        if let Some(invitation) = &answers.invitation {
+            // It waits for anyone using the same one.
+            sqlx::query("SELECT 1 FROM auth.acme_invitation WHERE word = $1 FOR UPDATE")
+                .bind(invitation)
+                .fetch_optional(conn)
+                .await
+                .unwrap()
+                .ok_or_else(|| refused("acme.not_invited"))?;
+        }
+        Ok(())
     }
 
     async fn created(
         &self,
-        _: &mut PgConnection,
-        _: Uuid,
-        _: &ProvedIdentity,
-        _: Option<&()>,
+        conn: &mut PgConnection,
+        account: Uuid,
+        who: &ProvedIdentity,
+        answers: Option<&Answers>,
     ) -> AuthResult<()> {
-        unreachable!("no flow creates accounts yet")
+        let answers = answers.unwrap();
+        if let Some(role) = &answers.role {
+            sqlx::query("INSERT INTO auth.acme_role VALUES ($1, $2)")
+                .bind(account.into_inner())
+                .bind(role)
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            // As the product's own code for giving a role does.
+            security_changed(conn, account, SessionEffect::EndAll { reason: "role" }).await?;
+        }
+        sqlx::query("DELETE FROM auth.acme_invitation WHERE word = $1")
+            .bind(&answers.invitation)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        self.hear(conn, format!("created {account} {}", who.email))
+            .await
     }
 
     async fn signed_in(&self, conn: &mut PgConnection, event: &SignedInEvent) -> AuthResult<()> {
@@ -182,6 +222,7 @@ impl World {
             "CREATE TABLE auth.acme_role (user_id UUID NOT NULL REFERENCES auth.users (id),
                  role TEXT NOT NULL, PRIMARY KEY (user_id, role));
              CREATE TABLE auth.acme_audit (what TEXT NOT NULL);
+             CREATE TABLE auth.acme_invitation (word TEXT PRIMARY KEY);
              CREATE TABLE auth.acme_challenge (id UUID PRIMARY KEY);",
         )
         .execute(db.pool())

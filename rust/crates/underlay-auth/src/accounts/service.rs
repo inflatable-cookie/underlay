@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use underlay_core::{RawUuid, Uuid};
 
+use super::authenticator::AuthenticatorParts;
 use super::codes::CodeParts;
 use super::live::StoredSession;
 use super::policy::policy_for_roles;
@@ -26,6 +27,8 @@ pub struct Accounts<P> {
     pub(super) settings: AccountSettings,
     /// Set by [`with_mailer`](Self::with_mailer).
     pub(super) codes: Option<Arc<CodeParts>>,
+    /// Set by [`with_authenticator`](Self::with_authenticator).
+    pub(super) authenticator: Option<Arc<AuthenticatorParts>>,
 }
 
 impl<P> Clone for Accounts<P> {
@@ -36,6 +39,7 @@ impl<P> Clone for Accounts<P> {
             product: Arc::clone(&self.product),
             settings: self.settings.clone(),
             codes: self.codes.clone(),
+            authenticator: self.authenticator.clone(),
         }
     }
 }
@@ -83,11 +87,13 @@ pub struct AccountSession {
 
 /// An account row, locked.
 pub(super) struct LockedAccount {
+    pub id: Uuid,
     status: String,
     suspension_reason: Option<String>,
     pub security_version: i32,
     /// Folded.
     pub address: String,
+    pub address_verified: bool,
     /// The database's clock, after the lock was held.
     pub now: DateTime<Utc>,
 }
@@ -138,6 +144,7 @@ impl<P: AccountProduct> Accounts<P> {
             product: Arc::new(product),
             settings,
             codes: None,
+            authenticator: None,
         })
     }
 
@@ -236,21 +243,25 @@ impl LockedAccount {
         if found.is_none() {
             return Ok(None);
         }
-        let (status, suspension_reason, security_version, address, now) = sqlx::query_as(
-            r#"
+        let (status, suspension_reason, security_version, address, address_verified, now) =
+            sqlx::query_as(
+                r#"
             SELECT status, suspension_reason, security_version,
-                   lower(btrim(email) COLLATE "C"), clock_timestamp()
+                   lower(btrim(email) COLLATE "C"), email_verified_at IS NOT NULL,
+                   clock_timestamp()
             FROM auth.users WHERE id = $1
             "#,
-        )
-        .bind(account.into_inner())
-        .fetch_one(&mut *conn)
-        .await?;
+            )
+            .bind(account.into_inner())
+            .fetch_one(&mut *conn)
+            .await?;
         Ok(Some(Self {
+            id: account,
             status,
             suspension_reason,
             security_version,
             address,
+            address_verified,
             now,
         }))
     }

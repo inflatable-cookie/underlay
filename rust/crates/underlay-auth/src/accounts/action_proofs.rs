@@ -141,7 +141,9 @@ impl<P: AccountProduct> Accounts<P> {
         checked: &CheckedCode,
     ) -> Result<ActionProof, Stop> {
         let mut tx = self.open().await?;
-        let locked = self.lock_for(&mut tx, action).await?;
+        let locked = self
+            .lock_with_session(&mut tx, action.account, action.session)
+            .await?;
         claim_locked(&mut tx, &locked, checked).await?;
         let proof = self
             .earn(
@@ -179,7 +181,9 @@ impl<P: AccountProduct> Accounts<P> {
     ) -> Result<ActionProof, FlowError> {
         check_action(action)?;
         needs_transaction(conn).map_err(FlowError::Unavailable)?;
-        let locked = self.lock_for(conn, action).await?;
+        let locked = self
+            .lock_with_session(conn, action.account, action.session)
+            .await?;
         if security_version != Some(locked.security_version) {
             return Err(invalid("proof_out_of_date"));
         }
@@ -205,29 +209,32 @@ impl<P: AccountProduct> Accounts<P> {
     }
 
     /// Lock the account, and check that it is active and the session live.
-    async fn lock_for(
+    ///
+    /// The session is read, not locked: a sign-out that commits later comes after this.
+    pub(super) async fn lock_with_session(
         &self,
         conn: &mut PgConnection,
-        action: &Action<'_>,
+        account: Uuid,
+        session: Uuid,
     ) -> Result<LockedAccount, Stop> {
-        let locked = LockedAccount::lock(conn, action.account)
+        let locked = LockedAccount::lock(conn, account)
             .await?
             .ok_or(AuthError::SessionRevoked)?;
         locked.check_status().map_err(refuse_status)?;
-        self.live_session(conn, action).await?;
+        self.live_session(conn, account, session).await?;
         Ok(locked)
     }
 
-    /// Read, not locked: a sign-out that commits later comes after this.
     async fn live_session(
         &self,
         conn: &mut PgConnection,
-        action: &Action<'_>,
+        account: Uuid,
+        session: Uuid,
     ) -> Result<StoredSession, Stop> {
-        let session = StoredSession::read(conn, action.session, &self.settings)
+        let session = StoredSession::read(conn, session, &self.settings)
             .await?
             .ok_or(AuthError::SessionRevoked)?;
-        session.check_live(action.account)?;
+        session.check_live(account)?;
         Ok(session)
     }
 
@@ -278,7 +285,9 @@ impl<P: AccountProduct> Accounts<P> {
             && enrolled.has_second_factor(&policy)
             && !matches!(action.purpose, Purpose::Product(_))
         {
-            let session = self.live_session(conn, action).await?;
+            let session = self
+                .live_session(conn, action.account, action.session)
+                .await?;
             let state = enrolled.second_factor(
                 &policy,
                 &session.proofs(),
@@ -370,7 +379,10 @@ impl<P: AccountProduct> Accounts<P> {
             proof,
         )
         .await?;
-        match self.live_session(conn, action).await {
+        match self
+            .live_session(conn, action.account, action.session)
+            .await
+        {
             Err(Stop::Flow(FlowError::Refused(_))) => return Err(invalid("session_over")),
             session => session?,
         };

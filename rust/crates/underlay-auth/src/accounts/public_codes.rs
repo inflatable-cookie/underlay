@@ -10,12 +10,13 @@ use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
 
 use super::action_proofs::{ActionProof, Earned};
+use super::address::can_be_an_address;
 use super::codes::{claim_locked, code_refused, needs_transaction, CheckedCode, Guessed, NewCode};
 use super::limits::{group, source, Count};
 use super::mailer::{AccountMessage, MessageContent};
 use super::product::AccountProduct;
 use super::proofs::fold_address;
-use super::refusal::{limited, with_retry, Stop};
+use super::refusal::{limited, refused, with_retry, Stop};
 use super::service::{Accounts, LockedAccount};
 use super::types::{Caller, FlowError, Method, PendingCode, Purpose};
 
@@ -197,7 +198,8 @@ impl<P: AccountProduct> Accounts<P> {
     ///
     /// # Errors
     ///
-    /// `auth.rate_limited` or [`FlowError::Unavailable`].
+    /// `auth.rate_limited`, `auth.bad_request` for text that is not an address, or
+    /// [`FlowError::Unavailable`].
     pub async fn contact_confirm_start(
         &self,
         caller: &Caller,
@@ -235,6 +237,9 @@ impl<P: AccountProduct> Accounts<P> {
         resend: Option<Uuid>,
     ) -> Result<PendingCode, FlowError> {
         let address = fold_address(address);
+        if !can_be_an_address(&address) {
+            return Err(refused("auth.bad_request", "not_an_address"));
+        }
         self.take(&self.public_send(caller, purpose, &address)?)
             .await?;
         let (code, hash) = self
@@ -425,7 +430,19 @@ pub async fn claim_contact(
             .await
             .map_err(Stop::from)?;
     }
-    let proved_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+    Ok(ConfirmedAddress {
+        address: code.address.clone(),
+        proved_at: claim_for_address(conn, code).await?,
+    })
+}
+
+/// Use up a checked code that names no account, and say when. Call it with the
+/// account that has the address locked, if there is one.
+pub(super) async fn claim_for_address(
+    conn: &mut PgConnection,
+    code: &CheckedCode,
+) -> Result<DateTime<Utc>, Stop> {
+    let used_at: Option<DateTime<Utc>> = sqlx::query_scalar(
         "UPDATE auth.email_code SET used_at = clock_timestamp() \
          WHERE id = $1 AND user_id IS NULL AND purpose = $2 AND used_at IS NULL \
            AND expires_at > clock_timestamp() \
@@ -434,16 +451,15 @@ pub async fn claim_contact(
     .bind(code.id.into_inner())
     .bind(code.purpose.as_str())
     .fetch_optional(conn)
-    .await
-    .map_err(Stop::from)?;
-    Ok(ConfirmedAddress {
-        address: code.address.clone(),
-        proved_at: proved_at.ok_or_else(|| code_refused(&code.purpose, "code_no_longer_open"))?,
-    })
+    .await?;
+    Ok(used_at.ok_or_else(|| code_refused(&code.purpose, "code_no_longer_open"))?)
 }
 
 /// The account that has a folded address, without a lock.
-async fn account_at(conn: &mut PgConnection, address: &str) -> Result<Option<Uuid>, sqlx::Error> {
+pub(super) async fn account_at(
+    conn: &mut PgConnection,
+    address: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
     let found: Option<RawUuid> =
         sqlx::query_scalar(r#"SELECT id FROM auth.users WHERE lower(email COLLATE "C") = $1"#)
             .bind(address)
