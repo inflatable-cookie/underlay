@@ -107,17 +107,16 @@ the same way.
 - **Start-up fails** if settings lack any key in the table, or hold one that does not
   match its `check_value` or `use`. Otherwise an old stop would silently turn off. An
   empty table takes the first key of each use from settings.
-- **Every transaction that reads or writes a hash** first takes a shared lock on the
-  keys and reads this table. A key it does not hold, or an unknown `method`, ends the
-  call and raises an alert. Nothing is sent.
+- **Every transaction that reads or writes a hash** takes the shared
+  [key lock](#locks), then reads this table. A key it does not hold, or an unknown
+  `method`, ends the call and raises an alert. Nothing is sent.
 - **Changing a key** takes two deploys. First, add the new key to settings everywhere.
   It is not in the table yet, so nothing changes. Then, once no process runs without it,
-  `promote_key` adds its row and makes it current under the exclusive form of the same
-  lock. It waits one second for that lock, then gives up and tries again. There is
+  `promote_key` adds its row and makes it current under the exclusive key lock. There is
   never a moment with two current keys, so two processes cannot store the same message
   under different keys. A build put back later needs the new key in its settings too.
-- **Removing a key** deletes its row. The foreign keys refuse while anything names it.
-  Keep its secret for as long as a backup could name it.
+- **Removing a key** deletes its row, under the exclusive key lock. The foreign keys
+  refuse while anything names it. Keep its secret for as long as a backup could name it.
 - **Rehashing.** A job rehashes rows that still hold an address, one address at a time
   under its lock. If that makes two live stops the same, it keeps the older one, with
   the later `stopped_at`, and marks the other `merged`.
@@ -165,7 +164,7 @@ one seen is kept in [`delivery.marker`](#markers-deliverymarker). At start-up:
 
 ### Markers: `delivery.marker`
 
-`name TEXT` (primary key), `value TEXT`, `set_at` time. All not null. One row each for
+`name TEXT` (primary key), `value TEXT`, `set_at` time (the database clock when set). All not null. One row each for
 the purpose list version, the finished [copy](#moving-without-losing-or-repeating) of a
 step, and the [restore release](#restoring-a-backup) of each kind.
 
@@ -179,7 +178,7 @@ kept as long as message history.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id` | `UUID` | No | Also sent to the provider, so its events find their way back |
+| `id` | `UUID` | No | Primary key. Also sent to the provider, so its events find their way back |
 | `dedupe_hash` | `BYTEA` | Codes | Keyed hash of the product's name for "this message to this person". The name itself is never stored, because it holds the person's ID |
 | `dedupe_key_id` | `TEXT` | Codes | |
 | `channel` | `TEXT` | No | `email` or `in_app` |
@@ -226,7 +225,7 @@ phone number held in `address`.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id`, `message_id` | `UUID` | No | `message_id` is a foreign key, `ON DELETE CASCADE` |
+| `id`, `message_id` | `UUID` | No | `id` is the primary key. `message_id` is a foreign key, `ON DELETE CASCADE` |
 | `number` | `INTEGER` | No | Unique with `message_id` |
 | `provider`, `stream` | `TEXT` | No | |
 | `address`, hash pair | `TEXT` | Yes | Cleared by an erasure |
@@ -245,7 +244,7 @@ Grows by: nullable columns, such as cost or a provider region.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id` | `UUID` | No | |
+| `id` | `UUID` | No | Primary key |
 | `provider`, `kind` | `TEXT` | No | |
 | `event_hash`, `content_hash`, `event_key_id` | `BYTEA`, `BYTEA`, `TEXT` | No | Keyed hashes of the provider's event key and of the body. Both can hold an address, so neither is stored as it came |
 | `message_id` | `UUID` | Yes | Foreign key, `ON DELETE CASCADE`. Null when nothing matched |
@@ -263,7 +262,7 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id` | `UUID` | No | |
+| `id` | `UUID` | No | Primary key |
 | `address` | `TEXT` | Yes | |
 | hash pair | | No | |
 | `scope` | `TEXT` | No | `all`, `optional` or `purpose:<key>` |
@@ -302,14 +301,14 @@ Grows by: a new scope or reason is text. Older builds treat it under rule 10.
 ### Consent: `delivery.consent_wording` and `delivery.consent_record`
 
 `consent_wording` holds each text exactly as shown: `key TEXT`, `version INTEGER`,
-`locale TEXT` (primary key together), `text TEXT`, `published_at` time (null for a
-draft). Only published wording is shown or agreed to. Once `published_at` is set, a
+`locale TEXT` (primary key together), `text TEXT`, `published_at` time. All not null,
+except `published_at`, which is null for a draft. Only published wording is shown or agreed to. Once `published_at` is set, a
 trigger refuses any change or delete, so the words cannot change between someone reading
 them and agreeing.
 
 | `consent_record` column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id` | `UUID` | No | |
+| `id` | `UUID` | No | Primary key |
 | `sequence` | `BIGINT` | No | Identity, unique. Order written |
 | `person_id` | `UUID` | Yes | Null for a contact |
 | `address`, hash pair | `TEXT` | Yes | The address it was about |
@@ -355,7 +354,7 @@ app would add `on_behalf_of`.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id` | `UUID` | No | |
+| `id` | `UUID` | No | Primary key |
 | `token_hash` | `BYTEA` | No | Unique |
 | `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL`, because a token outlives its message |
 | `person_id` | `UUID` | Yes | |
@@ -374,7 +373,7 @@ Grows by: a wider choice, such as "stop everything", is a new `purpose` value.
 
 ### Clicks and throttles
 
-`delivery.click`: `id UUID`, `message_id UUID` (foreign key, `ON DELETE CASCADE`), `link
+`delivery.click`: `id UUID` (primary key), `message_id UUID` (foreign key, `ON DELETE CASCADE`), `link
 TEXT`, `first_at` and `last_at` times, `count INTEGER`. All not null. Unique:
 `(message_id, link)`. Clicks are noisy because scanners follow links. They are never
 proof of consent, reading or identity. There is no open tracking.
@@ -383,7 +382,7 @@ proof of consent, reading or identity. There is no open tracking.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id` | `UUID` | No | |
+| `id` | `UUID` | No | Primary key |
 | `person_id`, hash pair | | Yes | `CHECK`: one or the other |
 | `throttle_key` | `TEXT` | No | |
 | `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL` |
@@ -400,7 +399,7 @@ Indexes: `(person_id, throttle_key)`; `(address_key_id, address_hash, throttle_k
 | --- | --- |
 | `erasure` | `id UUID` (primary key, a new random ID from the product), `person_id UUID` (null for a contact, unique), `started_at` time, `subject_cleared_at` time (null) |
 | `erasure_address` | `erasure_id UUID`, hash pair (not null). Primary key: all three. One row per address given |
-| `erasure_kind` | `erasure_id UUID`, `kind TEXT`, `cleared_at` time. Primary key: the first two |
+| `erasure_kind` | `erasure_id UUID`, `kind TEXT`, `cleared_at` time. All not null. Primary key: the first two |
 
 The person and hashes stay until every kind is cleared and the message history time
 has passed since the last one. Then `subject_cleared_at` is set, and only the ID, kinds
@@ -415,15 +414,26 @@ each other for good. Take locks in this order, and skip what a call does not nee
 
 1. The product's account row, and anything else
    [contract 030](030-auth-and-session-systems.md) locks after it. Nothing here locks those.
-2. Person locks.
-3. Address locks.
-4. The erasure or group row.
-5. Message rows, by ID.
-6. Rows that belong to those.
+2. The key lock, shared.
+3. Person locks.
+4. Address locks.
+5. The erasure or group row.
+6. Message rows, by ID.
+7. Rows that belong to those.
 
-- Person and address locks are transaction-level advisory locks. The address lock comes
-  from the folded address, not a hash, so it does not change with the key. Several of one
-  sort are taken in order of lock number.
+- Key, person and address locks are transaction-level advisory locks. Several of one sort
+  are taken in order of lock number.
+- **The key lock** comes before any person lock in every call that takes one, including
+  `lock_recipients` and the check, even if the hash is needed only later. Taken later, it
+  could wait behind a key change that is itself waiting for someone who needs that person.
+- **Its exclusive form** is for changing keys and for a [restore
+  release](#restoring-a-backup). `promote_key` takes no other lock in this list. Each waits
+  at most half a second for it, then lets go and tries again, so calls behind it are held up
+  only briefly and it gives up before Postgres looks for a deadlock.
+- **The address lock** comes from the address in the form that is
+  [hashed](#keys-deliveryhash_key), with an ASCII domain, but not from the hash. So both
+  spellings of a domain share one lock, and it does not change with the key. Every comparison
+  of two addresses uses that form too.
 - Row locks are `FOR NO KEY UPDATE`, so adding a row that points at a locked one does not
   wait. Clean-up and the sweep skip locked rows.
 - **Look, lock, look again.** A call reads without a lock to learn whose locks it needs.
@@ -440,7 +450,7 @@ each other for good. Take locks in this order, and skip what a call does not nee
   It may repeat one stored under another key. Agreeing, releasing and rehashing handle
   every match under every key.
 - **Several people in one transaction.** The product calls `lock_recipients` with all of
-  them before the first other call. A group takes at most 200 messages a transaction,
+  them before the first other call. It takes the key lock and every person and address lock. A group takes at most 200 messages a transaction,
   which keeps its locks few and short.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
   add rows, and update only rows the product never locks before calling Underlay.
@@ -570,7 +580,7 @@ when all of these are true:
 - They gave it themselves, signed in, by a clear action. The `action` is on a fixed list
   in Rust and `actor` is null. An import, a staff action, a pre-ticked box or "no record
   means yes" does not count.
-- The record is for the address being used, and its `address_proved_at` is later than the
+- The record is for the address being used, compared as [Locks](#locks) says, and its `address_proved_at` is later than the
   stop's `stopped_at` and the start of its erasure, if it has one.
 - The stop is for that purpose. A stop on `optional` is never passed over.
 
@@ -668,7 +678,7 @@ Render first; nothing has been sent, so this can be repeated freely. Then, in on
 transaction:
 
 1. Read the message without a lock to learn who it is for.
-2. Take the person lock. For a contact, take the address lock.
+2. Take the shared key lock, then the person lock. For a contact, take the address lock.
 3. Ask the product: does the person still exist, at what address, and does this still
    matter?
 4. Take that address's lock, then lock the message row.
@@ -882,7 +892,7 @@ signature goes nowhere. Service messages with codes have no tracked links.
 - **Campaigns.** The product freezes its audience and queues one message per person
   with a key made from the campaign and person. A crash part-way is safe to repeat.
 - **Cancelling a group** sets `cancelled_at` under the group's row lock, then cancels
-  what is still queued. `queue_group` takes the same lock and refuses, so a campaign being
+  its messages in `queued` or `takeover`. `queue_group` takes the same lock and refuses, so a campaign being
   queued in parts stops too. A message already `sending` may arrive, but is not retried.
 - **Automations.** The product decides that something happened. Its key is made from
   the automation, event and person. Quiet hours delay a message; they do not lose
@@ -914,11 +924,13 @@ steps. Provider events and unsubscribes are still accepted.
 3. Look at what [cannot be recovered](#what-is-lost) and decide.
 
 **Releasing** is per kind, so codes can start before newsletters. `release_after_restore`
-sets the marker. In the same transaction every message of that kind in `queued`, `sending`,
+sets the marker, under the exclusive [key lock](#locks) so that no `queue` is half-way
+through. In the same transaction every message of that kind in `queued`, `sending`,
 `takeover` or `old_sender` becomes `unknown` with reason `restored`, because it may have
 gone out already. That includes messages queued during the hold, so keep it short. From
-then on `queue` refuses anything of that kind that happened before the release, so
-replayed events cannot send again either. Staff can send a new message with a new key.
+then on `queue` refuses anything of that kind that happened before the marker's `set_at`
+with `expired`, so replayed events cannot send again either. At restore number 0 nothing
+has been restored, so there is no such limit. Staff can send a new message with a new key.
 
 | Provider | Stops it can supply |
 | --- | --- |
@@ -1421,6 +1433,9 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - every pair of calls in [Locks](#locks), run against each other in both orders for one
   person, two people at one address and a contact: no deadlock reaches a code, nothing sends
   after a committed stop or erasure, and no withdrawal is lost. Repeatable read is refused
+- `promote_key` during a check, `queue`, a consent change and an erasure for one person, and
+  during `lock_recipients` followed by `queue`: only `promote_key` ever gives up
+- a send to one spelling of an international domain against a bounce for the other
 - a process paused between its commit and its call, past the lease
 - purposes: renamed, loosened, dropped and retired, with stops in place, and an older build
   put back
@@ -1435,7 +1450,8 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - a click on an old email after `Messages` is cleared
 - a public handler takes the same time for known, unknown and stopped addresses
 - a restore: nothing sends before release; queued messages end `unknown`; a replayed event
-  is refused; provider stops come back; a stop lifted before the backup does not
+  is refused, also when it meets the release; provider stops come back; a stop lifted before
+  the backup does not
 - each database `CHECK` and unique index refuses the row it exists for
 - the three apps above as test products
 
