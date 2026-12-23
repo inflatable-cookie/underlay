@@ -103,7 +103,23 @@ pub(crate) struct Work {
 
 #[cfg(feature = "accounts")]
 impl Work {
-    /// Read it from a hash, or from just the `m=…,t=…` in one.
+    pub(crate) fn new(memory: i64, passes: i64) -> Self {
+        Self {
+            memory: u32::try_from(memory).unwrap_or(u32::MAX),
+            passes: u32::try_from(passes).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The one that takes longer.
+    pub(crate) fn max(self, other: Self) -> Self {
+        if self.total() < other.total() {
+            other
+        } else {
+            self
+        }
+    }
+
+    /// Read it from a hash.
     pub(crate) fn of(hash: &str) -> Option<Self> {
         let param = |name| {
             hash.split(['$', ','])

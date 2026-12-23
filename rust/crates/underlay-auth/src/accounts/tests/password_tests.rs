@@ -475,56 +475,84 @@ async fn a_try_counts_when_storage_fails_partway() {
 /// computer.
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
-async fn a_wrong_password_takes_as_long_whatever_hash_is_stored() {
+async fn a_wrong_password_takes_as_long_whatever_hash_is_stored_and_when() {
     let world = World::new().await;
-    for (name, memory, passes) in [
-        ("weaker", 8, 1),
-        ("half", 32_768, 2),
-        ("stronger", 65_536, 2),
-    ] {
-        let who = member(&world, name, &[]).await;
-        let hash = Argon2Hasher::with_params(memory, passes, 1).hash_password(PASSWORD.as_bytes());
-        set_hash(&world, who.id, &hash.unwrap()).await;
+    let hash = |memory, passes| {
+        let hasher = Argon2Hasher::with_params(memory, passes, 1);
+        hasher.hash_password(PASSWORD.as_bytes()).unwrap()
+    };
+    let mut ids = Vec::new();
+    for name in ["stronger", "half", "weaker", "broken", "none"] {
+        ids.push(member(&world, name, &[]).await.id);
     }
-    let broken = member(&world, "broken", &[]).await;
-    set_hash(&world, broken.id, "$argon2id$v=19$m=65536,t=2,p=1$?$?").await;
-    let none = member(&world, "none", &[]).await;
-    let sql = format!("DELETE FROM auth.credential WHERE user_id = '{}'", none.id);
+    let sql = format!("DELETE FROM auth.credential WHERE user_id = '{}'", ids[4]);
     exec(world.pool(), sql).await;
 
-    // The service's own cost is the lowest there is.
-    let (accounts, _) = whole(world.accounts.clone());
+    // Two instances of the service, whose own cost is the lowest there is.
+    let instances = [
+        whole(world.accounts.clone()).0,
+        whole(world.accounts.clone()).0,
+    ];
     let names = ["stronger", "half", "weaker", "broken", "none", "nobody"];
-    let mut quickest = [std::time::Duration::MAX; 6];
-    // The first one also reads the costs.
-    for round in 0..4 {
-        for (name, quickest) in names.iter().zip(&mut quickest) {
-            let address = format!("{name}@acme.example");
-            let start = std::time::Instant::now();
-            let reply = accounts.password_sign_in(me(), &address, "wrong", false);
-            assert_eq!(next(&reply.await), WRONG, "{name}");
-            if round > 0 {
-                *quickest = start.elapsed().min(*quickest);
+    let quickest = async |rounds: usize| {
+        let mut quickest = [Duration::MAX; 6];
+        for _ in 0..rounds {
+            for (name, quickest) in names.iter().zip(&mut quickest) {
+                for accounts in &instances {
+                    let address = format!("{name}@acme.example");
+                    let start = std::time::Instant::now();
+                    let reply = accounts.password_sign_in(me(), &address, "wrong", false);
+                    assert_eq!(next(&reply.await), WRONG, "{name}");
+                    *quickest = start.elapsed().min(*quickest);
+                }
             }
         }
-    }
-    println!("{names:?} {quickest:?}");
-    for (name, took) in names.iter().zip(quickest) {
+        quickest
+    };
+
+    // Both have been used before a stronger hash is stored, and then it counts at once.
+    let before = quickest(1).await;
+    set_hash(&world, ids[1], &hash(32_768, 2)).await;
+    set_hash(&world, ids[3], "$argon2id$v=19$m=65536,t=2,p=1$?$?").await;
+    set_hash(&world, ids[0], &hash(65_536, 2)).await;
+    let after = quickest(2).await;
+    println!("{names:?} {before:?} {after:?}");
+    for (name, took) in names.iter().zip(after) {
         assert!(
-            took * 4 > quickest[0] && took < quickest[0] * 4,
-            "{name}: {quickest:?}"
+            took * 4 > after[0] && took < after[0] * 4,
+            "{name}: {after:?}"
         );
     }
+    assert!(before[5] * 4 < after[5], "{before:?} {after:?}");
 
     // The right ones still work.
+    let end = "UPDATE auth.users SET failed_login_count = 0, lockout_until = NULL";
+    exec(world.pool(), end.into()).await;
     for name in ["weaker", "half", "stronger"] {
         let address = format!("{name}@acme.example");
         done(
-            accounts
+            instances[0]
                 .password_sign_in(me(), &address, PASSWORD, false)
                 .await,
         );
     }
+
+    // Looking for the strongest reads one row of the index, not every hash.
+    let mut conn = world.pool().acquire().await.unwrap();
+    let explain = format!("EXPLAIN {}", crate::accounts::password::PASSWORD_SQL);
+    sqlx::query("SET enable_seqscan = off")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let plan: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(explain))
+        .bind(ROBIN)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let plan = plan.join("\n");
+    assert!(plan.contains("credential_password_cost_idx"), "{plan}");
+    assert!(!plan.contains("Sort"), "{plan}");
+    drop(conn);
     world.done().await;
 }
 

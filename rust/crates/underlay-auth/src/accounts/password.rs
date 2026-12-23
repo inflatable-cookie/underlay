@@ -4,7 +4,7 @@
 //! reply. What the account is like shows only afterwards.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
@@ -24,17 +24,42 @@ use super::types::{
 use crate::hashing::{PasswordVerifierExt, Work};
 use crate::AuthError;
 
-/// How long what [`Accounts::password_work`] read is used for.
-const WORK_READ_AGAIN: Duration = Duration::from_secs(5 * 60);
-
 /// An account's password, read in one query with the version it belongs to.
-#[derive(sqlx::FromRow)]
 struct StoredPassword {
     account: RawUuid,
     security_version: i32,
     credential: Option<RawUuid>,
     hash: Option<String>,
 }
+
+/// What [`PASSWORD_SQL`] gives: always one row, whether or not there is an account.
+#[derive(sqlx::FromRow)]
+struct Read {
+    account: Option<RawUuid>,
+    security_version: Option<i32>,
+    credential: Option<RawUuid>,
+    hash: Option<String>,
+    memory: Option<i64>,
+    passes: Option<i64>,
+}
+
+pub(super) const PASSWORD_SQL: &str = r#"
+    SELECT u.id AS account, u.security_version, c.id AS credential,
+           c.secret_encrypted AS hash, strongest.memory, strongest.passes
+    FROM (VALUES (1)) AS always (one)
+    LEFT JOIN auth.users AS u ON lower(u.email COLLATE "C") = $1
+    LEFT JOIN auth.credential AS c
+        ON c.user_id = u.id AND c.type = 'password' AND c.verified
+    LEFT JOIN (
+        SELECT substring(secret_encrypted FROM '[$,]m=([0-9]{1,9})[$,]')::bigint AS memory,
+               substring(secret_encrypted FROM '[$,]t=([0-9]{1,9})[$,]')::bigint AS passes
+        FROM auth.credential
+        WHERE type = 'password' AND verified
+        ORDER BY substring(secret_encrypted FROM '[$,]m=([0-9]{1,9})[$,]')::bigint
+            * substring(secret_encrypted FROM '[$,]t=([0-9]{1,9})[$,]')::bigint DESC NULLS LAST
+        LIMIT 1
+    ) AS strongest ON true
+"#;
 
 /// What a correct password leads to.
 enum Accepted {
@@ -110,8 +135,7 @@ impl<P: AccountProduct> Accounts<P> {
         let address = fold_address(address);
         self.take_public(caller, &self.password_tries(caller, &address)?)
             .await?;
-        let all = self.password_work().await?;
-        let stored = self.stored_password(&address).await?;
+        let (stored, all) = self.stored_password(&address).await?;
         let hash = stored.as_ref().and_then(|stored| stored.hash.clone());
         let has_password = hash.is_some();
         let matched = self.parts()?.right_password(password, hash, all).await;
@@ -177,57 +201,37 @@ impl<P: AccountProduct> Accounts<P> {
         ])
     }
 
-    async fn stored_password(&self, address: &str) -> Result<Option<StoredPassword>, FlowError> {
-        // Postgres cannot take this character, so no account has it.
-        if address.contains('\0') {
-            return Ok(None);
-        }
-        let stored = sqlx::query_as(
-            r#"
-            SELECT u.id AS account, u.security_version, c.id AS credential,
-                   c.secret_encrypted AS hash
-            FROM auth.users AS u
-            LEFT JOIN auth.credential AS c
-                ON c.user_id = u.id AND c.type = 'password' AND c.verified
-            WHERE lower(u.email COLLATE "C") = $1
-            "#,
-        )
-        .bind(address)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(Stop::from)?;
-        Ok(stored)
-    }
-
-    /// The most work any stored password needs, or a new one. Every wrong password takes
-    /// that much, so the time says nothing about whose hash it was, or if there was one.
+    /// The address's password, if it has one, and the most work that any stored password
+    /// needs, or a new one. Every wrong password takes that much, so the time says nothing
+    /// about whose hash it was, or if there was one.
     ///
-    /// It is read again every few minutes, for hashes the product's own code stores.
-    async fn password_work(&self) -> Result<Work, FlowError> {
-        let parts = self.parts()?;
-        let mut known = parts.password_work.lock().await;
-        if let Some((read_at, work)) = *known {
-            if read_at.elapsed() < WORK_READ_AGAIN {
-                return Ok(work);
-            }
-        }
-        let costs: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT substring(secret_encrypted FROM 'm=[0-9]+,t=[0-9]+') AS cost \
-             FROM auth.credential \
-             WHERE type = 'password' AND verified \
-               AND secret_encrypted ~ 'm=[0-9]+,t=[0-9]+'",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(Stop::from)?;
-        let work = costs
-            .iter()
-            .filter_map(|cost| Work::of(cost))
-            .chain([parts.hasher.work()])
-            .max_by_key(|work| work.total())
-            .unwrap_or_else(|| parts.hasher.work());
-        *known = Some((Instant::now(), work));
-        Ok(work)
+    /// One statement reads both, so the hash is never stronger than what was read with it,
+    /// whoever stores one meanwhile. Migration `0005` has an index on this expression.
+    async fn stored_password(
+        &self,
+        address: &str,
+    ) -> Result<(Option<StoredPassword>, Work), FlowError> {
+        let read: Read = sqlx::query_as(PASSWORD_SQL)
+            // Postgres cannot take this character, so no account has it.
+            .bind((!address.contains('\0')).then_some(address))
+            .fetch_one(&self.pool)
+            .await
+            .map_err(Stop::from)?;
+        let new = self.parts()?.hasher.work();
+        let all = match (read.memory, read.passes) {
+            (Some(memory), Some(passes)) => Work::new(memory, passes).max(new),
+            _ => new,
+        };
+        let stored = match (read.account, read.security_version) {
+            (Some(account), Some(security_version)) => Some(StoredPassword {
+                account,
+                security_version,
+                credential: read.credential,
+                hash: read.hash,
+            }),
+            _ => None,
+        };
+        Ok((stored, all))
     }
 
     /// Count a wrong password towards lockout. An address with no account runs the same

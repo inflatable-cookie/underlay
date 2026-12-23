@@ -43,7 +43,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `password_sign_in` with lockout and limits, `second_factor`, `second_factor_by_email`,
   `open_factor_setup` and `open_factor_setup_for_existing` for the set-up window, and
   `add_factor_in_session`, `add_factor_at_sign_in`, `factor_setup_account` and
-  `second_factor_added` for a product's own set-up code. `AccountProduct` gains
+  `second_factor_added` for a product's own set-up code. Migration
+  `0005_password_cost_index.sql` adds an index that `check_schema` asks for.
+  `AccountProduct` gains
   `security_alert`, which does nothing by default. `SignIn` gains `NeedsFactorSetup`, and
   mailers get a new `MessageContent::MethodAdded`, which `CodeMailer` sends. An account
   with no second factor and a closed window now gets `auth.mfa_enrolment_closed` from

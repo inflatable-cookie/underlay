@@ -56,7 +56,9 @@ fn what_is_left_of_the_work_adds_up_to_all_of_it() {
     let hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaA";
     let all = Work::of(hash).unwrap();
     assert_eq!(all, Argon2Hasher::new().work());
-    assert_eq!(Work::of("m=65536,t=3"), Some(all));
+    assert_eq!(Work::new(65_536, 3), all);
+    assert_eq!(all.max(Work::new(65_536, 4)), Work::new(65_536, 4));
+    assert_eq!(all.max(Work::new(8, 1)), all);
     assert_eq!(Work::of("changed"), None);
 
     let total = |parts: Vec<Work>| parts.into_iter().map(Work::total).sum::<u64>();

@@ -49,6 +49,7 @@ Primary:
 - [`rust/crates/underlay-auth/src/accounts/mod.rs`](../../../rust/crates/underlay-auth/src/accounts/mod.rs)
 - [`rust/crates/underlay-auth/src/accounts/start.rs`](../../../rust/crates/underlay-auth/src/accounts/start.rs), the one function that starts a session
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
+- [`rust/crates/underlay-auth/migrations/0005_password_cost_index.sql`](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
 - [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
@@ -1049,8 +1050,8 @@ States of the password: `none` → `set` → `changed` or `removed`. States of a
 reset: `requested` → `code proved` (action proof given) → `done`, or `expired`.
 
 - **Sign in.** Always do the same hashing work, even for unknown addresses: as much as
-  the strongest stored password hash needs, or a new one if that is more. What the
-  strongest needs is read again every 5 minutes. A wrong password is refused the same way
+  the strongest stored password hash needs, or a new one if that is more. One query
+  reads that and the account's hash, so a hash stored a moment ago counts too. A wrong password is refused the same way
   whatever the account's state, and its count towards lockout commits by itself. Outer spaces are
   ignored, but a password stored with them still works. A hash weaker than new ones is
   replaced after the reply, only if it is still the one that was checked.
@@ -1807,7 +1808,8 @@ means making `email` nullable, which is a breaking release.
   `metadata->>'credential_id'` for passkeys; `metadata->>'google_user_id'` for Google
   links, new. So an account has at most one password, authenticator and Google link,
   and any number of passkeys.
-- Indexes: `user_id`; `type`.
+- Indexes: `user_id`; `type`; and, from migration `0005`, the cost of each password
+  hash, strongest first.
 
 `auth.totp_credential`:
 

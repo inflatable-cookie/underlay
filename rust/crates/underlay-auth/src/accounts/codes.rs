@@ -5,12 +5,11 @@
 //! it allows, with the account locked, so a failure there gives the code back.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rand::RngExt;
 use sqlx::{Connection, FromRow, PgConnection};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use underlay_core::secret::HmacSecret;
 use underlay_core::{RawUuid, Uuid};
 
@@ -24,7 +23,7 @@ use super::refusal::{refused, with_retry, Stop};
 use super::service::{refuse_status, Accounts, LockedAccount};
 use super::settings::SettingsError;
 use super::types::{Caller, FlowError, Purpose};
-use crate::hashing::{Argon2Hasher, PasswordHasherExt, PasswordVerifierExt, Work};
+use crate::hashing::{Argon2Hasher, PasswordHasherExt, PasswordVerifierExt};
 use crate::ratelimit::PostgresBackend;
 use crate::AuthError;
 
@@ -40,8 +39,6 @@ pub(super) struct CodeParts {
     decoy: String,
     /// Each hash takes 64 MiB and a core, and anyone can ask for one.
     hashing: Arc<Semaphore>,
-    /// See [`Accounts::password_work`].
-    pub password_work: Mutex<Option<(Instant, Work)>>,
 }
 
 impl CodeParts {
@@ -61,7 +58,6 @@ impl CodeParts {
             hasher,
             decoy,
             hashing: Arc::new(Semaphore::new(cores)),
-            password_work: Mutex::new(None),
         })
     }
 

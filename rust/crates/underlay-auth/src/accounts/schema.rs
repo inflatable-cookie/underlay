@@ -160,6 +160,11 @@ const TABLES: &[Table] = &[
             ),
             index("user_id", "btree (user_id)"),
             index("type", "btree (type)"),
+            // From migration `0005`.
+            index(
+                "secret_encrypted",
+                r#"btree (((("substring"(secret_encrypted, '[$,]m=([0-9]{1,9})[$,]'::text))::bigint * ("substring"(secret_encrypted, '[$,]t=([0-9]{1,9})[$,]'::text))::bigint)) DESC NULLS LAST) WHERE ((type = 'password'::text) AND verified)"#,
+            ),
         ],
     },
     Table {

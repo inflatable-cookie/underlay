@@ -499,7 +499,7 @@ back.
 
 ## Unreleased: password sign-in
 
-Additive, with no migration. `Accounts` signs people in with a password and a second step,
+Additive, with one migration. `Accounts` signs people in with a password and a second step,
 locks out guessing, raises alerts, and enforces the
 [set-up window](../knowledge/contracts/030-auth-and-session-systems.md#flow-first-enrolment-from-an-emailed-code)
 for a first second factor. Ship it alone.
@@ -511,6 +511,12 @@ First, teach your web apps the new replies, and release that before the server c
 | `NeedsSecondFactor` | Ask for a code and send it with `login_state_id`. If `EmailCode` is the only choice, one has been sent. Beside `Authenticator`, offer it as a button. Use the new `login_state_id` that button returns |
 | `NeedsFactorSetup` | Set up an authenticator or passkey with `setup_state_id`. There is no session yet |
 | `auth.mfa_enrolment_closed` | Say that support has to open set-up |
+
+Then apply `underlay-auth` migration
+[`0005`](../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql), after
+`0004`. It adds one index to `auth.credential`, which cannot be written to while it is
+built, and is safe to run twice. `check_schema` now asks for it. Make sure the build you
+would roll back to accepts a migration it does not know.
 
 Then, in one release:
 
@@ -556,8 +562,8 @@ one, their mailbox is enough to do it.
 `auth.email_not_verified` and `auth.recent_sign_in_required` now have status 403, as the
 contract says.
 
-Way back: the previous build. Passwords, lockout and sessions work in both, and the old
-build ignores the window, so it locks nobody out. Someone halfway through a second step
+Way back: the previous build, with `0005` left in place. Passwords, lockout and sessions
+work in both, and the old build ignores the window, so it locks nobody out. Someone halfway through a second step
 starts again. Going forward again, run `open_factor_setup_for_existing` once more.
 
 ## Upgrading to 0.21.5
