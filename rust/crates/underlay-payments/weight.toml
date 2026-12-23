@@ -47,6 +47,17 @@ openapi = [
   "utoipa",
   "uuid",
 ]
+subscriptions = [
+  "async-trait",
+  "chrono",
+  "reqwest",
+  "serde",
+  "serde_json",
+  "sqlx",
+  "thiserror",
+  "tokio",
+  "uuid",
+]
 testing = [
   "async-trait",
   "chrono",

@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::main_account;
 use super::objects::{applied, intent, invoice, session, with};
-use super::shop::{expected, flags, gbp, order, paid_session, restored, staff, At, Shop};
+use super::shop::{expected, flags, gbp, kept, order, paid_session, restored, staff, At, Shop};
 use crate::{
     AmountRule, Asked, ObjectKind, PaymentError, PaymentId, PaymentStatus, RecordRef, StripeObject,
 };
@@ -244,57 +244,57 @@ async fn nothing_found_ends_the_payment_only_after_a_day() {
     shop.close().await;
 }
 
+/// Apps leave recovery links off. If one is on, an expired checkout has ended,
+/// and money that comes through its link is still ours to report.
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_recovery_link_keeps_a_payment_open_until_it_runs_out() {
+async fn money_through_a_recovery_link_is_kept_and_alerts_by_published_description() {
     let shop = Shop::open().await;
     let id = shop.checkout("o1", "cs_1").await;
-    let named = id.to_string();
-    let expires = Utc::now().timestamp() + 5;
-    let recovery = json!({ "recovery": { "enabled": true, "expires_at": expires, "url": "x" } });
+    let link = json!({ "recovery": { "enabled": true, "url": "x",
+        "expires_at": Utc::now().timestamp() + 86_400 } });
     let expired = with(
-        session("cs_1", Some(&named)),
-        json!({ "status": "expired", "after_expiration": recovery }),
+        session("cs_1", Some(&id.to_string())),
+        json!({ "status": "expired", "after_expiration": link }),
     );
-    shop.happen("checkout.session.expired", expired.clone())
-        .await;
+    shop.happen("checkout.session.expired", expired).await;
     shop.run_jobs().await;
-    assert_eq!(shop.find_asked(id).await, Asked::Live(checkout("cs_1")));
-    assert!(matches!(
-        cancel(&shop, id).await,
-        Err(PaymentError::LookFirst)
-    ));
+    assert_eq!(shop.view(id).await.status, PaymentStatus::Ended);
+    let again = shop.checkout("o1", "cs_2").await;
+    shop.pay(again, "cs_2", "pi_2").await;
+    shop.alerts.take();
 
-    // The new checkout has none of our metadata. It is paid.
-    shop.stripe.put(intent("pi_2", "succeeded", 5000));
-    let recovered = with(
-        paid_session("cs_2", &id, "pi_2"),
-        json!({ "metadata": {}, "recovered_from": "cs_1" }),
-    );
-    shop.happen("checkout.session.completed", recovered).await;
-    shop.run_jobs().await;
-    let view = shop.view(id).await;
-    assert_eq!((view.status, view.objects.len()), (PaymentStatus::Paid, 3));
+    // Its checkout may or may not carry our ID.
+    for (cs, pi, metadata, flag) in [
+        ("cs_3", "pi_3", json!({}), "unmatched"),
+        (
+            "cs_4",
+            "pi_4",
+            json!({ "underlay_payment_id": id.to_string() }),
+            "paid_twice",
+        ),
+    ] {
+        shop.stripe.put(intent(pi, "succeeded", 5000));
+        let recovered = with(
+            paid_session(cs, &id, pi),
+            json!({ "metadata": metadata, "recovered_from": "cs_1" }),
+        );
+        shop.happen("checkout.session.completed", recovered).await;
+        shop.run_jobs().await;
+        let views = shop.all().await;
+        let mut found = views
+            .iter()
+            .filter(|view| view.objects.contains(&checkout(cs)));
+        let view = found.next().unwrap();
+        assert_eq!((view.status, kept(view)), (PaymentStatus::Paid, 5000));
+        assert_eq!(flags(view), [flag]);
+        assert!(shop
+            .alerts
+            .take()
+            .contains(&format!("payments.{flag}").as_str()));
+    }
     assert_eq!(shop.order("o1").await, (true, 1));
-
-    // Another that nobody uses. No event says that its link ran out, so a job
-    // waits for it.
-    let other = shop.checkout("o2", "cs_9").await;
-    let unused = with(
-        expired,
-        json!({ "id": "cs_9",
-        "metadata": { "underlay_payment_id": other.to_string() } }),
-    );
-    shop.happen("checkout.session.expired", unused.clone())
-        .await;
-    shop.run_jobs().await;
-    assert_eq!(shop.view(other).await.status, PaymentStatus::Open);
-    let late =
-        json!({ "recovery": { "enabled": true, "expires_at": expires - 200_000, "url": "x" } });
-    shop.stripe
-        .put(with(unused, json!({ "after_expiration": late })));
-    shop.run_later().await;
-    assert_eq!(shop.view(other).await.status, PaymentStatus::Ended);
+    shop.assert_settled().await;
     shop.close().await;
 }
 

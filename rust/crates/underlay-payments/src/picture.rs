@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
 use crate::objects::{
-    Charge, CreditNote, Dispute, Intent, Invoice, InvoicePayment, Metadata, Refund, Session,
+    Charge, CreditNote, Dispute, Id, Intent, Invoice, InvoicePayment, ListedInvoice, Metadata,
+    Refund, Session, Subscription,
 };
 use crate::stripe::{Answer, StripeClient};
 use crate::view::StripeObject;
@@ -42,14 +43,21 @@ pub(crate) struct Picture {
     pub sessions: BTreeMap<String, Session>,
     pub invoices: BTreeMap<String, InvoiceRead>,
     pub money: BTreeMap<String, MoneyRead>,
-    /// Invoices Stripe no longer has, and checkouts that take no payment.
+    /// Invoices Stripe no longer has, and checkouts that take no payment of
+    /// their own.
     pub gone: HashSet<StripeObject>,
+    pub subscriptions: BTreeMap<String, Subscription>,
+    /// Checkouts that start a subscription.
+    starts: BTreeMap<String, Session>,
+    /// Subscriptions still to be read. Empty without the feature.
+    wanted: Vec<String>,
+    pub takes_subscriptions: bool,
     /// Other IDs an event may use, and the object each leads to.
     pub aliases: Vec<(String, String)>,
 }
 
 /// What our rows say about the objects in a picture.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Known {
     /// The payment each object is linked to.
     pub links: HashMap<String, Uuid>,
@@ -57,6 +65,19 @@ pub(crate) struct Known {
     pub named: HashSet<Uuid>,
     /// Payments that have an invoice.
     pub invoiced: HashSet<Uuid>,
+    /// The subscription each payment is for.
+    pub owners: BTreeMap<Uuid, Uuid>,
+    /// Our row for each subscription, by Stripe's ID.
+    pub subscriptions: BTreeMap<String, Uuid>,
+    /// Subscriptions that Stripe has not made, and an object names.
+    pub unmade: HashSet<Uuid>,
+}
+
+/// What to read from Stripe.
+#[derive(Debug, Default)]
+pub(crate) struct Seeds {
+    pub objects: Vec<StripeObject>,
+    pub subscriptions: Vec<String>,
 }
 
 /// The payment an object belongs to.
@@ -150,17 +171,31 @@ impl Picture {
     pub(crate) async fn gather(
         stripe: &StripeClient,
         live: bool,
-        seeds: impl IntoIterator<Item = StripeObject>,
+        seeds: Seeds,
+        takes_subscriptions: bool,
     ) -> PaymentResult<Self> {
-        let mut picture = Self::default();
-        let mut queue: VecDeque<_> = seeds.into_iter().collect();
+        let mut picture = Self {
+            wanted: seeds.subscriptions,
+            takes_subscriptions,
+            ..Self::default()
+        };
+        let mut queue: VecDeque<_> = seeds.objects.into();
         // Whatever a checkout leads to is read after it, which saves asking for
         // the checkout of each payment intent.
         queue
             .make_contiguous()
             .sort_by_key(|object| object.kind != ObjectKind::CheckoutSession);
         let mut seen = HashSet::new();
-        while let Some(next) = queue.pop_front() {
+        loop {
+            let Some(next) = queue.pop_front() else {
+                let Some(id) = picture.wanted.pop() else {
+                    break;
+                };
+                if !picture.subscriptions.contains_key(&id) {
+                    picture.subscription(stripe, live, id, &mut queue).await?;
+                }
+                continue;
+            };
             if !seen.insert(next.clone()) {
                 continue;
             }
@@ -191,14 +226,62 @@ impl Picture {
             return Ok(());
         }
         let joined = [
-            (ObjectKind::CheckoutSession, &session.recovered_from),
             (ObjectKind::Invoice, &session.invoice),
             (ObjectKind::PaymentIntent, &session.payment_intent),
         ];
         for (kind, id) in joined {
             queue.extend(id.as_ref().map(|id| object(kind, &id.0)));
         }
+        if self.takes_subscriptions && session.mode == "subscription" {
+            // The invoice is what gets paid.
+            self.want(session.subscription.as_ref());
+            self.starts.insert(next.id.clone(), session);
+            self.gone.insert(next);
+            return Ok(());
+        }
         self.sessions.insert(next.id, session);
+        Ok(())
+    }
+
+    fn want(&mut self, subscription: Option<&Id>) {
+        if self.takes_subscriptions {
+            self.wanted.extend(subscription.map(|id| id.0.clone()));
+        }
+    }
+
+    async fn subscription(
+        &mut self,
+        stripe: &StripeClient,
+        live: bool,
+        id: String,
+        queue: &mut VecDeque<StripeObject>,
+    ) -> PaymentResult<()> {
+        let path = format!("/v1/subscriptions/{id}");
+        let mut subscription: Subscription = stripe.get(&path).await.found()?;
+        if subscription.id.0 != id {
+            return Err(PaymentError::StripeUnreadable);
+        }
+        check_mode(subscription.livemode, live)?;
+        let filter = format!("subscription={id}");
+        if subscription.items.has_more {
+            subscription.items.data = stripe.list("/v1/subscription_items", &filter).await?;
+        }
+        let metadata = subscription.metadata.as_ref();
+        if metadata.and_then(Metadata::subscription).is_none() {
+            // Only its checkout may say whose it is.
+            let starts: Vec<Session> = stripe.list("/v1/checkout/sessions", &filter).await?;
+            let starts = starts.into_iter().map(|start| (start.id.0.clone(), start));
+            self.starts.extend(starts);
+        }
+        let latest = subscription.latest_invoice.as_ref();
+        queue.extend(latest.map(|id| object(ObjectKind::Invoice, &id.0)));
+        // The latest may be for a small change, made after a renewal failed.
+        let bills: Vec<ListedInvoice> = stripe.list("/v1/invoices", &filter).await?;
+        let bills = bills.into_iter().filter(|bill| {
+            bill.lines.has_more || subscription.is_for_now(&bill.status, bill.created, &bill.lines)
+        });
+        queue.extend(bills.map(|bill| object(ObjectKind::Invoice, &bill.id.0)));
+        self.subscriptions.insert(id, subscription);
         Ok(())
     }
 
@@ -219,15 +302,20 @@ impl Picture {
             },
             Here(Box<Invoice>),
         }
-        let invoice = match stripe.get::<Reply>(&path).await {
+        let mut invoice = match stripe.get::<Reply>(&path).await {
             Answer::Missing | Answer::Is(Reply::Deleted { .. }) => {
                 self.gone.insert(next);
                 return Ok(());
             }
-            Answer::Is(Reply::Here(invoice)) => *invoice,
+            Answer::Is(Reply::Here(invoice)) => invoice,
             unclear => return unclear.found().map(drop),
         };
         check(&invoice.id, invoice.livemode, &next, live)?;
+        self.want(invoice.subscription());
+        if self.takes_subscriptions && invoice.has_subscription() && invoice.has_more_lines() {
+            let path = format!("/v1/invoices/{}/lines", next.id);
+            invoice.set_lines(stripe.list(&path, "").await?);
+        }
         let filter = format!("invoice={}", next.id);
         let applied: Vec<InvoicePayment> = stripe.list("/v1/invoice_payments", &filter).await?;
         for payment in applied
@@ -249,7 +337,7 @@ impl Picture {
         self.invoices.insert(
             next.id,
             InvoiceRead {
-                invoice,
+                invoice: *invoice,
                 applied,
                 credit_notes,
             },
@@ -369,17 +457,6 @@ impl Picture {
         Ok(())
     }
 
-    /// Does any of it belong to a subscription?
-    pub(crate) fn has_subscription(&self) -> bool {
-        self.sessions
-            .values()
-            .any(|session| session.mode == "subscription" || session.subscription.is_some())
-            || self
-                .invoices
-                .values()
-                .any(|read| read.invoice.has_subscription())
-    }
-
     /// Our payment ID on each object that carries one.
     fn metadata(&self, object: &StripeObject) -> Option<Uuid> {
         let metadata = match object.kind {
@@ -402,6 +479,69 @@ impl Picture {
             .filter_map(|object| self.metadata(object))
     }
 
+    /// The subscription IDs of ours that a subscription carries, or its
+    /// checkouts do.
+    pub(crate) fn subscription_names<'a>(&'a self, id: &'a str) -> impl Iterator<Item = Uuid> + 'a {
+        let own = self.subscriptions.get(id).into_iter();
+        let starts = self.starts.values().filter(move |start| {
+            let started = start.subscription.as_ref();
+            started.is_some_and(|started| started.0 == id)
+        });
+        own.map(|subscription| subscription.metadata.as_ref())
+            .chain(starts.map(|start| start.metadata.as_ref()))
+            .filter_map(|metadata| metadata?.subscription())
+    }
+
+    /// Has Stripe made one that names this subscription of ours?
+    pub(crate) fn has_made(&self, id: Uuid) -> bool {
+        let mut made = self.subscriptions.keys();
+        made.any(|made| self.subscription_names(made).any(|name| name == id))
+    }
+
+    /// Every subscription ID of ours in the picture.
+    pub(crate) fn all_subscription_names(&self) -> Vec<Uuid> {
+        let own = (self.subscriptions.values()).map(|read| read.metadata.as_ref());
+        own.chain(self.starts.values().map(|start| start.metadata.as_ref()))
+            .filter_map(|metadata| metadata?.subscription())
+            .collect()
+    }
+
+    /// Checkouts that name this subscription of ours and have not made one.
+    pub(crate) fn starts_of(&self, id: Uuid) -> impl Iterator<Item = &Session> {
+        self.starts.values().filter(move |start| {
+            let metadata = start.metadata.as_ref();
+            start.subscription.is_none() && metadata.and_then(Metadata::subscription) == Some(id)
+        })
+    }
+
+    /// The invoices that say whether a subscription is paid for now, its latest
+    /// first.
+    pub(crate) fn bills(&self, id: &str) -> Vec<&Invoice> {
+        let Some(subscription) = self.subscriptions.get(id) else {
+            return Vec::new();
+        };
+        let is_latest = |bill: &Invoice| subscription.latest_invoice.as_ref() == Some(&bill.id);
+        let all = self.invoices.values().map(|read| &read.invoice);
+        let mut bills: Vec<_> = all
+            .filter(|bill| bill.subscription().is_some_and(|of| of.0 == id))
+            .filter(|bill| subscription.counts(bill))
+            .collect();
+        bills.sort_by_key(|bill| std::cmp::Reverse((is_latest(bill), bill.created.0)));
+        bills
+    }
+
+    /// The IDs an event could name for a subscription.
+    pub(crate) fn covered_by_subscription(&self, id: Uuid, provider: Option<&str>) -> Vec<String> {
+        let started = self.starts.values().filter(|start| {
+            let started = start.subscription.as_ref();
+            started.is_some_and(|started| Some(started.0.as_str()) == provider)
+        });
+        let ids = started
+            .chain(self.starts_of(id))
+            .map(|start| start.id.0.clone());
+        provider.map(str::to_owned).into_iter().chain(ids).collect()
+    }
+
     /// Every object that can be linked to a payment.
     pub(crate) fn objects(&self) -> Vec<StripeObject> {
         let sessions = self.sessions.keys();
@@ -416,8 +556,7 @@ impl Picture {
     /// The payment `object` belongs to.
     ///
     /// Money belongs with the invoice it is applied to, then with our ID, then
-    /// with its checkout. A checkout made from a recovery link belongs with the
-    /// one it came from.
+    /// with its checkout.
     pub(crate) fn home(&self, object: &StripeObject, known: &Known) -> Home {
         let named = |object: &StripeObject| {
             self.metadata(object)
@@ -429,7 +568,6 @@ impl Picture {
         match object.kind {
             ObjectKind::CheckoutSession => named(object)
                 .or_else(|| linked(&object.id).map(Home::Payment))
-                .or_else(|| self.home_of_original(&object.id, known))
                 .unwrap_or_else(new),
             ObjectKind::Invoice => named(object)
                 .or_else(|| linked(&object.id).map(Home::Payment))
@@ -478,14 +616,6 @@ impl Picture {
         linked
             .filter(|id| money.received == 0 || !known.invoiced.contains(id))
             .map(Home::Payment)
-    }
-
-    fn home_of_original(&self, session: &str, known: &Known) -> Option<Home> {
-        let original = self.sessions.get(session)?.recovered_from.as_ref()?;
-        // Each came before the one made from it, so this ends.
-        self.sessions
-            .contains_key(&original.0)
-            .then(|| self.home(&object(ObjectKind::CheckoutSession, &original.0), known))
     }
 
     pub(crate) fn session_of_money(&self, money: &str) -> Option<StripeObject> {

@@ -9,9 +9,23 @@ use thiserror::Error;
 /// Copy it into the application's migration folder. It may run twice.
 pub const PAYMENT_TABLES_SQL: &str = include_str!("../migrations/0001_create_payment_tables.sql");
 
+/// Migration 0002: subscriptions, for the products that have them.
+///
+/// Copy it into the application's migration folder, after 0001. It may run
+/// twice.
+#[cfg(feature = "subscriptions")]
+pub const SUBSCRIPTION_TABLES_SQL: &str =
+    include_str!("../migrations/0002_create_subscription_tables.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
-const EXPECTED: &str = include_str!("schema.txt");
+#[cfg(not(feature = "subscriptions"))]
+pub(crate) const EXPECTED: &str = include_str!("schema.txt");
+#[cfg(feature = "subscriptions")]
+pub(crate) const EXPECTED: &str = concat!(
+    include_str!("schema.txt"),
+    include_str!("schema_subscriptions.txt")
+);
 
 /// Check that the migrations have run in full. Reads only.
 /// [`Payments::start`](crate::Payments::start) calls it.

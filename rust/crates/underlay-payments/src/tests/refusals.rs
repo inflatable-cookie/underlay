@@ -7,8 +7,7 @@ use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-use super::{database, insert};
-use crate::PAYMENT_TABLES_SQL;
+use super::{database, insert, TABLES};
 
 const ACCOUNT: Uuid = Uuid::from_u128(0xa1);
 const OTHER_ACCOUNT: Uuid = Uuid::from_u128(0xa2);
@@ -115,7 +114,7 @@ async fn refused_by(conn: &mut PgConnection, table: &str, row: &Value) -> Option
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_check_key_and_unique_index_refuses_the_row_it_exists_for() {
-    let db = database(&[PAYMENT_TABLES_SQL]).await;
+    let db = database(&[TABLES]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
 
@@ -531,11 +530,13 @@ async fn every_check_key_and_unique_index_refuses_the_row_it_exists_for() {
         "SELECT conname::text FROM pg_constraint c
          JOIN pg_namespace n ON n.oid = c.connamespace
          WHERE n.nspname = 'payment' AND c.contype IN ('c', 'f', 'u')
+             AND c.conname !~ 'subscription'
          UNION
          SELECT c.relname::text FROM pg_index i
          JOIN pg_class c ON c.oid = i.indexrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = 'payment' AND i.indisunique AND NOT i.indisprimary",
+         WHERE n.nspname = 'payment' AND i.indisunique AND NOT i.indisprimary
+             AND c.relname !~ 'subscription'",
     )
     .fetch_all(&mut *conn)
     .await
@@ -551,7 +552,7 @@ async fn every_check_key_and_unique_index_refuses_the_row_it_exists_for() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_account_and_an_erasure_outlive_what_names_them_and_a_payment_takes_its_rows() {
-    let db = database(&[PAYMENT_TABLES_SQL]).await;
+    let db = database(&[TABLES]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
     for (account, row) in [(ACCOUNT, "main"), (OTHER_ACCOUNT, "live")] {
@@ -611,6 +612,170 @@ async fn an_account_and_an_erasure_outlive_what_names_them_and_a_payment_takes_i
         let left = super::count(db.pool(), &format!("payment.{table}")).await;
         assert_eq!(left, 0, "{table}");
     }
+    drop(conn);
+    db.cleanup().await.unwrap();
+}
+
+#[cfg(feature = "subscriptions")]
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn every_subscription_rule_refuses_the_row_it_exists_for() {
+    let db = database(&[TABLES]).await;
+    let mut conn = db.pool().acquire().await.unwrap();
+    seed(&mut conn).await;
+    let id = Uuid::from_u128(0x51);
+    let ours = json!({
+        "id": id, "account_id": ACCOUNT, "source": "expected", "record_kind": "plan",
+        "record_id": "7", "provider_subscription_id": "sub_1", "status": "active",
+        "latest_payment_id": PAYMENT,
+    });
+    let link = json!({ "account_id": ACCOUNT, "payment_id": PAYMENT, "subscription_id": id,
+        "reason": "first" });
+    insert(&mut conn, "subscription", &ours).await.unwrap();
+    insert(&mut conn, "subscription_payment", &link)
+        .await
+        .unwrap();
+
+    let next = with(
+        &ours,
+        json!({ "record_id": "8", "provider_subscription_id": "sub_2" }),
+    );
+    let sub = |changes| ("subscription", with(&next, changes));
+    let paid = |changes| {
+        let base = with(&link, json!({ "payment_id": OTHER_PAYMENT }));
+        ("subscription_payment", with(&base, changes))
+    };
+    let event = |changes| {
+        let base = with(&event(), json!({ "event_id": "evt_2" }));
+        ("provider_event", with(&base, changes))
+    };
+    for (table, row) in [
+        sub(json!({})),
+        sub(json!({ "record_id": "7", "purpose": "extra" })),
+        sub(json!({ "record_id": "7", "status": "canceled" })),
+        // One found at Stripe is never refused.
+        sub(json!({ "record_id": "7", "source": "found" })),
+        sub(json!({ "provider_subscription_id": null, "status": "a_later_status" })),
+        paid(json!({})),
+        event(json!({ "subscription_id": id, "payment_id": null })),
+    ] {
+        let refused = refused_by(&mut conn, table, &row).await;
+        assert_eq!(refused, None, "{table}: {row}");
+    }
+
+    let unasked = json!({ "source": "found", "record_kind": null, "record_id": null });
+    let unasked = |changes| ("subscription", with(&with(&next, unasked.clone()), changes));
+    let cases = [
+        (
+            sub(json!({ "account_id": NOWHERE, "latest_payment_id": null })),
+            "subscription_account_id_fkey",
+        ),
+        (
+            sub(json!({ "account_id": OTHER_ACCOUNT })),
+            "subscription_latest_payment_fkey",
+        ),
+        (
+            sub(json!({ "erasure_id": NOWHERE })),
+            "subscription_erasure_id_fkey",
+        ),
+        (
+            sub(json!({ "record_id": "7" })),
+            "subscription_live_record_idx",
+        ),
+        (
+            sub(json!({ "provider_subscription_id": "sub_1" })),
+            "subscription_provider_idx",
+        ),
+        (
+            unasked(json!({ "record_id": "7" })),
+            "subscription_whole_record",
+        ),
+        (
+            unasked(json!({ "source": "expected" })),
+            "subscription_expected_has_record",
+        ),
+        (
+            sub(json!({ "erasure_id": ERASURE, "person_id": NOWHERE })),
+            "subscription_erased_has_no_person",
+        ),
+        (sub(json!({ "items": {} })), "subscription_items_are_a_list"),
+        (
+            sub(json!({ "applied_ticket": 1, "applied_read_at": TIME })),
+            "subscription_read_was_asked_for",
+        ),
+        (
+            sub(json!({ "read_ticket": 1, "applied_ticket": 1 })),
+            "subscription_read_was_asked_for",
+        ),
+        (
+            sub(json!({ "told_version": 1 })),
+            "subscription_told_what_is_known",
+        ),
+        (
+            paid(json!({ "account_id": OTHER_ACCOUNT })),
+            "subscription_payment_payment_fkey",
+        ),
+        (
+            paid(json!({ "subscription_id": NOWHERE })),
+            "subscription_payment_subscription_fkey",
+        ),
+        (
+            event(json!({ "subscription_id": NOWHERE })),
+            "provider_event_subscription_fkey",
+        ),
+        (
+            event(
+                json!({ "status": "ignored", "object_id": null, "payment_id": null,
+            "subscription_id": id }),
+            ),
+            "provider_event_ignored_names_no_subscription",
+        ),
+    ];
+    let mut covered = BTreeSet::new();
+    for ((table, row), expected) in cases {
+        let refused = refused_by(&mut conn, table, &row).await;
+        assert_eq!(refused.as_deref(), Some(expected), "{table}: {row}");
+        covered.insert(expected.to_owned());
+    }
+    // As for payments: seen only when an account goes, or never.
+    for rule in [
+        "subscription_payment_account_id_fkey",
+        "subscription_in_account_key",
+    ] {
+        covered.insert(rule.into());
+    }
+    let rules: BTreeSet<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint c
+         JOIN pg_namespace n ON n.oid = c.connamespace
+         WHERE n.nspname = 'payment' AND c.contype IN ('c', 'f', 'u')
+             AND c.conname ~ 'subscription'
+         UNION
+         SELECT c.relname::text FROM pg_index i
+         JOIN pg_class c ON c.oid = i.indexrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'payment' AND i.indisunique AND NOT i.indisprimary
+             AND c.relname ~ 'subscription'",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(covered, rules, "a rule has no refusal test");
+
+    // A payment that goes takes its link, and leaves the subscription.
+    sqlx::raw_sql("DELETE FROM payment.payment")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let left: (Option<Uuid>, Uuid) =
+        sqlx::query_as("SELECT latest_payment_id, account_id FROM payment.subscription")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(left, (None, ACCOUNT));
+    let links = super::count(db.pool(), "payment.subscription_payment").await;
+    assert_eq!(links, 0);
     drop(conn);
     db.cleanup().await.unwrap();
 }

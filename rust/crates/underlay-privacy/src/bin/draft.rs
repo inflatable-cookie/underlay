@@ -15,7 +15,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         parts::sign_in(any),
         parts::profile(),
         parts::messages(any),
-        parts::payments(),
+        parts::payments_with_subscriptions(),
         parts::jobs(any),
         parts::events(any),
         parts::errors(any),

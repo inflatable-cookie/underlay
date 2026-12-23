@@ -29,7 +29,7 @@ pub(super) fn session(id: &str, payment: Option<&str>) -> Value {
         "id": id, "object": "checkout.session", "livemode": false, "mode": "payment",
         "status": "open", "payment_status": "unpaid", "currency": "gbp", "created": MADE_AT,
         "payment_intent": null, "invoice": null, "subscription": null, "recovered_from": null,
-        "after_expiration": null, "total_details": { "amount_discount": 0, "amount_tax": 0 },
+        "total_details": { "amount_discount": 0, "amount_tax": 0 },
         "client_reference_id": "LEAK", "customer_details": person(), "metadata": metadata,
     })
 }

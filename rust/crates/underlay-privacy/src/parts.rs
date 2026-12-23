@@ -560,6 +560,39 @@ pub fn payments() -> Tables {
     }
 }
 
+/// Contract 062, with the subscription tables. Use it in place of [`payments`]:
+/// the same `forget_person` clears both.
+pub fn payments_with_subscriptions() -> Tables {
+    let of_payment = LeadsTo::Row {
+        key: "payment_id",
+        table: "payment.payment",
+    };
+    let mut part = payments();
+    for class in &mut part.classes {
+        class.tables.extend([
+            Table::new("payment.subscription", LeadsTo::Person("person_id"))
+                .columns("id account_id source record_kind purpose", Plain)
+                .columns("erasure_id", Plain.blanked_by_own_code())
+                .columns("collection_method latest_payment_id attention", Plain)
+                .columns("asked_at read_ticket applied_ticket applied_read_at", Plain)
+                .columns("version told_version updated_at", Plain)
+                .columns("status items cancel_at ended_at", Plain.exported())
+                .columns("created_at", Plain.exported())
+                .columns("person_id", Person.blanked_by_own_code())
+                .columns("record_id provider_subscription_id", Personal.stays()),
+            Table::new("payment.subscription_payment", of_payment)
+                .columns("account_id payment_id subscription_id reason", Plain)
+                .columns("created_at updated_at", Plain)
+                .columns("period_start period_end", Plain.exported()),
+        ]);
+        let mut tables = class.tables.iter_mut();
+        if let Some(event) = tables.find(|table| table.name == "payment.provider_event") {
+            *event = event.clone().columns("subscription_id", Plain);
+        }
+    }
+    part
+}
+
 fn technical(name: &'static str, kept: Period, tables: Vec<Table>) -> Class {
     Class {
         tables,

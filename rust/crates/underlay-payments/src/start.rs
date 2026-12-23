@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::alerts::{AlertSink, PaymentAlert, PaymentProblem};
 use crate::error::{PaymentError, PaymentResult, PaymentSetupError};
+use crate::rows::HAS_SUBSCRIPTIONS;
 use crate::settings::{AccountName, AccountSettings, PaymentSettings};
 use crate::staff::Actor;
 use crate::stripe::{Answer, KeyReading, StripeClient};
@@ -403,7 +404,7 @@ pub(crate) fn audit_entry(
 /// # Errors
 ///
 /// Refuses an unknown account, a blank reason, and an account with a payment
-/// that Stripe may still take.
+/// that Stripe may still take, or a subscription that is not over.
 pub async fn retire_account(
     pool: &PgPool,
     audit: &AuditTable,
@@ -415,7 +416,7 @@ pub async fn retire_account(
 }
 
 /// Retire an account that Stripe has closed, though it still has payments that
-/// were never finished. Each is ended here. The product is not told, because
+/// were never finished, or subscriptions. Each is ended here. The product is not told, because
 /// its hook may not be running.
 ///
 /// Only for an account that can no longer take money. Anything it takes after
@@ -461,6 +462,17 @@ async fn retire(
     if row.retired {
         return Ok(());
     }
+    let subscriptions: Vec<Uuid> = if HAS_SUBSCRIPTIONS {
+        let live = sqlx::query_scalar(
+            "SELECT id FROM payment.subscription
+             WHERE account_id = $1
+                 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started')
+             ORDER BY id FOR NO KEY UPDATE",
+        );
+        live.bind(row.id).fetch_all(&mut *tx).await?
+    } else {
+        Vec::new()
+    };
     let live: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM payment.payment
          WHERE account_id = $1 AND status NOT IN ('paid', 'ended')
@@ -469,7 +481,7 @@ async fn retire(
     .bind(row.id)
     .fetch_all(&mut *tx)
     .await?;
-    if !live.is_empty() && !is_closed {
+    if !(live.is_empty() && subscriptions.is_empty()) && !is_closed {
         return Err(PaymentError::AccountInUse);
     }
     sqlx::query(
@@ -478,11 +490,23 @@ async fn retire(
     .bind(&live)
     .execute(&mut *tx)
     .await?;
+    if !subscriptions.is_empty() {
+        sqlx::query(
+            "UPDATE payment.subscription SET updated_at = now(), ended_at = coalesce(ended_at, now()),
+                 status = CASE WHEN status = 'expected' THEN 'never_started' ELSE 'canceled' END
+             WHERE id = ANY($1)",
+        )
+        .bind(&subscriptions)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query("UPDATE payment.account SET retired_at = now(), updated_at = now() WHERE id = $1")
         .bind(row.id)
         .execute(&mut *tx)
         .await?;
-    let details = json!({ "account": account, "reason": reason, "ended": live });
+    let mut ended = live;
+    ended.extend(subscriptions);
+    let details = json!({ "account": account, "reason": reason, "ended": ended });
     let entry = audit_entry(
         ACCOUNT,
         row.id,

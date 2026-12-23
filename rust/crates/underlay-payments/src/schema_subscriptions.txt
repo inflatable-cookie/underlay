@@ -1,0 +1,61 @@
+check provider_event_ignored_names_no_subscription on provider_event
+check subscription_erased_has_no_person on subscription
+check subscription_expected_has_record on subscription
+check subscription_items_are_a_list on subscription
+check subscription_read_was_asked_for on subscription
+check subscription_told_what_is_known on subscription
+check subscription_whole_record on subscription
+column provider_event.subscription_id uuid
+column subscription.account_id uuid not null
+column subscription.applied_read_at timestamp with time zone
+column subscription.applied_ticket bigint not null default
+column subscription.asked_at timestamp with time zone
+column subscription.attention text[] not null default
+column subscription.cancel_at timestamp with time zone
+column subscription.collection_method text
+column subscription.created_at timestamp with time zone not null default
+column subscription.ended_at timestamp with time zone
+column subscription.erasure_id uuid
+column subscription.id uuid not null
+column subscription.items jsonb not null default
+column subscription.latest_payment_id uuid
+column subscription.person_id uuid
+column subscription.provider_subscription_id text
+column subscription.purpose text not null default
+column subscription.read_ticket bigint not null default
+column subscription.record_id text
+column subscription.record_kind text
+column subscription.source text not null
+column subscription.status text not null
+column subscription.told_version bigint not null default
+column subscription.updated_at timestamp with time zone not null default
+column subscription.version bigint not null default
+column subscription_payment.account_id uuid not null
+column subscription_payment.created_at timestamp with time zone not null default
+column subscription_payment.payment_id uuid not null
+column subscription_payment.period_end timestamp with time zone
+column subscription_payment.period_start timestamp with time zone
+column subscription_payment.reason text not null
+column subscription_payment.subscription_id uuid not null
+column subscription_payment.updated_at timestamp with time zone not null default
+foreign key provider_event (account_id, subscription_id) to payment.subscription (account_id, id) on delete cascade
+foreign key subscription (account_id) to payment.account (id) on delete restrict
+foreign key subscription (account_id, latest_payment_id) to payment.payment (account_id, id) on delete set null
+foreign key subscription (erasure_id) to payment.erasure (id) on delete restrict
+foreign key subscription_payment (account_id) to payment.account (id) on delete restrict
+foreign key subscription_payment (account_id, payment_id) to payment.payment (account_id, id) on delete cascade
+foreign key subscription_payment (account_id, subscription_id) to payment.subscription (account_id, id) on delete restrict
+index provider_event (subscription_id)
+index subscription (account_id, status) partial
+index subscription (erasure_id)
+index subscription (id) partial
+index subscription (latest_payment_id)
+index subscription (person_id)
+index subscription (record_kind, record_id, purpose)
+index subscription (updated_at) partial
+index subscription_payment (subscription_id)
+primary key subscription (id)
+primary key subscription_payment (account_id, payment_id)
+unique index subscription (account_id, id)
+unique index subscription (account_id, provider_subscription_id)
+unique index subscription (record_kind, record_id, purpose) partial

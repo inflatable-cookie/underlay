@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -10,11 +10,12 @@ use crate::error::{HookError, PaymentError, PaymentResult};
 use crate::event::is_plain_id;
 use crate::settings::AccountName;
 use crate::words::{
-    AmountRule, Attention, DisputeStage, DisputeStatus, ObjectKind, PaymentStatus, RefundStatus,
+    AmountRule, Attention, BillingReason, CollectionMethod, DisputeStage, DisputeStatus,
+    ObjectKind, PaymentStatus, RefundStatus, SubscriptionStatus,
 };
 
 /// The purpose of a subscription's own payments. The product may not use it.
-const SUBSCRIPTION: &str = "subscription";
+pub(crate) const SUBSCRIPTION: &str = "subscription";
 
 /// What the product supplies. `conn` is the open transaction: do not commit it
 /// or call the network, and do not lock an account in it.
@@ -30,6 +31,19 @@ pub trait PaymentProduct: Send + Sync + 'static {
         change: &PaymentChange,
     ) -> Result<Told, HookError>;
 
+    /// Set your own rows from `change.now`, as for a payment. `Active` does not
+    /// mean paid: decide access with [`SubscriptionView::is_paid_up`], and add
+    /// any grace of your own.
+    ///
+    /// A record can have had several. News of one that is over must not take
+    /// away what another gives.
+    #[cfg(feature = "subscriptions")]
+    async fn subscription_changed(
+        &self,
+        conn: &mut PgConnection,
+        change: &SubscriptionChange,
+    ) -> Result<Told, HookError>;
+
     /// Does this person still exist? Reads only; takes no lock. Say no once
     /// their account is closed, at the latest in the transaction that calls
     /// [`Payments::forget_person`](crate::Payments::forget_person).
@@ -41,6 +55,13 @@ pub trait PaymentProduct: Send + Sync + 'static {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaymentChange {
     pub now: PaymentView,
+    pub why: Why,
+}
+
+/// One call of the product's hook about a subscription.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubscriptionChange {
+    pub now: SubscriptionView,
     pub why: Why,
 }
 
@@ -78,6 +99,21 @@ pub enum Told {
 pub struct PaymentId(pub Uuid);
 
 impl std::fmt::Display for PaymentId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Our ID for a subscription. Put it in the `metadata` of the subscription and of
+/// its checkout, under
+/// [`SUBSCRIPTION_ID_METADATA`](crate::SUBSCRIPTION_ID_METADATA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, sqlx::Type)]
+#[sqlx(transparent)]
+#[serde(transparent)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SubscriptionId(pub Uuid);
+
+impl std::fmt::Display for SubscriptionId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -259,6 +295,83 @@ pub struct PaymentView {
     /// The Stripe objects it is made of. A change in these alone is not told.
     pub objects: Vec<StripeObject>,
     pub flags: Vec<Attention>,
+    /// The subscription it pays for, if any.
+    #[cfg(feature = "subscriptions")]
+    pub subscription: Option<SubscriptionLink>,
+}
+
+/// Which subscription a payment is for. The payment has its record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentSubscriptionLink))]
+pub struct SubscriptionLink {
+    pub id: SubscriptionId,
+    /// The time it pays for, as far as Stripe says.
+    pub period_start: Option<DateTime<Utc>>,
+    pub period_end: Option<DateTime<Utc>>,
+    pub reason: BillingReason,
+}
+
+/// Everything known about one subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentSubscriptionView))]
+pub struct SubscriptionView {
+    pub id: SubscriptionId,
+    /// The product's name for the account.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub account: AccountName,
+    /// Stripe's ID, `sub_…`. Empty until Stripe has made it.
+    pub provider_id: Option<String>,
+    /// Empty when unmatched.
+    pub record: Option<RecordRef>,
+    /// Empty for someone with no account, or once the person is cleared.
+    pub person: Option<Uuid>,
+    /// `Active` does not mean paid.
+    pub status: SubscriptionStatus,
+    pub items: Vec<SubscriptionItem>,
+    pub collection_method: Option<CollectionMethod>,
+    /// The payment for its latest invoice, which may be for a small change. Not
+    /// for a change that Stripe has not made because nobody paid for it.
+    pub latest_payment: Option<PaymentView>,
+    /// Something else for the time it is in now is not paid, or not kept in full.
+    pub earlier_unpaid: bool,
+    pub cancel_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub flags: Vec<Attention>,
+}
+
+#[cfg(feature = "subscriptions")]
+impl SubscriptionView {
+    /// Is everything for the time it is in now paid, and still kept? Never for
+    /// one that is paused, or in a state we do not know. It says nothing of
+    /// whether the subscription is over.
+    ///
+    /// Stripe leaves a renewal's invoice open for about an hour before it takes
+    /// the money, and this is false until it has. For one paid by invoice, that
+    /// is until the customer pays.
+    pub fn is_paid_up(&self) -> bool {
+        use SubscriptionStatus::{Active, Paused, Trialing, Unknown};
+        let is_latest_paid = match &self.latest_payment {
+            Some(latest) => latest.is_kept_in_full(),
+            // Stripe bills some plans only after the first period.
+            None => matches!(self.status, Active | Trialing),
+        };
+        !matches!(self.status, Paused | Unknown) && !self.earlier_unpaid && is_latest_paid
+    }
+}
+
+/// One thing a subscription is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentSubscriptionItem))]
+pub struct SubscriptionItem {
+    /// Stripe's ID, `price_…`, or one the seller chose.
+    pub price: String,
+    /// Empty for one charged by use.
+    pub quantity: Option<i64>,
+    pub period_start: DateTime<Utc>,
+    pub period_end: DateTime<Utc>,
 }
 
 /// One refund.
@@ -351,6 +464,18 @@ impl PaymentView {
         }
         kept.amount = kept.amount.max(0);
         Some(kept)
+    }
+
+    /// Paid, with nothing given back, whether or not we know its record.
+    pub(crate) fn is_kept_in_full(&self) -> bool {
+        self.status == PaymentStatus::Paid
+            && !self.flags.contains(&Attention::GoesBackwards)
+            && match (self.owed(), self.kept()) {
+                (Some(owed), Some(kept)) => {
+                    owed.currency == kept.currency && kept.amount >= owed.amount
+                }
+                _ => false,
+            }
     }
 
     /// Money and credit, before anything was given back.

@@ -193,7 +193,8 @@ impl ScriptedStripe {
     /// Add an object, such as a checkout session or a refund, or replace the one
     /// with its ID. Give it whole, as Stripe would return it with
     /// `latest_charge` and `amount_paid_off_stripe` asked for. A deleted invoice
-    /// is one with `"deleted": true`.
+    /// is one with `"deleted": true`. Give an invoice all its lines, and a
+    /// subscription all its items.
     ///
     /// # Panics
     ///
@@ -338,7 +339,7 @@ impl Script {
 }
 
 /// Where each kind of object is.
-const COLLECTIONS: [(&str, &str); 8] = [
+const COLLECTIONS: [(&str, &str); 9] = [
     ("/v1/checkout/sessions", "checkout.session"),
     ("/v1/payment_intents", "payment_intent"),
     ("/v1/charges", "charge"),
@@ -347,12 +348,33 @@ const COLLECTIONS: [(&str, &str); 8] = [
     ("/v1/credit_notes", "credit_note"),
     ("/v1/refunds", "refund"),
     ("/v1/disputes", "dispute"),
+    ("/v1/subscriptions", "subscription"),
 ];
 
 impl Script {
     /// One object, or one page of a list.
     fn read(&self, path: &str) -> Option<Value> {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let filters: Vec<(&str, &str)> = query
+            .split('&')
+            .filter_map(|filter| filter.split_once('='))
+            .collect();
+        let after = filters.iter().find(|(name, _)| *name == "starting_after");
+        let after = after.map(|(_, after)| *after);
+        // Lists that Stripe keeps inside another object.
+        let whole = |id: &str| self.objects.iter().find(|object| object["id"] == id);
+        if let Some(invoice) = path
+            .strip_prefix("/v1/invoices/")
+            .and_then(|path| path.strip_suffix("/lines"))
+        {
+            let lines = whole(invoice)?["lines"]["data"].as_array()?;
+            return Some(self.list(&lines.iter().collect::<Vec<_>>(), after));
+        }
+        if path == "/v1/subscription_items" {
+            let (_, of) = filters.iter().find(|(name, _)| *name == "subscription")?;
+            let items = whole(of)?["items"]["data"].as_array()?;
+            return Some(self.list(&items.iter().collect::<Vec<_>>(), after));
+        }
         let (at, kind) = COLLECTIONS.iter().find(|(at, _)| {
             path.strip_prefix(at)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -372,12 +394,11 @@ impl Script {
                     .as_object_mut()
                     .map(|object| object.remove("amount_paid_off_stripe"));
             }
+            self.shorten(&mut object);
             return Some(object);
         }
-        let filters: Vec<(&str, &str)> = query
-            .split('&')
-            .filter_map(|filter| filter.split_once('='))
-            .collect();
+        // Cancelled ones are left out unless every status is asked for.
+        let every_status = filters.contains(&("status", "all"));
         let matches = |object: &&Value| {
             filters.iter().all(|(name, value)| match *name {
                 "created[gte]" => value
@@ -386,24 +407,43 @@ impl Script {
                 "payment[type]" => object["payment"]["type"] == *value,
                 "payment[payment_intent]" => object["payment"]["payment_intent"] == *value,
                 "limit" | "starting_after" => true,
+                "status" if *value == "all" => true,
+                "subscription" if *kind == "invoice" => {
+                    object["parent"]["subscription_details"]["subscription"] == *value
+                }
                 name => object[name] == *value,
-            })
+            }) && (every_status || *kind != "subscription" || object["status"] != "canceled")
         };
-        let after = filters.iter().find(|(name, _)| *name == "starting_after");
         let mut newest_first: Vec<&Value> = of_kind.filter(matches).collect();
         newest_first.reverse();
-        let from = after.map_or(0, |(_, after)| {
-            let last = newest_first
-                .iter()
-                .position(|object| object["id"] == *after);
-            last.map_or(newest_first.len(), |last| last + 1)
+        let mut page = self.list(&newest_first, after);
+        for object in page["data"].as_array_mut().into_iter().flatten() {
+            self.shorten(object);
+        }
+        Some(page)
+    }
+
+    /// Only the first page of a list inside another object is sent with it.
+    fn shorten(&self, object: &mut Value) {
+        for inner in ["lines", "items"] {
+            if let Some(all) = object[inner]["data"].as_array() {
+                object[inner] = self.list(&all.iter().collect::<Vec<_>>(), None);
+            }
+        }
+    }
+
+    /// A page of a list, from after the object with this ID.
+    fn list(&self, all: &[&Value], after: Option<&str>) -> Value {
+        let from = after.map_or(0, |after| {
+            let last = all.iter().position(|object| object["id"] == after);
+            last.map_or(all.len(), |last| last + 1)
         });
-        let left = &newest_first[from..];
-        Some(json!({
+        let left = &all[from..];
+        json!({
             "object": "list",
             "has_more": left.len() > self.page,
             "data": left.iter().take(self.page).collect::<Vec<_>>(),
-        }))
+        })
     }
 }
 

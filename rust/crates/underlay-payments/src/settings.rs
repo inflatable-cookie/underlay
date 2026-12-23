@@ -167,19 +167,13 @@ pub enum Stage {
 #[derive(Clone)]
 pub struct Product {
     pub hook: Arc<dyn PaymentProduct>,
-    /// The product's own handler. It finishes events in [`Stage::Ready`], and
-    /// those of subscriptions until they move too.
+    /// The product's own handler. It finishes events in [`Stage::Ready`].
     pub old_handler: Arc<dyn EventHandler>,
-    /// Does the old handler still look after subscriptions? If not, their
-    /// payments are recorded as unmatched.
-    pub old_subscriptions: bool,
 }
 
 impl fmt::Debug for Product {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Product")
-            .field("old_subscriptions", &self.old_subscriptions)
-            .finish_non_exhaustive()
+        f.debug_struct("Product").finish_non_exhaustive()
     }
 }
 

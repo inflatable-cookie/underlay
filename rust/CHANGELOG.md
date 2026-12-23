@@ -140,6 +140,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   use invoices, credit notes or customer credit may not start `Stage::Switch` until the
   [invoice gate](../docs/knowledge/contracts/062-payment-event-intake.md#invoice-gate) opens. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-2).
+- **Subscriptions (behind a feature).** Step 3 of
+  [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The `subscriptions`
+  feature of `underlay-payments` keeps each subscription as Stripe has it, with its payments, and
+  tells the product through `subscription_changed`. It has its own migration, and the same calls,
+  hold, clearing and export as payments. `underlay-privacy` gains `payments_with_subscriptions`.
+  It brings over no old subscriptions, so `Product::old_subscriptions` is gone: without the feature,
+  a subscription's payment is recorded as unmatched. No app may take real money for a subscription
+  until the invoice gate opens for them. Underlay no longer follows checkout recovery links, so leave
+  them off. Impact class: `additive`, but remove that field. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-3).
 - **A register of personal data, checked against the database (additive).** Step 1 of
   [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
   The new `underlay-privacy` crate holds the `privacy` tables, the register for every

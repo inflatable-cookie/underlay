@@ -6,8 +6,8 @@ use underlay_jobs::postgres::JobRepository;
 use underlay_jobs::JobConfig;
 use uuid::Uuid;
 
-use super::{count, database, migrator};
-use crate::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL};
+use super::{count, database, migrator, TABLES};
+use crate::{check_schema, SchemaCheckError};
 
 /// The migrations a product already has from the previous build.
 const PREVIOUS: [&str; 8] = [
@@ -45,10 +45,10 @@ async fn missing(pool: &PgPool) -> Vec<String> {
 #[ignore = "requires Postgres"]
 async fn the_migration_builds_the_expected_schema_from_empty_and_may_run_twice() {
     let db = database(&[]).await;
-    let expected: Vec<_> = include_str!("../schema.txt").lines().collect();
+    let expected: Vec<_> = crate::schema::EXPECTED.lines().collect();
     assert_eq!(missing(db.pool()).await, expected);
 
-    run(db.pool(), PAYMENT_TABLES_SQL).await;
+    run(db.pool(), TABLES).await;
     let built = catalog(db.pool()).await;
     let mut sorted = expected.clone();
     sorted.sort_unstable();
@@ -60,7 +60,7 @@ async fn the_migration_builds_the_expected_schema_from_empty_and_may_run_twice()
         "INSERT INTO payment.erasure (id) VALUES (gen_random_uuid())",
     )
     .await;
-    run(db.pool(), PAYMENT_TABLES_SQL).await;
+    run(db.pool(), TABLES).await;
     assert_eq!(catalog(db.pool()).await, built);
     assert_eq!(count(db.pool(), "payment.erasure").await, 1);
     db.cleanup().await.unwrap();
@@ -121,7 +121,7 @@ async fn the_migration_leaves_existing_data_and_the_previous_build_alone() {
         .unwrap();
 
     let before = everything_else(db.pool()).await;
-    let next: Vec<_> = PREVIOUS.into_iter().chain([PAYMENT_TABLES_SQL]).collect();
+    let next: Vec<_> = PREVIOUS.into_iter().chain([TABLES]).collect();
     migrator(&next).run(db.pool()).await.unwrap();
     assert_eq!(everything_else(db.pool()).await, before);
     assert_eq!(missing(db.pool()).await, Vec::<String>::new());
@@ -160,14 +160,17 @@ async fn the_migration_leaves_existing_data_and_the_previous_build_alone() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn the_schema_check_names_what_is_missing_and_allows_extras() {
-    let db = database(&[PAYMENT_TABLES_SQL]).await;
+    let db = database(&[TABLES]).await;
     run(
         db.pool(),
-        "ALTER TABLE payment.provider_event ADD COLUMN subscription_id UUID;
+        "ALTER TABLE payment.provider_event ADD COLUMN extra UUID;
          CREATE INDEX extra_idx ON payment.payment (created_at);
-         CREATE TABLE payment.subscription (id UUID PRIMARY KEY);",
+         CREATE TABLE payment.extra (id UUID PRIMARY KEY);",
     )
     .await;
+    // A build without subscriptions starts beside their tables.
+    let subscriptions = include_str!("../../migrations/0002_create_subscription_tables.sql");
+    run(db.pool(), subscriptions).await;
     assert_eq!(missing(db.pool()).await, Vec::<String>::new());
 
     run(
