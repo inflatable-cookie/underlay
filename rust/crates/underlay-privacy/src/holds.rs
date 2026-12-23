@@ -93,22 +93,30 @@ impl Register {
     /// Does a hold on the class called `held`, with these tables, keep rows of `class`?
     pub(crate) fn covers(&self, held: &str, tables: &[String], class: &Class) -> bool {
         // A newer build may have placed it, so it could be about anything.
-        !self.knows(held)
-            || self.reaches(held, class, &mut BTreeSet::new())
-            || class.tables.iter().any(|table| {
-                // The table has left the class it was in.
-                let stayed = |other: &Class| {
-                    self.names_of(other.name).contains(held)
-                        && other.tables.iter().any(|one| one.name == table.name)
-                };
-                tables.iter().any(|name| name == table.name) && !self.classes().any(stayed)
-            })
+        !self.knows(held) || self.reaches(held, tables, class, &mut BTreeSet::new())
     }
 
-    /// Is it the class itself, one whose rows point at these, or the owner of a row that
-    /// these are columns on?
-    fn reaches(&self, held: &str, class: &Class, seen: &mut BTreeSet<&'static str>) -> bool {
-        if self.names_of(class.name).contains(held) {
+    /// Is it the class itself, or has one of the held tables moved to it?
+    fn is_under(&self, held: &str, tables: &[String], class: &Class) -> bool {
+        let has = |class: &Class, name: &str| class.tables.iter().any(|one| one.name == name);
+        let stayed = |name: &str| {
+            { self.classes() }
+                .any(|other| self.names_of(other.name).contains(held) && has(other, name))
+        };
+        self.names_of(class.name).contains(held) || { tables.iter() }
+            .any(|name| has(class, name) && !stayed(name))
+    }
+
+    /// Is it held itself, or do rows of a class that is point at these, or are that
+    /// class's columns on these?
+    fn reaches(
+        &self,
+        held: &str,
+        tables: &[String],
+        class: &Class,
+        seen: &mut BTreeSet<&'static str>,
+    ) -> bool {
+        if self.is_under(held, tables, class) {
             return true;
         }
         // Its rows stay, so nothing that points at them is touched.
@@ -129,7 +137,7 @@ impl Register {
         };
         self.classes()
             .filter(|other| goes_with(other))
-            .any(|other| self.reaches(held, other, seen))
+            .any(|other| self.reaches(held, tables, other, seen))
     }
 
     fn held(&self, class: &Class, holds: &[LiveHold]) -> Held {

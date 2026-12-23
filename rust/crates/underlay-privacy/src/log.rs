@@ -146,7 +146,7 @@ const HOLD_BODY: &str = r#"SELECT jsonb_build_object('id', id, 'class', class, '
     FROM privacy.hold WHERE id = $1 AND ended_at IS NULL AND logged_at IS NULL"#;
 
 /// Is each logged hold here, and the same?
-const COMPARE: &str = "SELECT l.id, h.id IS NOT NULL AS is_here,
+const COMPARE: &str = "SELECT l.id, h.created_at,
         h.id IS NOT NULL AND ((l.class, l.tables, l.scope, l.reason, l.review_on, l.placed_by,
                 l.placed_at)
             IS DISTINCT FROM (h.class, h.tables, h.scope, h.reason, h.review_on, h.placed_by,
@@ -226,7 +226,7 @@ impl Privacy {
         let rows: Vec<Json<&Value>> = { entries.iter() }
             .filter_map(|entry| Some(Json(&entry.body.as_ref()?["row"])))
             .collect();
-        let compared: Vec<(Uuid, bool, bool)> = sqlx::query_as(COMPARE)
+        let compared: Vec<(Uuid, Option<DateTime<Utc>>, bool)> = sqlx::query_as(COMPARE)
             .bind(rows)
             .fetch_all(&mut *conn)
             .await?;
@@ -259,15 +259,16 @@ impl Privacy {
                 continue;
             };
             match compared.iter().find(|(id, ..)| *id == hold) {
-                Some((_, false, _)) => {
+                Some((_, None, _)) => {
                     found.missing.push(body["row"].clone());
                     found.lacking.push(hold);
                 }
                 Some((_, _, true)) => wrong(LogProblem::Differs),
-                Some(_) => {
+                Some((_, Some(here_since), _)) => {
                     let written = body["written_at"].as_str();
                     let written = written.and_then(|at| at.parse::<DateTime<Utc>>().ok());
-                    if written.is_some_and(|at| at + keep < began) {
+                    // A backup from just before a restore put it back lacks it too.
+                    if written.is_some_and(|at| at.max(*here_since) + keep < began) {
                         found.expired.push(entry.name.clone());
                     }
                 }

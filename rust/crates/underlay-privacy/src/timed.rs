@@ -32,7 +32,7 @@ const NOT_FROM_HERE: [&str; 4] = [
 ];
 
 /// Your own code for a class whose old rows must go in an order, or in two places at
-/// once. Both calls are in the schedule's transaction, with the hold lock taken.
+/// once. Both calls are in the schedule's transaction. `remove` has the hold lock.
 #[async_trait]
 pub trait RemoveOld: Send + Sync {
     /// Changes nothing.
@@ -153,12 +153,13 @@ impl Privacy {
             self.alert(PrivacyAlert::RegisterDiffers(differs));
             return Err(PrivacyError::Paused);
         }
-        // A backup may have been restored since the last watch.
-        self.check_log().await?;
-        self.check_may_delete(&mut conn).await?;
         let catalog = Catalog::read(&mut conn).await?;
         drop(conn);
         for class in self.timed_classes() {
+            // A backup may have been restored since the last one.
+            self.check_log().await?;
+            self.check_may_delete(&mut *self.pool().acquire().await?)
+                .await?;
             let rows = Rows::new(self.register(), &catalog, class);
             if let Err(error) = self.run_class(class, &rows).await {
                 tracing::warn!(class = class.name, %error, "timed deletion of a class failed");
@@ -189,8 +190,12 @@ impl Privacy {
     /// Carry on with an unfinished run or make one. False if it may delete nothing.
     async fn plan_run(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
         let rule = self.rule(class, rows);
+        // Counting can take long, and must not keep a new hold waiting. Each batch asks
+        // again.
+        let mut asking = self.pool().begin().await?;
+        let held = self.held(&mut asking, class).await?;
+        asking.commit().await?;
         let mut tx = self.begin_quick().await?;
-        let held = self.held(&mut tx, class).await?;
         // Two workers at once share one run.
         let planning = format!("privacy.run:{}", class.name);
         lock_named(&mut tx, &[&planning], LockSide::Alone).await?;

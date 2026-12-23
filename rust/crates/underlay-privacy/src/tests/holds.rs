@@ -290,6 +290,19 @@ fn a_hold_follows_a_class_that_is_renamed_split_or_loses_a_table() {
     assert_eq!(holds(&moved, "acme.old", &both), ["acme.old", "acme.b"]);
     assert_eq!(holds(&moved, "acme.b", &["acme.mark"]), ["acme.b"]);
 
+    // Nor what the moved rows now go with.
+    let mut marks = class("acme.b", mark());
+    marks.limit = Limit::WithRow("acme.c");
+    let third = new(vec![
+        class("acme.old", answer()),
+        marks,
+        class("acme.c", super::owned("acme.course")),
+    ]);
+    assert_eq!(
+        holds(&third, "acme.old", &both),
+        ["acme.old", "acme.b", "acme.c"]
+    );
+
     // A shared table has not left. Its other class is not held.
     let shared = new(vec![class("acme.a", answer()), class("acme.b", answer())]);
     assert_eq!(holds(&shared, "acme.a", &["acme.answer"]), ["acme.a"]);

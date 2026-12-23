@@ -261,7 +261,7 @@ for a shared library's classes too.
 **A renamed or moved class lists its old names,** given by the product, before any row is
 copied. Holds, locks and steps under an old name count for every class that lists it, so a move
 cannot drop a legal hold. If the old name had old names of its own, those count too. A hold
-also follows a table that has left its class.
+also follows a table that has left its class, and covers what that table's rows go with now.
 
 ### Rows that name nobody
 
@@ -670,10 +670,11 @@ open request names the person and no class has a row for them, kept ones include
 
 ### Timed deletion
 
-Runs daily, one class at a time, each after those it lists as going first. It checks the outside
-log, reads the database time once, works out the cutoff in calendar months or days, and deletes
+Runs daily, one class at a time, each after those it lists as going first. For each it checks the
+outside log, reads the database time once, works out the cutoff in calendar months or days, and deletes
 only what is strictly older, newest first. Each batch of 500 is one transaction: hold lock,
-holds, delete, counts. A batch follows a chain of rows for at most 1,000 steps. What it leaves
+holds, delete, counts. The count before it reads the holds but does not keep the lock, so a new
+hold need not wait for it. A batch follows a chain of rows for at most 1,000 steps. What it leaves
 because of that is alerted.
 
 | | |
@@ -774,7 +775,7 @@ them.**
 | Entries | Deletion started, hold placed. Each has all the columns of its row. A start also has every step's class and `outside_ids`. An ID found later goes in a further part, numbered from 1 with no gaps, and the parts are read as one entry |
 | Where | Private storage, apart from the database and its backups, under different access. One [create-only](../../../rust/crates/underlay-storage/src/blob/adapter.rs) file per part, named by kind, row ID and number. A name already there is never overwritten. A hold's must match its row, or it alerts |
 | Protected by | Sealed and signed with one secret from settings, so a planted or changed file is refused. An older secret stays in settings while an entry made with it exists |
-| Kept | As long as the oldest backup that could be restored, plus 7 days, counted from an entry's last part. See [Q-010](../questions.md#q-010--how-long-do-we-keep-backups-and-where-does-the-deletion-log-live) |
+| Kept | As long as the oldest backup that could be restored, plus 7 days, counted from an entry's last part, or from the restore that last put it back. See [Q-010](../questions.md#q-010--how-long-do-we-keep-backups-and-where-does-the-deletion-log-live) |
 
 **The door** is shut while the restore number in settings differs from `restore_mark`. Every
 web request then gets a 503 with `privacy.restoring`, except unsubscribes, provider events and

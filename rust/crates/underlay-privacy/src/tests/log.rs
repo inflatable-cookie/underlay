@@ -244,6 +244,12 @@ async fn an_entry_that_expires_after_a_restore_is_not_missed() {
     let done = [one, two].into_iter().flatten().flatten();
     assert_eq!(done.collect::<Vec<_>>(), [hold]);
     bench.alerts();
+    bench.privacy.watch().await.unwrap();
+    // A backup taken just before the restore could still be used.
+    assert_eq!(bench.log.names(), [name(hold)]);
+    bench
+        .run("UPDATE privacy.hold SET created_at = now() - interval '38 days'")
+        .await;
     for _ in 0..3 {
         bench.privacy.watch().await.unwrap();
     }
@@ -260,6 +266,50 @@ async fn a_schedule_right_after_a_quiet_restore_deletes_nothing() {
     bench.run("DELETE FROM privacy.hold").await;
     let error = bench.privacy.run_schedule().await.unwrap_err();
     assert_eq!(error.code(), "privacy.restoring");
+    bench.done().await;
+}
+
+/// One class waits, a backup is restored, and the next class is not touched.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_restore_between_two_classes_stops_the_schedule() {
+    use super::bench::{acme, answers};
+    let mut first = super::decided("acme.first", super::owned("acme.first"));
+    first.tables[0] = super::owned("acme.first")
+        .columns("at", crate::Kind::Plain)
+        .counts_from("at");
+    first.limit = crate::Limit::After(crate::Period::Days(30));
+    let sql = "CREATE TABLE acme.first (id UUID, person_id UUID, at TIMESTAMPTZ);
+        CREATE TABLE acme.answer (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID, written_at TIMESTAMPTZ,
+            reply_to UUID REFERENCES acme.answer (id), words TEXT, file_key TEXT);
+        CREATE TABLE acme.mark (id UUID, answer_id UUID REFERENCES acme.answer (id),
+            file_key TEXT);";
+    let bench = Bench::with(acme(vec![first, answers(30)]), &[sql]).await;
+    bench.privacy.run_schedule().await.unwrap();
+    for waiting in bench.privacy.runs_to_confirm().await.unwrap() {
+        bench.privacy.confirm_run(waiting.id, BY).await.unwrap();
+    }
+    bench.privacy.run_schedule().await.unwrap();
+    bench.answers(Some(ANN), 1, 40).await;
+    bench.hold("acme.answers", Some(ANN)).await.unwrap();
+
+    let mut busy = bench.pool().begin().await.unwrap();
+    let planning = ["privacy.run:acme.first"];
+    underlay_db::lock_named(&mut busy, &planning, underlay_db::LockSide::Alone)
+        .await
+        .unwrap();
+    let schedule = {
+        let privacy = bench.privacy.clone();
+        tokio::spawn(async move { privacy.run_schedule().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!schedule.is_finished());
+    bench.run("DELETE FROM privacy.hold").await;
+    busy.rollback().await.unwrap();
+    let error = schedule.await.unwrap().unwrap_err();
+    assert_eq!(error.code(), "privacy.restoring");
+    assert_eq!(bench.count("acme.answer").await, 1);
     bench.done().await;
 }
 
@@ -431,7 +481,8 @@ async fn an_entry_goes_when_no_backup_needs_it_and_is_not_missed() {
         bench.log.save(&name(hold), &log.seal(&name(hold), &body));
         bench
             .run(format!(
-                "UPDATE privacy.hold SET logged_at = now() - interval '{days} days'"
+                "UPDATE privacy.hold SET logged_at = now() - interval '{days} days',
+                     created_at = now() - interval '{days} days'"
             ))
             .await;
         // Every backup has a hold that old, so nothing writes it again.
