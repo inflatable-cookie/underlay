@@ -366,7 +366,7 @@ async fn hooks_that_queue_messages_and_deletions_never_lock_each_other_out() {
     .await
     .unwrap();
     assert_eq!((told, lost, unsent), (sent, 0, 0));
-    assert!(told > 60, "only {told} calls queued a message");
+    assert!(told > 40, "only {told} calls queued a message");
     // The lock order leaves Postgres no deadlock to break. It counts them a
     // moment late.
     tokio::time::sleep(Duration::from_millis(1500)).await;

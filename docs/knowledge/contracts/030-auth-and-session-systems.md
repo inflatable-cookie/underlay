@@ -577,7 +577,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 and 2 are built.
+Status: decided 2026-12-22. Steps 1 to 3 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -597,7 +597,7 @@ public file.
 | Proof | Something the person just showed: password, email code, authenticator code, recovery code, passkey or Google |
 | Challenge | Short-lived server record waiting for a proof |
 | Action proof | One-use permission for one sensitive action, earned with a proof |
-| Fresh sign-in | A session whose last full sign-in was at most 15 minutes ago |
+| Fresh sign-in | A session whose last full sign-in or raise was at most 15 minutes ago. One [made basic](#when-a-proof-stops-counting) since is not fresh |
 | Policy | The product's sign-in rules for one account, worked out from its roles |
 | Area | A part of the product, such as its admin pages, that needs a second factor. Only the product knows which |
 | Basic, raised | A live session without, or with, a second factor proved recently enough to open areas |
@@ -635,8 +635,9 @@ public file.
    no role, gets the [strictest policy](#one-policy-from-several-roles).
 9. **Limits live inside the flow.** A product cannot forget to add them to a
    route. Products may add their own on top. On a public flow, a request with no
-   IP counts as coming from one shared address with one IP's limits. It is logged
-   and raises an alert, because it means the product is not resolving addresses.
+   IP counts as coming from one shared address with one IP's limits. It is logged,
+   and from step 5 raises an alert, because it means the product is not resolving
+   addresses. An IPv6 /64 counts as one address, because one customer holds all of it.
 
 ### When a proof stops counting
 
@@ -672,6 +673,11 @@ proofs, and every unfinished `entry`, `google_confirm` and `contact_confirm` cod
 to its address. The change claims its own proof first, so that proof has done its
 work. Sessions store no version, so a session meant to stay, stays. Anything the
 change creates afterwards takes the new version.
+
+**A session made basic is not a fresh sign-in.** Its last sign-in or raise may have been
+by the factor just removed, so its `authenticated_at` is set to 1970. Null would fall
+back to `created_at`. It is fresh again after a raise. The person can also use an action
+proof or sign in again.
 
 Adding a method, raising a session, unlocking and opening set-up do not raise it.
 What they affect is read again under the lock.
@@ -761,6 +767,8 @@ message arrives. What the person sees depends on who may be asking:
   failure is only logged.
 - After a correct password, or inside a session, the reply is
   `auth.email_send_failed`.
+- If the provider cannot say whether it took the message, the person gets the usual
+  success reply. The message may arrive, and they can ask for another.
 
 ### Which proofs start a session
 
@@ -806,10 +814,15 @@ Where a list is given, the first one that any role says wins. So a role that nee
 second factor only in its areas leaves ordinary sign-in as it was, and the area guard
 does the rest.
 
+**An app uses `WhenEnrolled` or `ForAreas`, never both.** Someone with a role of each kind
+would get `ForAreas`, and sign in without the authenticator the other role asks for.
+`Always` goes with either.
+
 Combining can leave no way in, for example one role with only passwords and another
 with only email entry. `check_policies` takes the role lists a product has in use. It
-names unknown roles, empty lists and combinations with no way in. The product runs it
-in its tests, and on real data before it adopts steps 2, 4 and 5.
+names unknown roles, empty lists and combinations with no way in. It also reports an app
+whose roles use both `WhenEnrolled` and `ForAreas`, even if nobody has one of each. The
+product runs it in its tests, and on real data before it adopts steps 2, 4 and 5.
 
 ### Flow: email entry, with or without an account
 
@@ -948,6 +961,33 @@ everything else.
   account's address or counts as any sign-in proof. The time it was used is the
   `address_proved_at` of a [consent record](061-message-delivery-and-consent.md#consent-change).
 
+#### How a code is counted, checked and used
+
+- **Sends are counted per purpose.** A public start counts per IP, then per address and
+  IP, then per address. Everything else counts per account, so strangers cannot use up
+  what someone needs in a session or after a password. A reset sent by support or as an
+  invitation has its own count per account too.
+- **Checking comes first.** The guess is counted and committed, then the hash is
+  compared. On a public check the count for the IP commits first, then the one for the
+  attempt. If the second fails, the first stands, nothing is compared, and the reply is
+  a storage failure whether the code was right or wrong. With no code to compare, a public check hashes against a decoy, so it takes
+  as long.
+- **Claiming comes last.** A correct code allows nothing until it is claimed in the
+  transaction that uses it. The claim checks the account, version, address and expiry
+  again, and that the code is for what the transaction is about to do. Outside a
+  transaction it is refused.
+- **A code for a sensitive action has one way through:** `prove_by_code`, which also
+  checks the session and the [account's rules](#flow-adding-removing-and-changing-methods).
+- **A reset request replies before it looks for the account.** Finding it, storing the
+  code and sending it all happen behind the reply. If the account already has as many
+  live reset codes as an hour allows, nothing is sent and the reply does not say so,
+  because a refusal would show that there is an account. Codes sent by support count
+  among the live ones but are never held back, so there can be twice as many at most.
+- **A public code asked for while a change is still committing** counts as asked for after
+  it, and works.
+- **A crash loses codes being sent.** The person asks again. At shutdown the product
+  waits for `finish_sending`.
+
 #### Limits on `contact_confirm`
 
 A public form, such as a newsletter sign-up, sends these codes to any address typed
@@ -957,6 +997,7 @@ into it. It must not use up that person's sign-in codes.
   `contact_confirm` send counts towards `entry` or any other purpose, and none of theirs
   counts towards it. The numbers are the same.
 - Its live codes are counted apart too, so they never fill the places `entry` has.
+- So are its sends and guesses per IP.
 - An overall cap per address or client may still cover both, but only if reaching it
   through `contact_confirm` cannot block a sign-in code. For example, the cap may refuse
   a `contact_confirm` send while `entry` answers only to its own count.
@@ -970,7 +1011,9 @@ into it. It must not use up that person's sign-in codes.
 | `auth.email_send_failed` | See [failed sends](#refusal-codes) |
 
 The first three rows are shown only inside a session. Sign-in, email entry and
-reset [hide the reason](#refusal-codes).
+reset [hide the reason](#refusal-codes). `contact_confirm` always answers
+`auth.email_totp.invalid_code`, because a code closed by a change to the account would
+show that there is one.
 
 | Attack | Stopped by |
 | --- | --- |
@@ -998,6 +1041,10 @@ reset: `requested` → `code proved` (action proof given) → `done`, or `expire
   the address it was sent to is still the account's, and it verifies only that
   address, as a [first proof](#unproved-addresses) if it is one. A suspended account
   is refused unless its reason is on the product's list of ones a reset may lift.
+- **What risk remains.** As for [email entry](#flow-email-entry-with-or-without-an-account),
+  someone with several IP addresses can use up an address's public reset requests every
+  hour. A code already sent still works. Codes sent by support, after a password and
+  inside a session have their own counts, so they still go out.
 - **A reset code sent by support or as an invitation** carries its attempt ID in the
   message, for the link to the reset page. The link alone does nothing: the person
   still types the code.
@@ -1185,7 +1232,7 @@ passkey adds `challenge sent` before `raised`.
   `WhenNoneEnrolled`, a raise that an emailed code gave to any session then stops
   counting.
 - **Losing a factor.** Removing a second factor makes the account's other sessions
-  basic. A support reset ends them. Raising and lowering both lock the session row
+  basic, and [no longer fresh](#when-a-proof-stops-counting). A support reset ends them. Raising and lowering both lock the session row
   and need it live.
 - **One session only.** Other sessions stay as they were. Sites that share a
   session share its raise.
@@ -1398,7 +1445,10 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
   only if it was made with a passkey, that second factor, or an emailed code where
   the policy accepts email in its place. Asking for a proof by a method that does
   not count is `auth.forbidden`. A basic session under `ForAreas` is refused with
-  `auth.mfa_required`. This covers every change below and a first password.
+  `auth.mfa_required`. This covers every change below and a first password. It is checked
+  when the proof is earned and again when it is spent. For its own `product.*` actions the
+  product decides: from the method the claim returns, and with `require_second_factor` if
+  the action belongs to an area.
 - **Add:** verified address, plus a fresh sign-in or action proof. The other
   sessions stay. The person is told by email. A first second factor may also need
   an open [set-up window](#flow-first-enrolment-from-an-emailed-code).
@@ -1870,7 +1920,7 @@ minutes, so a later redesign loses only those in flight.
 | `access_token_expires_at`, `refresh_token_expires_at` | `TIMESTAMPTZ` | No | None | |
 | `ip_address`, `user_agent` | `TEXT` | Yes | None | |
 | `auth_methods` | `JSONB` | No | `[]` | New. Proofs used, as `{method, at}`: at sign-in, then each raise. A method is `password`, `email_totp`, `totp`, `recovery_code`, `passkey` or `oauth_google`. Empty means an older session, which is basic |
-| `authenticated_at` | `TIMESTAMPTZ` | Yes | None | New. Last full sign-in or raise. Null falls back to `created_at` |
+| `authenticated_at` | `TIMESTAMPTZ` | Yes | None | New. Last full sign-in or raise. Null falls back to `created_at`. 1970 once the session was made basic |
 | `absolute_expires_at` | `TIMESTAMPTZ` | Yes | None | New. Latest end. Null falls back to the setting |
 | `idle_timeout_secs` | `INTEGER` | Yes | None | New. Null means no idle limit. Counted from `last_used_at` |
 | `device_kind` | `TEXT` | No | `personal` | New. `personal` or `shared` |
@@ -1987,9 +2037,9 @@ It lives in `underlay_auth::accounts`, behind an `accounts` feature. It uses the
 existing `session`, `password`, `totp`, `webauthn`, `oauth` and `ratelimit`
 modules, and Postgres directly. Names may be tidied while building; the split
 may not. Step 1 has the plain types, `check_schema` and `security_changed`. Step 2 has
-`AccountProduct`, `Accounts` and its session methods. `may_create` and `created` are
-not called before step 4. `security_alert`, `AccountMailer` and their types come with
-the steps that first call them.
+`AccountProduct`, `Accounts` and its session methods. Step 3 has `AccountMailer` and the
+code and action-proof methods. `may_create` and `created` are not called before step 4.
+`security_alert` and its types come with the step that first calls it.
 
 ```rust
 /// What the product supplies. `conn` is the flow's open transaction.
@@ -2075,6 +2125,12 @@ pub trait AccountMailer: Send + Sync + 'static {
     async fn send(&self, message: AccountMessage) -> Result<(), MailError>;
 }
 
+/// No text, because a provider's error can quote the message, and so the code.
+pub enum MailError {
+    NotSent,  // it was not sent, and will not be
+    Unknown,  // nobody can say; it may arrive
+}
+
 pub struct SignInPolicy {
     pub password: bool,
     pub passkey: bool,
@@ -2116,8 +2172,9 @@ pub enum FlowError {
 }
 ```
 
-`Accounts<P>` is built once from pool, keys, settings, product and mailer.
-Each method takes a `Caller`:
+`Accounts<P>` is built once from pool, keys, settings and product. `with_mailer` adds the
+mailer and the secret that hides addresses in the limit keys; without it, every code
+method is `Unavailable`. Each method takes a `Caller`:
 
 - `email_entry_start`, `email_entry_finish`; `verify_email_start`,
   `verify_email_finish`
@@ -2126,8 +2183,12 @@ Each method takes a `Caller`:
   `google_confirm`
 - `raise_start`, `raise_finish`, and `require_second_factor` for guards
 - `refresh`, `sign_out`, `sign_out_everywhere`, `sessions`, `end_session`
-- `request_code`, `prove` (gives an action proof)
-- `set_password`, `reset_start`, `reset_verify`, `reset_finish`
+- `request_code`, `request_new_address_code`, `resend_login_code`, `send_reset_code`,
+  `check_code`, `contact_confirm_start`, `contact_confirm_check`
+- `prove` (gives an action proof), in parts until steps 5 to 7: `prove_by_code`, and
+  `give_proof` for a password, authenticator or passkey the product checked
+- `set_password`, `reset_start`, `reset_verify`, `reset_finish`. Until step 8 the product
+  finishes with `claim_reset_proof`
 - `add_*` and `remove_*` for passkey, authenticator and Google; `change_email_*`
 - `google_status`: linked or not, address and date; never tokens
 - `in_tx` forms for the product's admin work: `create_account`, `suspend`,
@@ -2147,6 +2208,12 @@ Until step 9, code Underlay does not own yet starts and raises sessions like thi
 3. `start_session` or `raise_session` takes the transaction and the proofs checked. It
    commits, then returns the tokens. A refusal rolls back, claim included. A deadlock
    comes back as an error, and the caller starts again from 2.
+
+An emailed code is claimed with `claim_code` in step 2 of that list, which returns the
+proof to pass on. Code that changes a method calls `claim_proof` in its own transaction,
+before the change and before `security_changed`, which closes every proof still open. All
+of these lock the account, so they come before anything else of its that is locked.
+`claim_contact` does the same for a consent record.
 
 `SignInProofs` and `RaiseProof` can only hold what
 [the table](#which-proofs-start-a-session) lists. State a passkey alone, even if the
@@ -2176,8 +2243,10 @@ Rules:
   support carries its attempt ID. A public flow never returns `NotSent`; see
   [failed sends](#refusal-codes).
 
-`AccountMailer` sends codes through `send_code` in
-[contract 061](061-message-delivery-and-consent.md#code-messages).
+An `AccountMailer` keeps the message in memory: it never stores, queues or logs it.
+`underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends through
+`send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages). A product
+can still give its own sender.
 
 #### Web
 
@@ -2263,9 +2332,10 @@ design. Stop and revisit if that happens.
 | Session latest end | 30 days | Shared devices: 24 hours at most |
 | Idle time | None | At least twice the access-token life |
 | Wrong passwords before lockout, and length | 5, 15 minutes | 3–10, 5–60 minutes |
-| Code life, guesses, sends per address per hour | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
+| Code life, guesses, sends per address or account per hour, for each purpose | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
 | Public sends per address and IP per hour | 3 | Lower than the limit per address |
 | The same two counts for `contact_confirm` | 5 and 3, [counted apart](#limits-on-contact_confirm) | As above |
+| Public sends, and public guesses, per IP per hour | 60; 120 | At least 1. Raise them where many people share one IP |
 | Per account per hour: authenticator and recovery guesses; password guesses in a session | 10; 10 | 5 to 30 each |
 | Action proof life; fresh sign-in | 5 minutes; 15 minutes | 15 minutes at most each |
 | How long a raise lasts | 12 hours | 15 minutes to 24 hours |
@@ -2480,7 +2550,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | --- | --- | --- |
 | 1. Shapes (built) | Migration, types, schema check, singular names, `security_changed` | Runs the [counts](#stored-shapes) first. Migrates. Moves its clean-up schedules. Confirms every environment has an encryption key |
 | 2. Sessions (built) | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
-| 3. Codes | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
+| 3. Codes (built) | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
 | 4. Email entry | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |
@@ -2512,6 +2582,8 @@ Notes:
 - **Steps 3 and 4:** codes sent by one build are unknown to the other. Around a
   release or a way back, a person may need a new code. Hourly counts restart
   once.
+- **Step 3, older proofs.** An action proof from the older email-code service has no
+  version, so `claim_proof` refuses it. Move earning and spending a purpose together.
 - **Step 3:** a product's own address-change confirm reads `auth.email_code` until
   step 8 replaces it.
 - **Steps 3 and 4, attempt IDs.** Reset codes need them from step 3 and email entry from

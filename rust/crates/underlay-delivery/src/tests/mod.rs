@@ -1,3 +1,5 @@
+#[cfg(feature = "accounts")]
+mod accounts;
 mod address;
 mod copy;
 mod database;

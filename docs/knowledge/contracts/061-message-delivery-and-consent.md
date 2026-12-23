@@ -1461,9 +1461,9 @@ Notes:
 - **Step 2, complaints.** The consent record a complaint adds starts at step 3, with its
   erasure and export. Until then the product hears of it through `changed` and records the
   withdrawal in its own tables, which step 3 copies.
-- **Step 2 and contract 030.** Its step 3 introduces `AccountMailer`. Either may land
-  first: the mailer calls whatever sender the product has, and this step changes that
-  one call. Codes in flight are not carried across; the person asks again.
+- **Step 2 and contract 030.** `CodeMailer`, behind the `accounts` feature, gives its
+  account flows an `AccountMailer` that calls `send_code`. Codes in flight are not carried
+  across; the person asks again.
 - **Step 2, campaigns.** Until step 4 they keep their own sender but use the shared
   suppression. Their messages have no row here, so the product keeps matching their
   provider events itself and calls `suppress`. `record_event` would keep each stop only as

@@ -8,8 +8,8 @@ use crate::{AuthError, AuthResult};
 pub enum SessionEffect<'a> {
     /// They stay as they are.
     Keep,
-    /// They stay, but every one except `except` is basic again. For removing a
-    /// second factor.
+    /// They stay, but every one except `except` is basic again, and no longer a
+    /// fresh sign-in. For removing a second factor.
     Lower { except: Option<Uuid> },
     /// These end. IDs from another account are ignored.
     End {
@@ -192,6 +192,9 @@ async fn end_sessions(
 
 /// Keep only the proof that a session began with. An emailed code beside a
 /// password was its second factor, so it goes too.
+///
+/// The session is no longer a fresh sign-in either: that time may be when the
+/// removed factor was proved. Null would fall back to `created_at`.
 async fn lower_sessions(
     conn: &mut PgConnection,
     account: RawUuid,
@@ -214,6 +217,7 @@ async fn lower_sessions(
                    OR (proof.value ->> 'method' = 'email_totp'
                        AND NOT s.auth_methods @> '[{"method": "password"}]'::jsonb)
             ),
+            authenticated_at = 'epoch',
             updated_at = now()
         FROM live WHERE s.id = live.id
         "#,

@@ -67,7 +67,8 @@ pub(super) fn policy_for_roles<P: AccountProduct>(product: &P, roles: &[String])
         .unwrap_or_default()
 }
 
-/// Something in a product's roles or policies that would lock people out.
+/// Something in a product's roles or policies that would lock people out, or let
+/// them in too easily.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum PolicyProblem {
@@ -77,6 +78,13 @@ pub enum PolicyProblem {
     UnknownRole(String),
     /// No method, or pair of methods, satisfies these roles together.
     NoWayIn(Vec<String>),
+    /// Some roles say `WhenEnrolled` and others `ForAreas`. Someone with one of each
+    /// would get `ForAreas`, and sign in without the authenticator the first role
+    /// asks for. Use one or the other throughout the app.
+    MixedSecondFactor {
+        when_enrolled: Vec<String>,
+        for_areas: Vec<String>,
+    },
 }
 
 impl fmt::Display for PolicyProblem {
@@ -91,6 +99,15 @@ impl fmt::Display for PolicyProblem {
                     roles.join("`, `")
                 )
             }
+            Self::MixedSecondFactor {
+                when_enrolled,
+                for_areas,
+            } => write!(
+                f,
+                "roles `{}` use `WhenEnrolled` and `{}` use `ForAreas`; use one or the other",
+                when_enrolled.join("`, `"),
+                for_areas.join("`, `")
+            ),
         }
     }
 }
@@ -101,7 +118,7 @@ pub struct PolicyCheckError(pub Vec<PolicyProblem>);
 
 impl fmt::Display for PolicyCheckError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "sign-in policies would lock people out:")?;
+        write!(f, "sign-in policies need changing:")?;
         for problem in &self.0 {
             write!(f, "\n- {problem}")?;
         }
@@ -120,7 +137,8 @@ impl std::error::Error for PolicyCheckError {}
 /// # Errors
 ///
 /// [`PolicyCheckError`] with each unknown role, empty list and combination that
-/// leaves no way in, once each.
+/// leaves no way in, once each. Also if the app's roles use both `WhenEnrolled` and
+/// `ForAreas`, even if nobody has one of each yet.
 pub fn check_policies<P, L, R>(product: &P, role_lists: L) -> Result<(), PolicyCheckError>
 where
     P: AccountProduct,
@@ -129,6 +147,7 @@ where
     R::Item: Into<String>,
 {
     let mut problems = BTreeSet::new();
+    let (mut when_enrolled, mut for_areas) = (BTreeSet::new(), BTreeSet::new());
     for roles in role_lists {
         let roles: BTreeSet<String> = roles.into_iter().map(Into::into).collect();
         let roles: Vec<String> = roles.into_iter().collect();
@@ -136,13 +155,28 @@ where
             problems.insert(PolicyProblem::NoRoles);
         }
         for role in &roles {
-            if product.policy_for(role).is_none() {
-                problems.insert(PolicyProblem::UnknownRole(role.clone()));
+            match product.policy_for(role).map(|policy| policy.second_factor) {
+                None => {
+                    problems.insert(PolicyProblem::UnknownRole(role.clone()));
+                }
+                Some(SecondFactor::WhenEnrolled) => {
+                    when_enrolled.insert(role.clone());
+                }
+                Some(SecondFactor::ForAreas) => {
+                    for_areas.insert(role.clone());
+                }
+                Some(SecondFactor::Always) => {}
             }
         }
         if !policy_for_roles(product, &roles).has_way_in() {
             problems.insert(PolicyProblem::NoWayIn(roles));
         }
+    }
+    if !when_enrolled.is_empty() && !for_areas.is_empty() {
+        problems.insert(PolicyProblem::MixedSecondFactor {
+            when_enrolled: when_enrolled.into_iter().collect(),
+            for_areas: for_areas.into_iter().collect(),
+        });
     }
     if problems.is_empty() {
         Ok(())

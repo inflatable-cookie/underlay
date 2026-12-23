@@ -13,6 +13,8 @@
 //! The provider adapters and the mail account guard are in `underlay-email`. See
 //! [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md).
 
+#[cfg(feature = "accounts")]
+mod accounts;
 mod address;
 mod code;
 mod copy;
@@ -35,6 +37,8 @@ mod send;
 mod stops;
 mod words;
 
+#[cfg(feature = "accounts")]
+pub use accounts::CodeMailer;
 pub use address::{AddressError, CanonicalAddress};
 pub use code::{CodeMessage, CodeOutcome};
 pub use copy::{CopiedStops, OldStop, StopToCopy, StopsToCopy};

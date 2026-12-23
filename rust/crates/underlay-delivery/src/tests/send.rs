@@ -108,7 +108,7 @@ async fn clear(bench: &Bench) {
 }
 
 /// Every row outside the product's own tables, as text.
-async fn everything(bench: &Bench) -> String {
+pub(super) async fn everything(bench: &Bench) -> String {
     let mut all = String::new();
     for table in [
         "delivery.message",
