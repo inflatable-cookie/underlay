@@ -105,7 +105,8 @@ agree a way back first.
    first.
    If your app stores its own account or session status, or credential type, make sure
    a `CHECK` lists it: `0004` keeps such values, but adds Underlay's list where there is
-   none.
+   none. The `CHECK` must be on that column alone. One `CHECK` over several columns
+   counts as having no list.
 3. Change `ON CONFLICT` clauses, and error handling, that name the old address rule. The
    only uniqueness rule left is `lower(email COLLATE "C")`. Write a login attempt's IP
    as `INET`, and its time as `attempted_at`.
@@ -119,6 +120,38 @@ agree a way back first.
 7. Clear any `email_verified_at` that did not come from a code used at that address.
 8. Call `underlay_auth::accounts::check_schema` at start-up. It names each table and
    column that is wrong.
+
+## Unreleased: account sessions
+
+Additive. Nothing changes until you call it, and the older session service stays.
+`underlay_auth::accounts::Accounts` starts, refreshes, raises, checks and ends sessions,
+by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-session-limits-and-ending-sessions).
+
+1. Apply `0004` first. If you copied a second factor from your own session columns, wait
+   one raise lifetime (12 hours by default) after that release.
+2. Implement `AccountProduct`: the roles of an account, and a `SignInPolicy` for each. Give
+   accounts with no role a named base role.
+3. Run `check_policies` in your tests, and on the role lists in your real data.
+4. Build `Accounts` once. Pass your current `SessionServiceConfig` to
+   `AccountSettings::with_session`.
+5. End every sign-in path in `start_session`, and every raise in `raise_session`,
+   [in this order](../knowledge/contracts/030-auth-and-session-systems.md#rust). State
+   only the proofs you checked.
+6. Move refresh, sign-out and access-token checks to `Accounts`. It is also an
+   `AuthProvider`.
+7. Call `require_second_factor` on every route in an area that needs a second factor.
+8. Call `roles_changed` when roles change, and `security_changed` for the
+   [other changes](../knowledge/contracts/030-auth-and-session-systems.md#when-a-proof-stops-counting).
+   Close your own codes and proofs in the same place.
+9. Schedule `SettleSessionsJob` beside `PurgeSessionsJob`.
+
+Two policy points to check. A passkey is a second factor under `Always` and `ForAreas`,
+not under `WhenEnrolled`. Someone with a `WhenEnrolled` role and a `ForAreas` role gets
+`ForAreas`, so sign-in stops asking for their authenticator and the area asks instead.
+
+Way back: the previous build. Sessions made by either build work in the other, but the
+previous build knows nothing of raises, idle time or the session limit.
 
 ## Upgrading to 0.21.5
 

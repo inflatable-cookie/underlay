@@ -316,6 +316,7 @@ impl Default for SignInPolicy {
 
 /// How a sign-in attempt that was not refused ended.
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)] // One is made per sign-in and read at once.
 pub enum SignIn {
     Done(SignedIn),
     NeedsSecondFactor(PendingLogin),
@@ -343,6 +344,11 @@ pub struct SignedIn {
     pub account: Uuid,
     pub session: Uuid,
     pub tokens: Tokens,
+    pub access_token_expires_at: DateTime<Utc>,
+    /// When the session ends if nobody refreshes it.
+    pub refresh_token_expires_at: DateTime<Utc>,
+    pub roles: Vec<String>,
+    pub device: DeviceKind,
     pub second_factor: SecondFactorState,
     /// Every proof this sign-in used.
     pub methods: Vec<Method>,

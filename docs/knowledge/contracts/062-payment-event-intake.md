@@ -382,7 +382,9 @@ relies on this section.
   everything that belongs to them. Age counts from the latest of the payment, its refunds
   and its disputes, or from its creation if nothing was paid. A flag does not keep one
   longer. One that can still change does: a live payment, a pending refund or an open
-  dispute. A final subscription goes once it is that old and has no payment left.
+  dispute. A final subscription goes once it is that old and has no payment left. It stays
+  off until [Q-012](../questions.md#q-012--should-we-ask-stripe-for-its-redaction-tool) is
+  settled.
 - **Clearing is not making anonymous.** Stripe's IDs still lead to the person at Stripe, and
   the record may lead to them in the product. [Contract
   063](063-privacy-requests-retention-and-audit.md#stripe) covers both.

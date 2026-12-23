@@ -51,11 +51,24 @@ pub async fn security_changed(
     account: Uuid,
     sessions: SessionEffect<'_>,
 ) -> AuthResult<SecurityChange> {
+    change_security(conn, account, sessions)
+        .await
+        .map_err(|error| AuthError::Internal(format!("security change failed: {error}")))?
+        .ok_or(AuthError::UserNotFound)
+}
+
+/// [`security_changed`] with the storage error kept, so a flow can tell a deadlock.
+/// `None` is no such account.
+pub(super) async fn change_security(
+    conn: &mut PgConnection,
+    account: Uuid,
+    sessions: SessionEffect<'_>,
+) -> Result<Option<SecurityChange>, sqlx::Error> {
     let account = account.into_inner();
 
     // The update holds the account as FOR NO KEY UPDATE until the end. The rest
     // follows the contract's lock order: challenges, codes, proofs, sessions.
-    let (security_version, address): (i32, String) = sqlx::query_as(
+    let raised: Option<(i32, String)> = sqlx::query_as(
         r#"
         UPDATE auth.users
         SET security_version = security_version + 1
@@ -65,9 +78,10 @@ pub async fn security_changed(
     )
     .bind(account)
     .fetch_optional(&mut *conn)
-    .await
-    .map_err(storage)?
-    .ok_or(AuthError::UserNotFound)?;
+    .await?;
+    let Some((security_version, address)) = raised else {
+        return Ok(None);
+    };
 
     sqlx::query(
         r#"
@@ -79,8 +93,7 @@ pub async fn security_changed(
     )
     .bind(account)
     .execute(&mut *conn)
-    .await
-    .map_err(storage)?;
+    .await?;
 
     // Codes that may have no account are found by address. Purposes are listed
     // so the partial index on open addresses is used.
@@ -105,8 +118,7 @@ pub async fn security_changed(
     .bind(account)
     .bind(&address)
     .execute(&mut *conn)
-    .await
-    .map_err(storage)?;
+    .await?;
 
     sqlx::query(
         r#"
@@ -120,8 +132,7 @@ pub async fn security_changed(
     )
     .bind(account)
     .execute(&mut *conn)
-    .await
-    .map_err(storage)?;
+    .await?;
 
     let sessions_ended = match sessions {
         SessionEffect::Keep => Vec::new(),
@@ -135,10 +146,10 @@ pub async fn security_changed(
         SessionEffect::EndAll { reason } => end_sessions(conn, account, None, reason).await?,
     };
 
-    Ok(SecurityChange {
+    Ok(Some(SecurityChange {
         security_version,
         sessions_ended,
-    })
+    }))
 }
 
 /// End sessions that either column still calls live, and set both.
@@ -147,7 +158,7 @@ async fn end_sessions(
     account: RawUuid,
     only: Option<&[Uuid]>,
     reason: &str,
-) -> AuthResult<Vec<Uuid>> {
+) -> Result<Vec<Uuid>, sqlx::Error> {
     let only: Option<Vec<RawUuid>> =
         only.map(|ids| ids.iter().copied().map(Uuid::into_inner).collect());
     let ended: Vec<RawUuid> = sqlx::query_scalar(
@@ -173,8 +184,7 @@ async fn end_sessions(
     .bind(only)
     .bind(reason)
     .fetch_all(conn)
-    .await
-    .map_err(storage)?;
+    .await?;
     let mut ended: Vec<Uuid> = ended.into_iter().map(Uuid::from).collect();
     ended.sort_unstable();
     Ok(ended)
@@ -186,7 +196,7 @@ async fn lower_sessions(
     conn: &mut PgConnection,
     account: RawUuid,
     except: Option<Uuid>,
-) -> AuthResult<()> {
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"
         WITH live AS (
@@ -211,11 +221,6 @@ async fn lower_sessions(
     .bind(account)
     .bind(except.map(Uuid::into_inner))
     .execute(conn)
-    .await
-    .map_err(storage)?;
+    .await?;
     Ok(())
-}
-
-fn storage(error: sqlx::Error) -> AuthError {
-    AuthError::Internal(format!("security change failed: {error}"))
 }
