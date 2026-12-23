@@ -47,6 +47,7 @@ The event's time is shown to staff. Nothing is ordered by it.
 | Purpose | Which of a record's payments this is. `main` unless the product says otherwise |
 | Payment | One thing someone was asked to pay for: a checkout, an invoice or a direct payment |
 | Live payment | One that is `open`, `processing` or `unknown`. Stripe may still take the money |
+| Asked for | A payment someone may already be able to pay: `asked_at` is set, a Stripe object is linked to it, or the account is [held](#holding). So one found at Stripe or imported always counts |
 | Settled | Paid as asked, before any refund or dispute |
 | Kept | What is left of the money after refunds and disputes |
 | Unmatched | Real money or a real subscription with no known record |
@@ -309,7 +310,7 @@ Only with the `subscriptions` feature, from step 3.
 | `provider_subscription_id` | `TEXT` | Yes | Null until Stripe has made it. Unique with `account_id` |
 | `status` | `TEXT` | No | `expected`, `never_started`, or Stripe's own word: `trialing`, `active`, `past_due`, `unpaid`, `paused`, `incomplete`, `incomplete_expired`, `canceled` |
 | `collection_method` | `TEXT` | Yes | `charge_automatically` or `send_invoice` |
-| `latest_payment_id` | `UUID` | Yes | Foreign key on this column alone, `ON DELETE SET NULL`. The payment for its latest invoice |
+| `latest_payment_id` | `UUID` | Yes | Foreign key with `account_id`, `ON DELETE SET NULL (latest_payment_id)`, which leaves `account_id` alone. The payment for its latest invoice |
 | `items` | `JSONB` | No | Default empty list. Price ID, quantity, period start and end. Stripe keeps periods on items |
 | `cancel_at`, `ended_at` | time | Yes | |
 
@@ -321,7 +322,8 @@ is stored as a new unmatched one and alerts, so the index cannot refuse it.
 **`active` does not mean paid.** One paid by invoice is
 [`active` before its first invoice is
 paid](https://docs.stripe.com/billing/subscriptions/overview), and so is one paid by a slow
-bank method. A product gives access on the [latest payment](#the-seam), not on `active`.
+bank method. A product gives access on what is [kept](#settled-owed-and-kept) of the latest
+payment, not on `active`.
 
 Grows by: a new Stripe status is text, stored as sent, and gives nothing until we know
 it. `items` can gain optional fields.
@@ -633,7 +635,7 @@ lines of an invoice.
 | None, or all `ended` | A new payment |
 | A live one for the same person and amount | That payment. Two tabs or a retried request share one |
 | A live one that differs, never asked for | That one is `ended`, and a new payment is made. A tab still holding the old one gets `payments.ended`, not a checkout for the old price |
-| A live one that differs, already asked for | Refused: `payments.expected_differs`. End it at Stripe, `refresh`, then ask again |
+| A live one that differs, already [asked for](#words-used-here) | Refused: `payments.expected_differs`. End it at Stripe, `refresh`, then ask again |
 | A paid one | Refused: `payments.already_paid`, unless the product sets `asks_again` |
 
 **`may_ask`** looks again, because things change between the two:
@@ -646,7 +648,7 @@ lines of an invoice.
 | It is `unknown` | `payments.unknown` |
 | It is `ended` | `payments.ended`. Call `expect` for a new one |
 | Its person was cleared | `payments.person_erased` |
-| `asked_at` is over 20 hours ago | `payments.look_first`. Call `find_asked` |
+| `asked_at` is over 20 hours ago, or `source` is `found` or `import`, or a Stripe object is linked and `asked_at` is null | `payments.look_first`. Call `find_asked`. A payment we did not ask for has its own checkout or invoice, which our keys know nothing about, so a new key would make a second one |
 
 **`AskKey`** gives an idempotency key for each named call, made from the payment ID and the
 call's name. Asking again inside 20 hours gives the same keys, so Stripe returns the same
@@ -779,9 +781,10 @@ A job, one event at a time.
 | Refusals | Stripe has no such object for our key: retried, then stuck as `not_ours`. An object in the wrong mode is the same |
 | Crash | Before commit nothing changed, and the job runs again with a new read. After commit the event is `applied` and the rerun stops at 1 |
 
-**A subscription's payments** take their record, and their person or `erasure_id`, from the
-subscription, with the purpose `subscription`. What is expected is the invoice's total. So a
-renewal is matched and can be settled, and a cleared person is not copied back.
+**A subscription's payments** have the source `found`, so several can be open at once. They
+take their record, and their person or `erasure_id`, from the subscription, with the purpose
+`subscription`. What is expected is the invoice's total. So a renewal is matched and can be
+settled, and a cleared person is not copied back.
 
 `client_reference_id` is never trusted, because a customer can set it in a payment
 link's address.
@@ -830,9 +833,14 @@ Runs every hour, at start-up and after a restore.
 1. Note the time as `until`. List Stripe's events from one hour before `caught_up_to` up to
    `until`. A list takes [at most 20 kinds](https://docs.stripe.com/api/events/list), so there
    are several. Kinds only the product handles are not listed.
-2. Insert each event as `received`, a page at a time. Ones we have are skipped. A missing event
-   sets the hold in this same transaction, so a crash cannot lose it.
-3. When **every** list has reached its last page, move `caught_up_to` to `until`.
+2. Insert each event as `received`, a page at a time. Ones we have are skipped. If a
+   [missing event](#missing-events) sets the hold, it does so in this same transaction, so a crash
+   cannot lose it.
+3. List what was made at Stripe in the same time. Link anything that carries our ID to its
+   payment, so it counts as [asked for](#words-used-here) even if the ask was forgotten. Store
+   anything with [a lost row](#left-over), which sets the hold too, in the same transaction.
+4. When **every** list in 2 and 3 has reached its last page, move `caught_up_to` to `until`.
+5. If the hold is set, run again as soon as the events are settled, not an hour later.
 
 Stripe [lists newest first](https://docs.stripe.com/api/pagination). That does not matter,
 because the marker moves only at the end and nothing depends on event order.
@@ -843,11 +851,21 @@ because the marker moves only at the end and nothing depends on event order.
 | Refusals | `payments.account_unchecked` until the start-up check passes |
 | Crash | Starts again from `caught_up_to`. Events already stored are skipped |
 
-**A missing event over an hour old sets the hold and alerts,** unless it is older than the
-account row. Either we were unreachable or the database lost rows, and Underlay cannot tell
-which. Stripe's own delivery mark
-[covers every endpoint](https://docs.stripe.com/webhooks/process-undelivered-events), so it does
-not decide this.
+#### Missing events
+
+A missing event is one Stripe lists and we do not have. We may have been unreachable, or it is
+still on its way, or the database lost rows. Underlay cannot tell which, so:
+
+| The run | A missing event sets the hold |
+| --- | --- |
+| Began while [an old marker](#holding) already held the account, as after every start | Whatever its age. So does one already stored but not yet settled, which may have arrived just before the run |
+| Any other | If it is over an hour old. It also alerts |
+
+One older than the account row never does. Without the first row, a backup from minutes ago
+could be restored, its events stored but not yet read, and a paid order asked for again.
+Stripe's own delivery mark [covers every
+endpoint](https://docs.stripe.com/webhooks/process-undelivered-events), so it does not
+decide this.
 
 ### Holding
 
@@ -858,30 +876,31 @@ twice. Events are still received and applied. It is held when any of these is tr
 | --- | --- |
 | The restore number in settings differs from the account's `restore_number` | Staff, with `lift_hold`, after [a restore](#restore-a-backup) |
 | `held_since` is set, because catch-up found a missing event or a new `lost_row` | Itself, when a whole catch-up run has finished since and nothing is [left over](#left-over). Usually minutes. Or staff |
-| From step 4: `caught_up_to` is earlier than this process's start, or over 2 hours old | The next catch-up that finishes. After a start this takes seconds |
+| From step 4: the marker is old. `caught_up_to` is earlier than this process's start, or over 2 hours old | The next catch-up that finishes. If that run found something, the hold above is already set, so there is no gap between the two. After a normal start this takes seconds |
 
 The last one covers a backup restored without telling anyone. Its marker is from before the
-restore, so nothing is asked for until catch-up has looked, and what it finds sets the hold above.
+restore, so nothing is asked for until catch-up has looked, and what it finds sets the hold
+above until it is read. A database is never swapped under a running process.
 
 #### Left over
 
 Catch-up reports, for each account:
 
-- events it added that are not settled
+- events it added, or that set the hold, that are not settled
 - payments and subscriptions flagged `lost_row`: Stripe has them with our ID, but the row was
-  lost. An open checkout sends no event, so each run also lists what was made at Stripe since an
-  hour before `caught_up_to`, and stores these as unmatched. The product closes an open one, and
+  lost. An open checkout sends no event, so each run also lists what was made at Stripe, and
+  stores these as unmatched before the marker moves. The product closes an open one, and
   staff match one that is paid or on its way. Otherwise the record would look unpaid and be asked
   for again. One that ended with no money taken no longer counts
 
-**While held, every live payment counts as asked for** at its `created_at`, in
-`cancel_expected`, `match_record`, `find_asked` and `forget_person`, because the ask may have been
-forgotten. So does an `expected` subscription. While the restore numbers differ, `find_asked` does
-not wait 24 hours when it finds nothing, because every process that could still ask was stopped.
-Lifting a hold writes that to `asked_at` wherever it is null. One from the last 20 hours is then
-asked for with the same keys, so Stripe returns the same checkout. An older one must look first.
+**While held, every live payment and `expected` subscription counts as asked for,** at its
+`created_at`, because the ask may have been forgotten. While the restore numbers differ,
+`find_asked` does not wait 24 hours when it finds nothing, because every process that could
+still ask was stopped. Lifting a hold writes that to `asked_at` wherever it is null. One
+from the last 20 hours is then asked for with the same keys, so Stripe returns the same
+checkout. An older one must look first.
 
-A hold that lifts by itself waits only for what was stored since it began, so something staff once
+A hold that lifts by itself waits only for what its own runs found, so something staff once
 accepted does not block every later one. `lift_hold` needs a reason if anything is left over, and
 writes an audit row.
 
@@ -917,8 +936,7 @@ While `is_held` it sends none.
 
 - It adds a row only where none exists for that Stripe ID, and fills only empty record,
   person and expected fields.
-- An open one with a Stripe ID gets its old creation time as `asked_at`, so nobody is asked
-  again without looking.
+- A live one counts as [asked for](#words-used-here), so nobody is asked again without looking.
 - It never changes a row that has had a Stripe read, and never fills in a person who
   was cleared.
 - Every imported payment that is live, recent, refunded or disputed, and every
@@ -957,7 +975,8 @@ pub trait PaymentProduct: Send + Sync + 'static {
     async fn person_active(&self, conn: &mut PgConnection, person: Uuid)
         -> Result<bool, HookError>;
 
-    /// `Active` does not mean paid. Look at `latest_payment`.
+    /// `Active` does not mean paid. Decide access with
+    /// `kept()` on `latest_payment`.
     #[cfg(feature = "subscriptions")]
     async fn subscription_changed(&self, conn: &mut PgConnection,
         change: &SubscriptionChange) -> Result<Told, HookError>;
@@ -1054,14 +1073,14 @@ impl Payments {
 }
 ```
 
-The same calls for a subscription, such as `expect_subscription` and
-`may_ask_subscription`, come with the feature. `SubscriptionView` holds the ID, account,
-record, person, status, items, `collection_method`, `latest_payment` (its status and whether it
-is settled), `cancel_at`, `ended_at` and flags. A change to the latest payment counts as a
-change to the subscription. Job handlers, the HTTP handler and read functions for staff lists
-come with the crate. The product's scheduler runs the jobs for `catch_up` and
-`remove_old_payments`. A `testing` feature gives a scripted Stripe and a signer. The scripted
-Stripe always answers `test`.
+The same calls for a subscription, such as `expect_subscription` and `may_ask_subscription`,
+come with the feature. `SubscriptionView` holds the ID, account, record, person, status,
+items, `collection_method`, `latest_payment` (a whole `PaymentView`, so `is_settled()`,
+`owed()` and `kept()` work on it), `cancel_at`, `ended_at` and flags. A change to the latest
+payment counts as a change to the subscription. Job handlers, the HTTP handler and read
+functions for staff lists come with the crate. The product's scheduler runs the jobs for
+`catch_up` and `remove_old_payments`. A `testing` feature gives a scripted Stripe and a
+signer. The scripted Stripe always answers `test`.
 
 The adapter names its Stripe API version on every request and is tested against
 recorded replies from it. The endpoint's own version does not matter, because only the
@@ -1288,6 +1307,8 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - a declined payment, cancelled and asked for again
 - the price changes between one tab's `expect` and its `may_ask`: no checkout at the old price
 - an imported open invoice with no ID of ours is found, not ended
+- an open invoice and a bank payment found at Stripe, then matched: `expect` at another price,
+  `cancel_expected` and a second match all refuse, and `may_ask` sends the product to look first
 - `cancel_expected` before and after asking, and at the same moment as `may_ask`
 
 **Checks**
@@ -1325,8 +1346,11 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
   left over, also on the next run. `cancel_expected` refuses while held. Again with a gap over 30
   days, and with a queued job that had already asked
 - a crash between two event lists leaves `caught_up_to` where it was
-- the same restore without raising the number, from a day-old and a ten-minute-old backup: held at
-  once, and nobody is asked twice
+- the same restore without raising the number, from a day-old and a ten-minute-old backup:
+  held at once, and nobody is asked twice. Pause between storing the events and reading
+  them: still held. Again with the payment row lost; with the event delivered just before
+  the run; and with a surviving row whose open checkout was forgotten, asked for at a new
+  price
 - a lost row that staff accepted does not stop a later hold from lifting
 - a missing event over an hour old holds, even after a crash straight after it is stored, and lifts
   by itself; its receipt is sent
@@ -1335,6 +1359,8 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 **Subscriptions**
 
 - a renewal is matched, settled, and has no person once cleared
+- a refunded latest payment shows in the subscription's own view
+- two open invoices for one subscription
 - `active` with an unpaid first invoice and with a bank payment in progress: not settled
 - two tabs ask for one subscription: one is made
 - a refunded subscription payment between steps 2 and 3 reaches the old code, once
