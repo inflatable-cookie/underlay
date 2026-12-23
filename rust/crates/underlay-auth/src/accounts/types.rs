@@ -162,6 +162,24 @@ impl Purpose {
             Self::Product(purpose) => purpose.as_str(),
         }
     }
+
+    /// Whether its codes go to an address and name no account.
+    pub(super) fn names_no_account(&self) -> bool {
+        matches!(
+            self,
+            Self::Entry | Self::GoogleConfirm | Self::ContactConfirm
+        )
+    }
+
+    /// Whether proving it in a session gives an action proof. A reset gives one
+    /// too, but by its own way and without a session.
+    pub(super) fn is_action(&self) -> bool {
+        !self.names_no_account()
+            && !matches!(
+                self,
+                Self::Login | Self::EmailVerify | Self::EmailNewAddress | Self::PasswordReset
+            )
+    }
 }
 
 impl FromStr for Purpose {

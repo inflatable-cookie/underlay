@@ -6,11 +6,12 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use underlay_core::{RawUuid, Uuid};
 
+use super::codes::CodeParts;
 use super::live::StoredSession;
 use super::policy::policy_for_roles;
 use super::product::AccountProduct;
 use super::refusal::{refused, Stop};
-use super::settings::{AccountSettings, SettingsError};
+use super::settings::{AccountSettings, CodeSettings, SettingsError};
 use super::types::{DeviceKind, FlowError, SignInPolicy};
 use crate::jwt::JwtService;
 use crate::{AuthError, AuthProvider, AuthResult, Principal, RoleSet};
@@ -23,6 +24,8 @@ pub struct Accounts<P> {
     pub(super) jwt: JwtService,
     pub(super) product: Arc<P>,
     pub(super) settings: AccountSettings,
+    /// Set by [`with_mailer`](Self::with_mailer).
+    pub(super) codes: Option<Arc<CodeParts>>,
 }
 
 impl<P> Clone for Accounts<P> {
@@ -32,6 +35,7 @@ impl<P> Clone for Accounts<P> {
             jwt: self.jwt.clone(),
             product: Arc::clone(&self.product),
             settings: self.settings.clone(),
+            codes: self.codes.clone(),
         }
     }
 }
@@ -80,6 +84,7 @@ pub struct AccountSession {
 /// An account row, locked.
 pub(super) struct LockedAccount {
     status: String,
+    suspension_reason: Option<String>,
     pub security_version: i32,
     /// Folded.
     pub address: String,
@@ -132,6 +137,7 @@ impl<P: AccountProduct> Accounts<P> {
             jwt,
             product: Arc::new(product),
             settings,
+            codes: None,
         })
     }
 
@@ -230,9 +236,10 @@ impl LockedAccount {
         if found.is_none() {
             return Ok(None);
         }
-        let (status, security_version, address, now) = sqlx::query_as(
+        let (status, suspension_reason, security_version, address, now) = sqlx::query_as(
             r#"
-            SELECT status, security_version, lower(btrim(email) COLLATE "C"), clock_timestamp()
+            SELECT status, suspension_reason, security_version,
+                   lower(btrim(email) COLLATE "C"), clock_timestamp()
             FROM auth.users WHERE id = $1
             "#,
         )
@@ -241,6 +248,7 @@ impl LockedAccount {
         .await?;
         Ok(Some(Self {
             status,
+            suspension_reason,
             security_version,
             address,
             now,
@@ -249,6 +257,24 @@ impl LockedAccount {
 
     pub(super) fn check_status(&self) -> Result<(), (&'static str, &'static str)> {
         account_status(&self.status)
+    }
+
+    /// As [`check_status`](Self::check_status), but a reset may go ahead on a
+    /// suspension it is allowed to lift.
+    pub(super) fn check_may_reset(
+        &self,
+        settings: &CodeSettings,
+    ) -> Result<(), (&'static str, &'static str)> {
+        let lifts = self.status == "suspended"
+            && self
+                .suspension_reason
+                .as_ref()
+                .is_some_and(|reason| settings.reset_lifts.contains(reason));
+        if lifts {
+            Ok(())
+        } else {
+            self.check_status()
+        }
     }
 }
 

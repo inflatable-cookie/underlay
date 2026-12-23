@@ -132,8 +132,9 @@ impl<P: AccountProduct> Accounts<P> {
 
         let status: String = sqlx::query_scalar("SELECT status FROM auth.users WHERE id = $1")
             .bind(account.into_inner())
-            .fetch_one(&mut *conn)
-            .await?;
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(AuthError::SessionRevoked)?;
         if let Err(refusal) = account_status(&status) {
             end_one(conn, session.id(), "revoked", refusal.1).await?;
             return Ok(Refreshed::Ended(refuse_status(refusal)));

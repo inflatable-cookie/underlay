@@ -183,6 +183,19 @@ impl RateLimitBackend for PostgresBackend {
         key: &str,
         config: &RateLimitConfig,
     ) -> Result<RateLimitResult> {
+        self.check_and_increment_on(&self.pool, key, config).await
+    }
+}
+
+impl PostgresBackend {
+    /// [`check_and_increment`](RateLimitBackend::check_and_increment) on a
+    /// connection the caller holds, so the count commits with its transaction.
+    pub(crate) async fn check_and_increment_on(
+        &self,
+        executor: impl sqlx::PgExecutor<'_>,
+        key: &str,
+        config: &RateLimitConfig,
+    ) -> Result<RateLimitResult> {
         if config.max_requests() == 0 {
             let retry_after = config.window().max(std::time::Duration::from_secs(1));
             return Ok(RateLimitResult::denied(0, retry_after));
@@ -228,7 +241,7 @@ impl RateLimitBackend for PostgresBackend {
             .bind(key)
             .bind(config.window().as_secs_f64())
             .bind(max_requests)
-            .fetch_optional(&self.pool)
+            .fetch_optional(executor)
             .await
             .map_err(Self::map_err)?;
 
