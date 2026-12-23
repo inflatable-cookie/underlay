@@ -99,6 +99,56 @@ imports and re-exports. Framework-free implementations under `patterns` that
 back core subpaths are classified as core by file. Svelte files may import
 either layer.
 
+#### SvelteKit requirement by subpath
+
+Rule: *code that doesn't navigate or read page state must be importable without
+SvelteKit.*
+
+`@sveltejs/kit` (`^3.0.0`) is optional in `package.json`
+`peerDependenciesMeta`. Only the five subpaths below import SvelteKit 3
+(`$app/*` or `@sveltejs/kit`), enforced by
+[`ts/tests/sveltekit-subpath-imports.test.ts`](../../../ts/tests/sveltekit-subpath-imports.test.ts):
+
+| Subpath | SvelteKit 3 imports | Why |
+| --- | --- | --- |
+| `./client/navigation` | `$app/env`, `$app/navigation` (value) | Navigates with SvelteKit `goto` and checks `browser` |
+| `./client/sveltekit` | `@sveltejs/kit`, `@sveltejs/kit/hooks` (type-only) | Types SvelteKit `Cookies`, `RequestEvent`, and `Handle` |
+| `./client` | `@sveltejs/kit`, `@sveltejs/kit/hooks` (type-only) | Barrel re-exports `./sveltekit`; its other 14 re-exports are SvelteKit-free |
+| `./patterns` | `$app/env`, `$app/navigation`, `$app/state` (value) | Exports `SpaFormShell`, `createEntityListState`, `createPageListQueryState`, `createUnsavedChangesGuard`, and `UnsavedChangesDialog`; its other re-exports are SvelteKit-free |
+| `./templates` | `$app/env`, `$app/navigation`, `$app/state` (value) | 10 of 69 re-exports reach SvelteKit (9 via `client/navigation`; `EntityRelationField.svelte` reaches `$app/state` only through the `./patterns` barrel) |
+
+All other public subpaths in `package.json` `exports` import neither `$app/*`
+nor `@sveltejs/kit` (including type-only imports):
+
+- **Config and server (3):** `./config`, `./server`, `./server/config-stack`
+- **Runtime (16):** `./runtime`, `./runtime/ai`, `./runtime/auth`,
+  `./runtime/browser`, `./runtime/collections`, `./runtime/data`,
+  `./runtime/feedback`, `./runtime/forms`, `./runtime/media`,
+  `./runtime/media/detail`, `./runtime/media/types`, `./runtime/media/upload`,
+  `./runtime/navigation`, `./runtime/relations`, `./runtime/reorder`,
+  `./runtime/selection`
+- **Client (16):** `./client/auth`, `./client/auth-types`,
+  `./client/envelopes`, `./client/errors`, `./client/format`, `./client/http`,
+  `./client/media`, `./client/page-lists`, `./client/pagination`,
+  `./client/query`, `./client/restore`, `./client/route-protection`,
+  `./client/session`, `./client/suggestions`, `./client/types`,
+  `./client/useAuth`
+- **Nightfire and styles (3):** `./nightfire/editor`, `./nightfire/media`,
+  `./styles`
+- **Testing and tools (7):** `./testing`, `./tools/env-authority`,
+  `./tools/guardrails`, `./tools/guardrails-config`,
+  `./tools/templates/banned-apis`, `./tools/templates/sveltekit-ssr`,
+  `./tools/workspace-shape`
+- **Utils (5):** `./utils/html`, `./utils/i18n`, `./utils/sequence`,
+  `./utils/slug`, `./utils/webauthn`
+- **CSS (4):** `./styles/base.css`, `./styles/forms.css`,
+  `./styles/optimistic.css`, `./styles/tokens.css`
+
+Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 50
+TS/JS subpaths and 4 CSS subpaths above (subject to their other optional peers,
+such as Svelte 5, Zod, Poodle, or Nightfire). They cannot import `./client`,
+`./client/navigation`, `./client/sveltekit`, `./patterns`, or `./templates`.
+
 ### Runtime subpath model
 
 The `runtime/*` surface is retained, but mostly as curated subpath barrels over
@@ -245,7 +295,8 @@ The current runtime domains are:
   selection, list controller, batch actions, pagination helpers; retained as
   the aggregate compatibility path for lower collection workflow helpers
 - `runtime/feedback`: toasts, clipboard, banner, optimistic helpers
-- `runtime/forms`: form helpers and validated-form exports
+- `runtime/forms`: form helpers, validated-form exports, and
+  `createSerializedAutosave` with its types (free of SvelteKit)
 - `runtime/media`: blob/media upload, media DTO, and retained media-detail
   helper surface; retained as the aggregate compatibility path for media
   workflow helpers

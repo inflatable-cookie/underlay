@@ -6,17 +6,22 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
-- `createSerializedAutosave` in `@inflatable-cookie/underlay/patterns` saves
-  edits to a server one at a time. It retries failures, resends a save whose
-  outcome is unknown before anything newer, and stops on a conflict. Impact
-  class: `additive`. See the
-  [form helpers guide](../docs/guides/096-form-helpers.md#autosaving-to-a-server).
+- `createSerializedAutosave` in `@inflatable-cookie/underlay/runtime/forms`
+  saves edits to a server one at a time. It retries failures, resends a save
+  whose outcome is unknown before anything newer, and stops on a conflict. It
+  has no SvelteKit dependency and is not exported from
+  `@inflatable-cookie/underlay/patterns`; `@sveltejs/kit` is optional in
+  `peerDependenciesMeta`. Impact class: `additive`. See the
+  [form helpers guide](../docs/guides/096-form-helpers.md#autosaving-to-a-server)
+  and [contract 090](../docs/knowledge/contracts/090-ts-runtime-and-client-orchestration.md#sveltekit-requirement-by-subpath)
+  for which subpaths require SvelteKit 3.
 
   To adopt it in a consumer app that has its own copy:
 
-  1. Import `createSerializedAutosave` from `@inflatable-cookie/underlay/patterns`
-     and delete the local copy. Keep `isDefinitiveRefusal`,
-     `provesNotCommitted` and `leavesDraftUnsettled`; they are now app rules.
+  1. Import `createSerializedAutosave` from
+     `@inflatable-cookie/underlay/runtime/forms` and delete the local copy. Keep
+     `isDefinitiveRefusal`, `provesNotCommitted` and `leavesDraftUnsettled`;
+     they are now app rules.
   2. Pass `provesNotCommitted` in the options of both callers. Without it, a
      refused invalid answer is retried.
   3. Replace `resume(null)` with `drop()`. Where the argument may be `null`, call

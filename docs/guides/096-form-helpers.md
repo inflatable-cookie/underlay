@@ -48,7 +48,7 @@ banner error.
 | `createLocalSearchFns()` | `@inflatable-cookie/underlay/runtime/relations` | Search/suggest for app-local selector shells |
 | `slugify` / `validateSlug` | `@inflatable-cookie/underlay/utils/slug` | Pure slug helpers for app-owned slug fields |
 | `useValidatedForm()` | `@inflatable-cookie/underlay/runtime/forms` | Lightweight Zod-backed client-side form orchestration |
-| `createSerializedAutosave()` | `@inflatable-cookie/underlay/patterns` | Save edits to a server in order, with retries and conflict stop |
+| `createSerializedAutosave()` | `@inflatable-cookie/underlay/runtime/forms` | Save edits to a server in order, with retries and conflict stop (no SvelteKit required) |
 | `Tabs` | `@inflatable-cookie/poodle-svelte` | Multi-section form tabs |
 | `getNextLetter()` | `@inflatable-cookie/underlay/utils/sequence` | Next letter in sequence |
 | `getNextNumber()` | `@inflatable-cookie/underlay/utils/sequence` | Next number in sequence |
@@ -99,10 +99,11 @@ Use it as the form-state owner rather than alongside hidden field registries:
 Use `createSerializedAutosave()` when each edit is saved to a server and none
 may be lost. It sends one save at a time, retries failures, and stops on a
 conflict. For a local copy of an unsent form, use `createFormState()` with
-`autoSave` instead.
+`autoSave` instead. Import it from `@inflatable-cookie/underlay/runtime/forms`;
+it has no SvelteKit dependency.
 
 ```typescript
-import { createSerializedAutosave } from "@inflatable-cookie/underlay/patterns";
+import { createSerializedAutosave } from "@inflatable-cookie/underlay/runtime/forms";
 
 type Step = { answer: string | null; requestKey: string };
 
