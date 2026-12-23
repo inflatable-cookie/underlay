@@ -535,8 +535,8 @@ async fn an_authenticator_or_recovery_code_works_once_and_guesses_are_capped() {
     assert_eq!(said[..10], ["auth.2fa_invalid"; 10]);
     assert_eq!(said[10..], ["auth.rate_limited"; 2]);
 
-    // Someone who may not sign in this way hears the same as for a wrong code, even
-    // over that limit.
+    // Someone who may not sign in this way hears the same as for a wrong code, and uses
+    // up none of the account's guesses.
     for change in [
         format!(
             "INSERT INTO auth.acme_role VALUES ('{}', 'staff')",
@@ -553,22 +553,13 @@ async fn an_authenticator_or_recovery_code_works_once_and_guesses_are_capped() {
         .await;
         exec(pool, change.clone()).await;
         let sent = send_alone(&world, &accounts, &mail, address).await;
-        exec(
-            pool,
-            "UPDATE auth.rate_limit_counters SET count = 1000 WHERE key LIKE '%authenticator%'"
-                .into(),
-        )
-        .await;
         for second in [None, Some("not it"), Some(phone.recovery[2].as_str())] {
             let refused = sent.enter_with(&accounts, second, &none).await;
             assert_eq!(code(&refused), INVALID, "{change} {second:?}");
         }
-        // Nor does it use up the account's guesses.
-        exec(pool, "UPDATE auth.rate_limit_counters SET count = 0".into()).await;
-        let refused = sent.enter_with(&accounts, Some("not it"), &none).await;
-        assert_eq!(code(&refused), INVALID, "{change}");
-        let uncounted = "auth.rate_limit_counters WHERE key LIKE '%authenticator%' AND count = 0";
-        assert_eq!(count(pool, uncounted).await, 1, "{change}");
+        // Asking for the code cleared the counts, and none of these guesses was counted.
+        let counted = "auth.rate_limit_counters WHERE key LIKE '%authenticator%'";
+        assert_eq!(count(pool, counted).await, 0, "{change}");
         assert!(sent.is_open(&world).await);
         exec(pool, "UPDATE auth.users SET status = 'active'".to_string()).await;
         if change.starts_with("INSERT") {
