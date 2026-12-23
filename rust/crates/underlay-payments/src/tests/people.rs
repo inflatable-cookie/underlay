@@ -286,7 +286,7 @@ async fn someone_deleted_while_buying_is_on_no_row() {
     }
 }
 
-/// The way back from subscriptions is this build without the feature. Their rows
+/// The feature was turned off after someone subscribed. Their rows
 /// are still there.
 #[cfg(not(feature = "subscriptions"))]
 #[tokio::test]

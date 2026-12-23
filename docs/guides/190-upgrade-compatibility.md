@@ -267,7 +267,8 @@ Underlay does not bring over subscriptions you already sold. If you have any, as
 
 1. Turn on the feature, and copy
    [`0002_create_subscription_tables.sql`](../../rust/crates/underlay-payments/migrations/0002_create_subscription_tables.sql)
-   into your migrations. It only adds, and is safe to run twice.
+   into your migrations. It only adds, and is safe to run twice. If you were already in Switch,
+   watch `moving()` as in step 2: the hook waits for every subscription event your code finished.
 2. Give a restricted key `subscription_read`.
 3. Implement `subscription_changed`.
 4. For a new one, call `expect_subscription` and `may_ask_subscription` as you do for a payment. Put
@@ -304,7 +305,8 @@ Underlay does not bring over subscriptions you already sold. If you have any, as
   exact start and end. If you collect the money outside the subscription, access stays off until the
   next renewal. Give it yourself.
 
-Once you have sold one, leave the feature on.
+Once you have sold one, leave the feature on. With it off, `forget_person` no longer refuses for a
+live subscription, an export leaves them out, and `subscription_changed` misses refunds.
 
 ## Adopting the privacy register, step 1
 
