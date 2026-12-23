@@ -265,7 +265,11 @@ fn exported(table: &str, found: &str, kept_as_hash: bool, row: Value) -> Option<
     let by_staff = row.get("released_by").is_some_and(|by| !by.is_null());
     row.retain(|column, _| columns.contains(&column.as_str()));
     if *table == "suppression" {
-        let by = if by_staff { "support".into() } else { Value::Null };
+        let by = if by_staff {
+            "support".into()
+        } else {
+            Value::Null
+        };
         row.insert("released_by".into(), by);
     }
     Some(ExportedRow {

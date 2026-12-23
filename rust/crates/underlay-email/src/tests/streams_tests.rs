@@ -164,8 +164,15 @@ async fn service_and_optional_mail_stay_apart() {
     ] {
         let mut spaced = stream(Fake::new(None, MailAccount::Live), "mail@example.com", live);
         spaced.from.email = two.into();
-        let same = pair(stream(Fake::new(None, MailAccount::Live), one, live), spaced);
-        assert_eq!(same.await.unwrap_err().code(), "mail_sender_shared", "{two}");
+        let same = pair(
+            stream(Fake::new(None, MailAccount::Live), one, live),
+            spaced,
+        );
+        assert_eq!(
+            same.await.unwrap_err().code(),
+            "mail_sender_shared",
+            "{two}"
+        );
     }
 
     let differ = pair(

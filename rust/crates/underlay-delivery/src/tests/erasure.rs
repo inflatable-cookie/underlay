@@ -43,23 +43,35 @@ async fn export(bench: &Bench, who: &Subject) -> SubjectExport {
 
 /// Ann and Bo share an inbox. A contact there cannot be told from either.
 async fn filled(bench: &Bench) -> [Uuid; 4] {
-    let queued = bench.message(Some(ANN), SHARED, "newsletter", "queued").await;
-    let sending = bench.message(Some(ANN), "ann@example.com", "sign_in", "sending").await;
+    let queued = bench
+        .message(Some(ANN), SHARED, "newsletter", "queued")
+        .await;
+    let sending = bench
+        .message(Some(ANN), "ann@example.com", "sign_in", "sending")
+        .await;
     let contact = bench.message(None, SHARED, "newsletter", "sent").await;
-    let bos = bench.message(Some(BO), SHARED, "newsletter", "queued").await;
+    let bos = bench
+        .message(Some(BO), SHARED, "newsletter", "queued")
+        .await;
     for (key, message) in [("a", sending), ("b", bos)] {
         let soft = event(EventKind::SoftBounce, key, Some(message), SHARED);
         bench.delivery.record_event(&soft).await.unwrap();
     }
     let lost = event(EventKind::Complaint, "c", None, SHARED);
     bench.delivery.record_event(&lost).await.unwrap();
-    for owner in [StopOwner::Person(ANN), StopOwner::Contact, StopOwner::Person(BO)] {
+    for owner in [
+        StopOwner::Person(ANN),
+        StopOwner::Contact,
+        StopOwner::Person(BO),
+    ] {
         suppress(bench, off(owner)).await.unwrap();
     }
     bench
-        .run("UPDATE delivery.message SET status = 'queued' WHERE purpose = 'newsletter'
+        .run(
+            "UPDATE delivery.message SET status = 'queued' WHERE purpose = 'newsletter'
               AND person_id IS NOT NULL;
-              UPDATE delivery.message SET status = 'sending' WHERE purpose = 'sign_in'")
+              UPDATE delivery.message SET status = 'sending' WHERE purpose = 'sign_in'",
+        )
         .await;
     [queued, sending, contact, bos]
 }
@@ -78,20 +90,37 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
     };
     assert_eq!(messages.marked, [queued, sending, contact]);
     assert_eq!(messages.cancelled, [queued]);
-    assert_eq!(events.marked.len(), 2, "hers, and the one that named nobody");
-    assert_eq!(stops.marked.len(), 3, "hers, the contact's and the complaint");
+    assert_eq!(
+        events.marked.len(),
+        2,
+        "hers, and the one that named nobody"
+    );
+    assert_eq!(
+        stops.marked.len(),
+        3,
+        "hers, the contact's and the complaint"
+    );
     assert_eq!(bench.status(sending).await, "sending");
     assert_eq!(bench.status(bos).await, "queued");
 
     // Held: nothing sends to her, and every stop still stops.
-    assert_eq!(bench.check(Some(ANN), "new@example.com", "sign_in").await, StopCheck::Erased);
-    assert_eq!(bench.check(None, SHARED, "newsletter").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(Some(ANN), "new@example.com", "sign_in").await,
+        StopCheck::Erased
+    );
+    assert_eq!(
+        bench.check(None, SHARED, "newsletter").await,
+        StopCheck::Stopped
+    );
 
     let before = bench.rows("message").await;
     for kind in [EraseKind::Stops, EraseKind::Messages] {
         let receipt = erase(&bench, 1, kind).await.unwrap();
         let text = serde_json::to_string(&receipt).unwrap();
-        assert!(!text.contains('@') && !text.contains(&ANN.to_string()), "{text}");
+        assert!(
+            !text.contains('@') && !text.contains(&ANN.to_string()),
+            "{text}"
+        );
         let again = erase(&bench, 1, kind).await.unwrap();
         assert!(again.repeated && again.tables.is_empty());
         assert_eq!((again.at, again.kind), (receipt.at, receipt.kind));
@@ -105,16 +134,29 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
         for column in ["person_id", "address", "inputs"] {
             assert_eq!(after[column], Value::Null);
         }
-        for column in ["address_hash", "dedupe_hash", "status", "purpose", "created_at"] {
+        for column in [
+            "address_hash",
+            "dedupe_hash",
+            "status",
+            "purpose",
+            "created_at",
+        ] {
             assert_eq!(after[column], before[column], "{column}");
         }
     }
     let of = |rows: Vec<Value>, column: &str, id: Uuid| {
         let id = json!(id);
-        rows.into_iter().filter(|row| row[column] == id).collect::<Vec<_>>()
+        rows.into_iter()
+            .filter(|row| row[column] == id)
+            .collect::<Vec<_>>()
     };
     for attempt in of(bench.rows("attempt").await, "message_id", sending) {
-        for column in ["address", "address_hash", "content_hash", "provider_message_id"] {
+        for column in [
+            "address",
+            "address_hash",
+            "content_hash",
+            "provider_message_id",
+        ] {
             assert_eq!(attempt[column], Value::Null);
         }
     }
@@ -124,11 +166,21 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
         assert_ne!(row["event_hash"], Value::Null, "a repeat is still a repeat");
     }
     let stops = of(bench.rows("suppression").await, "erasure_id", erasure);
-    assert_eq!(stops.len(), 2, "her unsubscribe and the contact's became one");
+    assert_eq!(
+        stops.len(),
+        2,
+        "her unsubscribe and the contact's became one"
+    );
     for stop in stops {
-        assert_eq!((&stop["address"], &stop["person_id"]), (&Value::Null, &Value::Null));
+        assert_eq!(
+            (&stop["address"], &stop["person_id"]),
+            (&Value::Null, &Value::Null)
+        );
     }
-    assert_eq!(bench.check(Some(BO), SHARED, "newsletter").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(Some(BO), SHARED, "newsletter").await,
+        StopCheck::Stopped
+    );
     bench.done().await;
 }
 
@@ -142,8 +194,8 @@ async fn a_late_event_adds_only_a_stop_and_puts_no_address_back() {
     bench.delivery.record_event(&late).await.unwrap();
     let _ = erase(&bench, 1, EraseKind::Messages).await.unwrap();
     for (key, kind) in [("b", EventKind::HardBounce), ("c", EventKind::Complaint)] {
-        let late = event(kind, key, Some(message), SHARED)
-            .with_provider_message_id(Some("pm-1".into()));
+        let late =
+            event(kind, key, Some(message), SHARED).with_provider_message_id(Some("pm-1".into()));
         bench.delivery.record_event(&late).await.unwrap();
         bench.delivery.record_event(&late).await.unwrap();
     }
@@ -161,8 +213,13 @@ async fn a_late_event_adds_only_a_stop_and_puts_no_address_back() {
         assert_eq!(event["provider_message_id"], Value::Null);
     }
     let changes = bench.acme.changes.lock().unwrap().clone();
-    assert!(changes.iter().all(|change| change.person_id.is_none() && change.address.is_none()));
-    assert_eq!(bench.check(None, SHARED, "sign_in").await, StopCheck::Stopped);
+    assert!(changes
+        .iter()
+        .all(|change| change.person_id.is_none() && change.address.is_none()));
+    assert_eq!(
+        bench.check(None, SHARED, "sign_in").await,
+        StopCheck::Stopped
+    );
     // A stop of hers added later is kept as a hash too.
     suppress(&bench, off(StopOwner::Person(ANN))).await.unwrap();
     assert_eq!(bench.rows("suppression").await.len(), 3);
@@ -185,8 +242,16 @@ async fn repeats_and_wrong_ids_change_nothing() {
         (2, ann(), "delivery.erasure_exists"),
         (1, Subject::person(BO), "delivery.erasure_differs"),
         (1, Subject::person(ANN), "delivery.erasure_differs"),
-        (1, ann().with_address(address("x@example.com")), "delivery.erasure_differs"),
-        (1, Subject::contact(address(SHARED)), "delivery.erasure_differs"),
+        (
+            1,
+            ann().with_address(address("x@example.com")),
+            "delivery.erasure_differs",
+        ),
+        (
+            1,
+            Subject::contact(address(SHARED)),
+            "delivery.erasure_differs",
+        ),
     ] {
         assert_eq!(start(&bench, id, &who).await.unwrap_err().code(), code);
     }
@@ -195,7 +260,11 @@ async fn repeats_and_wrong_ids_change_nothing() {
     let who = Subject::contact(address(SHARED));
     let id = Uuid::from_u128(3);
     let mut tx = bench.pool().begin().await.unwrap();
-    let lost = bench.delivery.forget_person(&mut tx, id, &who).await.unwrap();
+    let lost = bench
+        .delivery
+        .forget_person(&mut tx, id, &who)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     let kept = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
     let tables = |all: &[ErasureReceipt]| all.iter().map(|r| r.tables.clone()).collect::<Vec<_>>();
@@ -230,7 +299,10 @@ async fn one_call_leaves_the_same_rows_as_separate_ones_at_once() {
     // Two at once: one does it and the other repeats it.
     let call = || async { committed!(one, |conn| one.delivery.forget_person(conn, id, &who)) };
     let (a, b) = tokio::join!(call(), call());
-    let repeated: Vec<_> = [a.unwrap(), b.unwrap()].iter().map(|r| r[0].repeated).collect();
+    let repeated: Vec<_> = [a.unwrap(), b.unwrap()]
+        .iter()
+        .map(|r| r[0].repeated)
+        .collect();
     assert_ne!(repeated[0], repeated[1]);
     let _ = start(&many, 1, &ann()).await.unwrap();
     let _ = erase(&many, 1, EraseKind::Stops).await.unwrap();
@@ -244,32 +316,69 @@ async fn one_call_leaves_the_same_rows_as_separate_ones_at_once() {
 #[ignore = "requires Postgres"]
 async fn an_export_shows_their_rows_and_nobody_elses() {
     let bench = bench().await;
-    let [_, _, contact, bos] = filled(&bench).await;
-    let addresses =
-        committed!(bench, |conn| bench.delivery.subject_addresses(conn, ANN)).unwrap();
-    let addresses: Vec<_> = addresses.iter().map(|address| address.email.as_str()).collect();
+    let [queued, _, contact, bos] = filled(&bench).await;
+    let addresses = committed!(bench, |conn| bench.delivery.subject_addresses(conn, ANN)).unwrap();
+    let addresses: Vec<_> = addresses
+        .iter()
+        .map(|address| address.email.as_str())
+        .collect();
     assert_eq!(addresses, ["ann@example.com", SHARED]);
 
+    // An event can name an address we did not send to.
+    let bounce = event(
+        EventKind::HardBounce,
+        "d",
+        Some(queued),
+        "other@example.com",
+    );
+    bench.delivery.record_event(&bounce).await.unwrap();
+    let found = committed!(bench, |conn| bench.delivery.subject_addresses(conn, ANN)).unwrap();
+    assert!(found
+        .iter()
+        .any(|address| address.email == "other@example.com"));
+
     let mut tx = bench.pool().begin().await.unwrap();
-    let error = bench.delivery.export_subject(&mut tx, &ann()).await.unwrap_err();
+    let error = bench
+        .delivery
+        .export_subject(&mut tx, &ann())
+        .await
+        .unwrap_err();
     assert_eq!(error.code(), "delivery.wrong_isolation");
     drop(tx);
 
     for cleared in [false, true] {
         if cleared {
             let id = Uuid::from_u128(1);
-            let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &ann())).unwrap();
+            let _ =
+                committed!(bench, |conn| bench.delivery.forget_person(conn, id, &ann())).unwrap();
         }
         let found = export(&bench, &ann()).await;
         assert!(found.others, "Bo is at that address too");
         assert!(!format!("{found:?} {:?}", found.rows).contains("example"));
         let text = serde_json::to_string(&found).unwrap();
-        for left_out in [&bos.to_string(), &BO.to_string(), "address_hash", "event_hash", "key_id", "others"] {
+        for left_out in [
+            &bos.to_string(),
+            &BO.to_string(),
+            "address_hash",
+            "event_hash",
+            "key_id",
+            "others",
+        ] {
             assert!(!text.contains(left_out), "{left_out}: {text}");
         }
-        let by = found.rows.iter().find(|row| row.values.get("id") == Some(&json!(contact)));
+        let by = found
+            .rows
+            .iter()
+            .find(|row| row.values.get("id") == Some(&json!(contact)));
         let by = by.unwrap().found_by;
-        assert_eq!(by, if cleared { FoundBy::Person } else { FoundBy::Address });
+        assert_eq!(
+            by,
+            if cleared {
+                FoundBy::Person
+            } else {
+                FoundBy::Address
+            }
+        );
         let tables: BTreeSet<_> = found.rows.iter().map(|row| row.table).collect();
         assert_eq!(tables.len(), if cleared { 6 } else { 4 });
     }

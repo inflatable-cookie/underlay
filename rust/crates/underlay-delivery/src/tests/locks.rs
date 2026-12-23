@@ -7,9 +7,7 @@ use sqlx::Connection;
 use underlay_email::ProviderStops;
 use uuid::Uuid;
 
-use super::product::{
-    address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO,
-};
+use super::product::{address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO};
 use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
@@ -27,15 +25,25 @@ fn next_key() -> HashKey {
 async fn start(bench: &Bench, keys: HashKeys, list: PurposeList) -> Result<Delivery, StartError> {
     let mut acme = Acme::new(false);
     acme.list = list;
-    started(bench.pool(), keys, Arc::new(acme), ProviderStops::NotSupported).await
+    started(
+        bench.pool(),
+        keys,
+        Arc::new(acme),
+        ProviderStops::NotSupported,
+    )
+    .await
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_changed_key_keeps_every_old_stop_and_repeats_none() {
     let bench = bench().await;
-    let new = start(&bench, held(Some(next_key())), purposes(1)).await.unwrap();
-    suppress(&bench, Stop::hard_bounce(address(INBOX))).await.unwrap();
+    let new = start(&bench, held(Some(next_key())), purposes(1))
+        .await
+        .unwrap();
+    suppress(&bench, Stop::hard_bounce(address(INBOX)))
+        .await
+        .unwrap();
     let bounce = event(EventKind::HardBounce, "e1", None, INBOX);
     bench.delivery.record_event(&bounce).await.unwrap();
     // The key is in settings only, so nothing changes yet.
@@ -44,9 +52,14 @@ async fn a_changed_key_keeps_every_old_stop_and_repeats_none() {
     new.promote_key("address-2").await.unwrap();
     new.promote_key("address-2").await.unwrap();
 
-    committed!(bench, |conn| new.suppress(conn, &Stop::hard_bounce(address(INBOX)))).unwrap();
+    committed!(bench, |conn| new
+        .suppress(conn, &Stop::hard_bounce(address(INBOX))))
+    .unwrap();
     assert_eq!(bench.count("delivery.suppression").await, 1);
-    assert_eq!(new.record_event(&bounce).await.unwrap(), EventResult::Repeated);
+    assert_eq!(
+        new.record_event(&bounce).await.unwrap(),
+        EventResult::Repeated
+    );
     let who = Recipient::contact(address(INBOX));
     let check = committed!(bench, |conn| new.check_stops(conn, &who, "sign_in")).unwrap();
     assert_eq!(check, StopCheck::Stopped);
@@ -66,10 +79,17 @@ async fn a_changed_key_keeps_every_old_stop_and_repeats_none() {
     ));
 
     for key in ["address-1", "address-2"] {
-        assert_eq!(new.remove_key(key).await.unwrap_err().code(), "delivery.key_in_use");
+        assert_eq!(
+            new.remove_key(key).await.unwrap_err().code(),
+            "delivery.key_in_use"
+        );
     }
-    bench.run("DELETE FROM delivery.suppression WHERE address_key_id = 'address-1'").await;
-    bench.run("UPDATE delivery.provider_event SET address_hash = NULL, address_key_id = NULL").await;
+    bench
+        .run("DELETE FROM delivery.suppression WHERE address_key_id = 'address-1'")
+        .await;
+    bench
+        .run("UPDATE delivery.provider_event SET address_hash = NULL, address_key_id = NULL")
+        .await;
     new.remove_key("address-1").await.unwrap();
     new.remove_key("address-1").await.unwrap();
     bench.done().await;
@@ -84,7 +104,9 @@ async fn every_stored_hash_names_a_key_made_for_its_use() {
         let one = event(EventKind::Complaint, key, message, INBOX);
         bench.delivery.record_event(&one).await.unwrap();
     }
-    suppress(&bench, off(StopOwner::Contact, "offers")).await.unwrap();
+    suppress(&bench, off(StopOwner::Contact, "offers"))
+        .await
+        .unwrap();
     let who = Subject::person(ANN).with_address(address(INBOX));
     let id = Uuid::from_u128(1);
     let _ = committed!(bench, |conn| bench.delivery.start_erasure(conn, id, &who)).unwrap();
@@ -102,8 +124,10 @@ async fn every_stored_hash_names_a_key_made_for_its_use() {
 async fn several_processes_start_at_once_and_agree() {
     let bench = bench().await;
     bench
-        .run("DELETE FROM delivery.hash_key; DELETE FROM delivery.purpose;
-              DELETE FROM delivery.marker")
+        .run(
+            "DELETE FROM delivery.hash_key; DELETE FROM delivery.purpose;
+              DELETE FROM delivery.marker",
+        )
         .await;
     // They hold two address keys. Only the first is stored.
     let one = || start(&bench, held(Some(next_key())), purposes(3));
@@ -121,18 +145,25 @@ async fn several_processes_start_at_once_and_agree() {
 #[ignore = "requires Postgres"]
 async fn only_a_key_change_gives_way() {
     let bench = bench().await;
-    let new = start(&bench, held(Some(next_key())), purposes(1)).await.unwrap();
+    let new = start(&bench, held(Some(next_key())), purposes(1))
+        .await
+        .unwrap();
     // Someone holds the shared lock and a person, then needs more locks while a
     // key change waits.
     let mut tx = bench.pool().begin().await.unwrap();
-    let who = [Recipient::person(ANN, Some(address(INBOX))), Recipient::person(BO, None)];
+    let who = [
+        Recipient::person(ANN, Some(address(INBOX))),
+        Recipient::person(BO, None),
+    ];
     new.lock_recipients(&mut tx, &who).await.unwrap();
     let promote = tokio::spawn({
         let new = new.clone();
         async move { new.promote_key("address-2").await }
     });
     tokio::time::sleep(Duration::from_millis(700)).await;
-    new.suppress(&mut tx, &off(StopOwner::Person(ANN), "offers")).await.unwrap();
+    new.suppress(&mut tx, &off(StopOwner::Person(ANN), "offers"))
+        .await
+        .unwrap();
     let other = Stop::complaint(address("c@example.com"));
     committed!(bench, |conn| new.suppress(conn, &other)).unwrap();
     assert!(!promote.is_finished());
@@ -149,17 +180,30 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     let mut conn = bench.pool().acquire().await.unwrap();
     let error = bench.delivery.suppress(&mut conn, &stop).await.unwrap_err();
     assert_eq!(error.code(), "delivery.no_transaction");
-    let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ").await.unwrap();
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ")
+        .await
+        .unwrap();
     let error = bench.delivery.suppress(&mut tx, &stop).await.unwrap_err();
     assert_eq!(error.code(), "delivery.wrong_isolation");
     drop(tx);
 
     let mut tx = conn.begin().await.unwrap();
-    sqlx::query("SET LOCAL lock_timeout = '1234ms'").execute(&mut *tx).await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '1234ms'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     bench.delivery.suppress(&mut tx, &stop).await.unwrap();
     let unknown = off(StopOwner::Contact, "nothing");
-    bench.delivery.suppress(&mut tx, &unknown).await.unwrap_err();
-    let limit: String = sqlx::query_scalar("SHOW lock_timeout").fetch_one(&mut *tx).await.unwrap();
+    bench
+        .delivery
+        .suppress(&mut tx, &unknown)
+        .await
+        .unwrap_err();
+    let limit: String = sqlx::query_scalar("SHOW lock_timeout")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
     assert_eq!(limit, "1234ms");
     // Everyone else waits for these locks, and gives up in time.
     let error = suppress(&bench, stop).await.unwrap_err();
@@ -200,7 +244,8 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             committed!(bench, |conn| delivery.forget_person(conn, id, &who)).map(drop)
         }
         6 => {
-            let old = crate::OldStop::new("old", off(StopOwner::Contact, "offers"), chrono::Utc::now());
+            let old =
+                crate::OldStop::new("old", off(StopOwner::Contact, "offers"), chrono::Utc::now());
             delivery.copy_stops(&[old]).await.map(drop)
         }
         _ => {
@@ -217,12 +262,16 @@ async fn every_pair_of_calls_can_meet() {
     for first in 0..8 {
         for second in first..8 {
             bench
-                .run("DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
+                .run(
+                    "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
                       DELETE FROM delivery.message; DELETE FROM delivery.erasure_kind;
-                      DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure")
+                      DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure",
+                )
                 .await;
             bench.message(Some(ANN), INBOX, "offers", "sent").await;
-            suppress(&bench, off(StopOwner::Contact, "offers")).await.unwrap();
+            suppress(&bench, off(StopOwner::Contact, "offers"))
+                .await
+                .unwrap();
             for round in 0..2 {
                 let results = tokio::join!(
                     call(&bench, first, round),
@@ -234,7 +283,11 @@ async fn every_pair_of_calls_can_meet() {
                 }
             }
             let check = bench.check(None, INBOX, "offers").await;
-            assert_eq!(check, StopCheck::Stopped, "{first} and {second} lost a stop");
+            assert_eq!(
+                check,
+                StopCheck::Stopped,
+                "{first} and {second} lost a stop"
+            );
         }
     }
     bench.done().await;
@@ -251,18 +304,37 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
     let bench = bench().await;
     let sign_in = || Purpose::new("sign_in", PurposeShape::service(&[Channel::Email]));
     let offers = || Purpose::new("offers", news(NeedsConsent));
-    let with = |version, purpose: Purpose| PurposeList::new(version, vec![sign_in(), offers(), purpose]);
+    let with =
+        |version, purpose: Purpose| PurposeList::new(version, vec![sign_in(), offers(), purpose]);
     let was = || news(NeedsConsent);
     let wider = PurposeShape::optional(NeedsConsent, &[Channel::Email, Channel::InApp]);
     for (list, problem) in [
         (with(0, Purpose::new("newsletter", was())), "at least 1"),
-        (with(1, Purpose::new("newsletter", wider.clone())), "version did not"),
-        (PurposeList::new(1, vec![sign_in(), offers()]), "missing from the list"),
-        (PurposeList::new(2, vec![sign_in(), offers()]), "missing from the list"),
-        (with(2, Purpose::new("newsletter", wider)), "more than before"),
-        (with(2, Purpose::new("newsletter", news(AllowedUntilStopped))), "more than before"),
         (
-            with(2, Purpose::new("newsletter", PurposeShape::service(&[Channel::Email]))),
+            with(1, Purpose::new("newsletter", wider.clone())),
+            "version did not",
+        ),
+        (
+            PurposeList::new(1, vec![sign_in(), offers()]),
+            "missing from the list",
+        ),
+        (
+            PurposeList::new(2, vec![sign_in(), offers()]),
+            "missing from the list",
+        ),
+        (
+            with(2, Purpose::new("newsletter", wider)),
+            "more than before",
+        ),
+        (
+            with(2, Purpose::new("newsletter", news(AllowedUntilStopped))),
+            "more than before",
+        ),
+        (
+            with(
+                2,
+                Purpose::new("newsletter", PurposeShape::service(&[Channel::Email])),
+            ),
             "more than before",
         ),
         // The reason given must be what it really was.
@@ -276,24 +348,37 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
         ),
         // Renaming is no way round it.
         (
-            with(2, Purpose::new("news", news(AllowedUntilStopped)).replacing("newsletter")),
+            with(
+                2,
+                Purpose::new("news", news(AllowedUntilStopped)).replacing("newsletter"),
+            ),
             "more than before",
         ),
-        (with(2, Purpose::new("news", was()).replacing("nothing")), "missing from the list"),
+        (
+            with(2, Purpose::new("news", was()).replacing("nothing")),
+            "missing from the list",
+        ),
     ] {
-        let error = start(&bench, held(None), list).await.unwrap_err().to_string();
+        let error = start(&bench, held(None), list)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(problem), "{problem}: {error}");
     }
     assert_eq!(bench.count("delivery.purpose").await, 3);
 
     // Renamed: a stop under either name counts for both, in old and new builds.
-    suppress(&bench, off(StopOwner::Person(ANN), "newsletter")).await.unwrap();
+    suppress(&bench, off(StopOwner::Person(ANN), "newsletter"))
+        .await
+        .unwrap();
     let renamed = with(2, Purpose::new("news", was()).replacing("newsletter"));
     let new = start(&bench, held(None), renamed.clone()).await.unwrap();
     let who = Recipient::contact(address(INBOX));
     let check = committed!(bench, |conn| new.check_stops(conn, &who, "news")).unwrap();
     assert_eq!(check, StopCheck::Stopped);
-    committed!(bench, |conn| new.suppress(conn, &off(StopOwner::Person(ANN), "news"))).unwrap();
+    committed!(bench, |conn| new
+        .suppress(conn, &off(StopOwner::Person(ANN), "news")))
+    .unwrap();
     assert_eq!(bench.count("delivery.suppression").await, 1);
     let old = start(&bench, held(None), purposes(1)).await.unwrap();
     let check = committed!(bench, |conn| old.check_stops(conn, &who, "newsletter")).unwrap();
@@ -303,7 +388,10 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
     start(&bench, held(None), renamed).await.unwrap();
 
     let lost = with(3, Purpose::new("news", was()));
-    let error = start(&bench, held(None), lost).await.unwrap_err().to_string();
+    let error = start(&bench, held(None), lost)
+        .await
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("no longer names"), "{error}");
     let loosened = Purpose::new("news", news(AllowedUntilStopped))
         .replacing("newsletter")
@@ -311,7 +399,39 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
     start(&bench, held(None), with(3, loosened)).await.unwrap();
     let agreed = Agreeing::Person(ANN);
     let lifted = committed!(bench, |conn| new.agreed_again(conn, &agreed, "news")).unwrap();
-    assert_eq!(lifted.stops.len(), 1, "agreeing under the new name lifts the old one");
+    assert_eq!(
+        lifted.stops.len(),
+        1,
+        "agreeing under the new name lifts the old one"
+    );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_service_purpose_made_optional_can_be_turned_off_in_an_older_build_too() {
+    let bench = bench().await;
+    let with = |version, purpose: Purpose| {
+        let kept = |key: &str, shape| Purpose::new(key, shape);
+        let service = PurposeShape::service(&[Channel::Email]);
+        let optional = || news(PurposeRule::NeedsConsent);
+        let mut list = vec![kept("sign_in", service)];
+        list.extend(["newsletter", "offers"].map(|key| kept(key, optional())));
+        list.push(purpose);
+        PurposeList::new(version, list)
+    };
+    let service = PurposeShape::service(&[Channel::Email]);
+    let before = start(&bench, held(None), with(2, Purpose::new("tips", service)))
+        .await
+        .unwrap();
+    let advice = Purpose::new("advice", news(PurposeRule::NeedsConsent)).replacing("tips");
+    let after = start(&bench, held(None), with(3, advice)).await.unwrap();
+    committed!(bench, |conn| after
+        .suppress(conn, &off(StopOwner::Contact, "advice")))
+    .unwrap();
+    let who = Recipient::contact(address(INBOX));
+    let check = committed!(bench, |conn| before.check_stops(conn, &who, "tips")).unwrap();
+    assert_eq!(check, StopCheck::Stopped);
     bench.done().await;
 }
 

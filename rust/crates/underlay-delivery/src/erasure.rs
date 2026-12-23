@@ -137,6 +137,10 @@ impl Delivery {
              UNION
              SELECT address FROM delivery.suppression
              WHERE person_id = $1 AND address IS NOT NULL
+             UNION
+             SELECT s.address FROM delivery.suppression s
+             JOIN delivery.message m ON m.id = s.message_id
+             WHERE m.person_id = $1 AND s.person_id IS NULL AND s.address IS NOT NULL
              ORDER BY 1",
         )
         .bind(person)
@@ -160,6 +164,8 @@ impl Delivery {
     ///
     /// Until consent lives here, also turn each withdrawal in the product's own
     /// tables into a stop with [`suppress`](Self::suppress), naming the erasure.
+    /// Call [`lock_recipients`](Self::lock_recipients) before this one, with the
+    /// person and every one of those addresses.
     pub async fn start_erasure(
         &self,
         conn: &mut PgConnection,

@@ -22,11 +22,13 @@ use tracing::subscriber::NoSubscriber;
 
 use crate::adapter::EmailAdapter;
 use crate::deliver::{
-    DeliveryOutcome, MessageKind, OutcomeReason, OutgoingEmail, StreamCheck,
-    MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
+    DeliveryOutcome, MessageKind, OutcomeReason, OutgoingEmail, StreamCheck, MESSAGE_ID_FIELD,
+    PROVIDER_CALL_TIME,
 };
 use crate::error::{EmailError, EmailResult};
-use crate::events::{clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops};
+use crate::events::{
+    clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops,
+};
 use crate::manager::SesConfig;
 use crate::types::{Email, EmailAddress, SendResult};
 

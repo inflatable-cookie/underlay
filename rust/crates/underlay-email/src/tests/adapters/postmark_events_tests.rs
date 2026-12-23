@@ -10,9 +10,10 @@ fn header(name: &str, password: &str) -> String {
 }
 
 fn read(body: &Value) -> Result<Vec<ProviderEvent>, EventRefused> {
-    PostmarkEvents::new("hooks", PASSWORD)
-        .unwrap()
-        .read(Some(&header("hooks", PASSWORD)), body.to_string().as_bytes())
+    PostmarkEvents::new("hooks", PASSWORD).unwrap().read(
+        Some(&header("hooks", PASSWORD)),
+        body.to_string().as_bytes(),
+    )
 }
 
 /// From Postmark's own examples, with the address replaced.
@@ -59,7 +60,11 @@ fn only_our_own_name_and_password_are_genuine() {
         Some(header("hooks", "").as_str()),
         Some(bearer.as_str()),
     ] {
-        assert_eq!(read(wrong).unwrap_err(), EventRefused::NotGenuine, "{wrong:?}");
+        assert_eq!(
+            read(wrong).unwrap_err(),
+            EventRefused::NotGenuine,
+            "{wrong:?}"
+        );
     }
     // Checked before the body is looked at.
     assert_eq!(
@@ -80,12 +85,21 @@ fn each_record_is_translated_by_the_reason_given() {
         (bounce("Bounce", "SoftBounce"), EventKind::SoftBounce),
         (bounce("Bounce", "Transient"), EventKind::SoftBounce),
         (bounce("Bounce", "SomethingNew"), EventKind::SoftBounce),
-        (bounce("Bounce", "ManuallyDeactivated"), EventKind::ProviderBlocked),
-        (bounce("SpamComplaint", "SpamComplaint"), EventKind::Complaint),
+        (
+            bounce("Bounce", "ManuallyDeactivated"),
+            EventKind::ProviderBlocked,
+        ),
+        (
+            bounce("SpamComplaint", "SpamComplaint"),
+            EventKind::Complaint,
+        ),
         // Never an unsubscribe, which a person could lift.
         (change(true, Some("HardBounce")), EventKind::HardBounce),
         (change(true, Some("SpamComplaint")), EventKind::Complaint),
-        (change(true, Some("ManualSuppression")), EventKind::Unsubscribed),
+        (
+            change(true, Some("ManualSuppression")),
+            EventKind::Unsubscribed,
+        ),
         (change(false, None), EventKind::ProviderUnblocked),
     ] {
         let events = read(&body).unwrap();

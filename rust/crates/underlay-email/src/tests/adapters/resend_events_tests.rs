@@ -16,7 +16,11 @@ fn sign(secret: &str, id: &str, timestamp: i64, body: &[u8]) -> String {
     format!("v1,{}", STANDARD.encode(mac.finalize().into_bytes()))
 }
 
-fn read_after(seconds: i64, signature: &str, body: &[u8]) -> Result<Vec<ProviderEvent>, EventRefused> {
+fn read_after(
+    seconds: i64,
+    signature: &str,
+    body: &[u8],
+) -> Result<Vec<ProviderEvent>, EventRefused> {
     ResendEvents::new(SECRET).unwrap().read_at(
         Some("msg_1"),
         Some(&SIGNED_AT.to_string()),
@@ -28,7 +32,11 @@ fn read_after(seconds: i64, signature: &str, body: &[u8]) -> Result<Vec<Provider
 
 fn read(body: &Value) -> Result<Vec<ProviderEvent>, EventRefused> {
     let body = body.to_string();
-    read_after(0, &sign(SECRET, "msg_1", SIGNED_AT, body.as_bytes()), body.as_bytes())
+    read_after(
+        0,
+        &sign(SECRET, "msg_1", SIGNED_AT, body.as_bytes()),
+        body.as_bytes(),
+    )
 }
 
 fn event(kind: &str, extra: Value) -> Value {
@@ -64,7 +72,10 @@ fn a_changed_unsigned_or_old_event_is_refused() {
     assert!(read_after(299, &good, body).is_ok());
     assert!(read_after(0, &format!("v1,AAAA v1a,BBBB {good}"), body).is_ok());
     for seconds in [301, -301, 86_400] {
-        assert_eq!(read_after(seconds, &good, body).unwrap_err(), EventRefused::TooOld);
+        assert_eq!(
+            read_after(seconds, &good, body).unwrap_err(),
+            EventRefused::TooOld
+        );
     }
     let other = "whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     for signature in [
@@ -92,7 +103,12 @@ fn a_changed_unsigned_or_old_event_is_refused() {
     let both = events.also_accept(other).unwrap();
     assert!(both.genuine("msg_1", "1", &sign(other, "msg_1", 1, body), body));
 
-    for secret in ["", "whsec_", "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", "whsec_c2hvcnQ="] {
+    for secret in [
+        "",
+        "whsec_",
+        "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+        "whsec_c2hvcnQ=",
+    ] {
         assert!(ResendEvents::new(secret).is_err(), "{secret}");
     }
 }
@@ -109,11 +125,17 @@ fn each_kind_is_translated() {
         (event("email.delivered", json!({})), EventKind::Delivered),
         (event("email.complained", json!({})), EventKind::Complaint),
         (
-            event("email.suppressed", json!({ "suppressed": { "type": "OnAccountSuppressionList" } })),
+            event(
+                "email.suppressed",
+                json!({ "suppressed": { "type": "OnAccountSuppressionList" } }),
+            ),
             EventKind::ProviderBlocked,
         ),
         (bounce("Permanent", "General"), EventKind::HardBounce),
-        (bounce("Permanent", "Suppressed"), EventKind::ProviderBlocked),
+        (
+            bounce("Permanent", "Suppressed"),
+            EventKind::ProviderBlocked,
+        ),
         (bounce("Temporary", "General"), EventKind::SoftBounce),
     ] {
         let events = read(&body).unwrap();

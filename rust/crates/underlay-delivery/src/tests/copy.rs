@@ -1,15 +1,15 @@
 //! Stops in two places, and getting them back after a restore.
 
 use chrono::{DateTime, TimeDelta, Utc};
-use underlay_email::{ProviderStop, ProviderStopReason, ProviderStops};
+use underlay_email::{EmailAddress, ProviderStop, ProviderStopReason, ProviderStops};
 use uuid::Uuid;
 
 use super::held;
 use super::product::{address, bench, bench_with, committed, started, Acme, Bench, ANN, BO};
 use super::stops::suppress;
 use crate::{
-    Agreeing, CopiedStops, OldStop, ReleaseReason, Stop, StopCheck, StopOwner, Subject,
-    SuppressionSource, UnreadStops,
+    Agreeing, CopiedStops, DeliveryAlert, OldStop, ReleaseReason, Stop, StopCheck, StopOwner,
+    Subject, SuppressionSource, UnreadStops,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -32,7 +32,9 @@ async fn copy(bench: &Bench, old: &[OldStop]) -> [u64; 4] {
 }
 
 async fn live(bench: &Bench) -> i64 {
-    bench.count("delivery.suppression WHERE released_at IS NULL").await
+    bench
+        .count("delivery.suppression WHERE released_at IS NULL")
+        .await
 }
 
 #[tokio::test]
@@ -56,16 +58,33 @@ async fn copying_twice_adds_nothing_and_a_lift_reaches_only_its_own_stop() {
         bounce("2", ago(40)).lifted(ago(10)),
     ];
     assert_eq!(copy(&bench, &old).await, [0, 0, 0, 2]);
-    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
     let later = [bounce("1", ago(50)).lifted(ago(5))];
     assert_eq!(copy(&bench, &later).await, [0, 0, 1, 0]);
     assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
+
+    // Its twin is still live there, so it is needed here now.
+    let twin = [bounce("2", ago(40))];
+    assert_eq!(copy(&bench, &twin).await, [1, 0, 0, 0]);
+    assert_eq!(copy(&bench, &twin).await, [0, 0, 0, 1]);
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
+    let lifted = [bounce("2", ago(40)).lifted(ago(4))];
+    assert_eq!(copy(&bench, &lifted).await, [0, 0, 1, 0]);
 
     // The old row as it was does not bring the stop back. A new one does.
     assert_eq!(copy(&bench, &[bounce("1", ago(50))]).await, [0, 0, 0, 1]);
     assert_eq!(copy(&bench, &[bounce("1", ago(1))]).await, [1, 0, 0, 0]);
     assert_eq!(copy(&bench, &[bounce("1", ago(1))]).await, [0, 0, 0, 1]);
-    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
 
     let reused = OldStop::new("3", Stop::complaint(address("x@example.com")), ago(1));
     let error = bench.delivery.copy_stops(&[reused]).await.unwrap_err();
@@ -85,20 +104,126 @@ async fn a_stop_written_to_both_places_is_known_and_lifted_in_both() {
             .fetch_one(bench.pool())
             .await
             .unwrap();
-    assert_eq!(copy(&bench, &[OldStop::new(&key, off(owner), at)]).await, [0, 0, 0, 1]);
+    assert_eq!(
+        copy(&bench, &[OldStop::new(&key, off(owner), at)]).await,
+        [0, 0, 0, 1]
+    );
     // An older row for the same stop is merged, and lifted along with it.
     let twin = OldStop::new("twin", off(owner), ago(9));
     assert_eq!(copy(&bench, &[twin]).await, [0, 1, 0, 0]);
     let agreed = Agreeing::Person(ANN);
-    let lifted =
-        committed!(bench, |conn| bench.delivery.agreed_again(conn, &agreed, "newsletter")).unwrap();
+    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &agreed,
+        "newsletter"
+    ))
+    .unwrap();
     assert_eq!(lifted.old_keys, [key, "twin".into()]);
+
+    // Lifted here, so the copy does not bring the merged one back.
+    let twin = OldStop::new("twin", off(owner), ago(9));
+    assert_eq!(copy(&bench, &[twin]).await, [0, 0, 0, 1]);
 
     // Rolled back, neither place has it.
     let mut tx = bench.pool().begin().await.unwrap();
-    bench.delivery.suppress(&mut tx, &off(StopOwner::Person(BO))).await.unwrap();
+    bench
+        .delivery
+        .suppress(&mut tx, &off(StopOwner::Person(BO)))
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
-    assert_eq!((live(&bench).await, bench.count("public.acme_stop").await), (0, 1));
+    assert_eq!(
+        (live(&bench).await, bench.count("public.acme_stop").await),
+        (0, 1)
+    );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_old_table_that_uses_a_row_again_never_loses_a_stop() {
+    let mut acme = Acme::new(true);
+    acme.one_row = true;
+    let bench = bench_with(acme).await;
+    let to = address(INBOX);
+    suppress(&bench, Stop::complaint(to.clone())).await.unwrap();
+    suppress(&bench, Stop::hard_bounce(to.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
+    let alerts = bench.acme.alerts.lock().unwrap().clone();
+    assert!(matches!(&alerts[..], [DeliveryAlert::OldRowShared { .. }]));
+
+    // Lifted and stopped again: the live stop takes the row over.
+    let stops = committed!(bench, |conn| bench.delivery.stops_at(conn, &to)).unwrap();
+    for stop in stops {
+        let reason = ReleaseReason::Asked;
+        let _ = committed!(bench, |conn| bench
+            .delivery
+            .release(conn, &to, stop.id, BO, reason, None))
+        .unwrap();
+    }
+    suppress(&bench, Stop::hard_bounce(to.clone()))
+        .await
+        .unwrap();
+    let named = "delivery.suppression WHERE released_at IS NULL AND import_key IS NOT NULL";
+    assert_eq!(bench.count(named).await, 1);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_old_row_that_became_a_wider_stop_is_copied_as_one() {
+    let bench = bench().await;
+    let row = |stop: fn(EmailAddress) -> Stop, at| OldStop::new("1", stop(address(INBOX)), at);
+    assert_eq!(
+        copy(&bench, &[row(Stop::complaint, ago(9))]).await,
+        [1, 0, 0, 0]
+    );
+    assert_eq!(
+        copy(&bench, &[row(Stop::hard_bounce, ago(9))]).await,
+        [1, 0, 0, 0]
+    );
+    assert_eq!(
+        copy(&bench, &[row(Stop::hard_bounce, ago(9))]).await,
+        [0, 0, 0, 1]
+    );
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
+    // Lifting the bounce leaves the complaint.
+    let lifted = row(Stop::hard_bounce, ago(9)).lifted(ago(1));
+    assert_eq!(copy(&bench, &[lifted]).await, [0, 0, 1, 0]);
+    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
+    assert_eq!(bench.check(None, INBOX, "offers").await, StopCheck::Stopped);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_old_row_already_merged_becomes_the_row_of_the_live_stop() {
+    let bench = bench().await;
+    suppress(&bench, Stop::hard_bounce(address(INBOX)))
+        .await
+        .unwrap();
+    let old = [OldStop::new("1", Stop::hard_bounce(address(INBOX)), ago(5))];
+    assert_eq!(copy(&bench, &old).await, [0, 1, 0, 0]);
+    let list = || async {
+        committed!(bench, |conn| bench.delivery.stops_to_copy_back(
+            conn,
+            ago(60),
+            9
+        ))
+        .unwrap()
+    };
+    let lacks = list().await.add[0].id;
+    committed!(bench, |conn| bench.delivery.stop_copied(conn, lacks, "1")).unwrap();
+    assert_eq!(list().await.add.len(), 0);
+    assert_eq!(copy(&bench, &old).await, [0, 0, 0, 1]);
     bench.done().await;
 }
 
@@ -106,33 +231,70 @@ async fn a_stop_written_to_both_places_is_known_and_lifted_in_both() {
 #[ignore = "requires Postgres"]
 async fn copying_back_lists_what_the_old_table_lacks_once() {
     let bench = bench().await;
-    suppress(&bench, Stop::hard_bounce(address(INBOX))).await.unwrap();
+    suppress(&bench, Stop::hard_bounce(address(INBOX)))
+        .await
+        .unwrap();
     suppress(&bench, off(StopOwner::Contact)).await.unwrap();
-    copy(&bench, &[OldStop::new("old", Stop::complaint(address(INBOX)), ago(5))]).await;
-    copy(&bench, &[OldStop::new("twin", Stop::complaint(address(INBOX)), ago(5))]).await;
+    copy(
+        &bench,
+        &[OldStop::new("old", Stop::complaint(address(INBOX)), ago(5))],
+    )
+    .await;
+    copy(
+        &bench,
+        &[OldStop::new(
+            "twin",
+            Stop::complaint(address(INBOX)),
+            ago(5),
+        )],
+    )
+    .await;
     let lost = super::product::event(crate::EventKind::HardBounce, "e", None, "x@example.com");
     bench.delivery.record_event(&lost).await.unwrap();
 
     let list = || async {
-        committed!(bench, |conn| bench.delivery.stops_to_copy_back(conn, ago(60), 100)).unwrap()
+        committed!(bench, |conn| bench.delivery.stops_to_copy_back(
+            conn,
+            ago(60),
+            100
+        ))
+        .unwrap()
     };
     let lacks = list().await;
-    assert_eq!((lacks.add.len(), lacks.lift.len(), lacks.only_here), (2, 0, 1));
+    assert_eq!(
+        (lacks.add.len(), lacks.lift.len(), lacks.only_here),
+        (2, 0, 1)
+    );
     for (number, stop) in lacks.add.iter().enumerate() {
         let key = format!("back-{number}");
-        committed!(bench, |conn| bench.delivery.stop_copied(conn, stop.id, &key)).unwrap();
-        let again = committed!(bench, |conn| bench.delivery.stop_copied(conn, stop.id, "other"));
+        committed!(bench, |conn| bench
+            .delivery
+            .stop_copied(conn, stop.id, &key))
+        .unwrap();
+        let again = committed!(bench, |conn| bench
+            .delivery
+            .stop_copied(conn, stop.id, "other"));
         assert_eq!(again.unwrap_err().code(), "delivery.stop_not_found");
     }
-    let bounce = lacks.add.iter().find(|stop| stop.reason == "hard_bounce").unwrap().id;
+    let bounce = lacks
+        .add
+        .iter()
+        .find(|stop| stop.reason == "hard_bounce")
+        .unwrap()
+        .id;
     let reason = ReleaseReason::AddressWorks;
     let to = address(INBOX);
-    let released =
-        committed!(bench, |conn| bench.delivery.release(conn, &to, bounce, BO, reason, None));
+    let released = committed!(bench, |conn| bench
+        .delivery
+        .release(conn, &to, bounce, BO, reason, None));
     let lacks = list().await;
     assert_eq!(lacks.add.len(), 0);
     let lifted: Vec<_> = lacks.lift.into_iter().map(|(key, _)| key).collect();
-    assert_eq!(lifted, released.unwrap().old_keys, "merged is never copied back");
+    assert_eq!(
+        lifted,
+        released.unwrap().old_keys,
+        "merged is never copied back"
+    );
     bench.done().await;
 }
 
@@ -149,20 +311,45 @@ async fn a_copy_respects_an_erasure_and_never_loses_the_stop() {
     let _ = committed!(bench, |conn| bench.delivery.start_erasure(conn, id, &who)).unwrap();
     // Held: marked, and a lift there no longer reaches it.
     assert_eq!(copy(&bench, &old).await, [2, 1, 0, 0]);
-    assert_eq!(bench.count("delivery.suppression WHERE erasure_id IS NULL").await, 0);
+    assert_eq!(
+        bench
+            .count("delivery.suppression WHERE erasure_id IS NULL")
+            .await,
+        0
+    );
     let lift = [old[0].clone().lifted(Utc::now())];
     assert_eq!(copy(&bench, &lift).await, [0, 0, 0, 1]);
 
-    let _ = committed!(bench, |conn| bench.delivery.erase(conn, id, crate::EraseKind::Stops)).unwrap();
+    let _ = committed!(bench, |conn| bench.delivery.erase(
+        conn,
+        id,
+        crate::EraseKind::Stops
+    ))
+    .unwrap();
     // Cleared: the stop stays, and no address comes back.
     for _ in 0..2 {
         assert_eq!(copy(&bench, &old).await, [0, 0, 0, 3]);
     }
-    assert_eq!(bench.count("delivery.suppression WHERE address IS NOT NULL").await, 0);
+    assert_eq!(
+        bench
+            .count("delivery.suppression WHERE address IS NOT NULL")
+            .await,
+        0
+    );
+    // Lifted by support since, so it is not brought back.
+    let to = address(INBOX);
+    let stops = committed!(bench, |conn| bench.delivery.stops_at(conn, &to)).unwrap();
+    let block = stops.iter().find(|stop| stop.scope == "all").unwrap().id;
+    let reason = ReleaseReason::Mistake;
+    let _ = committed!(bench, |conn| bench
+        .delivery
+        .release(conn, &to, block, BO, reason, None));
+    assert_eq!(copy(&bench, &old).await, [0, 0, 0, 3]);
+    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
     // A stop from after the start belongs to someone who came back.
     let new = OldStop::new("new", off(StopOwner::Contact), Utc::now());
     assert_eq!(copy(&bench, &[new]).await, [1, 0, 0, 0]);
-    assert_eq!(live(&bench).await, 3);
+    assert_eq!(live(&bench).await, 2);
     bench.done().await;
 }
 
@@ -183,31 +370,55 @@ async fn recovered_stops_are_hashes_and_one_lifted_since_stays_lifted() {
         stop("old@example.com", ProviderStopReason::HardBounce, 200),
     ]);
     let to = address("lifted@example.com");
-    suppress(&bench, Stop::hard_bounce(to.clone())).await.unwrap();
+    suppress(&bench, Stop::hard_bounce(to.clone()))
+        .await
+        .unwrap();
     let id = committed!(bench, |conn| bench.delivery.stops_at(conn, &to)).unwrap()[0].id;
     let reason = ReleaseReason::Mistake;
-    let _ = committed!(bench, |conn| bench.delivery.release(conn, &to, id, BO, reason, None));
+    let _ = committed!(bench, |conn| bench
+        .delivery
+        .release(conn, &to, id, BO, reason, None));
 
-    let delivery = started(bench.pool(), held(None), bench.acme.clone(), listed).await.unwrap();
+    let delivery = started(bench.pool(), held(None), bench.acme.clone(), listed)
+        .await
+        .unwrap();
     let first = delivery.recover_stops(ago(60)).await.unwrap();
     assert_eq!((first.added, first.already, first.unread.len()), (3, 1, 0));
     let again = delivery.recover_stops(ago(60)).await.unwrap();
     assert_eq!((again.added, again.already), (0, 4));
     let hashes = "delivery.suppression WHERE source = 'restore' AND address IS NULL";
     assert_eq!(bench.count(hashes).await, 3);
-    assert_eq!(bench.check(None, "a@example.com", "sign_in").await, StopCheck::Stopped);
-    assert_eq!(bench.check(None, "b@example.com", "sign_in").await, StopCheck::Clear);
-    assert_eq!(bench.check(None, "old@example.com", "sign_in").await, StopCheck::Clear);
+    assert_eq!(
+        bench.check(None, "a@example.com", "sign_in").await,
+        StopCheck::Stopped
+    );
+    assert_eq!(
+        bench.check(None, "b@example.com", "sign_in").await,
+        StopCheck::Clear
+    );
+    assert_eq!(
+        bench.check(None, "old@example.com", "sign_in").await,
+        StopCheck::Clear
+    );
 
     // A provider with no list, or no answer, is named.
     for (stops, try_again) in [
         (ProviderStops::NotSupported, false),
         (ProviderStops::Unavailable, true),
     ] {
-        let delivery = started(bench.pool(), held(None), bench.acme.clone(), stops).await.unwrap();
+        let delivery = started(bench.pool(), held(None), bench.acme.clone(), stops)
+            .await
+            .unwrap();
         let unread = delivery.recover_stops(ago(60)).await.unwrap().unread;
         let (provider, stream) = ("postmark", "service".into());
-        assert_eq!(unread, [UnreadStops { provider, stream, try_again }]);
+        assert_eq!(
+            unread,
+            [UnreadStops {
+                provider,
+                stream,
+                try_again
+            }]
+        );
     }
     bench.done().await;
 }

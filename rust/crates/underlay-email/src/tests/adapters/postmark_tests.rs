@@ -375,10 +375,26 @@ async fn the_streams_list_is_read_with_its_dates_or_not_at_all() {
     let (url, seen) = provider(Play::Reply(
         200,
         dump(json!([
-            listed("early@example.com", "HardBounce", "2019-12-17T04:59:59-05:00"),
-            listed("bounced@example.com", "HardBounce", "2019-12-17T05:00:00-05:00"),
-            listed("annoyed@example.com", "SpamComplaint", "2019-12-17T08:58:33-05:00"),
-            listed("left@example.com", "ManualSuppression", "2019-12-18T08:58:33-05:00")
+            listed(
+                "early@example.com",
+                "HardBounce",
+                "2019-12-17T04:59:59-05:00"
+            ),
+            listed(
+                "bounced@example.com",
+                "HardBounce",
+                "2019-12-17T05:00:00-05:00"
+            ),
+            listed(
+                "annoyed@example.com",
+                "SpamComplaint",
+                "2019-12-17T08:58:33-05:00"
+            ),
+            listed(
+                "left@example.com",
+                "ManualSuppression",
+                "2019-12-18T08:58:33-05:00"
+            )
         ])),
     ))
     .await;
@@ -410,7 +426,11 @@ async fn the_streams_list_is_read_with_its_dates_or_not_at_all() {
         Play::Reply(200, "{}".into()),
         Play::Reply(
             200,
-            dump(json!([listed("no address", "HardBounce", "2019-12-18T08:58:33-05:00")])),
+            dump(json!([listed(
+                "no address",
+                "HardBounce",
+                "2019-12-18T08:58:33-05:00"
+            )])),
         ),
         Play::CutAfter,
     ] {

@@ -36,7 +36,8 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// A stop was added, or asked for again. While the product still has a stop
     /// table of its own, write it there too and return that row's key.
     ///
-    /// The same key given to [`Delivery::copy_stops`](crate::Delivery::copy_stops)
+    /// Keep one old row for each stop. If the row belongs to another live stop, the
+    /// stop is still added here, and staff are alerted. The same key given to [`Delivery::copy_stops`](crate::Delivery::copy_stops)
     /// is then known. Return `None` to write nothing.
     async fn stop_added(
         &self,
@@ -124,6 +125,10 @@ pub enum DeliveryAlert {
     /// The same event came twice with different content. The second was ignored.
     #[error("{provider} sent an event again with different content")]
     EventConflict { provider: &'static str },
+    /// The product's old table has one row for two stops, so lifting one of them
+    /// there may leave the wrong one. Staff should compare the two tables.
+    #[error("stop {stop} shares its row in the old table with another stop")]
+    OldRowShared { stop: Uuid },
     /// Lifting our stop does not lift theirs. Staff do that at the provider.
     #[error("{provider} held back message {message_id} because of its own list")]
     ProviderBlocked {
@@ -138,6 +143,7 @@ impl DeliveryAlert {
         match self {
             Self::KeysWrong { .. } => "delivery.keys_wrong",
             Self::EventConflict { .. } => "delivery.event_conflict",
+            Self::OldRowShared { .. } => "delivery.old_row_shared",
             Self::ProviderBlocked { .. } => "delivery.provider_blocked",
         }
     }

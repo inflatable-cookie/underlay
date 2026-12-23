@@ -16,7 +16,8 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::stops::{
-    insert, keep, move_forward, optional_purpose, NewStop, Stop, StopOwner, MERGED,
+    attach_key, detach_key, insert, keep, lifted_since, lock_erasures, move_forward,
+    optional_purpose, NewStop, Stop, StopOwner, MERGED,
 };
 use crate::words::{ErasureKind, SuppressionReason, SuppressionSource};
 
@@ -122,9 +123,25 @@ struct Known {
     id: Uuid,
     address_key_id: String,
     address_hash: Vec<u8>,
+    scope: String,
+    reason: String,
+    person_id: Option<Uuid>,
+    erasure_id: Option<Uuid>,
     stopped_at: DateTime<Utc>,
     released_at: Option<DateTime<Utc>>,
-    erased: bool,
+    merged: bool,
+}
+
+/// An old row while it is copied, with every lock it needs.
+struct Copying<'a> {
+    old: &'a OldStop,
+    keys: &'a LiveKeys<'a>,
+    canonical: &'a CanonicalAddress,
+    lookup: &'a Lookup,
+    /// Every scope that means the same as the old one.
+    scopes: &'a [String],
+    person: Option<Uuid>,
+    erasure: Option<Uuid>,
 }
 
 impl Delivery {
@@ -139,26 +156,40 @@ impl Delivery {
     /// Rows before the one that failed were copied. Fix it and copy again.
     pub async fn copy_stops(&self, old: &[OldStop]) -> DeliveryResult<CopiedStops> {
         let keys: Vec<_> = old.iter().map(|old| old.key.as_str()).collect();
-        type Seen = (String, DateTime<Utc>, Option<DateTime<Utc>>);
+        // A merged row is done only while a live one still covers it.
+        type Seen = (
+            String,
+            String,
+            String,
+            DateTime<Utc>,
+            Option<DateTime<Utc>>,
+            bool,
+        );
         let seen: Vec<Seen> = sqlx::query_as(
-            "SELECT import_key, stopped_at, released_at FROM delivery.suppression
-             WHERE import_key = ANY($1)",
+            "SELECT k.import_key, k.scope, k.reason, k.stopped_at, k.released_at,
+                    coalesce(k.release_reason = 'merged', FALSE) AND NOT EXISTS (
+                        SELECT FROM delivery.suppression l
+                        WHERE l.released_at IS NULL AND l.address_key_id = k.address_key_id
+                            AND l.address_hash = k.address_hash AND l.scope = k.scope
+                            AND l.reason = k.reason AND coalesce(l.erasure_id, l.person_id)
+                                IS NOT DISTINCT FROM coalesce(k.erasure_id, k.person_id))
+             FROM delivery.suppression k WHERE k.import_key = ANY($1)",
         )
         .bind(&keys)
         .fetch_all(&self.pool)
         .await?;
-        let seen: HashMap<_, _> = seen
-            .into_iter()
-            .map(|(key, stopped_at, released_at)| (key, (stopped_at, released_at)))
-            .collect();
+        let seen: HashMap<_, _> = seen.into_iter().map(|row| (row.0.clone(), row)).collect();
 
         let mut copied = CopiedStops::default();
         for old in old {
             // Most rows are already here. The rest are looked at again under locks.
             let done = match (seen.get(&old.key), old.lifted_at) {
-                (Some((_, released_at)), Some(_)) => released_at.is_some(),
-                (Some((stopped_at, released_at)), None) => {
-                    released_at.unwrap_or(*stopped_at) >= old.stopped_at
+                (Some((.., released_at, _)), Some(_)) => released_at.is_some(),
+                (Some((_, scope, reason, stopped_at, released_at, uncovered)), None) => {
+                    !uncovered
+                        && *scope == old.stop.scope.to_string()
+                        && reason == old.stop.reason.as_str()
+                        && released_at.unwrap_or(*stopped_at) >= old.stopped_at
                 }
                 (None, lifted_at) => lifted_at.is_some(),
             };
@@ -188,50 +219,48 @@ impl Delivery {
         };
         lock_people(&mut tx, person).await?;
         lock_addresses(&mut tx, [&canonical]).await?;
-        optional_purpose(&mut tx, &old.stop.scope).await?;
-
+        let scopes = optional_purpose(&mut tx, &old.stop.scope).await?;
         let lookup = keys.address_lookup([&canonical]);
+
+        // Erasures come before their rows in the lock order.
+        let erasure = erasure_for(&mut tx, old, person, &lookup).await?;
+        let known_in: Option<Uuid> =
+            sqlx::query_scalar("SELECT erasure_id FROM delivery.suppression WHERE import_key = $1")
+                .bind(&old.key)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        lock_erasures(&mut tx, erasure.into_iter().chain(known_in)).await?;
         let known: Option<Known> = sqlx::query_as(
-            "SELECT id, address_key_id, address_hash, stopped_at, released_at,
-                    erasure_id IS NOT NULL AS erased
+            "SELECT id, address_key_id, address_hash, scope, reason, person_id, erasure_id,
+                    stopped_at, released_at, release_reason IS NOT DISTINCT FROM 'merged' AS merged
              FROM delivery.suppression WHERE import_key = $1 FOR NO KEY UPDATE",
         )
         .bind(&old.key)
         .fetch_optional(&mut *tx)
         .await?;
-        if known
-            .as_ref()
-            .is_some_and(|known| !lookup.holds(&known.address_key_id, &known.address_hash))
-        {
-            return Err(DeliveryError::OldStopDiffers);
-        }
-        let result = match (&known, old.lifted_at) {
-            (None, Some(_)) => Copied::Already,
-            (None, None) => copy_live(&mut tx, &keys, &canonical, person, &lookup, old).await?,
-            (Some(known), Some(lifted_at)) => copy_lift(&mut tx, known, lifted_at).await?,
-            (Some(known), None) => match known.released_at {
-                None => {
-                    sqlx::query(
-                        "UPDATE delivery.suppression
-                         SET stopped_at = greatest(stopped_at, least($2, clock_timestamp()))
-                         WHERE id = $1",
-                    )
-                    .bind(known.id)
-                    .bind(old.stopped_at)
-                    .execute(&mut *tx)
-                    .await?;
-                    Copied::Already
+        let copying = Copying {
+            old,
+            keys: &keys,
+            canonical: &canonical,
+            lookup: &lookup,
+            scopes: &scopes,
+            person,
+            erasure,
+        };
+        let result = match known {
+            None if old.lifted_at.is_some() => Copied::Already,
+            None => copying.add(&mut tx).await?,
+            Some(known) => {
+                if !lookup.holds(&known.address_key_id, &known.address_hash) {
+                    return Err(DeliveryError::OldStopDiffers);
                 }
-                Some(released_at) if released_at >= old.stopped_at => Copied::Already,
-                // Stopped again there since. The key goes with the live stop.
-                Some(_) => {
-                    sqlx::query("UPDATE delivery.suppression SET import_key = NULL WHERE id = $1")
-                        .bind(known.id)
-                        .execute(&mut *tx)
-                        .await?;
-                    copy_live(&mut tx, &keys, &canonical, person, &lookup, old).await?
+                if known.erasure_id != known_in {
+                    // An erasure took it while we looked.
+                    return Err(DeliveryError::Busy);
                 }
-            },
+                copying.again(&mut tx, &known).await?
+            }
         };
         tx.commit().await?;
         Ok(result)
@@ -245,14 +274,7 @@ impl Delivery {
         lifted_since: DateTime<Utc>,
         limit: u32,
     ) -> DeliveryResult<StopsToCopy> {
-        type Row = (
-            Uuid,
-            String,
-            String,
-            String,
-            Option<Uuid>,
-            DateTime<Utc>,
-        );
+        type Row = (Uuid, String, String, String, Option<Uuid>, DateTime<Utc>);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT id, address, scope, reason, person_id, stopped_at
              FROM delivery.suppression
@@ -303,7 +325,8 @@ impl Delivery {
     ///
     /// # Errors
     ///
-    /// `StopNotFound` if it was lifted, erased or copied since. Roll back.
+    /// `StopNotFound` if it was lifted, erased or copied since, and
+    /// `OldStopDiffers` if the key belongs to another live stop. Roll back.
     pub async fn stop_copied(
         &self,
         conn: &mut PgConnection,
@@ -313,20 +336,181 @@ impl Delivery {
         let entered = enter(conn, Isolation::ReadCommitted).await?;
         let result = async {
             sqlx::query_scalar::<_, Uuid>(
-                "UPDATE delivery.suppression SET import_key = $2
+                "SELECT id FROM delivery.suppression
                  WHERE id = $1 AND import_key IS NULL AND released_at IS NULL
                      AND erasure_id IS NULL
-                 RETURNING id",
+                 FOR NO KEY UPDATE",
             )
             .bind(stop)
-            .bind(old_key)
             .fetch_optional(&mut *conn)
             .await?
-            .map(drop)
-            .ok_or(DeliveryError::StopNotFound)
+            .ok_or(DeliveryError::StopNotFound)?;
+            // An old row that was merged into this stop becomes its row.
+            if attach_key(conn, stop, old_key).await? {
+                Ok(())
+            } else {
+                Err(DeliveryError::OldStopDiffers)
+            }
         }
         .await;
         entered.leave(conn, result).await
+    }
+}
+
+/// The erasure an old stop belongs to. A contact who came back is somebody new,
+/// so only a stop from before the start belongs to theirs.
+async fn erasure_for(
+    conn: &mut PgConnection,
+    old: &OldStop,
+    person: Option<Uuid>,
+    lookup: &Lookup,
+) -> DeliveryResult<Option<Uuid>> {
+    let named = match old.stop.owner {
+        StopOwner::Erasure(erasure) => Some(erasure),
+        _ => None,
+    };
+    let erasure = sqlx::query_scalar(
+        "SELECT e.id FROM delivery.erasure e
+         WHERE CASE
+             WHEN $5::uuid IS NOT NULL THEN e.id = $5
+             WHEN $1::uuid IS NOT NULL THEN e.person_id = $1
+             ELSE e.started_at >= $4 AND EXISTS (
+                 SELECT FROM delivery.erasure_address a
+                 WHERE a.erasure_id = e.id AND (a.address_key_id, a.address_hash) IN
+                     (SELECT * FROM unnest($2::text[], $3::bytea[])))
+             END
+         ORDER BY e.started_at, e.id LIMIT 1",
+    )
+    .bind(person)
+    .bind(&lookup.keys)
+    .bind(&lookup.hashes)
+    .bind(old.stopped_at)
+    .bind(named)
+    .fetch_optional(conn)
+    .await?;
+    if named.is_some() && erasure.is_none() {
+        return Err(DeliveryError::ErasureNotStarted);
+    }
+    Ok(erasure)
+}
+
+impl Copying<'_> {
+    /// The key is here already. Is there anything new?
+    async fn again(&self, conn: &mut PgConnection, known: &Known) -> DeliveryResult<Copied> {
+        let same = self.is_same(known);
+        if let Some(lifted_at) = self.old.lifted_at {
+            return if same {
+                copy_lift(conn, known, lifted_at).await
+            } else {
+                Ok(Copied::Already)
+            };
+        }
+        let here = same
+            && match known.released_at {
+                None => {
+                    sqlx::query(
+                        "UPDATE delivery.suppression
+                         SET stopped_at = greatest(stopped_at, least($2, clock_timestamp()))
+                         WHERE id = $1",
+                    )
+                    .bind(known.id)
+                    .bind(self.old.stopped_at)
+                    .execute(&mut *conn)
+                    .await?;
+                    true
+                }
+                // The one that covered it may have been lifted since, in the old
+                // table. This one was not.
+                Some(_) if known.merged => self.covered(conn, known).await?,
+                Some(released_at) => released_at >= self.old.stopped_at,
+            };
+        if here {
+            return Ok(Copied::Already);
+        }
+        // The old row is a different stop now, or was stopped again. The key goes
+        // with the live stop, and the one here stays as it is.
+        detach_key(conn, known.id).await?;
+        self.add(conn).await
+    }
+
+    fn is_same(&self, known: &Known) -> bool {
+        let stop = &self.old.stop;
+        self.scopes.contains(&known.scope)
+            && known.reason == stop.reason.as_str()
+            && (stop.reason != SuppressionReason::Unsubscribed || known.person_id == self.person)
+    }
+
+    async fn covered(&self, conn: &mut PgConnection, known: &Known) -> DeliveryResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT FROM delivery.suppression
+                 WHERE released_at IS NULL AND scope = ANY($1) AND reason = $2
+                     AND ($2 <> 'unsubscribed'
+                         OR coalesce(erasure_id, person_id) IS NOT DISTINCT FROM $3)
+                     AND (address_key_id, address_hash) IN
+                         (SELECT * FROM unnest($4::text[], $5::bytea[])))",
+        )
+        .bind(self.scopes)
+        .bind(&known.reason)
+        .bind(known.erasure_id.or(known.person_id))
+        .bind(&self.lookup.keys)
+        .bind(&self.lookup.hashes)
+        .fetch_one(conn)
+        .await?)
+    }
+
+    /// Add a stop that is live in the old table.
+    async fn add(&self, conn: &mut PgConnection) -> DeliveryResult<Copied> {
+        let old = self.old;
+        // Asked once the erasure is locked, so that clearing cannot slip in between.
+        let cleared: bool = matches!(old.stop.owner, StopOwner::Erasure(_))
+            || sqlx::query_scalar(
+                "SELECT EXISTS (
+                     SELECT FROM delivery.erasure_kind WHERE erasure_id = $1 AND kind = $2)",
+            )
+            .bind(self.erasure)
+            .bind(ErasureKind::Stops.as_str())
+            .fetch_one(&mut *conn)
+            .await?;
+        let owned = old.stop.reason == SuppressionReason::Unsubscribed;
+        let mut new = NewStop {
+            canonical: self.canonical,
+            address: (!cleared).then_some(&old.stop.address),
+            scope: old.stop.scope.clone(),
+            reason: old.stop.reason,
+            source: SuppressionSource::Import,
+            person: self.person.filter(|_| owned && !cleared),
+            erasure: self.erasure.filter(|_| !cleared || owned),
+            message: None,
+            stopped_at: Some(old.stopped_at),
+            import_key: None,
+        };
+        if cleared {
+            // Its key was cleared too, so the stop itself says that it is here, or
+            // that support lifted it.
+            let owner = new.erasure;
+            let (reason, at) = (new.reason, old.stopped_at);
+            if lifted_since(conn, self.lookup, self.scopes, reason, owner, at).await? {
+                return Ok(Copied::Already);
+            }
+            let kept = keep(conn, self.keys, &new).await?;
+            return Ok(if kept.repeated {
+                Copied::Already
+            } else {
+                Copied::Added
+            });
+        }
+        new.import_key = Some(&old.key);
+        for _ in 0..5 {
+            if move_forward(conn, self.keys, &new).await?.is_some() {
+                insert(conn, self.keys, &new, Some(MERGED)).await?;
+                return Ok(Copied::Merged);
+            }
+            if insert(conn, self.keys, &new, None).await?.is_some() {
+                return Ok(Copied::Added);
+            }
+        }
+        Err(DeliveryError::Busy)
     }
 }
 
@@ -337,7 +521,7 @@ async fn copy_lift(
     known: &Known,
     lifted_at: DateTime<Utc>,
 ) -> DeliveryResult<Copied> {
-    if known.released_at.is_some() || known.erased || lifted_at <= known.stopped_at {
+    if known.released_at.is_some() || known.erasure_id.is_some() || lifted_at <= known.stopped_at {
         return Ok(Copied::Already);
     }
     sqlx::query(
@@ -350,86 +534,4 @@ async fn copy_lift(
     .execute(conn)
     .await?;
     Ok(Copied::Lifted)
-}
-
-async fn copy_live(
-    conn: &mut PgConnection,
-    keys: &LiveKeys<'_>,
-    canonical: &CanonicalAddress,
-    person: Option<Uuid>,
-    lookup: &Lookup,
-    old: &OldStop,
-) -> DeliveryResult<Copied> {
-    // A contact who came back is somebody new, so only a stop from before the
-    // erasure started belongs to it.
-    let named = match old.stop.owner {
-        StopOwner::Erasure(erasure) => Some(erasure),
-        _ => None,
-    };
-    let erasure: Option<Uuid> = sqlx::query_scalar(
-        "SELECT e.id FROM delivery.erasure e
-         WHERE CASE
-             WHEN $5::uuid IS NOT NULL THEN e.id = $5
-             WHEN $1::uuid IS NOT NULL THEN e.person_id = $1
-             ELSE e.started_at >= $4 AND EXISTS (
-                 SELECT FROM delivery.erasure_address a
-                 WHERE a.erasure_id = e.id AND (a.address_key_id, a.address_hash) IN
-                     (SELECT * FROM unnest($2::text[], $3::bytea[])))
-             END
-         ORDER BY e.started_at, e.id LIMIT 1
-         FOR NO KEY UPDATE OF e",
-    )
-    .bind(person)
-    .bind(&lookup.keys)
-    .bind(&lookup.hashes)
-    .bind(old.stopped_at)
-    .bind(named)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if named.is_some() && erasure.is_none() {
-        return Err(DeliveryError::ErasureNotStarted);
-    }
-    // Asked once the erasure is locked, so that clearing cannot slip in between.
-    let cleared: bool = named.is_some()
-        || sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT FROM delivery.erasure_kind WHERE erasure_id = $1 AND kind = $2)",
-        )
-        .bind(erasure)
-        .bind(ErasureKind::Stops.as_str())
-        .fetch_one(&mut *conn)
-        .await?;
-    let owned = old.stop.reason == SuppressionReason::Unsubscribed;
-    let mut new = NewStop {
-        canonical,
-        address: (!cleared).then_some(&old.stop.address),
-        scope: old.stop.scope.clone(),
-        reason: old.stop.reason,
-        source: SuppressionSource::Import,
-        person: person.filter(|_| !cleared),
-        erasure: erasure.filter(|_| !cleared || owned),
-        message: None,
-        stopped_at: Some(old.stopped_at),
-        import_key: None,
-    };
-    if cleared {
-        // Its key was cleared too, so the stop itself says that it is here.
-        let kept = keep(conn, keys, &new).await?;
-        return Ok(if kept.repeated {
-            Copied::Already
-        } else {
-            Copied::Added
-        });
-    }
-    new.import_key = Some(&old.key);
-    for _ in 0..5 {
-        if move_forward(conn, keys, &new).await?.is_some() {
-            insert(conn, keys, &new, Some(MERGED)).await?;
-            return Ok(Copied::Merged);
-        }
-        if insert(conn, keys, &new, None).await?.is_some() {
-            return Ok(Copied::Added);
-        }
-    }
-    Err(DeliveryError::Busy)
 }

@@ -227,7 +227,9 @@ pub(crate) fn canonical_all<'a>(
 
 /// A transaction of our own. The database's default isolation may be another.
 pub(crate) async fn begin(pool: &PgPool) -> DeliveryResult<Transaction<'static, Postgres>> {
-    Ok(pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?)
+    Ok(pool
+        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
+        .await?)
 }
 
 /// A transaction that holds the exclusive key lock.

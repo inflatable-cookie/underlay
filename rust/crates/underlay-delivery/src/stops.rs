@@ -14,7 +14,7 @@ use crate::delivery::{Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
-use crate::product::StopAdded;
+use crate::product::{DeliveryAlert, StopAdded};
 use crate::purposes::StoredPurposes;
 use crate::words::{SuppressionReason, SuppressionScope, SuppressionSource};
 
@@ -46,7 +46,11 @@ pub enum StopOwner {
 impl Stop {
     /// Mail to the address does not arrive. Stops everything, codes included.
     pub fn hard_bounce(address: EmailAddress) -> Self {
-        Self::fact(address, SuppressionScope::All, SuppressionReason::HardBounce)
+        Self::fact(
+            address,
+            SuppressionScope::All,
+            SuppressionReason::HardBounce,
+        )
     }
 
     /// Somebody marked a message as spam. Never stops service mail.
@@ -252,6 +256,7 @@ impl Delivery {
                 .ok_or(DeliveryError::ErasureNotStarted)?;
         } else if let Some(person) = person {
             erasure = erasure_of(conn, person).await?;
+            lock_erasures(conn, erasure).await?;
         }
         optional_purpose(conn, &stop.scope).await?;
         let new = NewStop {
@@ -289,14 +294,10 @@ impl Delivery {
             repeated: kept.repeated,
         };
         if let Some(old_key) = self.product.stop_added(conn, &added).await? {
-            sqlx::query(
-                "UPDATE delivery.suppression SET import_key = $2
-                 WHERE id = $1 AND import_key IS NULL",
-            )
-            .bind(kept.id)
-            .bind(old_key)
-            .execute(conn)
-            .await?;
+            if !attach_key(conn, kept.id, &old_key).await? {
+                let stop = kept.id;
+                self.product.alert(&DeliveryAlert::OldRowShared { stop });
+            }
         }
         Ok(())
     }
@@ -327,14 +328,11 @@ impl Delivery {
         who: &Recipient,
         purpose: &str,
     ) -> DeliveryResult<StopCheck> {
-        let canonical = who
-            .address
-            .as_ref()
-            .map(CanonicalAddress::new)
-            .transpose()?;
+        let address = who.address.as_ref().ok_or(DeliveryError::NoAddress)?;
+        let canonical = CanonicalAddress::new(address)?;
         let keys = self.live_keys(conn).await?;
         lock_people(conn, who.person).await?;
-        lock_addresses(conn, &canonical).await?;
+        lock_addresses(conn, [&canonical]).await?;
         if let Some(person) = who.person {
             if erasure_of(conn, person).await?.is_some() {
                 return Ok(StopCheck::Erased);
@@ -343,7 +341,7 @@ impl Delivery {
         let purposes = StoredPurposes::read(conn).await?;
         let kind = self.purposes.kind(&purposes, purpose)?;
         let live: Vec<(String, String)> = {
-            let lookup = keys.address_lookup(&canonical);
+            let lookup = keys.address_lookup([&canonical]);
             sqlx::query_as(
                 "SELECT scope, reason FROM delivery.suppression
                  WHERE released_at IS NULL AND (address_key_id, address_hash) IN
@@ -448,7 +446,9 @@ impl Delivery {
         proof: Option<&AddressProof>,
     ) -> DeliveryResult<Released> {
         let entered = enter(conn, Isolation::ReadCommitted).await?;
-        let result = self.release_in(conn, address, stop, by, reason, proof).await;
+        let result = self
+            .release_in(conn, address, stop, by, reason, proof)
+            .await;
         entered.leave(conn, result).await
     }
 
@@ -465,18 +465,27 @@ impl Delivery {
         let keys = self.live_keys(conn).await?;
         lock_addresses(conn, [&canonical]).await?;
         let lookup = keys.address_lookup([&canonical]);
+        // The erasure comes before its rows in the lock order.
+        let erasure: Option<Uuid> =
+            sqlx::query_scalar("SELECT erasure_id FROM delivery.suppression WHERE id = $1")
+                .bind(stop)
+                .fetch_optional(&mut *conn)
+                .await?
+                .flatten();
+        lock_erasures(conn, erasure).await?;
         type Row = (String, String, Option<Uuid>, Option<Uuid>, DateTime<Utc>);
         let (scope, stored_reason, person, erasure, since): Row = sqlx::query_as(
-            "SELECT scope, reason, person_id, erasure_id, greatest(
-                 stopped_at, (SELECT started_at FROM delivery.erasure WHERE id = erasure_id))
-             FROM delivery.suppression
-             WHERE id = $1 AND released_at IS NULL AND (address_key_id, address_hash) IN
-                 (SELECT * FROM unnest($2::text[], $3::bytea[]))
-             FOR NO KEY UPDATE",
+            "SELECT s.scope, s.reason, s.person_id, s.erasure_id,
+                    greatest(s.stopped_at, e.started_at)
+             FROM delivery.suppression s LEFT JOIN delivery.erasure e ON e.id = s.erasure_id
+             WHERE s.id = $1 AND s.released_at IS NULL AND s.erasure_id IS NOT DISTINCT FROM $4
+                 AND (s.address_key_id, s.address_hash) IN
+                     (SELECT * FROM unnest($2::text[], $3::bytea[]))",
         )
         .bind(stop)
         .bind(&lookup.keys)
         .bind(&lookup.hashes)
+        .bind(erasure)
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(DeliveryError::StopNotFound)?;
@@ -533,8 +542,8 @@ impl Delivery {
                 // The person lock keeps these as they are.
                 let addresses: Vec<String> = sqlx::query_scalar(
                     "SELECT DISTINCT address FROM delivery.suppression
-                     WHERE person_id = $1 AND released_at IS NULL AND reason = $2
-                         AND scope = ANY($3)",
+                     WHERE person_id = $1 AND reason = $2 AND scope = ANY($3)
+                         AND (released_at IS NULL OR release_reason = 'merged')",
                 )
                 .bind(person)
                 .bind(unsubscribed)
@@ -544,7 +553,8 @@ impl Delivery {
                 let addresses = addresses
                     .iter()
                     .map(|address| {
-                        let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
+                        let address =
+                            EmailAddress::new(address).map_err(|_| crate::AddressError)?;
                         CanonicalAddress::new(&address)
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -559,8 +569,8 @@ impl Delivery {
                 let lookup = keys.address_lookup([&canonical]);
                 let latest: Option<DateTime<Utc>> = sqlx::query_scalar(
                     "SELECT max(stopped_at) FROM delivery.suppression
-                     WHERE released_at IS NULL AND reason = $1 AND scope = ANY($2)
-                         AND person_id IS NULL AND erasure_id IS NULL
+                     WHERE (released_at IS NULL OR release_reason = 'merged')
+                         AND reason = $1 AND scope = ANY($2) AND person_id IS NULL AND erasure_id IS NULL
                          AND (address_key_id, address_hash) IN
                              (SELECT * FROM unnest($3::text[], $4::bytea[]))",
                 )
@@ -614,6 +624,95 @@ pub(crate) async fn optional_purpose(
     }
 }
 
+/// Lock erasures, before any of their rows.
+pub(crate) async fn lock_erasures(
+    conn: &mut PgConnection,
+    erasures: impl IntoIterator<Item = Uuid>,
+) -> DeliveryResult<()> {
+    let erasures: Vec<_> = erasures.into_iter().collect();
+    if !erasures.is_empty() {
+        sqlx::query(
+            "SELECT FROM delivery.erasure WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(erasures)
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Name a stop's row in the old table, unless it has one. A stop that is over
+/// gives the key up. `false` if another live stop has it.
+pub(crate) async fn attach_key(
+    conn: &mut PgConnection,
+    stop: Uuid,
+    old_key: &str,
+) -> DeliveryResult<bool> {
+    let own: Option<String> =
+        sqlx::query_scalar("SELECT import_key FROM delivery.suppression WHERE id = $1")
+            .bind(stop)
+            .fetch_one(&mut *conn)
+            .await?;
+    if own.is_some() {
+        return Ok(true);
+    }
+    let holder: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, released_at IS NULL FROM delivery.suppression WHERE import_key = $1
+         FOR NO KEY UPDATE",
+    )
+    .bind(old_key)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match holder {
+        Some((_, true)) => return Ok(false),
+        Some((holder, false)) => detach_key(conn, holder).await?,
+        None => {}
+    }
+    sqlx::query("UPDATE delivery.suppression SET import_key = $2 WHERE id = $1")
+        .bind(stop)
+        .bind(old_key)
+        .execute(conn)
+        .await?;
+    Ok(true)
+}
+
+pub(crate) async fn detach_key(conn: &mut PgConnection, stop: Uuid) -> DeliveryResult<()> {
+    sqlx::query("UPDATE delivery.suppression SET import_key = NULL WHERE id = $1")
+        .bind(stop)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Whether we lifted a stop like this at or after `at`. `owner` narrows it to
+/// one owner's.
+pub(crate) async fn lifted_since(
+    conn: &mut PgConnection,
+    lookup: &Lookup,
+    scopes: &[String],
+    reason: SuppressionReason,
+    owner: Option<Uuid>,
+    at: DateTime<Utc>,
+) -> DeliveryResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM delivery.suppression
+             WHERE scope = ANY($1) AND reason = $2 AND released_at >= $3
+                 AND release_reason <> 'merged'
+                 AND ($4::uuid IS NULL OR coalesce(erasure_id, person_id) = $4)
+                 AND (address_key_id, address_hash) IN
+                     (SELECT * FROM unnest($5::text[], $6::bytea[])))",
+    )
+    .bind(scopes)
+    .bind(reason.as_str())
+    .bind(at)
+    .bind(owner)
+    .bind(&lookup.keys)
+    .bind(&lookup.hashes)
+    .fetch_one(conn)
+    .await?)
+}
+
 fn proved_since(
     proof: Option<&AddressProof>,
     canonical: &CanonicalAddress,
@@ -639,9 +738,7 @@ pub(crate) fn blocks(scope: &str, reason: &str, kind: MessageKind, purposes: &[&
     match SuppressionScope::parse(scope) {
         None => true,
         // Nobody can unsubscribe from service mail.
-        Some(SuppressionScope::All) => {
-            optional || reason != Some(SuppressionReason::Unsubscribed)
-        }
+        Some(SuppressionScope::All) => optional || reason != Some(SuppressionReason::Unsubscribed),
         Some(_) if !optional => false,
         Some(_) if reason.is_none() => true,
         Some(SuppressionScope::Optional) => true,
@@ -758,8 +855,8 @@ pub(crate) async fn insert(
     .await?)
 }
 
-/// Lift every live stop of one owner that matches, under every key. The old keys
-/// include those of rows merged into them.
+/// Lift every live stop of one owner that matches, under every key. Rows merged
+/// into them are over too, so their old rows are lifted with them.
 async fn lift(
     conn: &mut PgConnection,
     lookup: &Lookup,
@@ -769,10 +866,11 @@ async fn lift(
     by: Option<Uuid>,
     why: &str,
 ) -> DeliveryResult<Released> {
-    let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
-        "WITH live AS (
-             SELECT id FROM delivery.suppression
-             WHERE released_at IS NULL AND scope = ANY($1) AND reason = $2
+    let mut rows: Vec<(bool, Uuid, Option<String>)> = sqlx::query_as(
+        "WITH found AS (
+             SELECT id, released_at IS NOT NULL AS merged FROM delivery.suppression
+             WHERE (released_at IS NULL OR release_reason = $8)
+                 AND scope = ANY($1) AND reason = $2
                  AND ($2 <> 'unsubscribed'
                      OR coalesce(erasure_id, person_id) IS NOT DISTINCT FROM $3)
                  AND (address_key_id, address_hash) IN
@@ -781,8 +879,8 @@ async fn lift(
          )
          UPDATE delivery.suppression s
          SET released_at = clock_timestamp(), released_by = $6, release_reason = $7
-         FROM live WHERE s.id = live.id
-         RETURNING s.id, s.import_key",
+         FROM found WHERE s.id = found.id
+         RETURNING found.merged, s.id, s.import_key",
     )
     .bind(scopes)
     .bind(reason)
@@ -791,32 +889,16 @@ async fn lift(
     .bind(&lookup.hashes)
     .bind(by)
     .bind(why)
-    .fetch_all(&mut *conn)
-    .await?;
-    if rows.is_empty() {
-        return Ok(Released::default());
-    }
-    let merged: Vec<String> = sqlx::query_scalar(
-        "SELECT import_key FROM delivery.suppression
-         WHERE release_reason = $6 AND import_key IS NOT NULL
-             AND scope = ANY($1) AND reason = $2
-             AND ($2 <> 'unsubscribed'
-                 OR coalesce(erasure_id, person_id) IS NOT DISTINCT FROM $3)
-             AND (address_key_id, address_hash) IN
-                 (SELECT * FROM unnest($4::text[], $5::bytea[]))
-         ORDER BY id",
-    )
-    .bind(scopes)
-    .bind(reason)
-    .bind(owner)
-    .bind(&lookup.keys)
-    .bind(&lookup.hashes)
     .bind(MERGED)
     .fetch_all(conn)
     .await?;
-    let (stops, old_keys): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
-    Ok(Released {
-        stops,
-        old_keys: old_keys.into_iter().flatten().chain(merged).collect(),
-    })
+    rows.sort_unstable();
+    let mut released = Released::default();
+    for (merged, id, old_key) in rows {
+        if !merged {
+            released.stops.push(id);
+        }
+        released.old_keys.extend(old_key);
+    }
+    Ok(released)
 }

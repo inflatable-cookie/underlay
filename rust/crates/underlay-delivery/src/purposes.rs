@@ -114,22 +114,20 @@ impl PurposeList {
     }
 
     /// The kind a purpose has for this process. A build put back may be stricter
-    /// or looser than the stored list, and the stricter of the two holds.
-    pub(crate) fn kind(
-        &self,
-        stored: &StoredPurposes,
-        key: &str,
-    ) -> DeliveryResult<MessageKind> {
+    /// or looser than the stored list, or know the purpose by an older name. The
+    /// strictest holds.
+    pub(crate) fn kind(&self, stored: &StoredPurposes, key: &str) -> DeliveryResult<MessageKind> {
         let unknown = || DeliveryError::PurposeUnknown { key: key.into() };
         let own = self.get(key).ok_or_else(unknown)?;
-        let stored = stored.get(key).ok_or_else(unknown)?;
-        Ok(
-            if own.shape.kind == MessageKind::Service && stored.shape.kind == MessageKind::Service {
-                MessageKind::Service
-            } else {
-                MessageKind::Optional
-            },
-        )
+        let row = stored.get(key).ok_or_else(unknown)?;
+        let service = [&own.shape, &row.shape, &stored.newest(row).shape]
+            .iter()
+            .all(|shape| shape.kind == MessageKind::Service);
+        Ok(if service {
+            MessageKind::Service
+        } else {
+            MessageKind::Optional
+        })
     }
 
     fn check(&self) -> Result<(), PurposeListError> {
@@ -212,10 +210,24 @@ impl StoredPurposes {
         self.0.iter().find(|stored| stored.key == key)
     }
 
+    /// The name this purpose has now. Start-up refuses a circle, so this ends.
+    fn newest<'a>(&'a self, mut row: &'a Stored) -> &'a Stored {
+        while let Some(newer) = self
+            .0
+            .iter()
+            .find(|stored| stored.replaces.as_deref() == Some(&row.key))
+        {
+            row = newer;
+        }
+        row
+    }
+
     /// Whether the stored purpose can be turned off. `None` if there is none.
     pub(crate) fn is_optional(&self, key: &str) -> Option<bool> {
-        self.get(key)
-            .map(|stored| stored.shape.kind == MessageKind::Optional)
+        self.get(key).map(|stored| {
+            stored.shape.kind == MessageKind::Optional
+                || self.newest(stored).shape.kind == MessageKind::Optional
+        })
     }
 
     /// Every key this purpose has had or been given since. A stop under any of
@@ -278,19 +290,21 @@ pub(crate) async fn sync(
     }
     newer(list, &stored)?;
     store(conn, list, &stored).await?;
-    sqlx::query("UPDATE delivery.marker SET value = $2, set_at = clock_timestamp() WHERE name = $1")
-        .bind(MARKER)
-        .bind(list.version.to_string())
-        .execute(conn)
-        .await?;
+    sqlx::query(
+        "UPDATE delivery.marker SET value = $2, set_at = clock_timestamp() WHERE name = $1",
+    )
+    .bind(MARKER)
+    .bind(list.version.to_string())
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
 fn same(list: &PurposeList, stored: &StoredPurposes) -> Result<(), PurposeListError> {
     for purpose in &list.purposes {
-        let matches = stored.get(&purpose.key).is_some_and(|row| {
-            row.shape == purpose.shape && row.replaces == purpose.replaces
-        });
+        let matches = stored
+            .get(&purpose.key)
+            .is_some_and(|row| row.shape == purpose.shape && row.replaces == purpose.replaces);
         if !matches {
             return Err(PurposeListError::ChangedWithoutVersion {
                 key: purpose.key.clone(),
@@ -349,7 +363,11 @@ fn every_key_accounted_for(
                 .or_else(|| stored.get(key).and_then(|row| row.replaces.as_deref()));
         }
     }
-    match stored.0.iter().find(|row| !known.contains(row.key.as_str())) {
+    match stored
+        .0
+        .iter()
+        .find(|row| !known.contains(row.key.as_str()))
+    {
         Some(row) => Err(PurposeListError::Dropped {
             key: row.key.clone(),
         }),

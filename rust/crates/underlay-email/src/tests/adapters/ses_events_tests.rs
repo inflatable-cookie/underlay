@@ -94,9 +94,13 @@ struct Files {
 
 #[async_trait]
 impl Fetch for Files {
-    async fn get(&self, url: &str) -> Option<Vec<u8>> {
+    async fn get(&self, url: &str) -> Result<Vec<u8>, EventRefused> {
         self.asked.lock().unwrap().push(url.to_owned());
-        self.files.lock().unwrap().get(url).cloned()
+        let files = self.files.lock().unwrap();
+        if files.is_empty() {
+            return Err(EventRefused::Unavailable);
+        }
+        files.get(url).cloned().ok_or(EventRefused::NotGenuine)
     }
 }
 
@@ -170,7 +174,11 @@ async fn a_message_from_our_topic_is_read_and_the_issuer_is_found() {
             Some("EXAMPLE7c191be45-e9aedb9a-000000")
         );
     }
-    assert_eq!(*files.asked.lock().unwrap(), [CERTIFICATE, ISSUER], "kept after the first");
+    assert_eq!(
+        *files.asked.lock().unwrap(),
+        [CERTIFICATE, ISSUER],
+        "kept after the first"
+    );
     // A kept certificate still runs out.
     let later: DateTime<Utc> = "2027-07-01T00:00:00Z".parse().unwrap();
     assert_eq!(
@@ -231,6 +239,12 @@ async fn a_changed_message_or_a_certificate_that_is_not_sns_is_refused() {
     let result = untrusted.read_at(&body, now()).await;
     assert_eq!(result.unwrap_err(), EventRefused::NotGenuine);
 
+    // AWS has no such certificate.
+    let (events, files) = reader(&authority().own);
+    files.files.lock().unwrap().remove(CERTIFICATE);
+    let result = events.read_at(&body, now()).await;
+    assert_eq!(result.unwrap_err(), EventRefused::NotGenuine);
+
     // AWS did not answer, so it should send the event again.
     let (events, files) = reader(&authority().own);
     files.files.lock().unwrap().clear();
@@ -259,8 +273,7 @@ async fn our_own_topic_is_confirmed_at_aws_and_nowhere_else() {
     let mut confirm = notification("You have chosen to subscribe");
     confirm["Type"] = json!("SubscriptionConfirmation");
     confirm["Token"] = json!("2336412f37");
-    let url =
-        "https://sns.eu-west-1.amazonaws.com/?Action=ConfirmSubscription&Token=2336412f37";
+    let url = "https://sns.eu-west-1.amazonaws.com/?Action=ConfirmSubscription&Token=2336412f37";
     confirm["SubscribeURL"] = json!(url);
     let SesNotice::Subscribe(subscription) =
         events.read_at(&sign(confirm.clone()), now()).await.unwrap()
@@ -308,7 +321,11 @@ fn only_an_sns_host_can_supply_a_certificate() {
     ] {
         assert_eq!(certificate_host(bad), None, "{bad}");
     }
-    for topics in [vec![], vec!["acme-mail".to_owned()], vec!["arn:aws:sqs:a:b:c".to_owned()]] {
+    for topics in [
+        vec![],
+        vec!["acme-mail".to_owned()],
+        vec!["arn:aws:sqs:a:b:c".to_owned()],
+    ] {
         assert!(SesEvents::new(topics).is_err());
     }
 }
@@ -337,13 +354,22 @@ fn each_kind_is_translated() {
         (bounce("Permanent", "General"), Some(EventKind::HardBounce)),
         (bounce("Permanent", "NoEmail"), Some(EventKind::HardBounce)),
         // Their own list, which is not a new bounce or complaint.
-        (bounce("Permanent", "Suppressed"), Some(EventKind::ProviderBlocked)),
+        (
+            bounce("Permanent", "Suppressed"),
+            Some(EventKind::ProviderBlocked),
+        ),
         (
             bounce("Permanent", "OnAccountSuppressionList"),
             Some(EventKind::ProviderBlocked),
         ),
-        (bounce("Transient", "MailboxFull"), Some(EventKind::SoftBounce)),
-        (bounce("Undetermined", "Undetermined"), Some(EventKind::SoftBounce)),
+        (
+            bounce("Transient", "MailboxFull"),
+            Some(EventKind::SoftBounce),
+        ),
+        (
+            bounce("Undetermined", "Undetermined"),
+            Some(EventKind::SoftBounce),
+        ),
         (complaint(Value::Null, "abuse"), Some(EventKind::Complaint)),
         (
             complaint(json!("OnAccountSuppressionList"), "abuse"),
@@ -353,7 +379,10 @@ fn each_kind_is_translated() {
         (delivery("eventType"), Some(EventKind::Delivered)),
         (delivery("notificationType"), Some(EventKind::Delivered)),
         (reject, Some(EventKind::ProviderBlocked)),
-        (json!({ "eventType": "Send", "mail": mail(), "send": {} }), None),
+        (
+            json!({ "eventType": "Send", "mail": mail(), "send": {} }),
+            None,
+        ),
     ] {
         let found = events(&body.to_string()).unwrap();
         assert_eq!(found.first().map(ProviderEvent::kind), expected, "{body}");
@@ -364,7 +393,11 @@ fn each_kind_is_translated() {
     }
     let greeting = "Successfully validated SNS topic for Amazon SES event publishing.";
     assert!(events(greeting).unwrap().is_empty());
-    for broken in ["text", "{}", r#"{"eventType":"Bounce","mail":{"messageId":"1"}}"#] {
+    for broken in [
+        "text",
+        "{}",
+        r#"{"eventType":"Bounce","mail":{"messageId":"1"}}"#,
+    ] {
         assert_eq!(events(broken).unwrap_err(), EventRefused::Unreadable);
     }
 

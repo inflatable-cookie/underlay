@@ -12,11 +12,13 @@ use uuid::Uuid;
 
 use crate::adapter::EmailAdapter;
 use crate::deliver::{
-    AdapterSupport, DeliveryOutcome, MailAccount, MessageKind, MessageLookup,
-    OutcomeReason, OutgoingEmail, StreamCheck, MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
+    AdapterSupport, DeliveryOutcome, MailAccount, MessageKind, MessageLookup, OutcomeReason,
+    OutgoingEmail, StreamCheck, MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
 };
 use crate::error::{EmailError, EmailResult};
-use crate::events::{clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops};
+use crate::events::{
+    clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops,
+};
 use crate::types::{Email, EmailAddress, SendResult};
 
 const DEFAULT_BASE_URL: &str = "https://api.postmarkapp.com";
@@ -151,13 +153,7 @@ impl PostmarkAdapter {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let response = self
-            .client
-            .get(url)
-            .timeout(time)
-            .send()
-            .await
-            .ok()?;
+        let response = self.client.get(url).timeout(time).send().await.ok()?;
         if !answers.contains(&response.status().as_u16()) {
             return None;
         }
@@ -551,10 +547,7 @@ fn outcome(status: StatusCode, reply: Option<Reply>, wait: Option<Duration>) -> 
 }
 
 /// The whole reply, or `None` if it is larger than any Postmark sends us.
-async fn read(
-    mut response: reqwest::Response,
-    limit: usize,
-) -> reqwest::Result<Option<Vec<u8>>> {
+async fn read(mut response: reqwest::Response, limit: usize) -> reqwest::Result<Option<Vec<u8>>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if body.len() + chunk.len() > limit {

@@ -318,7 +318,10 @@ mod deliver {
         // In its sandbox SES says the same about a recipient.
         for (identities, reason) in [
             ("sender@example.com", OutcomeReason::Sender),
-            ("receiver@example.com, Sender@Example.com", OutcomeReason::Sender),
+            (
+                "receiver@example.com, Sender@Example.com",
+                OutcomeReason::Sender,
+            ),
             ("example.com", OutcomeReason::Sender),
             ("receiver@example.com", OutcomeReason::Account),
             ("another-sender@example.com", OutcomeReason::Account),
@@ -343,12 +346,9 @@ mod deliver {
 
     #[tokio::test]
     async fn the_accounts_list_is_read_with_its_dates_or_not_at_all() {
-        let listed = |address: &str, reason: &str| {
-            json!({ "EmailAddress": address, "LastUpdateTime": 1_700_000_000, "Reason": reason })
-        };
-        let page = |rows: serde_json::Value| {
-            json!({ "SuppressedDestinationSummaries": rows }).to_string()
-        };
+        let listed = |address: &str, reason: &str| json!({ "EmailAddress": address, "LastUpdateTime": 1_700_000_000, "Reason": reason });
+        let page =
+            |rows: serde_json::Value| json!({ "SuppressedDestinationSummaries": rows }).to_string();
         let since = "2023-11-14T00:00:00Z".parse().unwrap();
         let (url, seen) = provider(Play::Reply(
             200,
@@ -363,7 +363,13 @@ mod deliver {
         };
         let found: Vec<_> = stops
             .iter()
-            .map(|stop| (stop.address.email.as_str(), stop.reason, stop.at.timestamp()))
+            .map(|stop| {
+                (
+                    stop.address.email.as_str(),
+                    stop.reason,
+                    stop.at.timestamp(),
+                )
+            })
             .collect();
         assert_eq!(
             found,

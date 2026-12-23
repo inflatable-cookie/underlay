@@ -7,7 +7,7 @@ use crate::address::CanonicalAddress;
 use crate::delivery::{begin, once_more, Delivery};
 use crate::error::DeliveryResult;
 use crate::locks::{enter, lock_addresses, Isolation};
-use crate::stops::{keep, NewStop};
+use crate::stops::{keep, lifted_since, NewStop};
 use crate::words::{SuppressionReason, SuppressionScope, SuppressionSource};
 
 /// How far before the backup to look, in case a stop was on its way.
@@ -81,7 +81,9 @@ impl Delivery {
         address: &CanonicalAddress,
     ) -> DeliveryResult<bool> {
         let (scope, reason) = match stop.reason {
-            ProviderStopReason::HardBounce => (SuppressionScope::All, SuppressionReason::HardBounce),
+            ProviderStopReason::HardBounce => {
+                (SuppressionScope::All, SuppressionReason::HardBounce)
+            }
             ProviderStopReason::Complaint => {
                 (SuppressionScope::Optional, SuppressionReason::Complaint)
             }
@@ -94,22 +96,8 @@ impl Delivery {
         let keys = self.live_keys(&mut tx).await?;
         lock_addresses(&mut *tx, [address]).await?;
         let lookup = keys.address_lookup([address]);
-        let lifted_since: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT FROM delivery.suppression
-                 WHERE scope = $1 AND reason = $2 AND released_at >= $3
-                     AND release_reason <> 'merged'
-                     AND (address_key_id, address_hash) IN
-                         (SELECT * FROM unnest($4::text[], $5::bytea[])))",
-        )
-        .bind(scope.to_string())
-        .bind(reason.as_str())
-        .bind(stop.at)
-        .bind(&lookup.keys)
-        .bind(&lookup.hashes)
-        .fetch_one(&mut *tx)
-        .await?;
-        if lifted_since {
+        let scopes = [scope.to_string()];
+        if lifted_since(&mut tx, &lookup, &scopes, reason, None, stop.at).await? {
             return Ok(false);
         }
         let kept = keep(

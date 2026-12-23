@@ -37,8 +37,8 @@ batches, proven against the live consumer fleet.
 | Crate | Purpose |
 |-------|---------|
 | `underlay-jobs` | Job contracts, runner, registry, dead letters, and opt-in domain events and PostgreSQL persistence, scheduling and outbox |
-| `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES, Postmark), delivery outcomes, the mail account guard and templates |
-| `underlay-delivery` | Tables, hash keys and start-up checks for message delivery and consent, built in steps under [contract 061](../contracts/061-message-delivery-and-consent.md) |
+| `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES, Postmark), delivery outcomes, webhook checks, the mail account guard and templates |
+| `underlay-delivery` | Stops, provider events, erasure and export for messages, with their tables and hash keys, built in steps under [contract 061](../contracts/061-message-delivery-and-consent.md) |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |
 
 ### Developer Tools

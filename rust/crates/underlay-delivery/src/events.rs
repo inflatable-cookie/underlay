@@ -385,8 +385,9 @@ fn next(from: MessageStatus, event: EventKind) -> Option<MessageStatus> {
         S::Skipped | S::Cancelled | S::Expired => return None,
     };
     let (to, up_to) = match event {
-        // These prove the provider took it, and no more.
-        EventKind::SoftBounce | EventKind::Unsubscribed => (S::Sent, 1),
+        // These prove the provider took it, and no more. One we know was not
+        // delivered stays that way, whichever event comes first.
+        EventKind::SoftBounce | EventKind::Unsubscribed if from != S::Failed => (S::Sent, 1),
         EventKind::Delivered => (S::Delivered, 2),
         EventKind::HardBounce => (S::Bounced, 3),
         EventKind::Complaint => (S::Complained, 4),

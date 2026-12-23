@@ -12,11 +12,27 @@ const ANNS: &str = "ann@example.com";
 #[ignore = "requires Postgres"]
 async fn every_order_of_events_ends_the_same_and_repeats_change_nothing() {
     let bench = bench().await;
-    let kinds = [EventKind::Delivered, EventKind::HardBounce, EventKind::Complaint];
-    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+    let kinds = [
+        EventKind::Delivered,
+        EventKind::HardBounce,
+        EventKind::Complaint,
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
         let message = bench.message(Some(ANN), ANNS, "newsletter", "sent").await;
         for turn in order {
-            let one = event(kinds[turn], &format!("{message}-{turn}"), Some(message), ANNS);
+            let one = event(
+                kinds[turn],
+                &format!("{message}-{turn}"),
+                Some(message),
+                ANNS,
+            );
             for expected in [EventResult::Applied, EventResult::Repeated] {
                 assert_eq!(bench.delivery.record_event(&one).await.unwrap(), expected);
             }
@@ -24,7 +40,9 @@ async fn every_order_of_events_ends_the_same_and_repeats_change_nothing() {
         assert_eq!(bench.status(message).await, "complained", "{order:?}");
     }
     // A bounce for one message leaves another to the same address alone.
-    let other = bench.message(Some(ANN), ANNS, "newsletter", "delivered").await;
+    let other = bench
+        .message(Some(ANN), ANNS, "newsletter", "delivered")
+        .await;
     assert_eq!(bench.count("delivery.suppression").await, 2);
     assert_eq!(bench.count("delivery.provider_event").await, 18);
     assert_eq!(bench.acme.changes.lock().unwrap().len(), 18);
@@ -44,6 +62,8 @@ async fn each_status_moves_only_where_the_table_says() {
         ("old_sender", E::SoftBounce, "sent"),
         ("unknown", E::Unsubscribed, "sent"),
         ("failed", E::Delivered, "delivered"),
+        ("failed", E::SoftBounce, "failed"),
+        ("failed", E::Unsubscribed, "failed"),
         ("sent", E::SoftBounce, "sent"),
         ("delivered", E::Unsubscribed, "delivered"),
         ("bounced", E::Delivered, "bounced"),
@@ -64,11 +84,29 @@ async fn each_status_moves_only_where_the_table_says() {
         assert_eq!(change.status, MessageStatus::parse(to));
         assert_eq!(change.person_id, Some(ANN));
     }
-    assert_eq!(bench.count("delivery.attempt WHERE outcome IS NULL").await, 0);
+    assert_eq!(
+        bench.count("delivery.attempt WHERE outcome IS NULL").await,
+        0
+    );
     let blocked = |alert: &&DeliveryAlert| matches!(alert, DeliveryAlert::ProviderBlocked { .. });
-    assert_eq!(bench.acme.alerts.lock().unwrap().iter().filter(blocked).count(), 4);
+    assert_eq!(
+        bench
+            .acme
+            .alerts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(blocked)
+            .count(),
+        4
+    );
     // Its own list is not a new bounce or complaint.
-    assert_eq!(bench.count("delivery.suppression WHERE reason = 'complaint'").await, 0);
+    assert_eq!(
+        bench
+            .count("delivery.suppression WHERE reason = 'complaint'")
+            .await,
+        0
+    );
     bench.done().await;
 }
 
@@ -112,7 +150,9 @@ async fn the_same_key_with_other_content_changes_nothing_and_alerts() {
 #[ignore = "requires Postgres"]
 async fn one_event_delivered_many_times_at_once_is_applied_once() {
     let bench = bench().await;
-    let message = bench.message(Some(ANN), ANNS, "newsletter", "sending").await;
+    let message = bench
+        .message(Some(ANN), ANNS, "newsletter", "sending")
+        .await;
     // One names nobody, so no address or person lock makes them take turns.
     for one in [
         event(EventKind::Complaint, "e1", Some(message), ANNS),
@@ -161,18 +201,34 @@ async fn a_match_is_by_id_and_no_match_stops_by_hash_only() {
         assert_eq!(stop["scope"], scope);
         assert_eq!(stop["address"], Value::Null);
         assert_eq!(stop["message_id"], Value::Null);
-        assert_eq!(bench.check(None, &to, "newsletter").await, StopCheck::Stopped);
+        assert_eq!(
+            bench.check(None, &to, "newsletter").await,
+            StopCheck::Stopped
+        );
     }
     assert_eq!(bench.acme.changes.lock().unwrap().len(), 1);
     let stored = serde_json::to_string(&bench.rows("provider_event").await).unwrap();
     assert!(!stored.contains("example.com"));
 
     // Service mail cannot be turned off, so this turns the rest off.
-    let code = bench.message(None, "code@example.com", "sign_in", "sent").await;
-    let off = event(EventKind::Unsubscribed, "e5", Some(code), "code@example.com");
+    let code = bench
+        .message(None, "code@example.com", "sign_in", "sent")
+        .await;
+    let off = event(
+        EventKind::Unsubscribed,
+        "e5",
+        Some(code),
+        "code@example.com",
+    );
     bench.delivery.record_event(&off).await.unwrap();
-    assert_eq!(bench.rows("suppression").await.pop().unwrap()["scope"], "optional");
-    assert_eq!(bench.check(None, "code@example.com", "sign_in").await, StopCheck::Clear);
+    assert_eq!(
+        bench.rows("suppression").await.pop().unwrap()["scope"],
+        "optional"
+    );
+    assert_eq!(
+        bench.check(None, "code@example.com", "sign_in").await,
+        StopCheck::Clear
+    );
     bench.done().await;
 }
 
@@ -180,16 +236,24 @@ async fn a_match_is_by_id_and_no_match_stops_by_hash_only() {
 #[ignore = "requires Postgres"]
 async fn a_failure_at_the_last_step_stores_nothing_and_the_next_try_does_it_all() {
     let bench = bench().await;
-    let message = bench.message(Some(ANN), ANNS, "newsletter", "sending").await;
+    let message = bench
+        .message(Some(ANN), ANNS, "newsletter", "sending")
+        .await;
     let bounce = event(EventKind::HardBounce, "e1", Some(message), ANNS);
-    bench.acme.fails.store(true, std::sync::atomic::Ordering::Relaxed);
+    bench
+        .acme
+        .fails
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let error = bench.delivery.record_event(&bounce).await.unwrap_err();
     assert_eq!(error.code(), "delivery.product_failed");
     assert_eq!(bench.status(message).await, "sending");
     for table in ["provider_event", "suppression"] {
         assert!(bench.rows(table).await.is_empty());
     }
-    bench.acme.fails.store(false, std::sync::atomic::Ordering::Relaxed);
+    bench
+        .acme
+        .fails
+        .store(false, std::sync::atomic::Ordering::Relaxed);
     let result = bench.delivery.record_event(&bounce).await.unwrap();
     assert_eq!(result, EventResult::Applied);
     assert_eq!(bench.status(message).await, "bounced");

@@ -19,7 +19,12 @@ pub(super) async fn suppress(bench: &Bench, stop: Stop) -> Result<(), DeliveryEr
 }
 
 pub(super) fn off(owner: StopOwner, purpose: &str) -> Stop {
-    Stop::unsubscribed(address(INBOX), purpose, owner, SuppressionSource::Preferences)
+    Stop::unsubscribed(
+        address(INBOX),
+        purpose,
+        owner,
+        SuppressionSource::Preferences,
+    )
 }
 
 fn proof(minutes: i64) -> AddressProof {
@@ -53,21 +58,52 @@ fn what_this_build_does_not_know_stops_more() {
 #[ignore = "requires Postgres"]
 async fn a_bounce_stops_codes_and_a_complaint_or_unsubscribe_does_not() {
     let bench = bench().await;
-    suppress(&bench, Stop::complaint(address(INBOX))).await.unwrap();
-    suppress(&bench, off(StopOwner::Person(ANN), "newsletter")).await.unwrap();
-    assert_eq!(bench.check(Some(ANN), INBOX, "sign_in").await, StopCheck::Clear);
-    assert_eq!(bench.check(Some(ANN), INBOX, "offers").await, StopCheck::Stopped);
-    assert_eq!(bench.check(None, "else@example.com", "offers").await, StopCheck::Clear);
+    suppress(&bench, Stop::complaint(address(INBOX)))
+        .await
+        .unwrap();
+    suppress(&bench, off(StopOwner::Person(ANN), "newsletter"))
+        .await
+        .unwrap();
+    assert_eq!(
+        bench.check(Some(ANN), INBOX, "sign_in").await,
+        StopCheck::Clear
+    );
+    assert_eq!(
+        bench.check(Some(ANN), INBOX, "offers").await,
+        StopCheck::Stopped
+    );
+    assert_eq!(
+        bench.check(None, "else@example.com", "offers").await,
+        StopCheck::Clear
+    );
 
     // Both spellings of a domain are one address.
-    suppress(&bench, Stop::hard_bounce(address("Bo@bücher.example"))).await.unwrap();
+    suppress(&bench, Stop::hard_bounce(address("Bo@bücher.example")))
+        .await
+        .unwrap();
     let ascii = "bo@xn--bcher-kva.example";
-    assert_eq!(bench.check(None, ascii, "sign_in").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(None, ascii, "sign_in").await,
+        StopCheck::Stopped
+    );
+
+    // Without an address there is nothing to look for, so the answer is no.
+    let who = crate::Recipient::person(ANN, None);
+    let error = committed!(bench, |conn| bench
+        .delivery
+        .check_stops(conn, &who, "sign_in"));
+    assert_eq!(error.unwrap_err().code(), "delivery.no_address");
 
     for (stop, code) in [
         (off(StopOwner::Contact, "sign_in"), "delivery.not_optional"),
-        (off(StopOwner::Contact, "nothing"), "delivery.purpose_unknown"),
-        (off(StopOwner::Erasure(BO), "offers"), "delivery.erasure_not_started"),
+        (
+            off(StopOwner::Contact, "nothing"),
+            "delivery.purpose_unknown",
+        ),
+        (
+            off(StopOwner::Erasure(BO), "offers"),
+            "delivery.erasure_not_started",
+        ),
     ] {
         assert_eq!(suppress(&bench, stop).await.unwrap_err().code(), code);
     }
@@ -92,9 +128,16 @@ async fn asking_again_moves_one_stop_and_each_owner_keeps_their_own() {
 
     // One agreeing leaves the others.
     let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(conn, &agreed, "newsletter"));
+    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &agreed,
+        "newsletter"
+    ));
     assert_eq!(lifted.unwrap().stops.len(), 1);
-    assert_eq!(bench.check(Some(ANN), INBOX, "newsletter").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(Some(ANN), INBOX, "newsletter").await,
+        StopCheck::Stopped
+    );
     let live = committed!(bench, |conn| bench.delivery.stops_at(conn, &address(INBOX))).unwrap();
     let owners: Vec<_> = live.iter().map(|stop| stop.person_id).collect();
     assert_eq!(owners, [Some(BO), None]);
@@ -102,8 +145,11 @@ async fn asking_again_moves_one_stop_and_each_owner_keeps_their_own() {
     // A contact needs a proof from after the stop, for this address.
     for (proof, lifts) in [(proof(-5), false), (proof(5), false), (proof(0), true)] {
         let agreed = Agreeing::Contact(proof);
-        let result =
-            committed!(bench, |conn| bench.delivery.agreed_again(conn, &agreed, "newsletter"));
+        let result = committed!(bench, |conn| bench.delivery.agreed_again(
+            conn,
+            &agreed,
+            "newsletter"
+        ));
         assert_eq!(result.is_ok(), lifts);
     }
     bench.done().await;
@@ -119,12 +165,25 @@ async fn agreeing_never_lifts_a_wider_stop() {
         SuppressionSource::Link,
     );
     suppress(&bench, all).await.unwrap();
-    suppress(&bench, Stop::complaint(address(INBOX))).await.unwrap();
-    suppress(&bench, Stop::operator_block(address(INBOX), false)).await.unwrap();
+    suppress(&bench, Stop::complaint(address(INBOX)))
+        .await
+        .unwrap();
+    suppress(&bench, Stop::operator_block(address(INBOX), false))
+        .await
+        .unwrap();
     let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(conn, &agreed, "newsletter"));
+    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &agreed,
+        "newsletter"
+    ));
     assert!(lifted.unwrap().stops.is_empty());
-    assert_eq!(bench.count("delivery.suppression WHERE released_at IS NULL").await, 3);
+    assert_eq!(
+        bench
+            .count("delivery.suppression WHERE released_at IS NULL")
+            .await,
+        3
+    );
     bench.done().await;
 }
 
@@ -133,9 +192,15 @@ async fn agreeing_never_lifts_a_wider_stop() {
 async fn support_lifts_facts_and_not_a_persons_own_choice() {
     let bench = bench().await;
     let inbox = address(INBOX);
-    suppress(&bench, Stop::hard_bounce(inbox.clone())).await.unwrap();
-    suppress(&bench, off(StopOwner::Person(ANN), "offers")).await.unwrap();
-    suppress(&bench, off(StopOwner::Contact, "offers")).await.unwrap();
+    suppress(&bench, Stop::hard_bounce(inbox.clone()))
+        .await
+        .unwrap();
+    suppress(&bench, off(StopOwner::Person(ANN), "offers"))
+        .await
+        .unwrap();
+    suppress(&bench, off(StopOwner::Contact, "offers"))
+        .await
+        .unwrap();
     let stops = committed!(bench, |conn| bench.delivery.stops_at(conn, &inbox)).unwrap();
     let id = |reason: &str, person| {
         let found = |stop: &&crate::HeldStop| stop.reason == reason && stop.person_id == person;
@@ -147,23 +212,37 @@ async fn support_lifts_facts_and_not_a_persons_own_choice() {
     let (old, new) = (proof(-5), proof(0));
     for (to, stop, proof, code) in [
         (&elsewhere, bounce, None, Some("delivery.stop_not_found")),
-        (&inbox, id("unsubscribed", Some(ANN)), Some(&new), Some("delivery.stop_has_owner")),
+        (
+            &inbox,
+            id("unsubscribed", Some(ANN)),
+            Some(&new),
+            Some("delivery.stop_has_owner"),
+        ),
         (&inbox, nobodys, None, Some("delivery.address_not_proved")),
-        (&inbox, nobodys, Some(&old), Some("delivery.address_not_proved")),
+        (
+            &inbox,
+            nobodys,
+            Some(&old),
+            Some("delivery.address_not_proved"),
+        ),
         (&inbox, nobodys, Some(&new), None),
         (&inbox, bounce, None, None),
         (&inbox, bounce, None, Some("delivery.stop_not_found")),
     ] {
         let reason = ReleaseReason::Asked;
-        let result =
-            committed!(bench, |conn| bench.delivery.release(conn, to, stop, BY, reason, proof));
+        let result = committed!(bench, |conn| bench
+            .delivery
+            .release(conn, to, stop, BY, reason, proof));
         assert_eq!(result.err().map(|error| error.code()), code);
     }
     assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
 
     // A new bounce is a new stop, and the lifted one stays as history.
     suppress(&bench, Stop::hard_bounce(inbox)).await.unwrap();
-    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
     assert_eq!(bench.count("delivery.suppression").await, 4);
     bench.done().await;
 }
@@ -174,7 +253,11 @@ async fn a_stop_is_never_missed_by_a_check_that_starts_after_it() {
     let bench = bench().await;
     // The stop is written and not committed. The check must wait for it.
     let mut first = bench.pool().begin().await.unwrap();
-    bench.delivery.suppress(&mut first, &Stop::hard_bounce(address(INBOX))).await.unwrap();
+    bench
+        .delivery
+        .suppress(&mut first, &Stop::hard_bounce(address(INBOX)))
+        .await
+        .unwrap();
     let mut check = Box::pin(bench.check(None, INBOX, "sign_in"));
     let wait = tokio::time::timeout(std::time::Duration::from_millis(300), &mut check).await;
     assert!(wait.is_err(), "the check waits for the stop");
@@ -184,6 +267,9 @@ async fn a_stop_is_never_missed_by_a_check_that_starts_after_it() {
     // A hash-only stop from an event takes the same address lock.
     let bounce = event(EventKind::HardBounce, "e1", None, "gone@example.com");
     bench.delivery.record_event(&bounce).await.unwrap();
-    assert_eq!(bench.check(None, "gone@example.com", "sign_in").await, StopCheck::Stopped);
+    assert_eq!(
+        bench.check(None, "gone@example.com", "sign_in").await,
+        StopCheck::Stopped
+    );
     bench.done().await;
 }

@@ -42,6 +42,43 @@ Check with `effigy rust:test:db -- -p underlay-delivery`. Way back: the previous
 leaving the empty tables. Rules:
 [contract 061](../knowledge/contracts/061-message-delivery-and-consent.md).
 
+## Adopting message delivery, step 2a: stops and events
+
+Additive, and not yet in a release. It sends nothing: your own senders stay. Adopt all of
+it in one build, so that no stop lives in one place only.
+
+1. Make three secrets of at least 32 random bytes, for `address`, `dedupe` and `event`
+   hashes. Keep each for as long as a backup could need it. Losing one turns off old stops.
+2. Implement `DeliveryProduct`: your purpose list, `changed`, `stop_added` to write your
+   own stop table in the same transaction, and `alert`.
+3. Call `Delivery::start` after `MailStreams::start` and before any worker runs. It makes
+   the `check_schema` and `check_keys` calls for you.
+4. Next, at every start, pass all your own stop rows to `copy_stops`, lifted ones included.
+   Then run `stops_to_copy_back` and `stop_copied` until nothing new comes back.
+5. In every sender, call `check_stops` in the transaction that claims the message, and
+   check your own table too. A stop in either place counts. Do not send after an error.
+6. Replace every write to your stop table: `suppress` to add, `release` for support, and
+   `agreed_again` when someone turns mail on again. In the same transaction, lift the
+   `old_keys` they return in your own table.
+7. Check webhooks with `PostmarkEvents`, `ResendEvents` or `SesEvents`. SNS topics must
+   use `SignatureVersion` 2. Keep your own matching and your own record of events seen, and
+   call `suppress` for a new hard bounce, complaint or unsubscribe. Do not call
+   `record_event` yet: it matches messages stored here, and there are none until step 2b.
+8. On deletion, call `subject_addresses`, then `forget_person`, and save its receipts. Turn
+   each withdrawal in your own tables into a stop with `suppress`, naming the erasure. Clear
+   your own tables in the same transaction. Add `export_subject` to your export.
+
+After restoring a backup, run lost erasures again and then `recover_stops`, before your own
+senders start. The restore hold comes with step 2b.
+
+**Locks.** Take your account row before any of these calls. If one transaction covers
+several people or addresses, call `lock_recipients` with all of them first.
+
+Way back: the previous build, once `stops_to_copy_back` lists nothing and its `only_here`
+is 0. That counts stops kept only as a hash, which the previous build would not see.
+
+Check with `effigy rust:test:db -- -p underlay-delivery`.
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames

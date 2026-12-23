@@ -37,6 +37,9 @@ pub enum DeliveryError {
     NotOptional { key: String },
     #[error(transparent)]
     Address(#[from] AddressError),
+    /// A check without the address could miss a stop.
+    #[error("the address is needed to look for its stops")]
+    NoAddress,
     #[error("there is no such live stop at this address")]
     StopNotFound,
     #[error("only the person who made this stop can lift it")]
@@ -75,6 +78,7 @@ impl DeliveryError {
             Self::PurposeUnknown { .. } => "delivery.purpose_unknown",
             Self::NotOptional { .. } => "delivery.not_optional",
             Self::Address(_) => "delivery.address_unusable",
+            Self::NoAddress => "delivery.no_address",
             Self::StopNotFound => "delivery.stop_not_found",
             Self::StopHasOwner => "delivery.stop_has_owner",
             Self::AddressNotProved => "delivery.address_not_proved",
@@ -149,7 +153,11 @@ impl fmt::Display for DatabaseError {
                 f,
                 "the database refused the change ({}{}{})",
                 error.code().unwrap_or("no code".into()),
-                if error.constraint().is_some() { ", " } else { "" },
+                if error.constraint().is_some() {
+                    ", "
+                } else {
+                    ""
+                },
                 error.constraint().unwrap_or_default(),
             ),
             None => f.write_str(match self.0 {

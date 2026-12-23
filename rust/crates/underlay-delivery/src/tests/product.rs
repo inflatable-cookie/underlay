@@ -18,8 +18,8 @@ use uuid::Uuid;
 use super::database::{database, insert, PREVIOUS};
 use super::{canonical, held};
 use crate::{
-    Channel, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult, EventKind, HashKeys,
-    MessageChange, Purpose, PurposeList, PurposeRule, PurposeShape, StopAdded, StopCheck,
+    Channel, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult, EventKind,
+    HashKeys, MessageChange, Purpose, PurposeList, PurposeRule, PurposeShape, StopAdded, StopCheck,
     DELIVERY_TABLES_SQL,
 };
 
@@ -40,6 +40,8 @@ pub(super) struct Acme {
     pub(super) list: PurposeList,
     pub(super) writes_old_table: bool,
     pub(super) fails: AtomicBool,
+    /// The old table has one row for each address.
+    pub(super) one_row: bool,
     pub(super) changes: Mutex<Vec<MessageChange>>,
     pub(super) alerts: Mutex<Vec<DeliveryAlert>>,
 }
@@ -50,6 +52,7 @@ impl Acme {
             list: purposes(1),
             writes_old_table,
             fails: AtomicBool::new(false),
+            one_row: false,
             changes: Mutex::default(),
             alerts: Mutex::default(),
         }
@@ -97,7 +100,11 @@ impl DeliveryProduct for Acme {
                  ON CONFLICT (id) DO UPDATE SET stopped_at = excluded.stopped_at
                  RETURNING id",
             )
-            .bind(&stop.old_key)
+            .bind(
+                stop.old_key
+                    .clone()
+                    .or(self.one_row.then(|| address.email.clone())),
+            )
             .bind(&address.email)
             .bind(stop.scope.to_string())
             .bind(stop.reason.as_str())
@@ -159,9 +166,14 @@ pub(super) async fn bench_with(acme: Acme) -> Bench {
         .collect();
     let db = database(&files).await;
     let acme = Arc::new(acme);
-    let delivery = started(db.pool(), held(None), acme.clone(), ProviderStops::NotSupported)
-        .await
-        .unwrap();
+    let delivery = started(
+        db.pool(),
+        held(None),
+        acme.clone(),
+        ProviderStops::NotSupported,
+    )
+    .await
+    .unwrap();
     Bench { db, acme, delivery }
 }
 
@@ -197,12 +209,7 @@ impl Bench {
         sqlx::raw_sql(sql).execute(self.pool()).await.expect(sql);
     }
 
-    pub(super) async fn check(
-        &self,
-        person: Option<Uuid>,
-        to: &str,
-        purpose: &str,
-    ) -> StopCheck {
+    pub(super) async fn check(&self, person: Option<Uuid>, to: &str, purpose: &str) -> StopCheck {
         let who = match person {
             Some(person) => crate::Recipient::person(person, Some(address(to))),
             None => crate::Recipient::contact(address(to)),

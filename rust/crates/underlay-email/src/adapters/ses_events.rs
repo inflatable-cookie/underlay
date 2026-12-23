@@ -13,11 +13,11 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use reqwest::redirect;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
-use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, ServerName, TrustAnchor, UnixTime};
 use webpki::{aws_lc_rs as algorithms, EndEntityCert, KeyUsage};
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 use x509_parser::prelude::FromDer;
@@ -172,9 +172,7 @@ impl SesEvents {
             return Err(refused);
         }
         let signed = envelope.signed_text().ok_or(refused)?;
-        let signature = STANDARD
-            .decode(&envelope.signature)
-            .map_err(|_| refused)?;
+        let signature = STANDARD.decode(&envelope.signature).map_err(|_| refused)?;
         let host = certificate_host(&envelope.signing_cert_url).ok_or(refused)?;
         let chain = self
             .certificates(&envelope.signing_cert_url, host, now)
@@ -218,7 +216,7 @@ impl SesEvents {
             .get(&subscription.0)
             .await
             .map(drop)
-            .ok_or(EventRefused::Unavailable)
+            .map_err(|_| EventRefused::Unavailable)
     }
 
     /// The signing certificate and its issuers, checked when they are fetched and
@@ -235,8 +233,7 @@ impl SesEvents {
                 return Ok(chain);
             }
         }
-        let unavailable = EventRefused::Unavailable;
-        let pem = self.fetch.get(url).await.ok_or(unavailable)?;
+        let pem = self.fetch.get(url).await?;
         let mut chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(&pem)
             .collect::<Result<_, _>>()
             .map_err(|_| EventRefused::NotGenuine)?;
@@ -249,7 +246,7 @@ impl SesEvents {
             let Some(issuer) = chain.last().and_then(issuer_url) else {
                 break;
             };
-            let der = self.fetch.get(&issuer).await.ok_or(unavailable)?;
+            let der = self.fetch.get(&issuer).await?;
             chain.push(CertificateDer::from(der));
         }
         if self.verify(&chain, host, now).is_none() {
@@ -376,26 +373,30 @@ fn issuer_url(certificate: &CertificateDer<'_>) -> Option<String> {
 /// A plain GET, so tests can stand in for AWS.
 #[async_trait]
 trait Fetch: Send + Sync {
-    async fn get(&self, url: &str) -> Option<Vec<u8>>;
+    async fn get(&self, url: &str) -> Result<Vec<u8>, EventRefused>;
 }
 
 struct Http(reqwest::Client);
 
 #[async_trait]
 impl Fetch for Http {
-    async fn get(&self, url: &str) -> Option<Vec<u8>> {
-        let mut response = self.0.get(url).send().await.ok()?;
-        if response.status().as_u16() != 200 {
-            return None;
+    async fn get(&self, url: &str) -> Result<Vec<u8>, EventRefused> {
+        let unavailable = |_| EventRefused::Unavailable;
+        let mut response = self.0.get(url).send().await.map_err(unavailable)?;
+        match response.status().as_u16() {
+            200 => {}
+            // AWS has no such file, so whoever named it was not AWS.
+            400 | 403 | 404 | 410 => return Err(EventRefused::NotGenuine),
+            _ => return Err(EventRefused::Unavailable),
         }
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await.map_err(unavailable)? {
             if body.len() + chunk.len() > MAX_CERTIFICATE_BYTES {
-                return None;
+                return Err(EventRefused::NotGenuine);
             }
             body.extend_from_slice(&chunk);
         }
-        Some(body)
+        Ok(body)
     }
 }
 

@@ -80,3 +80,10 @@ Recommendation: yes, for each Stripe account, now, because it is a preview that 
 to turn on. We would use it only when a payment record's keeping time ends. Until then,
 deleting someone removes their Stripe customer and saved cards, but Stripe keeps their past
 payments. See [Stripe](contracts/063-privacy-requests-retention-and-audit.md#stripe).
+
+## Q-013 — May a product go back to its previous build with stops kept only as a hash?
+
+The previous build reads only its own table of addresses, so it would mail those people.
+Recommendation: no, once the count is above zero, unless that build is changed to call
+`check_stops` as well. Decide before step 2b of
+[contract 061](contracts/061-message-delivery-and-consent.md#build-steps).
