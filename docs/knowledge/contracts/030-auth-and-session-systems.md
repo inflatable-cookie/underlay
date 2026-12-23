@@ -1041,6 +1041,10 @@ reset: `requested` → `code proved` (action proof given) → `done`, or `expire
   the address it was sent to is still the account's, and it verifies only that
   address, as a [first proof](#unproved-addresses) if it is one. A suspended account
   is refused unless its reason is on the product's list of ones a reset may lift.
+- **What risk remains.** As for [email entry](#flow-email-entry-with-or-without-an-account),
+  someone with several IP addresses can use up an address's public reset requests every
+  hour. A code already sent still works. Codes sent by support, after a password and
+  inside a session have their own counts, so they still go out.
 - **A reset code sent by support or as an invitation** carries its attempt ID in the
   message, for the link to the reset page. The link alone does nothing: the person
   still types the code.

@@ -976,6 +976,94 @@ async fn nobody_can_use_up_someone_elses_codes() {
 
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn many_sources_using_up_public_sends_leave_the_rest_working() {
+    let world = World::new().await;
+    let (accounts, mail) = with_mailbox(world.accounts.clone());
+    let robin = world.person("robin", &[]).await;
+    let session = world.sign_in(&robin).await.session;
+    let address = "robin@acme.example";
+    let start = |who: &'static Caller, purpose: Purpose| {
+        let accounts = accounts.clone();
+        async move {
+            let started = if purpose == Purpose::PasswordReset {
+                accounts.reset_start(who, address, None).await
+            } else {
+                accounts
+                    .start_for_address(who, &purpose, address, None)
+                    .await
+            };
+            accounts.finish_sending().await;
+            started
+        }
+    };
+    let public = [
+        Purpose::PasswordReset,
+        Purpose::Entry,
+        Purpose::ContactConfirm,
+    ];
+
+    // The person asks first. Then many sources, one request each, take the rest.
+    let mut theirs = Vec::new();
+    for purpose in public.clone() {
+        let attempt = start(me(), purpose.clone()).await.unwrap().attempt_id;
+        theirs.push((purpose, attempt, mail.code(address)));
+    }
+    for purpose in public {
+        for n in 0..20 {
+            let expected = if n < 4 { "ok" } else { "auth.rate_limited" };
+            let started = start(stranger(n), purpose.clone()).await;
+            assert_eq!(code(&started), expected, "{purpose:?} {n}");
+        }
+        // The accepted risk: the person cannot have another public one this hour.
+        let refused = start(me(), purpose.clone()).await;
+        assert_eq!(code(&refused), "auth.rate_limited", "{purpose:?}");
+    }
+
+    // What they were already sent still works.
+    for (purpose, attempt, typed) in &theirs {
+        accounts
+            .check_attempt(me(), *attempt, purpose, typed)
+            .await
+            .unwrap();
+    }
+
+    // Support, a code after a password and codes in a session still go out, and work.
+    accounts.send_reset_code(me(), robin.id).await.unwrap();
+    let (typed, attempt) = mail.last(address);
+    accounts
+        .reset_verify(me(), attempt.unwrap(), &typed)
+        .await
+        .unwrap();
+    for purpose in [Purpose::Login, Purpose::EmailVerify] {
+        accounts
+            .request_code(me(), robin.id, &purpose, None)
+            .await
+            .unwrap();
+        let checked = accounts
+            .check_code(me(), robin.id, &purpose, &mail.code(address))
+            .await
+            .unwrap();
+        claim(&world, &checked).await.unwrap();
+    }
+    let action = Action {
+        account: robin.id,
+        session,
+        purpose: &Purpose::PasswordChange,
+        target: None,
+    };
+    accounts
+        .request_code(me(), robin.id, action.purpose, None)
+        .await
+        .unwrap();
+    accounts
+        .prove_by_code(me(), &action, &mail.code(address))
+        .await
+        .unwrap();
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn asking_again_replaces_only_your_own_attempt() {
     let world = World::new().await;
     let pool = world.pool();
