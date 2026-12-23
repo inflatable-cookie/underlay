@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use serde::{Serialize, Serializer};
 use underlay_db::stored_words;
 
 stored_words! {
@@ -88,6 +89,41 @@ stored_words! {
     }
 }
 
+/// Staff lists and exports show the stored word.
+macro_rules! shown_as_stored {
+    ($($name:ident),+) => {$(
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        #[cfg(feature = "openapi")]
+        impl utoipa::PartialSchema for $name {
+            fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+                String::schema()
+            }
+        }
+
+        #[cfg(feature = "openapi")]
+        impl utoipa::ToSchema for $name {
+            fn name() -> std::borrow::Cow<'static, str> {
+                concat!("Payment", stringify!($name)).into()
+            }
+        }
+    )+};
+}
+
+shown_as_stored!(
+    AmountRule,
+    Attention,
+    DisputeStage,
+    DisputeStatus,
+    ObjectKind,
+    PaymentStatus,
+    RefundStatus
+);
+
 /// Why staff should look at a payment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Attention {
@@ -120,6 +156,24 @@ impl Attention {
         (Self::UnknownStatus, "unknown_status"),
         (Self::NotTold, "not_told"),
     ];
+
+    /// Should someone be told at once?
+    pub(crate) fn alerts(&self) -> bool {
+        matches!(
+            self,
+            Self::Unmatched
+                | Self::LostRow
+                | Self::CurrencyDiffers
+                | Self::PaidTwice
+                | Self::UnknownStatus
+                | Self::NotTold
+        )
+    }
+
+    /// Set by telling the product, not by reading Stripe.
+    pub(crate) fn is_from_telling(&self) -> bool {
+        matches!(self, Self::NotTold | Self::Product(_))
+    }
 
     /// Read a stored flag. `None` means this build does not know it.
     pub fn parse(word: &str) -> Option<Self> {

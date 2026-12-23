@@ -1,4 +1,4 @@
-//! The reads step 1 makes from Stripe. Nothing here can move money.
+//! Asking Stripe. Every call is a read: nothing here can move money.
 
 use std::fmt;
 use std::time::Duration;
@@ -8,7 +8,7 @@ use reqwest::{redirect, retry, Client, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::error::PaymentSetupError;
+use crate::error::{PaymentError, PaymentResult, PaymentSetupError};
 use crate::event::{self, EventFacts};
 use crate::settings::AccountSettings;
 use crate::words::Mode;
@@ -16,12 +16,17 @@ use crate::words::Mode;
 pub(crate) const ORIGIN: &str = "https://api.stripe.com";
 
 /// Named on every request, so an account's own default cannot change a reply.
+/// The current one is on <https://docs.stripe.com/api/versioning>.
 pub const STRIPE_API_VERSION: &str = "2026-12-16.endive";
 
 /// The limit on one call, from connecting to reading the reply.
 pub const STRIPE_CALL_TIME: Duration = Duration::from_secs(10);
 
-const MAX_REPLY_BYTES: usize = 1024 * 1024;
+/// Room for a page of [`PAGE`] large objects.
+const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most Stripe puts in one page of a list.
+const PAGE: usize = 100;
 
 /// What Stripe said to one question.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,8 +36,11 @@ pub(crate) enum Answer<T> {
     Missing,
     /// Stripe rejects the key, or the key may not ask.
     Refused,
-    /// An error, a timeout, or a reply we cannot read.
+    /// An error or a timeout.
     Unclear,
+    /// Stripe says our question is wrong, or its reply is not in a shape we know.
+    /// Asking again may never help.
+    Unreadable,
 }
 
 /// The two reads that say whose key it is. Neither is enough alone: the account
@@ -41,6 +49,17 @@ pub(crate) enum Answer<T> {
 pub(crate) struct KeyReading {
     pub account: Answer<String>,
     pub mode: Answer<Mode>,
+}
+
+/// One page of a list, newest first.
+#[derive(Deserialize)]
+struct Page<T> {
+    data: Vec<T>,
+    has_more: bool,
+}
+
+pub(crate) trait Listed: DeserializeOwned {
+    fn id(&self) -> &str;
 }
 
 pub(crate) struct StripeClient {
@@ -108,12 +127,39 @@ impl StripeClient {
 
     /// `id` must have passed [`event::is_plain_id`].
     pub(crate) async fn event(&self, id: &str) -> Answer<EventFacts> {
-        self.get_bytes(&format!("/v1/events/{id}"))
-            .await
-            .keep(|body| event::read(&body).ok())
+        self.event_body(id).await.keep(|(facts, _)| Some(facts))
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Answer<T> {
+    /// The event as Stripe has it, for the product's old handler.
+    pub(crate) async fn event_body(&self, id: &str) -> Answer<(EventFacts, Vec<u8>)> {
+        self.get_bytes(&format!("/v1/events/{id}"))
+            .await
+            .keep(|body| Some((event::read(&body).ok()?, body)))
+    }
+
+    /// Every page of a list. A list that stops half-way is no answer.
+    pub(crate) async fn list<T: Listed>(&self, path: &str, filter: &str) -> PaymentResult<Vec<T>> {
+        let mut all: Vec<T> = Vec::new();
+        loop {
+            let after = all
+                .last()
+                .map(|last| format!("&starting_after={}", last.id()))
+                .unwrap_or_default();
+            let page: Page<T> = self
+                .get(&format!("{path}?limit={PAGE}&{filter}{after}"))
+                .await
+                .found()?;
+            if page.has_more && page.data.is_empty() {
+                return Err(PaymentError::StripeUnreadable);
+            }
+            all.extend(page.data);
+            if !page.has_more {
+                return Ok(all);
+            }
+        }
+    }
+
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Answer<T> {
         self.get_bytes(path)
             .await
             .keep(|body| serde_json::from_slice(&body).ok())
@@ -128,6 +174,7 @@ impl StripeClient {
             StatusCode::OK => {}
             StatusCode::NOT_FOUND => return Answer::Missing,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Answer::Refused,
+            StatusCode::BAD_REQUEST => return Answer::Unreadable,
             _ => return Answer::Unclear,
         }
         let mut body = Vec::new();
@@ -137,20 +184,31 @@ impl StripeClient {
                     body.extend_from_slice(&chunk);
                 }
                 Ok(None) => return Answer::Is(body),
-                Ok(Some(_)) | Err(_) => return Answer::Unclear,
+                Ok(Some(_)) => return Answer::Unreadable,
+                Err(_) => return Answer::Unclear,
             }
         }
     }
 }
 
 impl<T> Answer<T> {
-    /// Read the answer. One that cannot be read is no clear answer.
+    pub(crate) fn found(self) -> PaymentResult<T> {
+        match self {
+            Self::Is(value) => Ok(value),
+            Self::Missing => Err(PaymentError::ObjectNotOurs),
+            Self::Refused => Err(PaymentError::KeyRefused),
+            Self::Unclear => Err(PaymentError::StripeUnclear),
+            Self::Unreadable => Err(PaymentError::StripeUnreadable),
+        }
+    }
+
     fn keep<U>(self, read: impl FnOnce(T) -> Option<U>) -> Answer<U> {
         match self {
-            Self::Is(value) => read(value).map_or(Answer::Unclear, Answer::Is),
+            Self::Is(value) => read(value).map_or(Answer::Unreadable, Answer::Is),
             Self::Missing => Answer::Missing,
             Self::Refused => Answer::Refused,
             Self::Unclear => Answer::Unclear,
+            Self::Unreadable => Answer::Unreadable,
         }
     }
 }

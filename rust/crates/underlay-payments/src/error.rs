@@ -36,18 +36,64 @@ pub enum PaymentError {
     NotClaimed,
     #[error("payments.status_unknown: a newer build stored a status this one does not know")]
     StatusUnknown,
-    #[error("payments.wrong_isolation: the transaction must be read committed")]
+    #[error("payments.wrong_isolation: call this in an open transaction that is read committed")]
     WrongIsolation,
-    #[error("payments.busy: another delivery is still being handled")]
+    #[error("payments.busy: something else is using these rows. Run the whole transaction again")]
     Busy,
     #[error("payments.reason_missing: say why")]
     ReasonMissing,
     #[error("payments.account_in_use: the account has a live payment")]
     AccountInUse,
+    #[error("payments.not_ready: settings leave payments with the product's own code")]
+    NotReady,
+    #[error("payments.hook_off: the product's own code still decides")]
+    HookOff,
+    #[error("payments.payment_unknown: there is no such payment")]
+    PaymentUnknown,
+    #[error("payments.invalid: {0}")]
+    Invalid(&'static str),
+    #[error("payments.held: nobody may be asked to pay while the account is held")]
+    Held,
+    #[error("payments.expected_differs: a different payment for this record may still be paid")]
+    ExpectedDiffers,
+    #[error("payments.already_paid: this record is already paid")]
+    AlreadyPaid,
+    #[error("payments.processing: the money is on its way")]
+    Processing,
+    #[error("payments.unknown: Stripe gave this payment a status we do not know")]
+    Unknown,
+    #[error("payments.ended: this payment is over. Call expect for a new one")]
+    Ended,
+    #[error("payments.person_erased: this person was deleted")]
+    PersonErased,
+    #[error("payments.look_first: something may already exist at Stripe. Call find_asked")]
+    LookFirst,
+    #[error("payments.ask_expired: it is too late to use this payment's keys")]
+    AskExpired,
+    #[error("payments.wrong_account: the object belongs to another account")]
+    ObjectWrongAccount,
+    #[error("payments.object_taken: the object belongs to another payment")]
+    ObjectTaken,
+    #[error("payments.already_matched: the payment already has a record")]
+    AlreadyMatched,
+    #[error("payments.record_busy: someone could still pay another payment for this record")]
+    RecordBusy,
+    #[error("payments.not_ours: our key does not find an object this payment needs")]
+    ObjectNotOurs,
+    #[error("payments.key_refused: Stripe refused our key")]
+    KeyRefused,
+    #[error("payments.stripe_unclear: Stripe gave no clear answer")]
+    StripeUnclear,
+    #[error("payments.stripe_unreadable: Stripe rejects our request, or its reply is not in a shape we know")]
+    StripeUnreadable,
+    #[error("payments.account_unchecked: Stripe has not confirmed our key since start-up")]
+    AccountUnchecked,
+    #[error("payments.hook_failed: {0}")]
+    Hook(HookError),
     #[error("payments.handler_failed: {0}")]
     Handler(HookError),
-    #[error("payments.database: the database refused or did not answer")]
-    Database(#[from] sqlx::Error),
+    #[error("payments.database: {0}")]
+    Database(DatabaseError),
 }
 
 impl PaymentError {
@@ -69,6 +115,29 @@ impl PaymentError {
             Self::Busy => "payments.busy",
             Self::ReasonMissing => "payments.reason_missing",
             Self::AccountInUse => "payments.account_in_use",
+            Self::NotReady => "payments.not_ready",
+            Self::HookOff => "payments.hook_off",
+            Self::PaymentUnknown => "payments.payment_unknown",
+            Self::Invalid(_) => "payments.invalid",
+            Self::Held => "payments.held",
+            Self::ExpectedDiffers => "payments.expected_differs",
+            Self::AlreadyPaid => "payments.already_paid",
+            Self::Processing => "payments.processing",
+            Self::Unknown => "payments.unknown",
+            Self::Ended => "payments.ended",
+            Self::PersonErased => "payments.person_erased",
+            Self::LookFirst => "payments.look_first",
+            Self::AskExpired => "payments.ask_expired",
+            Self::ObjectWrongAccount => "payments.wrong_account",
+            Self::ObjectTaken => "payments.object_taken",
+            Self::AlreadyMatched => "payments.already_matched",
+            Self::RecordBusy => "payments.record_busy",
+            Self::ObjectNotOurs => "payments.not_ours",
+            Self::KeyRefused => "payments.key_refused",
+            Self::StripeUnclear => "payments.stripe_unclear",
+            Self::StripeUnreadable => "payments.stripe_unreadable",
+            Self::AccountUnchecked => "payments.account_unchecked",
+            Self::Hook(_) => "payments.hook_failed",
             Self::Handler(_) => "payments.handler_failed",
             Self::Database(_) => "payments.database",
         }
@@ -85,9 +154,53 @@ impl PaymentError {
     }
 }
 
+impl From<sqlx::Error> for PaymentError {
+    fn from(error: sqlx::Error) -> Self {
+        let error = DatabaseError(error);
+        match error.code().as_deref() {
+            // A lock we waited too long for, and a deadlock Postgres broke.
+            Some("55P03" | "40P01") => Self::Busy,
+            _ => Self::Database(error),
+        }
+    }
+}
+
 impl From<AuditError> for PaymentError {
     fn from(error: AuditError) -> Self {
-        Self::Database(audit_cause(error))
+        audit_cause(error).into()
+    }
+}
+
+/// The database refused or did not answer.
+///
+/// Only Postgres's code is ever printed, because its message can quote a row.
+/// [`into_source`](Self::into_source) gives the whole error back.
+pub struct DatabaseError(sqlx::Error);
+
+impl DatabaseError {
+    /// Postgres's five-letter code, if it was Postgres that refused.
+    pub fn code(&self) -> Option<String> {
+        let code = self.0.as_database_error()?.code()?;
+        Some(code.into_owned())
+    }
+
+    pub fn into_source(self) -> sqlx::Error {
+        self.0
+    }
+}
+
+impl fmt::Display for DatabaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.code() {
+            Some(code) => write!(f, "the database refused with {code}"),
+            None => f.write_str("the database did not answer"),
+        }
+    }
+}
+
+impl fmt::Debug for DatabaseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("DatabaseError").field(&self.code()).finish()
     }
 }
 
@@ -180,6 +293,8 @@ pub enum PaymentSetupError {
     AccountUnchecked { account: AccountName },
     #[error("payments.schema: {0}")]
     Schema(#[from] crate::schema::SchemaCheckError),
+    #[error("payments.take_over: could not queue the events to read: {0}")]
+    TakeOver(PaymentError),
     #[error("payments.database: could not read or store the accounts")]
     Database(#[from] sqlx::Error),
 }
@@ -198,6 +313,7 @@ impl PaymentSetupError {
             Self::AccountLive { .. } => "payments.account_live",
             Self::AccountUnchecked { .. } => "payments.account_unchecked",
             Self::Schema(_) => "payments.schema",
+            Self::TakeOver(_) => "payments.take_over",
             Self::Database(_) => "payments.database",
         }
     }

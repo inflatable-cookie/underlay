@@ -152,7 +152,8 @@ impl DeliveryProduct for Acme {
         if self.fails.load(Ordering::Relaxed) {
             return Err(DeliveryError::product("the campaign screen is broken"));
         }
-        assert_ne!(*self.says.lock().unwrap(), "panic", "no such message");
+        let says = self.says.lock().unwrap().clone();
+        assert_ne!(says, "panic", "no such message");
         self.changes.lock().unwrap().push(change.clone());
         Ok(())
     }

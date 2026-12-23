@@ -1,6 +1,7 @@
 //! The checks before any worker runs or request is served.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -14,7 +15,7 @@ use crate::settings::{AccountName, AccountSettings, PaymentSettings};
 use crate::staff::Actor;
 use crate::stripe::{Answer, KeyReading, StripeClient};
 use crate::words::Mode;
-use crate::{Inner, LiveAccount, Payments};
+use crate::{jobs, Inner, LiveAccount, Payments, Stage};
 
 pub(crate) const BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 
@@ -156,7 +157,7 @@ impl Payments {
                     mode: row.mode,
                     secrets: account.signing_secrets,
                     stripe,
-                    confirmed: row.confirmed,
+                    confirmed: row.confirmed.into(),
                     watch: Default::default(),
                 },
             );
@@ -166,14 +167,44 @@ impl Payments {
         for problem in problems {
             alerts.raise(problem);
         }
-        Ok(Self {
+        let payments = Self {
             inner: Arc::new(Inner {
                 pool,
                 accounts: live,
+                stage: settings.stage,
+                restore_number: settings.restore_number,
                 product_kinds: settings.product_kinds.into_iter().collect(),
+                audit: settings.audit,
                 alerts,
             }),
-        })
+        };
+        if !matches!(payments.inner.stage, Stage::Receive) {
+            jobs::take_over(&payments)
+                .await
+                .map_err(PaymentSetupError::TakeOver)?;
+        }
+        Ok(payments)
+    }
+
+    /// Ask again whose key it is, if Stripe did not say at start-up. Nothing is
+    /// applied before it does.
+    pub(crate) async fn confirm(&self, live: &LiveAccount) -> PaymentResult<()> {
+        if live.confirmed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let reading = live.stripe.read_key().await;
+        let (account, mode) = (reading.account.found()?, reading.mode.found()?);
+        if account != live.provider_account_id || mode != live.mode {
+            return Err(PaymentError::AccountUnchecked);
+        }
+        sqlx::query(
+            "UPDATE payment.account SET checked_at = now(), updated_at = now() WHERE id = $1",
+        )
+        .bind(live.id)
+        .execute(&self.inner.pool)
+        .await?;
+        live.confirmed.store(true, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -282,7 +313,7 @@ async fn store(
             .execute(&mut *conn)
             .await?;
             if row.api_key_fingerprint != fingerprint {
-                let entry = audit_entry(row.id, None, "payments.key_changed", details.clone());
+                let entry = audit_entry(ACCOUNT, row.id, None, "payments.key_changed", details);
                 append_audit_log_to_table(&mut *conn, &settings.audit, entry).await?;
                 problems.push(PaymentProblem::KeyChanged);
             }
@@ -306,19 +337,9 @@ async fn store(
             }
         }
     };
-    let unproved = account
-        .signing_secrets
-        .iter()
-        .filter(|secret| {
-            !row.proved_secrets
-                .iter()
-                .any(|proved| *proved == secret.fingerprint())
-        })
-        .count();
-    if unproved > 0 {
-        let entry = audit_entry(row.id, None, "payments.secret_unproved", details);
-        append_audit_log_to_table(&mut *conn, &settings.audit, entry).await?;
-        problems.push(PaymentProblem::SecretsUnproved { count: unproved });
+    let count = say_unproved(conn, settings, account, &row).await?;
+    if count > 0 {
+        problems.push(PaymentProblem::SecretsUnproved { count });
     }
     if row.retired {
         problems.push(PaymentProblem::Retired);
@@ -326,19 +347,51 @@ async fn store(
     Ok((checked, problems))
 }
 
-fn audit_entry(
-    account: Uuid,
+/// Write down signing secrets that no event has proved, each once. The audit
+/// table remembers them, so a restart does not say it again. Returns how many
+/// are new.
+async fn say_unproved(
+    conn: &mut PgConnection,
+    settings: &PaymentSettings,
+    account: &AccountSettings,
+    row: &Stored,
+) -> Result<usize, PaymentSetupError> {
+    const ACTION: &str = "payments.secret_unproved";
+    // Of a long random secret, so it gives nothing away.
+    let mut unproved: Vec<String> = (account.signing_secrets.iter())
+        .map(|secret| secret.fingerprint())
+        .filter(|secret| !row.proved_secrets.iter().any(|proved| proved == secret))
+        .map(|secret| secret.iter().map(|byte| format!("{byte:02x}")).collect())
+        .collect();
+    let said: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT secret FROM {}, jsonb_array_elements_text(details->'secrets') AS secret
+         WHERE action = $1 AND resource_id = $2
+             AND jsonb_typeof(details->'secrets') = 'array'",
+        settings.audit.quoted()
+    )))
+    .bind(ACTION)
+    .bind(row.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    unproved.retain(|secret| !said.contains(secret));
+    if !unproved.is_empty() {
+        let details = json!({ "account": account.name, "secrets": unproved });
+        let entry = audit_entry(ACCOUNT, row.id, None, ACTION, details);
+        append_audit_log_to_table(conn, &settings.audit, entry).await?;
+    }
+    Ok(unproved.len())
+}
+
+pub(crate) const ACCOUNT: &str = "payment_account";
+
+pub(crate) fn audit_entry(
+    resource: &str,
+    id: Uuid,
     by: Option<Uuid>,
     action: &str,
     details: serde_json::Value,
 ) -> AuditEntry {
-    AuditEntry::new(
-        by,
-        AuditAction::Custom(action.to_owned()),
-        "payment_account",
-        account,
-    )
-    .with_details(details)
+    AuditEntry::new(by, AuditAction::Custom(action.to_owned()), resource, id).with_details(details)
 }
 
 /// Say on purpose that an account is no longer used, so that
@@ -358,9 +411,46 @@ pub async fn retire_account(
     by: Actor,
     reason: &str,
 ) -> PaymentResult<()> {
+    retire(pool, audit, account, by, reason, false).await
+}
+
+/// Retire an account that Stripe has closed, though it still has payments that
+/// were never finished. Each is ended here. The product is not told, because
+/// its hook may not be running.
+///
+/// Only for an account that can no longer take money. Anything it takes after
+/// this is not recorded.
+///
+/// # Errors
+///
+/// Refuses an unknown account and a blank reason.
+pub async fn retire_closed_account(
+    pool: &PgPool,
+    audit: &AuditTable,
+    account: &AccountName,
+    by: Actor,
+    reason: &str,
+) -> PaymentResult<()> {
+    retire(pool, audit, account, by, reason, true).await
+}
+
+/// A change by staff says why.
+pub(crate) fn check_reason(reason: &str) -> PaymentResult<()> {
     if reason.trim().is_empty() {
         return Err(PaymentError::ReasonMissing);
     }
+    Ok(())
+}
+
+async fn retire(
+    pool: &PgPool,
+    audit: &AuditTable,
+    account: &AccountName,
+    by: Actor,
+    reason: &str,
+    is_closed: bool,
+) -> PaymentResult<()> {
+    check_reason(reason)?;
     let mut tx = pool.begin_with(BEGIN).await?;
     sqlx::query("SET LOCAL lock_timeout = '5s'")
         .execute(&mut *tx)
@@ -371,22 +461,35 @@ pub async fn retire_account(
     if row.retired {
         return Ok(());
     }
-    let in_use: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM payment.payment
-             WHERE account_id = $1 AND status NOT IN ('paid', 'ended'))",
+    let live: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM payment.payment
+         WHERE account_id = $1 AND status NOT IN ('paid', 'ended')
+         ORDER BY id FOR NO KEY UPDATE",
     )
     .bind(row.id)
-    .fetch_one(&mut *tx)
+    .fetch_all(&mut *tx)
     .await?;
-    if in_use {
+    if !live.is_empty() && !is_closed {
         return Err(PaymentError::AccountInUse);
     }
+    sqlx::query(
+        "UPDATE payment.payment SET status = 'ended', updated_at = now() WHERE id = ANY($1)",
+    )
+    .bind(&live)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("UPDATE payment.account SET retired_at = now(), updated_at = now() WHERE id = $1")
         .bind(row.id)
         .execute(&mut *tx)
         .await?;
-    let details = json!({ "account": account, "reason": reason });
-    let entry = audit_entry(row.id, by.staff(), "payments.account_retired", details);
+    let details = json!({ "account": account, "reason": reason, "ended": live });
+    let entry = audit_entry(
+        ACCOUNT,
+        row.id,
+        by.staff(),
+        "payments.account_retired",
+        details,
+    );
     append_audit_log_to_table(&mut *tx, audit, entry).await?;
     tx.commit().await?;
     Ok(())

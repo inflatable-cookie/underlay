@@ -189,6 +189,65 @@ Use the `testing` feature's `ScriptedStripe` and `EventSigner` in your tests, ne
 key. Check with `effigy rust:test:db -- -p underlay-payments`. Way back: the previous build,
 leaving the tables.
 
+## Adopting payment events, step 2
+
+Payments, refunds and disputes. Adopt it after step 1, in two builds. Do not pin it before
+the step 2 part of Review A in
+[contract 062](../knowledge/contracts/062-payment-event-intake.md#security-review) has
+passed. No migration is needed.
+
+**Compile changes for a step 1 adopter:** `PaymentSettings` has a `stage`, and `Stage::Receive`
+keeps step 1's behaviour. `PaymentError::Database` now holds a `DatabaseError`, which prints
+only the SQLSTATE; `into_source` gives the original. `claim_event` refuses a connection with no
+open transaction.
+
+**Build 1, Ready.** Your old code still decides.
+
+1. Give a restricted key the
+   [permissions](../knowledge/contracts/062-payment-event-intake.md#start-up) for this step.
+2. Implement `PaymentProduct`. Set your rows from `change.now`, and send a receipt only when
+   your own row changes and `why` is not `Restore`. Decide access with `is_settled()` and
+   `kept()`. Return `Flag` for something that will never work, and an error only for what may pass.
+3. Set `Stage::Ready`. Call `register_jobs` in every worker, and schedule `sweep_task()`.
+4. `import` every old payment except those of subscriptions. Running it again is safe.
+5. For a new payment call `expect` in the order's transaction, then `may_ask`. Take
+   `for_call` just before each Stripe call and pass it as the idempotency key. Put the payment ID
+   under `PAYMENT_ID_METADATA` on every object you make, then `attach` the one that takes the
+   money. On `payments.look_first`, call `find_asked`.
+6. Turn off recovery links on checkouts. Until one runs out, the payment cannot be asked for again.
+7. Call `forget_person` where you delete an account, before its row goes.
+8. Compare `list_payments` with your own rows.
+9. Check whether you may start Switch, as below.
+
+**Some apps may not start Switch yet.** We have not confirmed how Stripe reports an invoice paid
+outside Stripe, one paid by customer credit, or a credit note before or after payment. If you
+sell by invoice, issue credit notes, take invoice payments outside Stripe or use customer credit,
+stay in Ready until the
+[invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate) is open. You do
+not need to test this yourself. If you use none of these, carry on.
+
+To check, first clear what `moving()` counts as `unread`, then page through `list_payments`. A
+payment with one of these shapes always has an `Invoice` in its `objects`. `paid_outside`,
+`credit`, `credited_back` and the `credit_note` flag suggest which shape it is, but rest on the
+same unconfirmed reports, so go by the invoice.
+
+**Build 2, Switch.** Only if the invoice gate lets you. Stop every Ready process first, and ship
+nothing else with it.
+
+1. Run the import again, then set `Stage::Switch`.
+2. Watch `moving()`. The hook stays off while `unread` is above 0. List those events with
+   `EventFilter::unread`, and `replay` them. Use `accept_unread` only for one that no longer
+   matters: an unread refund would give access back.
+3. Keep `old_handler` while it looks after subscriptions, and set `old_subscriptions`.
+4. Keep writing the rows your old code reads, so that you can go back.
+
+**Way back:** from Switch to Ready, never further in one step. From Ready to the step 1 build
+once `moving()` says `unfinished` is 0.
+
+**After a restore,** raise the restore number before any process starts. `expect` and `may_ask`
+refuse until staff call `lift_hold`. Send no refunds while `is_held`. Until step 4 there is no
+catch-up, so resend missed events from Stripe's dashboard before lifting it.
+
 ## Adopting the privacy register, step 1
 
 Additive, and not yet in a release. Do not pin it before Review A of

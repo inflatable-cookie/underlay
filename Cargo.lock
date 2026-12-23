@@ -5794,6 +5794,8 @@ dependencies = [
  "tracing-subscriber",
  "underlay-core",
  "underlay-db",
+ "underlay-delivery",
+ "underlay-email",
  "underlay-jobs",
  "underlay-testing",
  "utoipa",

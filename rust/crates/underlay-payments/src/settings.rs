@@ -14,7 +14,9 @@ use underlay_db::RestoreNumber;
 
 use crate::error::PaymentSetupError;
 use crate::event;
+use crate::receive::EventHandler;
 use crate::stripe::STRIPE_CALL_TIME;
+use crate::view::PaymentProduct;
 use crate::words::Mode;
 
 /// Shorter than any secret Stripe gives, so a placeholder is refused.
@@ -37,6 +39,11 @@ impl AccountName {
             });
         }
         Ok(Self(name.into()))
+    }
+
+    /// One that passed [`new`](Self::new) before it was stored.
+    pub(crate) fn stored(name: String) -> Self {
+        Self(name.into())
     }
 
     pub fn as_str(&self) -> &str {
@@ -141,17 +148,53 @@ impl fmt::Debug for AccountSettings {
     }
 }
 
+/// How far the product has moved its payments over. Take the three in turn, and
+/// stop every process of one before starting the next. To go back from
+/// [`Switch`](Self::Switch), go to [`Ready`](Self::Ready), never further.
+#[derive(Debug, Clone)]
+pub enum Stage {
+    /// Only store events. The product's own code does the rest.
+    Receive,
+    /// Read and record payments too, beside the product's own code, which still
+    /// decides. The hook is off.
+    Ready(Product),
+    /// The hook decides. It stays off until every event the old code finished
+    /// has been read: see [`Payments::moving`](crate::Payments::moving).
+    Switch(Product),
+}
+
+/// What the product supplies from [`Stage::Ready`] on.
+#[derive(Clone)]
+pub struct Product {
+    pub hook: Arc<dyn PaymentProduct>,
+    /// The product's own handler. It finishes events in [`Stage::Ready`], and
+    /// those of subscriptions until they move too.
+    pub old_handler: Arc<dyn EventHandler>,
+    /// Does the old handler still look after subscriptions? If not, their
+    /// payments are recorded as unmatched.
+    pub old_subscriptions: bool,
+}
+
+impl fmt::Debug for Product {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Product")
+            .field("old_subscriptions", &self.old_subscriptions)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Everything [`Payments::start`](crate::Payments::start) checks.
 #[derive(Debug, Clone)]
 pub struct PaymentSettings {
     pub accounts: Vec<AccountSettings>,
+    pub stage: Stage,
     /// Raised at every restore of the database. The same one messages use.
     pub restore_number: RestoreNumber,
     /// Event kinds that only the product's own handler uses, such as
     /// `payout.paid`. A kind in neither this list nor Underlay's is ignored,
     /// and the handler never sees it.
     pub product_kinds: Vec<String>,
-    /// Where changed keys and secrets are written down.
+    /// Where changed keys and secrets, and what staff do, are written down.
     pub audit: AuditTable,
 }
 
