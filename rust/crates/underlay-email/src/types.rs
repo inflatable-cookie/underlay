@@ -1,3 +1,4 @@
+use idna::uts46::{AsciiDenyList, DnsLength, Hyphens, Uts46};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -57,7 +58,7 @@ impl EmailAddress {
         Ok(address)
     }
 
-    fn validate(&self) -> EmailResult<()> {
+    pub(crate) fn validate(&self) -> EmailResult<()> {
         Self::validate_email(&self.email)?;
         if self.name.as_deref().is_some_and(contains_control) {
             return Err(EmailError::InvalidAddress(
@@ -109,6 +110,37 @@ impl EmailAddress {
         }
 
         Ok(())
+    }
+
+    /// The same address with its domain in ASCII form, folded to lower case. The
+    /// local part and name are kept.
+    ///
+    /// Providers without international mail need this form. `underlay-delivery`
+    /// also hashes it, so changing the result would turn off stored stops.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a malformed address, and one whose domain has no ASCII form. The
+    /// error never quotes the address.
+    pub fn with_ascii_domain(&self) -> EmailResult<Self> {
+        let refused = || EmailError::InvalidAddress("the email address cannot be used".into());
+        // The fields are public, so check again.
+        self.validate().map_err(|_| refused())?;
+        let (local, domain) = self.email.trim().split_once('@').ok_or_else(refused)?;
+        let domain = Uts46::new()
+            .to_ascii(
+                domain.as_bytes(),
+                AsciiDenyList::URL,
+                Hyphens::Allow,
+                // Also refuses a trailing dot, which would be a second
+                // spelling of the same domain.
+                DnsLength::Verify,
+            )
+            .map_err(|_| refused())?;
+        Ok(Self {
+            email: format!("{local}@{domain}"),
+            name: self.name.clone(),
+        })
     }
 
     /// Returns the email address as a formatted string.
@@ -236,7 +268,7 @@ impl Email {
     }
 }
 
-fn contains_control(value: &str) -> bool {
+pub(crate) fn contains_control(value: &str) -> bool {
     value.chars().any(char::is_control)
 }
 

@@ -1,7 +1,8 @@
 # Contract: Message Delivery and Consent
 
-Status: decided 2026-12-22, not built. [Build steps](#build-steps) gives the
-order. Until a step lands, products keep running their own.
+Status: decided 2026-12-22. Step 1 of the [build steps](#build-steps) is built;
+nothing queues or sends through it yet. Until a step lands, products keep running
+their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -85,7 +86,13 @@ In the tables below:
   starts, even if the row is held.
 - A `person_id` has no foreign key, because the account is the product's.
 - Each hash pair, `person_id` and `erasure_id` has an index, unless a listed one starts
-  with it.
+  with it. A listed index that skips some rows does not count. A `message_id` that is a
+  foreign key has one too, so clean-up can follow it.
+
+The tables, checks and triggers are in
+[the migration](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql).
+`check_schema` compares a database with them at start-up and names what is missing. It
+allows extras, so an older build runs against a newer schema.
 
 ### Keys: `delivery.hash_key`
 
@@ -131,6 +138,12 @@ Grows by: a new `method`. Wrapping old hashes under a new key adds a nullable
 **What is hashed.** For an address: trimmed, `A`–`Z` folded as contract 030 does, then
 the domain in its ASCII form, so both spellings of an international domain match. An
 address whose domain has no ASCII form is refused. `address` keeps what was given.
+`deliver` sends to the ASCII domain too, so the address checked for stops is the one used.
+
+Each hash covers a label, a zero byte, then the value, so two kinds of value under one key
+never match. The labels are `address`, and `key-check` for a `check_value`, whose value is
+the use, a zero byte and the ID. Changing a label or the address form would turn off every
+stored stop.
 
 ### Purposes: `delivery.purpose`
 
@@ -139,7 +152,7 @@ address whose domain has no ASCII form is refused. `address` keeps what was give
 | `key` | `TEXT` | No | Primary key |
 | `kind` | `TEXT` | No | `CHECK`: `service`, `optional` |
 | `rule` | `TEXT` | Yes | `needs_consent` or `allowed_until_stopped`. `CHECK`: null exactly when `service` |
-| `channels` | `TEXT[]` | No | Channels it covers. `CHECK`: not empty |
+| `channels` | `TEXT[]` | No | Channels it covers. `CHECK`: not empty, and no nulls |
 | `replaces` | `TEXT` | Yes | Foreign key to `key`, unique. The purpose this one renames |
 | `created_at`, `retired_at` | time | No; yes | A retired purpose cannot be queued |
 
@@ -302,7 +315,7 @@ Grows by: a new scope or reason is text. Older builds treat it under rule 10.
 
 `consent_wording` holds each text exactly as shown: `key TEXT`, `version INTEGER`,
 `locale TEXT` (primary key together), `text TEXT`, `published_at` time. All not null,
-except `published_at`, which is null for a draft. Only published wording is shown or agreed to. Once `published_at` is set, a
+except `published_at`, which is null for a draft. Only published wording is shown or agreed to, and a trigger refuses a record that names a draft. Once `published_at` is set, a
 trigger refuses any change or delete, so the words cannot change between someone reading
 them and agreeing.
 
@@ -345,7 +358,10 @@ A live `decided_at` is the database clock read after taking the lock, and never 
 than the row it follows, in case the clock was set back.
 
 A trigger refuses updates and deletes, except by the erasure, rehash and clean-up
-functions.
+functions. Each names itself for one transaction in the setting `delivery.consent_change`
+(`erasure`, `rehash` or `clean_up`) and may change only what it exists to change. Once
+cleared, a row goes only by clean-up, after `keep_until`. This stops accidents, not
+someone who can already run any SQL.
 
 Grows by: nullable columns. Consent given to one employer rather than the whole
 app would add `on_behalf_of`.
@@ -383,7 +399,7 @@ proof of consent, reading or identity. There is no open tracking.
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
 | `id` | `UUID` | No | Primary key |
-| `person_id`, hash pair | | Yes | `CHECK`: one or the other |
+| `person_id`, hash pair | | Yes | `CHECK`: one or the other, never both |
 | `throttle_key` | `TEXT` | No | |
 | `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL` |
 | `state` | `TEXT` | No | `CHECK`: `reserved`, `used`, `released` |
@@ -1113,7 +1129,7 @@ without its own `deliver` makes no call and returns `not_ready`. Every adapter m
 
 | Adapter | Work |
 | --- | --- |
-| SMTP | Tell permanent from temporary refusals, and a failure before the message was handed over from one after. A timeout once connected is `unknown`. Optional duplicate-refusal header. Resend's signed events |
+| SMTP | A server that cannot be found or reached in half the call time is `try_later`. Tell permanent from temporary refusals, and a failure before the message was handed over from one after. A timeout once connected is `unknown`. Optional duplicate-refusal header. Resend's signed events |
 | SES | Turn off the SDK's retries. Configuration set per stream. Tag for our ID. Signed SNS events |
 | Postmark | New, and needed by a product that already sends through it. A working adapter moves in, then gains outcomes, metadata, lookup and events |
 
@@ -1124,8 +1140,16 @@ configured, also for a subscription confirmation. Anything else is 401.
 
 **SES's own list.** By default an account's list holds complaints as well as bounces, and
 would hold back codes after a newsletter complaint. The service stream's configuration set
-suppresses for bounces only, and start-up checks that. A bounce or complaint with subtype
+suppresses for bounces only, and start-up checks that. An SES adapter without a
+configuration set does not start and delivers nothing. A bounce or complaint with subtype
 `OnAccountSuppressionList` or `Suppressed` is `provider_blocked`.
+
+**Faults in our own set-up,** such as a sender the provider has not verified, are
+`not_ready`, never `refused`, or one bad deploy would fail every queued message. A sender
+must be an ASCII address.
+
+**Postmark streams.** Start-up checks that the stream exists, and that service mail uses a
+transactional one. On a broadcast stream, unsubscribing would hold back codes.
 
 **Postmark events** are not signed, so the handler needs HTTPS and a secret, compared in
 constant time. The event key is the event ID for bounces and complaints. Subscription
@@ -1160,6 +1184,11 @@ changed one is used:
 provider fault must not stop codes. The error names the provider and stream, never the
 credential. `test` means the provider has confirmed that the account delivers to nobody.
 A setting, host name or token prefix is not proof.
+
+`MailStreams::start` makes these checks and is the only way to get streams to deliver
+through. The old `send` does not pass through it. Start-up also fails with
+`mail_stream_wrong`, `mail_stream_shared`, `mail_sender_shared`, `mail_sender_invalid` or
+`mail_checks_differ`. A stream whose settings cannot be read starts with an alert.
 
 | Adapter | Can it prove it? |
 | --- | --- |
@@ -1298,8 +1327,8 @@ unfinished; old tables stay until step 6.
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
-| 1. Shapes and adapters | `underlay-delivery` with every table, its types and the schema check. Key and address hashing. Adapter outcomes. Postmark adapter. Mail account guard | The migration, the guard, and the Postmark adapter if it uses one | Its own provider adapter |
-| 2. Service mail and suppression | Locks, key start-up check and `promote_key`, purpose list, `queue`, `send_code`, attempts, retry, recovery sweep, provider events, suppression, restore hold. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, codes, receipts, account notices, provider events, deletion, and its restore steps | Its service-mail outbox, sending helpers and webhook handling |
+| 1. Shapes and adapters (built) | `underlay-delivery` with every table, its stored words and the schema check. Key and address hashing, and the read-only key check. Adapter outcomes. Postmark adapter with lookup. Stream checks and the mail account guard | The migration, the guard, and the Postmark adapter if it uses one | Its own provider adapter |
+| 2. Service mail and suppression | Locks, storing first keys and `promote_key`, purpose list, `queue`, `send_code`, attempts, retry, recovery sweep, checking and translating provider events, listing the provider's stops, SMTP duplicate refusal, suppression, restore hold. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, codes, receipts, account notices, provider events, deletion, and its restore steps | Its service-mail outbox, sending helpers and webhook handling |
 | 3. Consent and unsubscribe | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
@@ -1308,7 +1337,8 @@ unfinished; old tables stay until step 6.
 Notes:
 
 - **Step 1** changes no queue, so it has one build. Way back: the previous build,
-  leaving the empty tables.
+  leaving the empty tables. If the product embeds its migrations, that build must accept
+  one it does not know (`set_ignore_missing` in SQLx), or it will not start.
 - **Steps 2 to 5, deletion and export.** A record kind never ships without its erasure
   and export. `forget_person` covers the kinds built so far; until the last one lands,
   the product still deletes and exports the rest itself. From step 3, starting an erasure

@@ -5618,6 +5618,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "underlay-delivery"
+version = "0.21.5"
+dependencies = [
+ "hmac",
+ "serde_json",
+ "sha2 0.11.3",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "underlay-email",
+ "underlay-jobs",
+ "underlay-testing",
+ "uuid",
+]
+
+[[package]]
 name = "underlay-devtools"
 version = "0.21.5"
 dependencies = [
@@ -5643,14 +5659,20 @@ name = "underlay-email"
 version = "0.21.5"
 dependencies = [
  "async-trait",
+ "aws-credential-types",
  "aws-sdk-sesv2",
  "chrono",
+ "hyper-util",
+ "idna",
  "lettre",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "tera",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "underlay-config",
  "underlay-core",
  "uuid",

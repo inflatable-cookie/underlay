@@ -1,0 +1,23 @@
+[package]
+name = "underlay-delivery"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+hmac = "0.13"
+sha2 = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+underlay-email = { path = "../underlay-email" }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
+underlay-testing = { path = "../underlay-testing", features = ["db"] }
+uuid = { workspace = true }
+
+[lints]
+workspace = true
