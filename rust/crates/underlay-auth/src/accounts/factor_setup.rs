@@ -16,7 +16,7 @@ use super::proofs::{AuthenticatorProof, PasswordSecond, RaiseProof, SignInProofs
 use super::raise::Raise;
 use super::refresh::RenewedSession;
 use super::refusal::{refused, with_retry, Stop};
-use super::second_step::Waiting;
+use super::second_step::{invalid, Claimed, Owner, Waiting};
 use super::service::{AccountTx, Accounts, LockedAccount};
 use super::start::NewSession;
 use super::types::{
@@ -46,7 +46,7 @@ pub struct EnrolledFactor {
     pub last_used_at: Option<DateTime<Utc>>,
 }
 
-/// What the product's own code is about to store.
+/// What a transaction is about to store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NewFactor {
     Authenticator,
@@ -97,6 +97,33 @@ fn check_allowed(policy: &SignInPolicy, factor: NewFactor) -> Result<(), FlowErr
         Err(refused("auth.forbidden", "method_not_allowed"))
     } else {
         Ok(())
+    }
+}
+
+/// What lets a second factor be added in a session.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Grounds {
+    /// An action proof, which this uses up.
+    Proof(Uuid),
+    FreshSignIn,
+    /// A set-up that one of those started, in this session, and what it was proved with.
+    Started(Option<Method>),
+}
+
+/// Under `WhenEnrolled`, someone with only Google could not get in again.
+fn check_way_in(
+    policy: &SignInPolicy,
+    mut enrolled: Enrolled,
+    factor: NewFactor,
+) -> Result<(), FlowError> {
+    enrolled.authenticator |= factor == NewFactor::Authenticator;
+    if factor == NewFactor::Passkey || enrolled.have_way_in(policy) {
+        Ok(())
+    } else {
+        Err(refused(
+            "auth.sign_in_method.last_method",
+            "no_way_in_with_authenticator",
+        ))
     }
 }
 
@@ -235,8 +262,9 @@ impl<P: AccountProduct> Accounts<P> {
 
     /// Lock the account, and refuse unless a second factor may be added in this session.
     ///
-    /// Until Underlay adds them itself, the product's own code calls this first in a
-    /// transaction from [`begin`](Self::begin), stores the authenticator or passkey in
+    /// [`start_authenticator`](Self::start_authenticator) does all this for an
+    /// authenticator. Until Underlay adds passkeys itself, the product's own code calls
+    /// this first in a transaction from [`begin`](Self::begin), stores the passkey in
     /// it, and finishes with [`second_factor_added`](Self::second_factor_added).
     ///
     /// The address must be verified, and the sign-in at most 15 minutes old, unless an
@@ -248,8 +276,9 @@ impl<P: AccountProduct> Accounts<P> {
     ///
     /// `auth.email_not_verified`, `auth.recent_sign_in_required`, `auth.mfa_required`,
     /// `auth.mfa_enrolment_closed`, `auth.sensitive_action.proof_invalid`,
-    /// `auth.challenge_invalid` for an authenticator when one is on, `auth.forbidden` for a
-    /// passkey the policy does not allow, the session refusals and
+    /// `auth.challenge_invalid` for an authenticator when one is on,
+    /// `auth.sign_in_method.last_method` for one that would leave no way in,
+    /// `auth.forbidden` for a passkey the policy does not allow, the session refusals and
     /// those for an account that is not active, or [`FlowError::Unavailable`]. Drop `tx`
     /// on all of them.
     pub async fn add_factor_in_session(
@@ -261,24 +290,41 @@ impl<P: AccountProduct> Accounts<P> {
         factor: NewFactor,
         proof: Option<Uuid>,
     ) -> Result<(), FlowError> {
+        let grounds = proof.map_or(Grounds::FreshSignIn, Grounds::Proof);
+        self.may_add(tx, caller, account, session, factor, grounds)
+            .await?;
+        Ok(())
+    }
+
+    /// [`add_factor_in_session`](Self::add_factor_in_session), also for the second half
+    /// of a set-up. Returns what it was proved with, for that half.
+    pub(super) async fn may_add(
+        &self,
+        tx: &mut AccountTx,
+        caller: &Caller,
+        account: Uuid,
+        session: Uuid,
+        factor: NewFactor,
+        grounds: Grounds,
+    ) -> Result<Option<Method>, Stop> {
         let locked = self.lock_with_session(tx, account, session).await?;
         if !locked.address_verified {
-            return Err(refused("auth.email_not_verified", "add_method"));
+            return Err(refused("auth.email_not_verified", "add_method").into());
         }
         let (_, policy) = self.policy(tx, account).await?;
-        let enrolled = Enrolled::read(tx, account).await.map_err(Stop::from)?;
+        let enrolled = Enrolled::read(tx, account).await?;
         check_allowed(&policy, factor)?;
 
         let purpose = factor.purpose();
         let has_second_factor = enrolled.has_second_factor(&policy);
-        if let Some(proof) = proof {
+        let by = if let Grounds::Proof(proof) = grounds {
             let action = Action {
                 account,
                 session,
                 purpose: &purpose,
                 target: None,
             };
-            self.claim_proof(tx, &action, proof).await?;
+            Some(self.claim(tx, &action, proof).await?)
         } else {
             let stored = self.live_session(tx, account, session).await?;
             let proofs = stored.proofs();
@@ -289,32 +335,36 @@ impl<P: AccountProduct> Accounts<P> {
                 stored.latest_end,
                 stored.now,
             );
-            let counted = proofs
+            let counts = |method: &Method| method_counts(*method, &purpose, &policy, &enrolled);
+            let last = proofs
                 .iter()
-                .filter(|proof| method_counts(proof.method, &purpose, &policy, &enrolled))
-                .map(|proof| proof.at)
-                .max();
+                .filter(|proof| counts(&proof.method))
+                .max_by_key(|proof| proof.at);
+            let by = match grounds {
+                // A second factor added since then may ask for more.
+                Grounds::Started(by) => by.filter(counts),
+                _ => last.map(|proof| proof.method),
+            };
             let basic =
                 policy.second_factor == SecondFactor::ForAreas && state.raised_until.is_none();
-            if has_second_factor && (counted.is_none() || basic) {
-                return Err(refused("auth.mfa_required", "session_is_basic"));
+            if has_second_factor && (by.is_none() || basic) {
+                return Err(refused("auth.mfa_required", "session_is_basic").into());
             }
             let since = stored.now - FRESH;
             let fresh = stored.authenticated_at >= since
-                && (!has_second_factor || counted.is_some_and(|at| at >= since));
-            if !fresh {
-                return Err(refused("auth.recent_sign_in_required", "add_method"));
+                && (!has_second_factor || last.is_some_and(|proof| proof.at >= since));
+            if !fresh && !matches!(grounds, Grounds::Started(_)) {
+                return Err(refused("auth.recent_sign_in_required", "add_method").into());
             }
-        }
+            by
+        };
         if !has_second_factor && policy.keeps_window() && !locked.setup_open {
-            return Err(closed());
+            return Err(closed().into());
         }
         if factor == NewFactor::Authenticator && enrolled.authenticator {
-            return Err(refused(
-                "auth.challenge_invalid",
-                "authenticator_already_on",
-            ));
+            return Err(invalid("authenticator_already_on").into());
         }
+        check_way_in(&policy, enrolled, factor)?;
         tx.adding = Some(Adding {
             caller: caller.clone(),
             account,
@@ -323,7 +373,7 @@ impl<P: AccountProduct> Accounts<P> {
             factor,
             session: Some(session),
         });
-        Ok(())
+        Ok(by)
     }
 
     /// Whose [`SignIn::NeedsFactorSetup`](super::SignIn::NeedsFactorSetup) this is, to
@@ -350,8 +400,8 @@ impl<P: AccountProduct> Accounts<P> {
     /// # Errors
     ///
     /// `auth.challenge_invalid`. `auth.mfa_required` if a second factor was added
-    /// meanwhile. `auth.mfa_enrolment_closed`, `auth.forbidden` for a passkey the policy
-    /// does not allow, or [`FlowError::Unavailable`]. Drop `tx` on all of them.
+    /// meanwhile. `auth.sign_in_method.last_method`, `auth.mfa_enrolment_closed`,
+    /// `auth.forbidden` for a passkey the policy does not allow, or [`FlowError::Unavailable`]. Drop `tx` on all of them.
     pub async fn add_factor_at_sign_in(
         &self,
         tx: &mut AccountTx,
@@ -359,28 +409,46 @@ impl<P: AccountProduct> Accounts<P> {
         setup_state_id: Uuid,
         factor: NewFactor,
     ) -> Result<Uuid, FlowError> {
-        let account = self.setup_challenge(tx, caller, setup_state_id).await?;
-        let (locked, _) = self
-            .claim_challenge(tx, caller, setup_state_id, account, &[Waiting::FactorSetup])
+        let claimed = self
+            .may_add_first(tx, caller, setup_state_id, factor)
             .await?;
+        Ok(claimed.locked.id)
+    }
+
+    /// [`add_factor_at_sign_in`](Self::add_factor_at_sign_in), with what the challenge
+    /// kept.
+    pub(super) async fn may_add_first(
+        &self,
+        tx: &mut AccountTx,
+        caller: &Caller,
+        setup_state_id: Uuid,
+        factor: NewFactor,
+    ) -> Result<Claimed, Stop> {
+        let account = self.setup_challenge(tx, caller, setup_state_id).await?;
+        let owner = Owner::Browser(caller);
+        let claimed = self
+            .claim_challenge(tx, owner, setup_state_id, account, &[Waiting::FactorSetup])
+            .await?;
+        let locked = &claimed.locked;
         let (_, policy) = self.policy(tx, account).await?;
-        let enrolled = Enrolled::read(tx, account).await.map_err(Stop::from)?;
+        let enrolled = Enrolled::read(tx, account).await?;
         check_allowed(&policy, factor)?;
         if enrolled.has_second_factor(&policy) {
-            return Err(refused("auth.mfa_required", "second_factor_enrolled"));
+            return Err(refused("auth.mfa_required", "second_factor_enrolled").into());
         }
         if !locked.setup_open {
-            return Err(closed());
+            return Err(closed().into());
         }
+        check_way_in(&policy, enrolled, factor)?;
         tx.adding = Some(Adding {
             caller: caller.clone(),
             account,
             security_version: locked.security_version,
-            address: locked.address,
+            address: locked.address.clone(),
             factor,
             session: None,
         });
-        Ok(account)
+        Ok(claimed)
     }
 
     /// Finish adding a second factor. `credential` is the ID of the row the product
@@ -397,10 +465,18 @@ impl<P: AccountProduct> Accounts<P> {
     /// row is not there or `tx` was not told what it adds. All of them roll `tx` back.
     pub async fn second_factor_added(
         &self,
-        mut tx: AccountTx,
+        tx: AccountTx,
         credential: Uuid,
     ) -> Result<FactorAdded, FlowError> {
-        let internal = |message: &str| FlowError::Unavailable(AuthError::Internal(message.into()));
+        Ok(self.added(tx, credential).await?)
+    }
+
+    pub(super) async fn added(
+        &self,
+        mut tx: AccountTx,
+        credential: Uuid,
+    ) -> Result<FactorAdded, Stop> {
+        let internal = |message: &str| Stop::from(AuthError::Internal(message.into()));
         let adding = tx
             .adding
             .take()
@@ -417,8 +493,7 @@ impl<P: AccountProduct> Accounts<P> {
         .bind(account.into_inner())
         .bind(method.as_str())
         .fetch_one(&mut *tx)
-        .await
-        .map_err(Stop::from)?;
+        .await?;
         if !stored {
             return Err(internal("the second factor to add is not stored"));
         }
@@ -431,8 +506,7 @@ impl<P: AccountProduct> Accounts<P> {
             )
             .bind(account.into_inner())
             .execute(&mut *tx)
-            .await
-            .map_err(Stop::from)?;
+            .await?;
         }
         let event = AccountEvent {
             caller: adding.caller.clone(),

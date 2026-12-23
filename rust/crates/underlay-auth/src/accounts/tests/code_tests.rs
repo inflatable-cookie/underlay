@@ -109,6 +109,19 @@ impl Mailbox {
             .collect()
     }
 
+    /// What an address was told was removed or used up.
+    pub fn warned(&self, address: &str) -> Vec<String> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .filter(|message| message.address == address)
+            .filter_map(|message| match &message.content {
+                MessageContent::MethodRemoved { method } => Some(format!("removed {method:?}")),
+                MessageContent::RecoveryCodeUsed { left } => Some(format!("{left} left")),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn all_codes(&self) -> Vec<String> {
         let sent = self.sent.lock().unwrap();
         sent.iter()
@@ -1362,6 +1375,18 @@ impl Write for Logged {
     }
 }
 
+/// Every row of every table.
+pub(super) async fn everything(pool: &sqlx::PgPool) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(query_to_xml(format('SELECT * FROM %s', oid::regclass), \
+                                        TRUE, TRUE, '')::text, '') \
+         FROM pg_class WHERE relnamespace = 'auth'::regnamespace AND relkind = 'r'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn a_code_is_never_stored_logged_or_printed() {
@@ -1418,14 +1443,7 @@ async fn a_code_is_never_stored_logged_or_printed() {
         logged.contains("a message was not known to be sent"),
         "{logged}"
     );
-    let stored: String = sqlx::query_scalar(
-        "SELECT string_agg(query_to_xml(format('SELECT * FROM %s', oid::regclass), \
-                                        TRUE, TRUE, '')::text, '') \
-         FROM pg_class WHERE relnamespace = 'auth'::regnamespace AND relkind = 'r'",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let stored = everything(pool).await;
     assert!(stored.contains("argon2id"));
 
     // As a number of its own: six digits also turn up inside IDs and times.

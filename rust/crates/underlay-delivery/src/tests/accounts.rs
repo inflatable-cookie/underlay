@@ -86,6 +86,13 @@ fn render(message: &AccountMessage) -> Result<EmailContent, DeliveryError> {
             "Something was added to your account",
             format!("Added: {}", method.as_str()),
         ),
+        MessageContent::MethodRemoved { method } => EmailContent::new(
+            "Something was removed from your account",
+            format!("Removed: {}", method.as_str()),
+        ),
+        MessageContent::RecoveryCodeUsed { left } => {
+            EmailContent::new("A recovery code was used", format!("Left: {left}"))
+        }
     }
     .map_err(DeliveryError::product)
 }
@@ -276,23 +283,31 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
     }
     assert_eq!(bench.provider.sent(), 3);
     // A notice for an address that was never an account's goes to nobody by name.
-    let added = AccountMessage {
-        content: MessageContent::MethodAdded {
-            method: Method::Passkey,
-        },
-        ..notice("new@example.com")
-    };
-    assert_eq!(mailer.send(added).await, Ok(()));
-    assert_eq!(bench.provider.sent(), 4);
-    let (_, to_new, said) = bench.provider.calls.lock().unwrap()[3].clone();
-    assert_eq!((&*to_new, &*said), ("new@example.com", "Added: passkey"));
+    let method = Method::Passkey;
+    for (n, (content, says)) in [
+        (MessageContent::MethodAdded { method }, "Added: passkey"),
+        (MessageContent::MethodRemoved { method }, "Removed: passkey"),
+        (MessageContent::RecoveryCodeUsed { left: 9 }, "Left: 9"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let told = AccountMessage {
+            content,
+            ..notice("new@example.com")
+        };
+        assert_eq!(mailer.send(told).await, Ok(()));
+        assert_eq!(bench.provider.sent(), 4 + n);
+        let (_, to_new, said) = bench.provider.calls.lock().unwrap()[3 + n].clone();
+        assert_eq!((&*to_new, &*said), ("new@example.com", says));
+    }
 
     // A stop on the address keeps it from going, as it keeps a code.
     suppress(&bench, Stop::hard_bounce(address(to)))
         .await
         .unwrap();
     assert_eq!(mailer.send(notice(to)).await, Err(MailError::NotSent));
-    assert_eq!(bench.provider.sent(), 4);
+    assert_eq!(bench.provider.sent(), 6);
     let last = rows(&bench).await.pop().unwrap();
     assert_eq!(last, ("skipped".into(), Some("suppressed".into())));
 
@@ -301,13 +316,13 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
     let held = CodeMailer::new(restored, "sign_in", render);
     let other = "bo@example.com";
     assert_eq!(held.send(notice(other)).await, Err(MailError::NotSent));
-    assert_eq!(bench.provider.sent(), 4);
+    assert_eq!(bench.provider.sent(), 6);
     let last = rows(&bench).await.pop().unwrap();
     assert_eq!(last, ("failed".into(), Some("held".into())));
 
     // A purpose the product does not have is a failure to send, not a crash.
     let wrong = CodeMailer::new(bench.delivery.clone(), "nothing", render);
     assert_eq!(wrong.send(notice(other)).await, Err(MailError::NotSent));
-    assert_eq!(bench.provider.sent(), 4);
+    assert_eq!(bench.provider.sent(), 6);
     bench.done().await;
 }

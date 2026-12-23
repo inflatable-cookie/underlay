@@ -17,7 +17,7 @@ use crate::totp::{totp_code, TotpAlgorithm, TotpSecret, TotpService};
 use crate::SecretCipher;
 
 pub(super) const INVALID: &str = "auth.email_entry.invalid";
-const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+pub(super) const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
 
 /// The flows with a mailbox and an authenticator key.
 pub(super) fn whole(accounts: Accounts<Acme>) -> (Accounts<Acme>, Mailbox) {
@@ -63,6 +63,22 @@ impl Phone {
             secret,
             recovery,
         }
+    }
+
+    /// An app that was shown this secret.
+    pub fn scan(secret: &str) -> Self {
+        Self {
+            id: Uuid::new_v7(),
+            secret: TotpSecret {
+                base32: secret.to_string(),
+                bytes: TotpService::new(None).decode_secret(secret).unwrap(),
+            },
+            recovery: Vec::new(),
+        }
+    }
+
+    pub fn base32(&self) -> String {
+        self.secret.base32.clone()
     }
 
     /// The code for a time step near now.

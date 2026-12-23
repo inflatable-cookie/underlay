@@ -280,6 +280,7 @@ impl<P: AccountProduct> Accounts<P> {
         if !purpose.is_action() && !matches!(purpose, Purpose::Login | Purpose::EmailVerify) {
             return Err(refused("auth.bad_request", "purpose_has_its_own_method"));
         }
+        check_target(purpose, target)?;
         let (message, expires_at) = self
             .account_code(caller, account, purpose, target, None)
             .await?;
@@ -349,7 +350,7 @@ impl<P: AccountProduct> Accounts<P> {
     }
 
     /// Count the send, make the code and store it. What is left is to send it.
-    async fn account_code(
+    pub(super) async fn account_code(
         &self,
         caller: &Caller,
         account: Uuid,
@@ -357,7 +358,6 @@ impl<P: AccountProduct> Accounts<P> {
         target: Option<&str>,
         new_address: Option<&str>,
     ) -> Result<(AccountMessage, DateTime<Utc>), FlowError> {
-        check_target(purpose, target)?;
         let parts = self.parts()?;
         self.count_account_send(account, purpose).await?;
         let (code, hash) = parts.new_code().await.map_err(FlowError::Unavailable)?;
