@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use underlay_core::secret::HmacSecret;
 use underlay_db::audit::AuditTable;
-use underlay_db::RestoreNumber;
+use underlay_db::{DeleteGuard, RestoreNumber};
 
 use crate::error::PaymentSetupError;
 use crate::event;
@@ -190,6 +190,9 @@ pub struct PaymentSettings {
     pub product_kinds: Vec<String>,
     /// Where changed keys and secrets, and what staff do, are written down.
     pub audit: AuditTable,
+    /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
+    /// `None` works only while the app has never placed holds.
+    pub delete_guard: Option<Arc<dyn DeleteGuard>>,
 }
 
 impl PaymentSettings {

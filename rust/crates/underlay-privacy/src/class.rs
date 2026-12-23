@@ -145,6 +145,9 @@ pub struct Table {
     pub delete_triggers: Vec<&'static str>,
     /// These rows are deleted, although the class is [`OnDelete::Blank`].
     pub deletes_rows: bool,
+    /// The class's time limit does not reach these rows, such as a live sign-in
+    /// method beside removed ones.
+    pub untimed: bool,
     /// False for a class that has only some columns on another part's table.
     pub owns_rows: bool,
 }
@@ -159,6 +162,7 @@ impl Table {
             counts_from: None,
             delete_triggers: Vec::new(),
             deletes_rows: false,
+            untimed: false,
             owns_rows: true,
         }
     }
@@ -182,6 +186,12 @@ impl Table {
     /// The column a [`Limit::After`] counts from.
     pub fn counts_from(mut self, column: &'static str) -> Self {
         self.counts_from = Some(column);
+        self
+    }
+
+    /// The class's time limit does not reach these rows.
+    pub fn untimed(mut self) -> Self {
+        self.untimed = true;
         self
     }
 

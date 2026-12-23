@@ -1,7 +1,7 @@
 //! The migration and the schema check, on real Postgres.
 
-use super::{database, run};
-use crate::{check_schema, SchemaCheckError, PRIVACY_TABLES_SQL};
+use super::{database, run, PRIVACY_SQL};
+use crate::{check_schema, SchemaCheckError};
 
 async fn catalog(conn: &mut sqlx::PgConnection) -> Vec<String> {
     underlay_db::describe_schema(conn, "privacy").await.unwrap()
@@ -12,7 +12,7 @@ async fn catalog(conn: &mut sqlx::PgConnection) -> Vec<String> {
 async fn the_migration_builds_the_expected_schema_may_run_twice_and_touches_nothing_else() {
     let db = database(&["CREATE TABLE public.before (id UUID)"]).await;
     let mut conn = db.pool().acquire().await.unwrap();
-    run(db.pool(), PRIVACY_TABLES_SQL).await;
+    run(db.pool(), PRIVACY_SQL).await;
     let built = catalog(&mut conn).await;
     let mut expected: Vec<_> = include_str!("../schema.txt").lines().collect();
     expected.sort_unstable();
@@ -24,7 +24,7 @@ async fn the_migration_builds_the_expected_schema_may_run_twice_and_touches_noth
         "UPDATE privacy.restore_mark SET number = 3, seen_at = now()",
     )
     .await;
-    run(db.pool(), PRIVACY_TABLES_SQL).await;
+    run(db.pool(), PRIVACY_SQL).await;
     assert_eq!(catalog(&mut conn).await, built);
     let marks: Vec<(i32, bool)> =
         sqlx::query_as("SELECT number, seen_at IS NULL FROM privacy.restore_mark")
@@ -49,7 +49,7 @@ async fn the_migration_builds_the_expected_schema_may_run_twice_and_touches_noth
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_new_database_has_never_been_restored() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let marks: Vec<(i32, bool)> =
         sqlx::query_as("SELECT number, ready_at IS NULL FROM privacy.restore_mark")
             .fetch_all(db.pool())
@@ -62,7 +62,7 @@ async fn a_new_database_has_never_been_restored() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn the_schema_check_names_what_is_missing_and_allows_extras() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     run(
         db.pool(),

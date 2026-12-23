@@ -804,6 +804,22 @@ async fn rows_that_go_by_time_alone_may_wait_for_each_other_and_nothing_more() {
         class.tables[0].leads_to = LeadsTo::Person("id");
     });
     bench.expect(&sql(""), &names_someone, &blocks).await;
+
+    // One other table that names people is enough: their deletion would wait.
+    let both = format!(
+        "{} CREATE TABLE acme.note (id UUID, person_id UUID, at DATE);",
+        sql("")
+    );
+    let mixed = |note: Table| {
+        let mut class = run(Kind::Plain, |_| {});
+        let note = note.columns("at", Kind::Plain).counts_from("at");
+        class.parts[0].classes[0].tables.push(note);
+        class
+    };
+    let blames = mixed(owned("acme.note"));
+    bench.expect(&both, &blames, &blocks).await;
+    let nobody = Table::new("acme.note", LeadsTo::Nobody).columns("id person_id", Kind::Plain);
+    bench.expect(&both, &mixed(nobody), &[]).await;
     bench.done().await;
 }
 

@@ -1,42 +1,22 @@
 //! What happens when the app starts on a database its register does not match.
 
-use std::sync::Mutex;
+use super::bench::{acme as product, Bench};
+use super::{database, decided, findings, owned, run, underlay, PRIVACY_SQL};
+use crate::{PrivacyAlert, Problem, Register, SchemaCheckError, StartError};
 
-use super::{database, decided, findings, owned, run, underlay};
-use crate::{
-    parts, AlertSink, Period, Privacy, PrivacyAlert, Problem, Register, SchemaCheckError, Tables,
-    PRIVACY_TABLES_SQL,
-};
-
-#[derive(Default)]
-struct Alerts(Mutex<Vec<PrivacyAlert>>);
-
-impl AlertSink for Alerts {
-    fn raise(&self, alert: PrivacyAlert) {
-        self.0.lock().unwrap().push(alert);
-    }
-}
-
-const ACME: &str = "CREATE SCHEMA acme;
+const ACME: &str = "
     CREATE TABLE acme.answer (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID);";
 
 fn acme(class: &'static str) -> Register {
-    Register::new(vec![
-        parts::privacy(Period::Months(72)),
-        Tables {
-            part: "acme",
-            classes: vec![decided(class, owned("acme.answer"))],
-            ..Tables::default()
-        },
-    ])
+    product(vec![decided(class, owned("acme.answer"))])
 }
 
 /// Start, and check that it alerts exactly when it pauses.
-async fn start(conn: &mut sqlx::PgConnection, register: Register) -> Vec<(String, Problem)> {
-    let alerts = Alerts::default();
-    let privacy = Privacy::start(conn, register, &alerts).await.unwrap();
-    let paused = privacy.paused_by().to_vec();
-    let raised = alerts.0.into_inner().unwrap();
+async fn start(bench: &mut Bench, register: Register) -> Vec<(String, Problem)> {
+    let settings = bench.settings(0);
+    bench.restart(register, settings).await.unwrap();
+    let paused = bench.privacy.paused_by().to_vec();
+    let raised = bench.alerts();
     if paused.is_empty() {
         assert!(raised.is_empty());
     } else {
@@ -49,12 +29,11 @@ async fn start(conn: &mut sqlx::PgConnection, register: Register) -> Vec<(String
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn the_previous_build_starts_and_works_on_a_newer_schema_but_pauses() {
-    let db = database(&[ACME, PRIVACY_TABLES_SQL]).await;
-    let mut conn = db.pool().acquire().await.unwrap();
-    assert_eq!(start(&mut conn, acme("answers")).await, []);
+    let mut bench = Bench::with(acme("answers"), &[ACME]).await;
+    assert_eq!(start(&mut bench, acme("answers")).await, []);
 
     run(
-        db.pool(),
+        bench.pool(),
         "ALTER TABLE acme.answer ADD COLUMN phone TEXT;
          ALTER TABLE privacy.request ADD COLUMN later TEXT;
          CREATE TABLE acme.later (id UUID)",
@@ -62,7 +41,7 @@ async fn the_previous_build_starts_and_works_on_a_newer_schema_but_pauses() {
     .await;
     let not_listed = |at: &str| (at.to_owned(), Problem::NotListed);
     assert_eq!(
-        start(&mut conn, acme("answers")).await,
+        start(&mut bench, acme("answers")).await,
         [
             not_listed("acme.answer.phone"),
             not_listed("acme.later"),
@@ -71,7 +50,7 @@ async fn the_previous_build_starts_and_works_on_a_newer_schema_but_pauses() {
     );
     // It goes on using the tables it knows.
     run(
-        db.pool(),
+        bench.pool(),
         "INSERT INTO acme.answer (person_id) VALUES (gen_random_uuid());
          INSERT INTO privacy.request (kind, person_id, asked_by, received_at, due_at)
          VALUES ('export', gen_random_uuid(), 'person', now(), now())",
@@ -80,24 +59,22 @@ async fn the_previous_build_starts_and_works_on_a_newer_schema_but_pauses() {
 
     // The next build knows them, and is not paused.
     run(
-        db.pool(),
+        bench.pool(),
         "ALTER TABLE acme.answer DROP COLUMN phone;
          ALTER TABLE privacy.request DROP COLUMN later;
          DROP TABLE acme.later",
     )
     .await;
-    assert_eq!(start(&mut conn, acme("answers")).await, []);
-    drop(conn);
-    db.cleanup().await.unwrap();
+    assert_eq!(start(&mut bench, acme("answers")).await, []);
+    bench.done().await;
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_live_hold_or_unfinished_step_for_an_unknown_class_pauses_until_it_is_renamed() {
-    let db = database(&[ACME, PRIVACY_TABLES_SQL]).await;
-    let mut conn = db.pool().acquire().await.unwrap();
+    let mut bench = Bench::with(acme("answers"), &[ACME]).await;
     run(
-        db.pool(),
+        bench.pool(),
         "INSERT INTO privacy.hold
              (class, tables, scope, reason, review_on, placed_by, placed_at)
          VALUES ('secret case', '{}', 'class', 'dispute', now(), gen_random_uuid(), now());
@@ -111,46 +88,68 @@ async fn a_live_hold_or_unfinished_step_for_an_unknown_class_pauses_until_it_is_
     // The names are what a row holds, so they are not repeated.
     let unknown = |at: &str| (at.to_owned(), Problem::UnknownClass);
     assert_eq!(
-        start(&mut conn, acme("answers")).await,
+        start(&mut bench, acme("answers")).await,
         [unknown("privacy.hold.class"), unknown("privacy.step.class")]
     );
     let renamed = acme("answers")
         .renamed("answers", "secret case")
         .renamed("answers", "old step");
-    assert_eq!(start(&mut conn, renamed).await, []);
+    assert_eq!(start(&mut bench, renamed).await, []);
 
     // An ended hold and a finished step hold nothing up.
     run(
-        db.pool(),
+        bench.pool(),
         "UPDATE privacy.hold
          SET ended_by = placed_by, ended_at = now(), end_reason = 'settled';
          UPDATE privacy.step SET state = 'done', action = 'nothing', counts = '{}',
              register_hash = '\\x01', cleared_at = now(), done_at = now()",
     )
     .await;
-    assert_eq!(start(&mut conn, acme("answers")).await, []);
-    drop(conn);
-    db.cleanup().await.unwrap();
+    assert_eq!(start(&mut bench, acme("answers")).await, []);
+    bench.done().await;
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn it_does_not_start_without_the_migration() {
-    let db = database(&[ACME]).await;
-    let mut conn = db.pool().acquire().await.unwrap();
-    let error = Privacy::start(&mut conn, acme("answers"), &Alerts::default())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, SchemaCheckError::Missing(_)), "{error}");
-    drop(conn);
-    db.cleanup().await.unwrap();
+async fn it_does_not_start_without_the_migrations_or_with_a_bad_setting() {
+    let mut bench = Bench::with(acme("answers"), &[ACME]).await;
+    let mut starts = async |change: fn(&mut crate::PrivacySettings)| {
+        let mut settings = bench.settings(0);
+        change(&mut settings);
+        bench.restart(acme("answers"), settings).await
+    };
+    starts(|_| {}).await.unwrap();
+    for change in [
+        (|s| s.settling = std::time::Duration::ZERO) as fn(&mut crate::PrivacySettings),
+        |s| s.oldest_backup_days = 0,
+        // Proof is kept for 72 months, and must outlive the log.
+        |s| s.oldest_backup_days = 72 * 28 - 7,
+        |s| s.deleted_elsewhere = vec!["acme.unknown"],
+    ] {
+        let error = starts(change).await.unwrap_err();
+        assert!(matches!(error, StartError::Settings(_)), "{error}");
+    }
+    let log = bench.log.clone();
+    assert!(crate::OutsideLog::new(log.clone(), &[]).is_err());
+    assert!(crate::OutsideLog::new(log, &[&[1; 32], &[2; 31]]).is_err());
+
+    bench
+        .run("ALTER TABLE privacy.restore_mark DROP COLUMN shut_at")
+        .await;
+    let settings = bench.settings(0);
+    let error = bench.restart(acme("answers"), settings).await.unwrap_err();
+    assert!(
+        matches!(error, StartError::Schema(SchemaCheckError::Missing(_))),
+        "{error}"
+    );
+    bench.done().await;
 }
 
 /// A build whose database lacks whole parts still gets an answer.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_part_whose_tables_are_missing_is_named_once_for_each_table() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     let found = findings(&mut conn, &Register::new(underlay())).await;
     assert!(found.contains(&("auth.users".to_owned(), Problem::Gone)));

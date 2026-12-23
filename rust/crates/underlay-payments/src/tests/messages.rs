@@ -79,6 +79,7 @@ impl Post {
             build: Build::Switch,
             unsubscribe: None,
             shutdown: ShutdownController::new().receiver(),
+            delete_guard: None,
         };
         // What `finish_copy` leaves, a minute later, for a product with no old mail.
         sqlx::raw_sql("INSERT INTO delivery.marker VALUES ('copied:2b', '', now())")

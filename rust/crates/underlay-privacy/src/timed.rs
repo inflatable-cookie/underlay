@@ -1,0 +1,383 @@
+//! Deleting records whose time is up, one class at a time. See
+//! [contract 063](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md#timed-deletion).
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use sqlx::{AssertSqlSafe, FromRow, PgConnection};
+use underlay_db::{lock_named, LockSide};
+use uuid::Uuid;
+
+use crate::catalog::Catalog;
+use crate::class::{Class, Limit, Period};
+use crate::error::{PrivacyError, PrivacyResult};
+use crate::holds::Held;
+use crate::rows::{quote, OldRows, Rows};
+use crate::start::PrivacyAlert;
+use crate::Privacy;
+
+/// Rows in one transaction.
+const BATCH: i64 = 500;
+/// A run may always delete this many, however small the class.
+const FEW: i64 = 20;
+
+/// Each is deleted by other code of Underlay's own: sign-in codes and limits by their
+/// hourly jobs, messages by contract 061 once built, and proof by step 5.
+const NOT_FROM_HERE: [&str; 4] = ["auth.challenges", "auth.limits", "delivery.", "privacy."];
+
+/// Your own code for a class whose old rows must go in an order, or in two places at
+/// once. Both calls are in the schedule's transaction, with the hold lock taken.
+#[async_trait]
+pub trait RemoveOld: Send + Sync {
+    /// Changes nothing.
+    async fn count(
+        &self,
+        conn: &mut PgConnection,
+        cutoff: DateTime<Utc>,
+        held: &Held,
+    ) -> Result<OldRows, sqlx::Error>;
+
+    /// Delete at most `at_most` rows that are strictly older and not held, and say how
+    /// many went. If it can only delete for everyone at once, delete nothing while
+    /// anyone is held.
+    async fn remove(
+        &self,
+        conn: &mut PgConnection,
+        cutoff: DateTime<Utc>,
+        held: &Held,
+        at_most: i64,
+    ) -> Result<i64, sqlx::Error>;
+}
+
+/// A run that deletes nothing until someone confirms it.
+#[derive(Debug, Clone, FromRow)]
+pub struct WaitingRun {
+    pub id: Uuid,
+    pub class: String,
+    /// The exact period, dates and tables.
+    pub rule: String,
+    pub cutoff: DateTime<Utc>,
+    /// Or else a real run that found too many.
+    pub dry_run: bool,
+    pub started_at: DateTime<Utc>,
+    /// Rows in the class.
+    pub total: i64,
+    /// Rows older than the cutoff.
+    pub found: i64,
+    pub held: i64,
+    pub blocked: i64,
+    pub undated: i64,
+}
+
+#[derive(FromRow)]
+struct Run {
+    id: Uuid,
+    rule: String,
+    cutoff: DateTime<Utc>,
+    /// The most it may delete.
+    planned: i64,
+    deleted: i64,
+    undated: i64,
+    blocked: i64,
+}
+
+/// The unfinished real run, with no more than its confirmed run allowed.
+const UNFINISHED: &str = "SELECT r.id, r.rule, r.cutoff, r.deleted, r.undated, r.blocked,
+        least(r.found - r.held - r.blocked, u.found - u.held - u.blocked) AS planned
+    FROM privacy.schedule_run r LEFT JOIN privacy.schedule_run u ON u.id = r.uses_run
+    WHERE r.class = $1 AND NOT r.dry_run AND r.finished_at IS NULL FOR UPDATE OF r";
+
+/// Confirmed for this rule, not used, and newer than the last run that finished.
+const CONFIRMED: &str = "SELECT id, cutoff FROM privacy.schedule_run r
+    WHERE class = $1 AND rule = $2 AND confirmed_at IS NOT NULL
+        AND NOT EXISTS (SELECT FROM privacy.schedule_run WHERE uses_run = r.id)
+        AND NOT EXISTS (SELECT FROM privacy.schedule_run later
+            WHERE later.class = r.class AND NOT later.dry_run AND later.result = 'done'
+                AND later.started_at > r.started_at)
+    ORDER BY started_at DESC LIMIT 1";
+
+const LAST_RULE: &str = "SELECT rule FROM privacy.schedule_run
+    WHERE class = $1 AND NOT dry_run AND result = 'done' ORDER BY started_at DESC LIMIT 1";
+
+impl Privacy {
+    /// Classes whose old rows this schedule deletes, in the register's order.
+    fn timed_classes(&self) -> impl Iterator<Item = &Class> {
+        let elsewhere = &self.settings().deleted_elsewhere;
+        self.register().classes().filter(move |class| {
+            matches!(class.limit, Limit::After(_))
+                && !NOT_FROM_HERE
+                    .iter()
+                    .any(|name| class.name.starts_with(name))
+                && !elsewhere.contains(&class.name)
+        })
+    }
+
+    /// Delete what is older than its class allows. Run it once a day.
+    ///
+    /// The first run of a new or changed rule only counts, and so does one that finds
+    /// more than 20 rows and more than 10% of its class. Each then waits for
+    /// [`confirm_run`](Self::confirm_run). A crash loses nothing: the next run carries
+    /// on.
+    ///
+    /// # Errors
+    ///
+    /// Nothing ran, because the register differs, the door is shut or the outside log
+    /// cannot be read. A class that fails raises an alert, and the others go on.
+    pub async fn run_schedule(&self) -> PrivacyResult<()> {
+        let mut conn = self.pool().acquire().await?;
+        let differs = self.register().differs(&mut conn).await?;
+        if !differs.is_empty() {
+            self.alert(PrivacyAlert::RegisterDiffers(differs));
+            return Err(PrivacyError::Paused);
+        }
+        self.check_may_delete(&mut conn).await?;
+        let catalog = Catalog::read(&mut conn).await?;
+        drop(conn);
+        for class in self.timed_classes() {
+            let rows = Rows::new(self.register(), &catalog, class);
+            if let Err(error) = self.run_class(class, &rows).await {
+                tracing::warn!(class = class.name, %error, "timed deletion of a class failed");
+                self.alert(PrivacyAlert::RunFailed { class: class.name });
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_class(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<()> {
+        if self.plan_run(class, rows).await? {
+            while self.delete_batch(class, rows).await? {}
+        }
+        Ok(())
+    }
+
+    /// Carry on with an unfinished run or make one. False if it may delete nothing.
+    async fn plan_run(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
+        let rule = rows.rule();
+        let mut tx = self.pool().begin().await?;
+        let held = self.held(&mut tx, class).await?;
+        // Two workers at once share one run.
+        let planning = format!("privacy.run:{}", class.name);
+        lock_named(&mut tx, &[&planning], LockSide::Alone).await?;
+        let unfinished: Option<Run> = sqlx::query_as(UNFINISHED)
+            .bind(class.name)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(run) = unfinished {
+            if run.rule == rule {
+                return Ok(true);
+            }
+            finish(&mut tx, run.id, "failed").await?;
+        }
+
+        let confirmed: Option<(Uuid, DateTime<Utc>)> = sqlx::query_as(CONFIRMED)
+            .bind(class.name)
+            .bind(&rule)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let last_rule: Option<String> = sqlx::query_scalar(LAST_RULE)
+            .bind(class.name)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let cutoff = match confirmed {
+            Some((_, cutoff)) => cutoff,
+            None => cutoff(&mut tx, class).await?,
+        };
+        let count = match self.settings().own_code.get(class.name) {
+            Some(own) => own.count(&mut tx, cutoff, &held).await?,
+            None => rows.count_old(&mut tx, cutoff, &held).await?,
+        };
+        let dry_run = confirmed.is_none() && last_rule.as_deref() != Some(&rule);
+        let going = count.deletable();
+        let too_many = confirmed.is_none() && going > FEW && going > count.total / 10;
+        let result = match (dry_run, too_many) {
+            (true, _) => Some("done"),
+            (false, true) => Some("too_many"),
+            (false, false) => None,
+        };
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO privacy.schedule_run (class, rule, cutoff, dry_run, started_at,
+                 finished_at, result, total, found, held, blocked, undated, uses_run)
+             VALUES ($1, $2, $3, $4, clock_timestamp(),
+                 CASE WHEN $5::text IS NOT NULL THEN clock_timestamp() END,
+                 $5, $6, $7, $8, $9, $10, $11) RETURNING id",
+        )
+        .bind(class.name)
+        .bind(&rule)
+        .bind(cutoff)
+        .bind(dry_run)
+        .bind(result)
+        .bind(count.total)
+        .bind(count.found)
+        .bind(count.held)
+        .bind(count.blocked)
+        .bind(count.undated)
+        .bind(confirmed.map(|(run, _)| run))
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if result.is_some() {
+            self.alert(PrivacyAlert::RunNeedsConfirming {
+                run: id,
+                class: class.name,
+            });
+        }
+        Ok(result.is_none())
+    }
+
+    /// Delete one batch and count it, in one transaction. False once the run is over.
+    async fn delete_batch(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
+        let mut tx = self.pool().begin().await?;
+        // Read again for every batch, so a hold placed between two is seen.
+        let held = self.held(&mut tx, class).await?;
+        let run: Option<Run> = sqlx::query_as(UNFINISHED)
+            .bind(class.name)
+            .fetch_optional(&mut *tx)
+            .await?;
+        // Another worker finished it.
+        let Some(run) = run else { return Ok(false) };
+        let at_most = BATCH.min(run.planned - run.deleted);
+        let deleted = if at_most <= 0 {
+            0
+        } else {
+            match self.settings().own_code.get(class.name) {
+                Some(own) => own.remove(&mut tx, run.cutoff, &held, at_most).await?,
+                None => rows.delete_old(&mut tx, run.cutoff, &held, at_most).await?,
+            }
+        };
+        if deleted > 0 {
+            sqlx::query("UPDATE privacy.schedule_run SET deleted = deleted + $2 WHERE id = $1")
+                .bind(run.id)
+                .bind(deleted)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            return Ok(true);
+        }
+        if run.deleted > 0 {
+            for view in &class.views {
+                let sql = format!("REFRESH MATERIALIZED VIEW {}", quote(view));
+                sqlx::query(AssertSqlSafe(sql)).execute(&mut *tx).await?;
+            }
+        }
+        finish(&mut tx, run.id, "done").await?;
+        tx.commit().await?;
+        if run.undated > 0 || run.blocked > 0 {
+            self.alert(PrivacyAlert::RowsLeft {
+                class: class.name,
+                undated: run.undated,
+                blocked: run.blocked,
+            });
+        }
+        Ok(false)
+    }
+
+    /// Let the next schedule delete what this run found: at its cutoff, at most as many
+    /// rows, once. Confirming it again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// There is no such run, or it is not one that waits.
+    pub async fn confirm_run(&self, run: Uuid, by: Uuid) -> PrivacyResult<()> {
+        let mut tx = self.pool().begin().await?;
+        let found: Option<(String, bool, bool)> = sqlx::query_as(
+            "SELECT class, confirmed_at IS NOT NULL,
+                 coalesce(result = CASE WHEN dry_run THEN 'done' ELSE 'too_many' END, FALSE)
+             FROM privacy.schedule_run WHERE id = $1 FOR UPDATE",
+        )
+        .bind(run)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (class, confirmed, waits) = found.ok_or(PrivacyError::NotFound)?;
+        if !waits {
+            return Err(PrivacyError::NotConfirmable);
+        }
+        if confirmed {
+            return Ok(());
+        }
+        sqlx::query(
+            "UPDATE privacy.schedule_run SET confirmed_by = $2, confirmed_at = now() WHERE id = $1",
+        )
+        .bind(run)
+        .bind(by)
+        .execute(&mut *tx)
+        .await?;
+        let about = ("privacy.schedule_run", run);
+        self.audit(
+            &mut tx,
+            by,
+            "run_confirmed",
+            about,
+            json!({ "class": class }),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// The newest run of each class, where it waits for someone to confirm it.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer.
+    pub async fn runs_to_confirm(&self) -> PrivacyResult<Vec<WaitingRun>> {
+        let runs = sqlx::query_as(
+            "SELECT * FROM (
+                 SELECT DISTINCT ON (class) id, class, rule, cutoff, dry_run, started_at, total,
+                     found, held, blocked, undated, result, confirmed_at
+                 FROM privacy.schedule_run ORDER BY class, started_at DESC) AS newest
+             WHERE confirmed_at IS NULL AND (dry_run OR result = 'too_many') ORDER BY class",
+        );
+        Ok(runs.fetch_all(self.pool()).await?)
+    }
+
+    /// Alert about each class with no finished run for 2 days.
+    pub(crate) async fn check_running(&self) -> PrivacyResult<()> {
+        for class in self.timed_classes() {
+            // A class that never ran counts from its first try, or from the last run of
+            // any class if it was added since.
+            let late: bool = sqlx::query_scalar(
+                "SELECT coalesce(
+                     max(finished_at) FILTER (WHERE class = $1 AND NOT dry_run AND result = 'done'),
+                     min(started_at) FILTER (WHERE class = $1),
+                     max(started_at),
+                     (SELECT created_at FROM privacy.restore_mark)
+                 ) < now() - interval '2 days' FROM privacy.schedule_run",
+            )
+            .bind(class.name)
+            .fetch_one(self.pool())
+            .await?;
+            if late {
+                self.alert(PrivacyAlert::NotRunning { class: class.name });
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn finish(conn: &mut PgConnection, run: Uuid, result: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE privacy.schedule_run SET finished_at = clock_timestamp(), result = $2 WHERE id = $1",
+    )
+    .bind(run)
+    .bind(result)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The database's time, less the period in calendar units.
+async fn cutoff(conn: &mut PgConnection, class: &Class) -> Result<DateTime<Utc>, sqlx::Error> {
+    let (months, days) = match class.limit {
+        Limit::After(Period::Months(months)) => (months, 0),
+        Limit::After(Period::Days(days)) => (0, days),
+        _ => unreachable!("only a class with a period is timed"),
+    };
+    sqlx::query_scalar(
+        "SELECT (now() AT TIME ZONE 'UTC' - make_interval(months => $1, days => $2))
+             AT TIME ZONE 'UTC'",
+    )
+    .bind(i32::try_from(months).unwrap_or(i32::MAX))
+    .bind(i32::try_from(days).unwrap_or(i32::MAX))
+    .fetch_one(conn)
+    .await
+}

@@ -44,6 +44,7 @@ pub enum Problem {
     KeyOutOfOrder,
     KeyToOtherPerson,
     KeyHoldNotShared,
+    FileInJson,
 }
 
 impl Problem {
@@ -73,6 +74,7 @@ impl Problem {
                 "is a key to a row that may be another person's, so one could block the other"
             }
             Self::KeyHoldNotShared => "is a key from a class that can be held to one that cannot",
+            Self::FileInJson => "has a storage key inside JSON: give it a column of its own",
         }
     }
 }
@@ -208,9 +210,11 @@ impl Register {
             }
 
             let stays_inside = same_class && targets.iter().any(|(_, b)| b.name == a.name);
-            // Nobody's deletion waits for such a row, and no hold can be on it.
+            // Nobody's deletion waits for such a class, and no hold can be on it. One
+            // table that names people is enough for a deletion to wait.
             let by_time_only = matches!((a.limit, a.hold), (Limit::After(_), CanHold::No { .. }))
-                && !leads_to_person(entries, from.table);
+                && { entries.iter().filter(|e| e.is_class(a.name)) }
+                    .all(|e| !leads_to_person(entries, e.table));
             for (to, b) in targets {
                 let own = b.name == a.name;
                 let target_goes = to.on_delete() == Some(OnDelete::Delete);
@@ -443,6 +447,13 @@ fn is_unsorted(kind: &Kind) -> bool {
     }
 }
 
+/// The job that deletes files could not see that a row still names one.
+fn hides_file(kind: &Kind) -> bool {
+    let Kind::Json(keys) = kind else { return false };
+    keys.iter()
+        .any(|(_, kind)| matches!(kind, Kind::File { .. }) || hides_file(kind))
+}
+
 /// Each decision about a table and its columns is made, and they agree.
 fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
     let table = entry.table;
@@ -456,6 +467,7 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
         found.add_if(nobody, Problem::LeadsToNobody, table.name);
         // Without its own date, a row must go with another row of its class.
         let dated = table.counts_from.is_some()
+            || table.untimed
             || matches!(table.leads_to, LeadsTo::Row { table, .. }
                 if entries.iter().any(|e| e.table.name == table && e.is_class(class.name)));
         let undated = matches!(class.limit, Limit::After(_)) && !dated;
@@ -465,6 +477,7 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
     for (_, column) in &entry.columns {
         let at = format!("{}.{}", table.name, column.name);
         found.add_if(is_unsorted(&column.kind), Problem::Undecided, &at);
+        found.add_if(hides_file(&column.kind), Problem::FileInJson, &at);
         let private = matches!(column.kind, Kind::OthersText | Kind::Secret);
         found.add_if(private && column.exported, Problem::NeverExported, &at);
         let plain = column.kind == Kind::Plain;

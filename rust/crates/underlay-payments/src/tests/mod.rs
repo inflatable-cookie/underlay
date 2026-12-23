@@ -100,6 +100,7 @@ fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
         restore_number: RestoreNumber::default(),
         product_kinds: vec!["payout.paid".into()],
         audit: AuditTable::parse("product.audit_log").unwrap(),
+        delete_guard: None,
     }
 }
 

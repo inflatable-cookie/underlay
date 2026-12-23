@@ -176,6 +176,7 @@ impl Payments {
                 restore_number: settings.restore_number,
                 product_kinds: settings.product_kinds.into_iter().collect(),
                 audit: settings.audit,
+                delete_guard: settings.delete_guard,
                 alerts,
             }),
         };

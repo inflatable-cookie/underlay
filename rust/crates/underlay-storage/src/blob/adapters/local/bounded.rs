@@ -50,6 +50,9 @@ use chrono::{DateTime, Utc};
 use crate::blob::error::BlobResult;
 use crate::blob::owned::OwnedPublicationFacts;
 
+/// An unfinished write, which is no object yet.
+pub(super) const TEMP_PREFIX: &str = ".underlay-tmp.";
+
 #[cfg(unix)]
 pub(super) struct PinnedHeadStat {
     pub(super) size: u64,
@@ -476,7 +479,8 @@ mod imp {
 
     fn temp_name() -> BlobResult<CString> {
         let candidate = format!(
-            ".underlay-tmp.{}.{:016x}",
+            "{}{}.{:016x}",
+            super::TEMP_PREFIX,
             std::process::id(),
             rand::random::<u64>()
         );

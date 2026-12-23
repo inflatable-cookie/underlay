@@ -391,7 +391,9 @@ because each product answers for its own records. (Tom, 2026-12-23.) [Contract
 063](063-privacy-requests-retention-and-audit.md#delete) decides when to call these functions, and
 relies on this section.
 
-- **`forget_person`** clears every row for that person in the product's transaction and
+- **`forget_person`** first asks whether [a legal
+  hold](063-privacy-requests-retention-and-audit.md#asking-before-a-delete) keeps the link,
+  through the `delete_guard` in the settings. It clears every row for that person in the product's transaction and
   returns a receipt of row IDs, as [contract 061](061-message-delivery-and-consent.md#receipt)
   does. The same erasure ID again clears anything it now finds and returns every row that
   carries the ID. Call it before deleting the account row.

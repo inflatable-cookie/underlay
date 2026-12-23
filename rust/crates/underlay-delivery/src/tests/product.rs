@@ -305,6 +305,7 @@ pub(super) fn settings(build: Build, restore: i32) -> SendSettings {
         build,
         unsubscribe: Some(UnsubscribeSettings::new(vec![b'u'; 32], LINK).unwrap()),
         shutdown: ShutdownController::new().receiver(),
+        delete_guard: None,
     }
 }
 

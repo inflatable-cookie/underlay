@@ -379,3 +379,24 @@ async fn test_local_adapter_initiate_upload_uses_join_public_url() {
 
     let _ = fs::remove_dir_all(&root_dir).await;
 }
+
+#[tokio::test]
+async fn test_local_adapter_lists_keys_under_a_prefix() {
+    let root_dir = create_unique_test_dir("underlay-blob-list-test");
+    let config = LocalConfig::new(root_dir.join("storage"), "http://localhost:8080");
+    let adapter = LocalAdapter::new(config).await.unwrap();
+    assert!(adapter.list_keys("log/").await.unwrap().is_empty());
+    for key in ["log/b/1", "log/a/1", "logs/c", "top"] {
+        adapter
+            .put_bytes_create_only(key, b"x", "text/plain")
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        adapter.list_keys("log/").await.unwrap(),
+        ["log/a/1", "log/b/1"]
+    );
+    assert_eq!(adapter.list_keys("lo").await.unwrap().len(), 3);
+    assert_eq!(adapter.list_keys("").await.unwrap().len(), 4);
+    let _ = fs::remove_dir_all(&root_dir).await;
+}

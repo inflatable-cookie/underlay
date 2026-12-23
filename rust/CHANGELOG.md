@@ -178,6 +178,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   Underlay table, a check for a product's tests and its start-up, and a command that writes
   a first draft. Nothing deletes, holds or exports yet. Impact class: `additive`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-the-privacy-register-step-1).
+- **Legal holds, timed deletion and file removal (additive once step 1 is adopted).** Step 2
+  of [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+  `Privacy` places holds that every delete asks about, keeps each in a sealed log outside the
+  database, deletes old records after a confirmed dry run, deletes files no row names, and
+  shuts the app's door after a restore until the holds are back. `Privacy::start` now takes a
+  pool and `PrivacySettings`. `underlay-auth` gains `auth.removed_credential` (migration
+  `0005`) and `move_to_removed`; `accounts::check_schema` now needs that table. `SendSettings`
+  and `PaymentSettings` gain a required `delete_guard`, where `None` changes nothing until an
+  app uses holds. `BlobAdapter` gains `list_keys`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-holds-and-timed-deletion-step-2).
 
 ### Breaking
 

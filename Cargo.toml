@@ -13,6 +13,7 @@ wire = { epoch = 1, revision = 0 }
 config = { epoch = 3, revision = 1 }
 
 [workspace.dependencies]
+aes-gcm = "0.11"
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.23"

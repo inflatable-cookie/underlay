@@ -505,7 +505,9 @@ their addresses. In one transaction it:
 transactions, days or years apart. It refuses with `erasure_not_started` if step 1 has
 not happened.
 
-`forget_person` is the one-call form. It runs step 1, then `erase` for every kind, in
+Clearing a kind first asks whether [a legal hold](063-privacy-requests-retention-and-audit.md#asking-before-a-delete)
+keeps it, through the `delete_guard` in the settings. `forget_person` is the one-call form,
+and is refused whole if a hold keeps either kind. It runs step 1, then `erase` for every kind, in
 one transaction. It has no rules of its own.
 
 An erasure cannot be undone. A product with a cooling-off period waits before starting

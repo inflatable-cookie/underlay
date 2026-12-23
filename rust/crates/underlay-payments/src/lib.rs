@@ -58,6 +58,7 @@ use std::sync::{Arc, Mutex};
 
 use sqlx::{PgConnection, PgPool};
 use underlay_db::audit::AuditTable;
+use underlay_db::DeleteGuard;
 use uuid::Uuid;
 
 pub use alerts::{AlertSink, PaymentAlert, PaymentProblem};
@@ -114,6 +115,7 @@ struct Inner {
     restore_number: RestoreNumber,
     product_kinds: HashSet<String>,
     audit: AuditTable,
+    delete_guard: Option<Arc<dyn DeleteGuard>>,
     alerts: Arc<dyn AlertSink>,
 }
 

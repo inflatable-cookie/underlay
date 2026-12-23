@@ -1828,7 +1828,7 @@ the next sign-in.
 
 #### Removed methods: `auth.removed_credential`
 
-New, and added with step 2 of [contract 063](063-privacy-requests-retention-and-audit.md).
+Built with step 2 of [contract 063](063-privacy-requests-retention-and-audit.md).
 It keeps a removed method as evidence for long enough to place a legal hold, and for as
 long as one lasts.
 
@@ -1851,6 +1851,7 @@ long as one lasts.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
   changing a password, new recovery codes, a two-factor reset and closing the account.
+  Until those flows are built here, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working

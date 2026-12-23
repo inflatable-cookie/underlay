@@ -5,6 +5,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use sqlx::PgConnection;
+use underlay_db::ask_before_delete;
 use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
@@ -201,7 +202,8 @@ impl Payments {
     /// the whole of it again. [`PaymentError::SubscriptionLive`] means that they
     /// have a subscription that can still charge, or a checkout for one. Cancel
     /// the first at Stripe and call `refresh_subscription`, or expire the second
-    /// and call `find_asked_subscription`.
+    /// and call `find_asked_subscription`. [`PaymentError::NotNow`]
+    /// means a hold keeps the link.
     pub async fn forget_person(
         &self,
         conn: &mut PgConnection,
@@ -209,7 +211,11 @@ impl Payments {
         person: Uuid,
     ) -> PaymentResult<ErasureReceipt> {
         let wait = locks::enter(conn).await?;
-        let result = self.forget(conn, id, person).await;
+        let guard = self.inner.delete_guard.as_deref();
+        let result = match ask_before_delete(guard, conn, "payment.link", Some(person)).await {
+            Ok(()) => self.forget(conn, id, person).await,
+            Err(refused) => Err(refused.into()),
+        };
         locks::leave(conn, &wait, result).await
     }
 

@@ -62,7 +62,7 @@ pub(super) fn migrations() -> Vec<String> {
 }
 
 /// `auth.users.role` is in the first migration, but belongs to the product.
-fn product() -> Tables {
+pub(super) fn product() -> Tables {
     let role = Table::new("auth.users", LeadsTo::Person("id"))
         .columns("role", Kind::Personal.blanked())
         .columns_only();

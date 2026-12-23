@@ -1,5 +1,6 @@
 # Allowed direct third-party normal dependencies.
 [features]
-no-default-features = ["sqlx", "thiserror"]
-default = ["sqlx", "thiserror"]
-cli = ["sqlx", "thiserror", "tokio"]
+no-default-features = ["aes-gcm", "async-trait", "chrono", "rand", "serde_json", "sha2", "sqlx", "thiserror", "tokio", "tracing", "uuid"]
+default = ["aes-gcm", "async-trait", "chrono", "rand", "serde_json", "sha2", "sqlx", "thiserror", "tokio", "tracing", "uuid"]
+axum = ["aes-gcm", "async-trait", "axum", "chrono", "rand", "serde_json", "sha2", "sqlx", "thiserror", "tokio", "tracing", "uuid"]
+cli = ["aes-gcm", "async-trait", "chrono", "rand", "serde_json", "sha2", "sqlx", "thiserror", "tokio", "tracing", "uuid"]

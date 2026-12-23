@@ -26,6 +26,7 @@ const PLURAL_EXTRAS: &str = include_str!("fixtures/plural_extras.sql");
 const SINGULAR_SHAPE: &str = include_str!("fixtures/singular_shape.sql");
 const STORED_SHAPES: &str = include_str!("../../../migrations/0004_account_stored_shapes.sql");
 const PASSWORD_COST: &str = include_str!("../../../migrations/0005_password_cost_index.sql");
+const REMOVED: &str = include_str!("../../../migrations/0005_create_removed_credential.sql");
 
 /// Everything a migration could change, as text to compare.
 const SNAPSHOT: &str = r#"

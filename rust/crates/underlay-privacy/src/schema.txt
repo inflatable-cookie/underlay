@@ -87,10 +87,12 @@ column request.state text not null default
 column request.subject_cleared_at timestamp with time zone
 column request.version integer not null default
 column restore_mark.created_at timestamp with time zone not null default
+column restore_mark.log_read_at timestamp with time zone
 column restore_mark.number integer not null default
 column restore_mark.only_row boolean not null default
 column restore_mark.ready_at timestamp with time zone
 column restore_mark.seen_at timestamp with time zone
+column restore_mark.shut_at timestamp with time zone
 column schedule_run.blocked bigint not null default
 column schedule_run.class text not null
 column schedule_run.confirmed_at timestamp with time zone

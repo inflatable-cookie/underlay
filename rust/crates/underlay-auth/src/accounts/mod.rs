@@ -29,6 +29,7 @@ mod public_codes;
 mod raise;
 mod refresh;
 mod refusal;
+mod removed;
 mod schema;
 mod second_step;
 mod security;
@@ -51,6 +52,7 @@ pub use proofs::{
 pub use public_codes::{claim_contact, CheckedContact, ConfirmedAddress};
 pub use raise::Raise;
 pub use refresh::RenewedSession;
+pub use removed::{move_to_removed, RemovedBecause};
 pub use schema::{check_schema, SchemaCheckError, SchemaProblem};
 pub use security::{security_changed, SecurityChange, SessionEffect};
 pub use service::{lock_accounts, AccountSession, AccountTx, Accounts};
@@ -107,3 +109,7 @@ mod password_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/factor_setup_tests.rs"]
 mod factor_setup_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/removed_tests.rs"]
+mod removed_tests;

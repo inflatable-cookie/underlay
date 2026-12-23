@@ -4,14 +4,20 @@
 //! effigy rust:test:db -- -p underlay-privacy
 //! ```
 
+mod bench;
 mod blanking;
 mod check;
 mod database;
 mod draft;
+mod files;
+mod holds;
+mod log;
 mod names;
 mod parts;
 mod refusals;
+mod sign_in;
 mod start;
+mod timed;
 
 use sqlx::migrate::Migrator;
 use sqlx::{PgConnection, PgPool};
@@ -21,6 +27,12 @@ use crate::{
     CanHold, Class, Export, Kind, LeadsTo, Limit, OnDelete, Period, Problem, Register, Table,
     Tables,
 };
+
+/// Both migrations of this crate.
+const PRIVACY_SQL: &str = concat!(
+    include_str!("../../migrations/0001_create_privacy_tables.sql"),
+    include_str!("../../migrations/0002_add_door_times.sql"),
+);
 
 /// An empty database, without SQLx's own table.
 async fn database(files: &[&str]) -> TestDatabase {

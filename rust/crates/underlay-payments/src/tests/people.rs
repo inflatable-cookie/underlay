@@ -1,7 +1,12 @@
 //! Importing, clearing and exporting.
 
+use std::sync::Arc;
+
+use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use serde_json::json;
+use sqlx::PgConnection;
+use underlay_db::{DeleteGuard, DeleteRefused};
 use uuid::Uuid;
 
 use super::main_account;
@@ -363,4 +368,54 @@ async fn payments_leave_no_personal_details_behind() {
         assert!(!stored.contains(marker), "{marker} was stored");
     }
     shop.close().await;
+}
+
+/// Says that these people are held. Rows that name nobody are kept with them.
+#[derive(Debug)]
+struct Holds(&'static str, Vec<Uuid>);
+
+#[async_trait]
+impl DeleteGuard for Holds {
+    async fn may_delete(
+        &self,
+        _: &mut PgConnection,
+        class: &str,
+        person: Option<Uuid>,
+    ) -> Result<(), DeleteRefused> {
+        if class == self.0 && person.is_none_or(|person| self.1.contains(&person)) {
+            return Err(DeleteRefused::Held);
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hold_keeps_who_paid() {
+    let mut shop = Shop::open_at(At::Ready).await;
+    let (ann, bo) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    for (person, order) in [(ann, "o1"), (bo, "o2")] {
+        let session = format!("cs_{order}");
+        shop.stripe.put(super::objects::session(&session, None));
+        let mut row = old_order(order, &session, PaymentStatus::Open);
+        row.person = Some(person);
+        import(&shop, row).await;
+    }
+    let mut settings = shop.settings_at(At::Ready);
+    settings.delete_guard = Some(Arc::new(Holds("payment.link", vec![ann])));
+    shop.restart_with(settings).await;
+
+    let mut tx = shop.pool().begin().await.unwrap();
+    let id = ErasureId(Uuid::now_v7());
+    let refused = shop.payments.forget_person(&mut tx, id, ann).await;
+    assert_eq!(refused.unwrap_err().code(), "privacy.held");
+    tx.commit().await.unwrap();
+    let receipt = forget(&shop, ErasureId(Uuid::now_v7()), bo).await;
+    assert_eq!(receipt.payments.len(), 1);
+    let named: Vec<Uuid> =
+        sqlx::query_scalar("SELECT person_id FROM payment.payment WHERE person_id IS NOT NULL")
+            .fetch_all(shop.pool())
+            .await
+            .unwrap();
+    assert_eq!(named, [ann]);
 }

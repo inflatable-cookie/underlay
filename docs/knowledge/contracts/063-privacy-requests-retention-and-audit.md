@@ -1,8 +1,9 @@
 # Contract: Privacy Requests, Retention and Audit
 
-Status: decided 2026-12-23. Step 1 of the [build steps](#build-steps) is built: the tables,
-the register and its check. Nothing deletes, holds or exports yet. Until a step lands,
-products keep running their own.
+Status: decided 2026-12-23. Steps 1 and 2 of the [build steps](#build-steps) are built: the
+tables, the register and its check, holds and their outside log, timed deletion, file removal
+and the door. Nothing exports or deletes a person yet. Until a step lands, products keep
+running their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -47,6 +48,8 @@ kept with that product, not in this public file.
 These are the hardest to change after launch, so they come first. Step 1 creates all of them,
 in a `privacy` schema, in [the
 migration](../../../rust/crates/underlay-privacy/migrations/0001_create_privacy_tables.sql).
+Step 2 [adds two times](../../../rust/crates/underlay-privacy/migrations/0002_add_door_times.sql)
+to the restore mark.
 The [growth rules in contract 030](030-auth-and-session-systems.md#stored-shapes) apply.
 
 Times are `TIMESTAMPTZ`. Every table has `created_at` (not null, default `now()`) and, unless
@@ -214,7 +217,9 @@ time](#settings), so an upload under way has landed.
 | --- | --- | --- | --- |
 | `only_row` | `BOOLEAN` | No | Primary key, default true. `CHECK`: true |
 | `number` | `INTEGER` | No | Default 0. The last restore finished here. `CHECK`: not negative |
-| `ready_at`, `seen_at` | time | Yes | When it finished, and the last hour the app ran |
+| `ready_at`, `seen_at` | time | Yes | When it finished, and when the app last ran. A null `seen_at` means that no app has used this crate here |
+| `shut_at` | time | Yes | Set when something looked like a [restore](#restoring-a-backup). The door is shut until someone clears it |
+| `log_read_at` | time | Yes | When the whole outside log was last read |
 
 The migration adds the row at 0, never from settings, so a backup older than this table still
 counts as restored. An app whose number is already above 0 runs
@@ -384,7 +389,8 @@ People must look for these when they review a register:
   [`parts.rs`](../../../rust/crates/underlay-privacy/src/parts.rs), one function for each part.
   A test runs every migration in this repository against it. **A migration that adds a table or
   column fails that test until it is added there.**
-- **No class can be held yet,** because no delete asks first until step 2.
+- **The schedule leaves some classes to other code:** challenges and limits to their own hourly
+  jobs, messages to contract 061's clean-up once that is built, and this crate's to step 5.
 - **The product registers** its captured mail and audit tables, because no migration here makes
   them, and `auth.users.role`, because the role is the product's own.
 - **Consent** has no limit and is deleted. A product that sets a keep date changes it to
@@ -403,9 +409,15 @@ The links to a message from stops, tokens and throttles are `MayLose`.
 
 ### Asking before a delete
 
-`may_delete` takes the class lock, reads the holds and refuses with `privacy.held`. Every
-delete of a class that can be held calls it: a person deleting their own message, staff
-deleting a record, a clean-up job, and old deletion code.
+`may_delete` takes [the hold lock](#locks), reads the holds and refuses with `privacy.held`.
+Every delete of a class that can be held calls it: a person deleting their own message, staff
+deleting a record, a clean-up job, and old deletion code. It also refuses while the door is
+shut, and with `privacy.log_unread` unless the outside log was read since the app started and
+in the last 2 hours.
+
+Underlay's own deletes in jobs, messages and payments are given the app's `Privacy` as their
+`DeleteGuard`. One that was given none works only until `Privacy::start` has first run in that
+database. After that it is refused with `privacy.not_asked`.
 
 - **No hold before that is true.** Until the register says a class can be held, `place_hold`
   refuses with `privacy.cannot_hold`.
@@ -413,8 +425,11 @@ deleting a record, a clean-up job, and old deletion code.
   class, all such rows count as held.
 - It comes before the caller locks its own rows. Code that holds a later lock, such as a
   payment hook, leaves the delete to a job.
-- The clean-up in contracts 030, 060 and 061 runs only from [this schedule](#timed-deletion), a
-  batch at a time, while the schedule holds the class lock.
+- **So clearing one person's messages or stops by an address waits for anyone's hold** on that
+  kind. Without an address, only their own rows are touched, and only their own hold matters.
+- The clean-up in contracts 030, 060 and 061 moves to [this schedule](#timed-deletion), a batch
+  at a time under the hold lock. Until an app moves a class, its old job asks for everyone at
+  once, so one person's hold pauses that whole job.
 
 ### Placing and ending
 
@@ -422,8 +437,9 @@ deleting a record, a clean-up job, and old deletion code.
   `privacy.covers_nothing`, unless told to hold future rows for everyone or a live account.
 - **It reports success only once the outside log has it.** Otherwise it returns
   `privacy.hold_not_logged`, the hold stands, and a job keeps trying.
-- It says if the class was already cleared, or if a provider call has begun and it may be too
-  late for that copy.
+- It lists every class it covers: the class, and those whose rows must go before or with it.
+- From step 4 it also says if the class was already cleared, or if a provider call has begun and
+  it may be too late for that copy.
 - **`end_hold`** changes only the hold. A job then wakes the deletions waiting on it. No hold
   ends by itself.
 - Held rows are used for nothing else. The person is told, unless the law forbids it.
@@ -433,7 +449,7 @@ deleting a record, a clean-up job, and old deletion code.
 1. The account, and what [contract 030](030-auth-and-session-systems.md#lock-order) locks after
    it. Several in ID order.
 2. Requests in ID order, then their steps.
-3. Class locks, in name order.
+3. The hold lock.
 4. The app's [list of deleted people](#imports), if it has one. New accounts are inserted after
    it.
 5. One part's own locks, in that part's order.
@@ -443,10 +459,11 @@ deleting a record, a clean-up job, and old deletion code.
 - **One part per transaction,** because 061 and 062 each have their own order after the
   account. The one exception is the start, which follows the order above and never locks a
   payment row.
-- **The class lock** is a transaction-level advisory lock on the class's name and old names. A
-  delete takes it shared, then reads the holds. Placing or ending a hold takes it exclusively,
-  for every class the hold covers, and locks no account, request or step. So a saved hold stops
-  every later delete.
+- **The hold lock** is one transaction-level advisory lock for every class. A delete takes it
+  shared, then reads the holds. Placing or ending a hold, and putting holds back after a
+  restore, take it alone, and lock no account, request or step. So a saved hold stops every
+  later delete. One lock is enough because holds are rare, and it leaves no order to get wrong
+  and no way to miss a class that was renamed or split.
 - **Read committed only,** as in [contract 061](061-message-delivery-and-consent.md#locks). An
   export reads one moment instead, and changes no personal data.
 - **No call to anyone outside** happens while a lock is held. A wait is limited to 5 seconds.
@@ -605,7 +622,7 @@ in the log, from a crash or a second job, its IDs are saved to the steps in the 
 it is confirmed instead of written.
 
 **Clearing.** Each class is one transaction: lock the account if it is a sign-in class, then
-the request, take the class lock, read the holds, clear, save the counts, mark the step
+the request, take the hold lock, read the holds, clear, save the counts, mark the step
 `cleared`. The order is:
 
 1. Payments, so a late payment finds no person to give access to. They get ready again first,
@@ -644,16 +661,16 @@ open request names the person and no class has a row for them, kept ones include
 
 Runs daily, one class at a time in the register's order. It reads the database time once, works
 out the cutoff in calendar months or days, and deletes only what is strictly older. Each batch
-of 500 is one transaction: class lock, holds, delete, counts.
+of 500 is one transaction: hold lock, holds, delete, counts.
 
 | | |
 | --- | --- |
 | Dry run first | A new or changed rule deletes nothing until a dry run of that exact rule is confirmed |
-| Too many | A run that finds over 20 rows and over 10% of the class stops before deleting, whole people included. Confirming it, or the dry run, allows one run at that cutoff for at most that many rows |
-| Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted |
+| Too many | A run that would delete over 20 rows and over 10% of the class stops before deleting. Held and blocked rows do not count as deleted, and the class includes rows with no date. From step 4 the same goes for whole people. Confirming it, or the dry run, allows one run at that cutoff for at most that many rows |
+| Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted. A row with no date column of its own, or in a `WithRow` class, goes with the row it hangs on |
 | Held | Those rows are skipped. A part that can only delete for everyone at once pauses the whole class |
 | Order that matters | A class may bring its own code. Marks go before the answers they grade, and answers before the attempt |
-| Text stored twice | Both copies are blanked in one transaction. If they do not match, neither is touched and it alerts |
+| Text stored twice | The product's own code. Both copies are blanked in one transaction. If they do not match, neither is touched and it alerts |
 | Not running | Alerts when a class with a period has had no finished real run for 2 days |
 | Crash | The next run carries on |
 
@@ -710,7 +727,7 @@ Unlinking text from its writer is not deletion.
 
 Each is a class with its own step and no tables. An ID we still hold counts as one row. The
 product makes the call; Underlay runs, retries and records it. Before each try, one transaction
-takes the class lock, reads the holds and saves `calling_at`.
+takes the hold lock, reads the holds and saves `calling_at`.
 
 - **Mail provider.** Its history expires on its own setting, as short as it can be. Its list of
   blocked addresses stays, or mail could restart.
@@ -750,16 +767,20 @@ them.**
 web request then gets a 503 with `privacy.restoring`, except unsubscribes, provider events and
 the commands below. Workers run only what these steps need.
 
-**A restore nobody announced** also shuts it. At start-up and hourly, the app lists the log and
+**A restore nobody announced** also shuts it. At start-up and every 10 minutes, the app lists the log and
 then looks for each start, hold and part in the database. A missing start or hold means a
 restore, however recent. **So does a part numbered above the request's `log_parts`.** The one
 exception is the very next part while `logged_at` is null: that is a write not yet
 [confirmed](#delete), and confirming it adds its IDs before anything is cleared.
 
-If the log cannot be listed, deletions wait and it alerts. A `seen_at` over 6 hours old at
-start-up may mean a restore. Someone then raises the number, or confirms with `not_restored`
+If the log cannot be listed, deletions wait and it alerts. A `seen_at` over 6 hours old may mean a
+restore, so that shuts it too. Someone then raises the number, or confirms with `not_restored`
 that the app was only switched off. That is audited, and refused while anything logged is
 missing.
+
+**An entry that cannot be opened,** for a hold the database lacks, counts as missing, because
+nobody can say what it is. So anyone who can write to the log's storage can shut the door, but
+never open it or free a held row. Remove the file to open it again.
 
 **The steps:**
 
@@ -840,7 +861,7 @@ its own only when order or a provider matters.
 | `clear_outside` | Outside any transaction: delete a provider's copy |
 | `count` | Rows still to clear, rows kept by rule, and rows that name nobody and may be someone else's. Only the first are leftovers |
 | `clear`, `export` | One class for one person, on the open transaction |
-| `remove_old` | One batch older than a cutoff, without held rows, as a dry or real run |
+| `remove_old` | One batch older than a cutoff, without held rows, as a dry or real run. Built as the trait `RemoveOld` |
 
 The product also supplies `replaced_addresses` (those an account gave up since a given time),
 `warn` (queues the warning through contract 061 and returns the message IDs), `due` (who is due
@@ -850,12 +871,15 @@ which does nothing by default.
 `Privacy` offers:
 
 - in the caller's transaction: `ask`, `may_delete(conn, class, person)`, where no person means
-  a row that names nobody, and `still_here(conn, person)`
+  a row that names nobody or rows of everyone, and `still_here(conn, person)`. `name_file` and
+  `drop_file` need no `Privacy`
 - for staff or the person: `confirm_identity`, `plan`, `approve`, `refuse`, `withdraw`,
   `open_export`, `place_hold`, `end_hold`, `confirm_run`
-- for operators: `run_schedule`, `restore`, `not_restored`
+- for operators: `run_schedule`, `restore`, `not_restored`, `open_without_log`
+- for the app: `register_jobs`, the two tasks that schedule them, `is_open` and the `door`
 
-Job handlers, staff list queries, a command line and TypeScript types come with the crate.
+Job handlers and staff list queries come with the crate. A command line and TypeScript types
+wait until an app needs them.
 Types that hold personal data cannot be printed or logged. A `testing` feature stops the
 process between any two steps.
 
@@ -898,7 +922,7 @@ person is told when. Adoption is proved on the local stack, with made-up people.
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
 | 1. Register (built) | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Nothing |
-| 2. Time and holds | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
+| 2. Time and holds (built) | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
 | 3. Export | Requests, identity checks, the file. [030's export](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
 | 4. Deletion | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |
 | 5. Clean up | Clean-up of old proof | A last comparison | Its old request tables |

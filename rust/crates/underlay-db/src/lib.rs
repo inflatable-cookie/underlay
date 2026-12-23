@@ -2,6 +2,7 @@
 pub mod audit;
 mod db_errors;
 mod existence;
+mod holds;
 mod identifiers;
 mod migrations;
 pub mod pagination;
@@ -22,6 +23,9 @@ mod url;
 
 pub use crate::db_errors::{describe_db_error, map_db_error, map_db_error_ref};
 pub use crate::existence::{value_exists_excluding_typed, value_exists_typed, TypedExistsCheck};
+pub use crate::holds::{
+    ask_before_delete, lock_named, DeleteGuard, DeleteRefused, LockSide, HOLD_LOCK,
+};
 pub use crate::identifiers::{
     format_qualified_table_name, format_schema_table, quote_sql_identifier,
     validate_qualified_table_name, validate_sql_identifier, IdentifierError, QualifiedTableName,

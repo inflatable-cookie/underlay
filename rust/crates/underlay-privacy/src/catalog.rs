@@ -50,9 +50,15 @@ const FOREIGN_KEYS: &str = from_tables!(
     "SELECT DISTINCT t.name AS table_name, target.name AS target,
         c.confdeltype::text AS on_delete,
         ARRAY(
-            SELECT a.attname::text FROM pg_catalog.pg_attribute a
-            WHERE a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey) ORDER BY a.attnum
-        ) AS columns
+            SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k (num, place)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.num
+            ORDER BY k.place
+        ) AS columns,
+        ARRAY(
+            SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k (num, place)
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.num
+            ORDER BY k.place
+        ) AS target_columns
     FROM named t
     JOIN pg_catalog.pg_constraint c ON c.conrelid = t.oid AND c.contype = 'f'
     JOIN named target ON target.oid = c.confrelid"
@@ -118,6 +124,8 @@ pub(crate) struct ForeignKey {
     pub target: String,
     pub on_delete: String,
     pub columns: Vec<String>,
+    /// In the order of `columns`.
+    pub target_columns: Vec<String>,
 }
 
 #[derive(Debug, FromRow)]
