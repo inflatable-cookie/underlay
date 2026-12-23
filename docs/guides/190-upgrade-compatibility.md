@@ -65,6 +65,9 @@ agree a way back first.
    addresses with outer spaces or letters outside ASCII. A view or trigger on a
    `VARCHAR` column, or a foreign key to the old address rule, also stops it; drop those
    first.
+   If your app stores its own account or session status, or credential type, make sure
+   a `CHECK` lists it: `0004` keeps such values, but adds Underlay's list where there is
+   none.
 3. Change `ON CONFLICT` clauses, and error handling, that name the old address rule. The
    only uniqueness rule left is `lower(email COLLATE "C")`. Write a login attempt's IP
    as `INET`, and its time as `attempted_at`.

@@ -1614,11 +1614,13 @@ once.
   Fill it only from evidence that a code was used at that address.
 - Report how many accounts have no verified address, and how many of those have a
   passkey as their only second factor. They keep it, and must sign in with it.
-
 - Turn `VARCHAR` columns into `TEXT`, and drop rules that list the values of a growing
   column, tie `is_active` to `status`, or point `session_id` at a session.
 
-A product's own longer list of statuses stays, because an unknown one cannot sign in.
+A product's own values in the `status` and `type` lists stay allowed, because an unknown
+one cannot sign in. A list that lacks one of Underlay's values is widened. Where there is
+no list, Underlay's is added, and a row that does not fit stops the migration. A product
+that writes values of its own without a list adds one first.
 
 A previous build that writes a login attempt's IP as text, or reads its time from
 `created_at`, changes that first, like the `ON CONFLICT` above.

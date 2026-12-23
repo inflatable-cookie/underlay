@@ -26,6 +26,7 @@ DECLARE
     names TEXT[];
     found_table REGCLASS;
     credentials REGCLASS;
+    listed RECORD;
     bad BIGINT;
 BEGIN
     FOREACH names SLICE 1 IN ARRAY ARRAY[
@@ -82,6 +83,34 @@ BEGIN
                 USING HINT = 'Nothing was changed. Group auth.users by lower(email COLLATE "C") to find them.';
         END IF;
     END IF;
+
+    -- A column with no list gets one below, so its rows must fit.
+    FOR listed IN
+        SELECT found.tbl, lists.col, lists.allowed
+        FROM (VALUES
+            ('auth.users', 'auth.users', 'status', ARRAY['active', 'suspended', 'deleted']),
+            ('auth.credential', 'auth.credentials', 'type',
+             ARRAY['password', 'totp', 'passkey', 'oauth_google']),
+            ('auth.session', 'auth.sessions', 'status', ARRAY['active', 'revoked', 'expired'])
+        ) AS lists (name, old_name, col, allowed)
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(to_regclass(lists.name), to_regclass(lists.old_name)) AS tbl
+        ) AS found
+        JOIN pg_attribute AS a ON a.attrelid = found.tbl AND a.attname = lists.col
+        WHERE NOT EXISTS (
+            SELECT 1 FROM pg_constraint AS c
+            WHERE c.conrelid = found.tbl AND c.contype = 'c' AND c.conkey = ARRAY[a.attnum]
+              AND strpos(pg_get_constraintdef(c.oid), '''') > 0)
+    LOOP
+        EXECUTE format('SELECT count(*) FROM %s WHERE %I <> ALL ($1)', listed.tbl, listed.col)
+            INTO bad USING listed.allowed;
+        IF bad > 0 THEN
+            RAISE EXCEPTION
+                'underlay-auth migration 0004: % row(s) in % have a % that Underlay does not know, and no CHECK lists it; add a CHECK with your own values, or resolve them, before applying this migration',
+                bad, listed.tbl, listed.col
+                USING HINT = 'Nothing was changed.';
+        END IF;
+    END LOOP;
 
     credentials := COALESCE(to_regclass('auth.credential'), to_regclass('auth.credentials'));
     IF credentials IS NOT NULL THEN
@@ -636,7 +665,9 @@ BEGIN
             old_item.conname, old_item.tbl;
     END LOOP;
 
-    -- Short, fixed lists. One that lacks a value is replaced.
+    -- Short lists. A rule that lacks one of Underlay's values is widened to allow
+    -- them, and still allows everything it did, so an older build's own values keep
+    -- working. Only a column with no list at all gets a new one.
     FOR item IN
         SELECT * FROM (VALUES
             ('users', 'status', ARRAY['active', 'suspended', 'deleted']),
@@ -645,7 +676,7 @@ BEGIN
         ) AS lists (tbl, col, allowed)
     LOOP
         FOR old_item IN
-            SELECT c.conname
+            SELECT c.conname, c.convalidated, pg_get_expr(c.conbin, c.conrelid) AS rule
             FROM pg_constraint AS c
             JOIN pg_attribute AS a
               ON a.attrelid = c.conrelid AND c.conkey = ARRAY[a.attnum]
@@ -657,6 +688,10 @@ BEGIN
                   WHERE strpos(pg_get_constraintdef(c.oid), quote_literal(value)) = 0)
         LOOP
             EXECUTE format('ALTER TABLE auth.%I DROP CONSTRAINT %I', item.tbl, old_item.conname);
+            EXECUTE format('ALTER TABLE auth.%I ADD CONSTRAINT %I CHECK (%s OR %I IN (%s)) %s',
+                item.tbl, old_item.conname, old_item.rule, item.col,
+                (SELECT string_agg(quote_literal(value), ', ') FROM unnest(item.allowed) AS v (value)),
+                CASE WHEN old_item.convalidated THEN '' ELSE 'NOT VALID' END);
         END LOOP;
 
         IF NOT EXISTS (

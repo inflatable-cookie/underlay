@@ -702,6 +702,66 @@ async fn older_spellings_and_rules_become_the_stored_shapes() {
     db.cleanup().await.unwrap();
 }
 
+/// A list that lacks one of Underlay's values and has one of the app's own.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn an_apps_own_values_stay_allowed() {
+    let db = database(&[SINGULAR_SHAPE]).await;
+    let pool = db.pool();
+    run(
+        pool,
+        "ALTER TABLE auth.users DROP CONSTRAINT users_status_check,
+             ADD CONSTRAINT users_status_check
+                 CHECK (status IN ('active', 'suspended', 'pending'));
+         ALTER TABLE auth.credential DROP CONSTRAINT credentials_type_check,
+             ADD CONSTRAINT credentials_type_check CHECK (type ~ '^(password|passkey|acme_card)$');
+         ALTER TABLE auth.session DROP CONSTRAINT sessions_status_check,
+             ADD CONSTRAINT sessions_status_check CHECK (status IN ('active', 'paused'));
+         INSERT INTO auth.users (id, email, display_name, status)
+         VALUES (gen_random_uuid(), 'robin@acme.example', 'Robin', 'pending');",
+    )
+    .await
+    .unwrap();
+
+    migrate(pool).await.unwrap();
+    assert_schema(pool).await;
+    assert_second_run_changes_nothing(pool).await;
+
+    for (status, allowed) in [
+        ("pending", true),
+        ("active", true),
+        ("suspended", true),
+        ("deleted", true),
+        ("other", false),
+    ] {
+        let sql = format!("UPDATE auth.users SET status = '{status}'");
+        assert_eq!(run(pool, &sql).await.is_ok(), allowed, "{status}");
+    }
+    for (kind, allowed) in [("acme_card", true), ("totp", true), ("other", false)] {
+        let sql = format!(
+            "INSERT INTO auth.credential (id, user_id, type, secret_encrypted, metadata)
+             SELECT gen_random_uuid(), id, '{kind}', 'x', '{{}}' FROM auth.users"
+        );
+        assert_eq!(run(pool, &sql).await.is_ok(), allowed, "{kind}");
+    }
+    for (status, allowed) in [
+        ("paused", true),
+        ("revoked", true),
+        ("expired", true),
+        ("other", false),
+    ] {
+        let sql = format!(
+            "INSERT INTO auth.session (id, user_id, roles, is_active, status,
+                 access_token_fingerprint, refresh_token_fingerprint, refresh_token_id,
+                 refresh_token_version, access_token_expires_at, refresh_token_expires_at)
+             SELECT gen_random_uuid(), id, '[]', FALSE, '{status}', 'a', 'r', id, 1, now(), now()
+             FROM auth.users"
+        );
+        assert_eq!(run(pool, &sql).await.is_ok(), allowed, "{status}");
+    }
+    db.cleanup().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn what_cannot_be_moved_stops_it_before_anything_changes() {
@@ -762,8 +822,30 @@ async fn what_cannot_be_moved_stops_it_before_anything_changes() {
             "auth.sessions and auth.session both exist",
         ),
     ];
-    for (rows, message) in cases {
-        let db = database(PLURAL_SHAPE).await;
+    let plural = cases.map(|(rows, message)| (PLURAL_SHAPE, rows, message));
+    let named = user.replace("(id, email)", "(id, display_name, email)");
+    let named = named.replace("', 'robin", "', 'Robin', 'robin");
+    let named = named.replace("', 'sam", "', 'Sam', 'sam");
+    let singular = |sql: String| sql.replace("auth.credentials", "auth.credential");
+    let from_singular = [
+        (
+            singular(
+                credential(1, "oauth_google", google) + &credential(2, "oauth_google", google),
+            ),
+            "1 Google account(s) in auth.credential are linked to more than one account",
+        ),
+        (
+            "ALTER TABLE auth.users DROP CONSTRAINT users_status_check;
+             UPDATE auth.users SET status = 'pending' WHERE email LIKE 'sam@%';"
+                .to_string(),
+            "1 row(s) in auth.users have a status that Underlay does not know",
+        ),
+    ]
+    .map(|(rows, message)| (&[SINGULAR_SHAPE][..], rows, message));
+
+    for (shape, rows, message) in plural.into_iter().chain(from_singular) {
+        let user = if shape.len() == 1 { &named } else { user };
+        let db = database(shape).await;
         let pool = db.pool();
         run(pool, &format!("{user}{rows}")).await.unwrap();
         let before = snapshot(pool).await;
