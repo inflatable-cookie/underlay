@@ -59,13 +59,12 @@ impl RenditionConfig {
         }
     }
 
-    /// Create a config matching an existing app's defaults with 128x128 square thumbnails.
+    /// Create a config with 128x128 square thumbnails.
     ///
-    /// This matches that app's default configuration:
     /// - 128px square thumbnails
     /// - Quality 80
     /// - Rendition name "thumb_128"
-    pub fn farmyard_compat() -> Self {
+    pub fn square_thumbnails_128() -> Self {
         Self {
             thumbnail_max_dimension: 128,
             jpeg_quality: 80,
