@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sqlx::PgConnection;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use underlay_core::secret::HmacSecret;
@@ -19,12 +18,11 @@ use underlay_core::Uuid;
 use super::codes::CodeParts;
 use super::limits::Limits;
 use super::postgres_tests::{count, exec};
-use super::session_race_tests::{make, waiting, CHANGES};
+use super::session_race_tests::{make, waiting, Change, CHANGES};
 use super::session_tests::*;
 use super::*;
 use crate::hashing::Argon2Hasher;
 use crate::ratelimit::PostgresBackend;
-use crate::AuthError;
 
 /// A mail provider that keeps what it was given.
 #[derive(Clone)]
@@ -66,6 +64,19 @@ impl Mailbox {
             code, attempt_id, ..
         } = &message.expect("nothing was sent there").content;
         (code.expose().to_string(), *attempt_id)
+    }
+
+    /// The last code sent for one purpose, if there is one.
+    fn code_for(&self, purpose: &Purpose) -> Option<String> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter().rev().find_map(|message| {
+            let MessageContent::Code {
+                purpose: sent_for,
+                code,
+                ..
+            } = &message.content;
+            (sent_for == purpose).then(|| code.expose().to_string())
+        })
     }
 
     pub fn code(&self, address: &str) -> String {
@@ -130,7 +141,7 @@ pub(super) async fn next_hour(world: &World) {
 /// Claim a code in a transaction of its own.
 pub(super) async fn claim(world: &World, checked: &CheckedCode) -> Result<EmailedCode, FlowError> {
     let mut tx = world.pool().begin().await.unwrap();
-    let claimed = claim_code(&mut tx, checked).await?;
+    let claimed = claim_code(&mut tx, &checked.purpose, checked).await?;
     tx.commit().await.unwrap();
     Ok(claimed)
 }
@@ -171,7 +182,7 @@ async fn a_code_works_once_and_only_for_what_it_was_sent_for() {
         let (accounts, typed) = (accounts.clone(), code_sent.clone());
         async move {
             accounts
-                .check_code(me(), account, &purpose, target, &typed)
+                .check_account_code(me(), account, &purpose, target, &typed)
                 .await
         }
     };
@@ -202,13 +213,15 @@ async fn a_code_works_once_and_only_for_what_it_was_sent_for() {
     // Outside a transaction the claim would stand without what it allows.
     let mut conn = world.pool().acquire().await.unwrap();
     assert!(matches!(
-        claim_code(&mut conn, &checked).await,
+        claim_code(&mut conn, &checked.purpose, &checked).await,
         Err(FlowError::Unavailable(_))
     ));
     drop(conn);
     // Rolled back, it still works. Committed, it does not.
     let mut tx = world.pool().begin().await.unwrap();
-    claim_code(&mut tx, &checked).await.unwrap();
+    claim_code(&mut tx, &checked.purpose, &checked)
+        .await
+        .unwrap();
     tx.rollback().await.unwrap();
     let again = check(robin.id, close.clone(), Some("shop-1"))
         .await
@@ -229,7 +242,7 @@ async fn a_code_works_once_and_only_for_what_it_was_sent_for() {
     ask().await.unwrap();
     let first = mail.code("robin@acme.example");
     let checked = accounts
-        .check_code(me(), robin.id, &open, None, &first)
+        .check_account_code(me(), robin.id, &open, None, &first)
         .await
         .unwrap();
     ask().await.unwrap();
@@ -237,7 +250,7 @@ async fn a_code_works_once_and_only_for_what_it_was_sent_for() {
 
     // Too old, and too old by the time it is claimed.
     let second = mail.code("robin@acme.example");
-    let check = || accounts.check_code(me(), robin.id, &open, None, &second);
+    let check = || accounts.check_account_code(me(), robin.id, &open, None, &second);
     let checked = check().await.unwrap();
     exec(
         world.pool(),
@@ -246,6 +259,26 @@ async fn a_code_works_once_and_only_for_what_it_was_sent_for() {
     .await;
     assert_eq!(code(&claim(&world, &checked).await), NONE_ACTIVE);
     assert_eq!(code(&check().await), "auth.email_totp.code_expired");
+
+    // An action has one way through, and a claim says what it is for.
+    for purpose in [&open, &Purpose::PasswordChange, &Purpose::PasskeyRemove] {
+        let refused = accounts.check_code(me(), robin.id, purpose, &second).await;
+        assert_eq!(code(&refused), "auth.bad_request", "{purpose:?}");
+    }
+    accounts
+        .request_code(me(), robin.id, &Purpose::EmailVerify, None)
+        .await
+        .unwrap();
+    let typed = mail.code("robin@acme.example");
+    let checked = accounts
+        .check_code(me(), robin.id, &Purpose::EmailVerify, &typed)
+        .await
+        .unwrap();
+    let mut tx = world.pool().begin().await.unwrap();
+    let login = claim_code(&mut tx, &Purpose::Login, &checked).await;
+    assert_eq!(code(&login), "auth.2fa_invalid");
+    drop(tx);
+    claim(&world, &checked).await.unwrap();
 
     // Purposes that have their own way in, and targets that do not fit.
     for (purpose, target) in [
@@ -280,10 +313,10 @@ async fn two_uses_at_the_same_moment_give_one() {
         .await
         .unwrap();
     let typed = mail.code(address);
-    let check = || accounts.check_code(me(), robin.id, &Purpose::EmailVerify, None, &typed);
+    let check = || accounts.check_account_code(me(), robin.id, &Purpose::EmailVerify, None, &typed);
     let (first, second) = (check().await.unwrap(), check().await.unwrap());
     let mut tx = world.pool().begin().await.unwrap();
-    claim_code(&mut tx, &first).await.unwrap();
+    claim_code(&mut tx, &first.purpose, &first).await.unwrap();
     let (late, ()) = tokio::join!(claim(&world, &second), async {
         waiting(world.pool(), 1).await;
         tx.commit().await.unwrap();
@@ -415,7 +448,7 @@ async fn a_guess_counts_whatever_happens_next() {
         tokio::spawn(async move {
             code(
                 &accounts
-                    .check_code(me(), robin.id, &Purpose::PasswordChange, None, &typed)
+                    .check_account_code(me(), robin.id, &Purpose::PasswordChange, None, &typed)
                     .await,
             )
         })
@@ -478,25 +511,30 @@ async fn a_change_to_the_account_closes_codes_even_while_they_are_checked() {
     // The flows below use every connection of the usual pool.
     let options = pool.connect_options().as_ref().clone();
     let watching = sqlx::PgPool::connect_with(options).await.unwrap();
-    for (n, change) in CHANGES.into_iter().enumerate() {
+    for (n, change) in CHANGES.into_iter().chain([Change::Address]).enumerate() {
         next_hour(&world).await;
         let name = format!("p{n}");
         let address = format!("{name}@acme.example");
-        // These two were sent before there was an account.
+        // These were sent before there was an account, or before it had the address.
+        let theirs = if change == Change::Address {
+            format!("new-{address}")
+        } else {
+            address.clone()
+        };
         let mut contacts = Vec::new();
         for _ in 0..2 {
-            let start = accounts.contact_confirm_start(me(), &address, None);
+            let start = accounts.contact_confirm_start(me(), &theirs, None);
             let attempt = start.await.unwrap().attempt_id;
             accounts.finish_sending().await;
-            contacts.push((attempt, mail.code(&address)));
+            contacts.push((attempt, mail.code(&theirs)));
         }
         let entry = accounts
-            .start_for_address(me(), &Purpose::Entry, &address, None)
+            .start_for_address(me(), &Purpose::Entry, &theirs, None)
             .await
             .unwrap()
             .attempt_id;
         accounts.finish_sending().await;
-        let entry_code = mail.code(&address);
+        let entry_code = mail.code(&theirs);
 
         let who = world.person(&name, &["member"]).await;
         world.add_method(who.id, "passkey").await;
@@ -522,7 +560,7 @@ async fn a_change_to_the_account_closes_codes_even_while_they_are_checked() {
             let accounts = accounts.clone();
             async move {
                 accounts
-                    .check_code(me(), who.id, &purpose, None, &typed)
+                    .check_account_code(me(), who.id, &purpose, None, &typed)
                     .await
             }
         };
@@ -589,7 +627,7 @@ async fn a_change_to_the_account_closes_codes_even_while_they_are_checked() {
         .unwrap();
     let typed = mail.code("moved@acme.example");
     let checked = accounts
-        .check_code(me(), who.id, &Purpose::EmailVerify, None, &typed)
+        .check_account_code(me(), who.id, &Purpose::EmailVerify, None, &typed)
         .await
         .unwrap();
     exec(
@@ -845,7 +883,7 @@ async fn nobody_can_use_up_someone_elses_codes() {
     let sixth = accounts.resend_login_code(me(), robin.id).await;
     assert_eq!(code(&sixth), "auth.rate_limited");
     let checked = accounts
-        .check_code(me(), robin.id, &Purpose::Login, None, &typed)
+        .check_account_code(me(), robin.id, &Purpose::Login, None, &typed)
         .await
         .unwrap();
     claim(&world, &checked).await.unwrap();
@@ -959,6 +997,22 @@ async fn asking_again_replaces_only_your_own_attempt() {
             );
         }
     }
+    // A reset holds the same limit under the account's lock, and never says so.
+    exec(pool, "UPDATE auth.email_code SET used_at = now()".into()).await;
+    for _ in 0..2 {
+        next_hour(&world).await;
+        let starts = (0..5).map(|n| accounts.reset_start(stranger(n), address, None));
+        let mut starts = starts.collect::<Vec<_>>().into_iter();
+        let mut next = || starts.next().unwrap();
+        let started = tokio::join!(next(), next(), next(), next(), next());
+        assert!(started.0.is_ok() && started.1.is_ok() && started.2.is_ok());
+        assert!(started.3.is_ok() && started.4.is_ok());
+        accounts.finish_sending().await;
+        assert_eq!(
+            count(pool, "auth.email_code WHERE used_at IS NULL").await,
+            5
+        );
+    }
     world.done().await;
 }
 
@@ -1042,10 +1096,10 @@ async fn a_sign_in_code_is_used_in_the_sign_in_it_completes() {
         let (accounts, typed) = (accounts.clone(), typed.clone());
         async move {
             let checked = accounts
-                .check_code(me(), who.id, &Purpose::Login, None, &typed)
+                .check_account_code(me(), who.id, &Purpose::Login, None, &typed)
                 .await?;
             let mut tx = accounts.begin().await?;
-            let used = claim_code(&mut tx, &checked).await?;
+            let used = claim_code(&mut tx, &checked.purpose, &checked).await?;
             let proofs = SignInProofs::Password {
                 second: Some(PasswordSecond::EmailCode(used)),
             };
@@ -1083,7 +1137,7 @@ async fn someone_signed_in_is_told_what_became_of_the_send() {
         // Whatever was said, the code works if it arrives.
         let typed = mail.code("robin@acme.example");
         let checked = accounts
-            .check_code(me(), robin.id, &Purpose::EmailVerify, None, &typed)
+            .check_account_code(me(), robin.id, &Purpose::EmailVerify, None, &typed)
             .await
             .unwrap();
         claim(&world, &checked).await.unwrap();
@@ -1167,7 +1221,7 @@ async fn a_code_is_never_stored_logged_or_printed() {
         let typed = mail.code(address);
         let refused = accounts.prove_by_code(me(), &action, &wrong(&typed)).await;
         let checked = accounts
-            .check_code(me(), robin.id, &purpose, None, &typed)
+            .check_account_code(me(), robin.id, &purpose, None, &typed)
             .await;
         let proof = accounts.prove_by_code(me(), &action, &typed).await;
         let reset = accounts.reset_start(me(), address, None).await;
@@ -1235,15 +1289,19 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
     let session = world.sign_in(&robin).await.session;
     let pool = world.pool().clone();
 
-    fn fine<T>(result: Result<T, FlowError>) {
-        if let Err(FlowError::Unavailable(error)) = result {
+    fn fine<T>(result: Result<T, FlowError>) -> Option<T> {
+        if let Err(FlowError::Unavailable(error)) = &result {
             panic!("{error}");
         }
+        result.ok()
     }
-    async fn many<F: Future<Output = ()>>(mut one: impl FnMut() -> F) {
-        for _ in 0..25 {
-            one().await;
+    /// Run one flow many times, and say how often it reached its end.
+    async fn many<F: Future<Output = Option<()>>>(mut one: impl FnMut() -> F) -> usize {
+        let mut finished = 0;
+        for _ in 0..40 {
+            finished += usize::from(one().await.is_some());
         }
+        finished
     }
     let in_session = many(|| async {
         let purpose = Purpose::PasswordChange;
@@ -1253,61 +1311,71 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
             purpose: &purpose,
             target: None,
         };
-        fine(accounts.request_code(me(), account, &purpose, None).await);
-        if mail.len() == 0 {
-            return;
-        }
-        let typed = mail.code(address);
-        if let Ok(proof) = accounts.prove_by_code(me(), &action, &typed).await {
-            let mut tx = pool.begin().await.unwrap();
-            if accounts
-                .claim_proof(&mut tx, &action, proof.id)
-                .await
-                .is_ok()
-            {
-                security_changed(&mut tx, account, SessionEffect::Keep)
-                    .await
-                    .unwrap();
-                tx.commit().await.unwrap();
-            }
-        }
+        fine(accounts.request_code(me(), account, &purpose, None).await)?;
+        let typed = mail.code_for(&purpose)?;
+        let proof = fine(accounts.prove_by_code(me(), &action, &typed).await)?;
+        let mut tx = pool.begin().await.unwrap();
+        fine(accounts.claim_proof(&mut tx, &action, proof.id).await)?;
+        security_changed(&mut tx, account, SessionEffect::Keep)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        Some(())
     });
     let resetting = many(|| async {
-        let start = accounts.reset_start(stranger(1), address, None).await;
+        let start = fine(accounts.reset_start(stranger(1), address, None).await)?;
         accounts.finish_sending().await;
-        if let Ok(start) = start {
-            let typed = mail.code(address);
-            let proof = accounts.reset_verify(me(), start.attempt_id, &typed).await;
-            if let Ok(proof) = proof {
-                let mut tx = pool.begin().await.unwrap();
-                fine(accounts.claim_reset_proof(&mut tx, proof.id).await);
-            }
-        }
+        let typed = mail.code_for(&Purpose::PasswordReset)?;
+        let proof = fine(accounts.reset_verify(me(), start.attempt_id, &typed).await)?;
+        let mut tx = pool.begin().await.unwrap();
+        fine(accounts.claim_reset_proof(&mut tx, proof.id).await)?;
+        tx.commit().await.unwrap();
+        Some(())
     });
     let confirming = many(|| async {
         let start = accounts.contact_confirm_start(stranger(2), address, None);
-        if let Ok(start) = start.await {
-            accounts.finish_sending().await;
-            let typed = mail.code(address);
-            let checked = accounts
-                .contact_confirm_check(me(), start.attempt_id, &typed)
-                .await;
-            if let Ok(checked) = checked {
-                fine(confirm(&world, &checked).await);
-            }
-        }
+        let attempt = fine(start.await)?.attempt_id;
+        accounts.finish_sending().await;
+        let typed = mail.code_for(&Purpose::ContactConfirm)?;
+        let checked = accounts.contact_confirm_check(me(), attempt, &typed).await;
+        fine(confirm(&world, &fine(checked)?).await).map(|_| ())
     });
     let changing = many(|| async {
-        async fn change(conn: &mut PgConnection, account: Uuid) -> Result<(), AuthError> {
-            security_changed(conn, account, SessionEffect::Keep)
-                .await
-                .map(|_| ())
-        }
         let mut tx = pool.begin().await.unwrap();
-        change(&mut tx, account).await.unwrap();
+        security_changed(&mut tx, account, SessionEffect::Keep)
+            .await
+            .unwrap();
         tx.commit().await.unwrap();
-        next_hour(&world).await;
+        // Room for the others to finish something.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Some(())
     });
-    tokio::join!(in_session, resetting, confirming, changing);
+    // As the clean-up jobs delete, but rows still in use too.
+    let cleaning = many(|| async {
+        for table in ["email_code", "verification_session"] {
+            exec(
+                &pool,
+                format!(
+                    "WITH old AS (SELECT id FROM auth.{table} WHERE used_at IS NOT NULL \
+                     LIMIT 5 FOR UPDATE SKIP LOCKED) \
+                     DELETE FROM auth.{table} AS t USING old WHERE t.id = old.id"
+                ),
+            )
+            .await;
+        }
+        // Every hourly count starts again, so the others go on.
+        let counters = "WITH old AS (SELECT key FROM auth.rate_limit_counters \
+                        FOR UPDATE SKIP LOCKED) \
+                        DELETE FROM auth.rate_limit_counters AS r USING old WHERE r.key = old.key";
+        exec(&pool, counters.into()).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        Some(())
+    });
+    let finished = tokio::join!(in_session, resetting, confirming, changing, cleaning);
+    let (in_session, resetting, confirming, ..) = finished;
+    assert!(
+        in_session > 0 && resetting > 0 && confirming > 0,
+        "{finished:?}"
+    );
     world.done().await;
 }

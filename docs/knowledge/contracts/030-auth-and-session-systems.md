@@ -972,11 +972,17 @@ everything else.
   as long.
 - **Claiming comes last.** A correct code allows nothing until it is claimed in the
   transaction that uses it. The claim checks the account, version, address and expiry
-  again. Outside a transaction it is refused.
+  again, and that the code is for what the transaction is about to do. Outside a
+  transaction it is refused.
+- **A code for a sensitive action has one way through:** `prove_by_code`, which also
+  checks the session and the [account's rules](#flow-adding-removing-and-changing-methods).
 - **A reset request replies before it looks for the account.** Finding it, storing the
   code and sending it all happen behind the reply. If the account already has as many
   live reset codes as an hour allows, nothing is sent and the reply does not say so,
-  because a refusal would show that there is an account.
+  because a refusal would show that there is an account. Codes sent by support count
+  among the live ones but are never held back, so there can be twice as many at most.
+- **A public code asked for while a change is still committing** counts as asked for after
+  it, and works.
 - **A crash loses codes being sent.** The person asks again. At shutdown the product
   waits for `finish_sending`.
 
@@ -1435,7 +1441,8 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
   not count is `auth.forbidden`. A basic session under `ForAreas` is refused with
   `auth.mfa_required`. This covers every change below and a first password. It is checked
   when the proof is earned and again when it is spent. For its own `product.*` actions the
-  product decides, from the method the claim returns.
+  product decides: from the method the claim returns, and with `require_second_factor` if
+  the action belongs to an area.
 - **Add:** verified address, plus a fresh sign-in or action proof. The other
   sessions stay. The person is told by email. A first second factor may also need
   an open [set-up window](#flow-first-enrolment-from-an-emailed-code).
@@ -2198,7 +2205,8 @@ Until step 9, code Underlay does not own yet starts and raises sessions like thi
 
 An emailed code is claimed with `claim_code` in step 2 of that list, which returns the
 proof to pass on. Code that changes a method calls `claim_proof` in its own transaction,
-before the change and before `security_changed`, which closes every proof still open.
+before the change and before `security_changed`, which closes every proof still open. All
+of these lock the account, so they come before anything else of its that is locked.
 `claim_contact` does the same for a consent record.
 
 `SignInProofs` and `RaiseProof` can only hold what

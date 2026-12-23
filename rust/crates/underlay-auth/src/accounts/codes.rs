@@ -495,8 +495,11 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(())
     }
 
-    /// Check a code for a known account. `purpose` and `target` must be those it
-    /// was asked for with.
+    /// Check a code for `login`, `email_verify` or `email_new_address`.
+    ///
+    /// A code for a sensitive action has one way through,
+    /// [`prove_by_code`](Self::prove_by_code), which also checks the session and what
+    /// the account's rules accept. It is refused here.
     ///
     /// The guess is counted and committed before the code is compared, so it counts
     /// whatever happens next. A correct code allows nothing until [`claim_code`].
@@ -504,8 +507,26 @@ impl<P: AccountProduct> Accounts<P> {
     /// # Errors
     ///
     /// The one-time code refusals: `auth.email_totp.*`, or `auth.2fa_invalid` for
-    /// `login`. [`FlowError::Unavailable`].
+    /// `login`. `auth.bad_request` for any other purpose. [`FlowError::Unavailable`].
     pub async fn check_code(
+        &self,
+        caller: &Caller,
+        account: Uuid,
+        purpose: &Purpose,
+        typed: &str,
+    ) -> Result<CheckedCode, FlowError> {
+        if !matches!(
+            purpose,
+            Purpose::Login | Purpose::EmailVerify | Purpose::EmailNewAddress
+        ) {
+            return Err(refused("auth.bad_request", "purpose_has_its_own_method"));
+        }
+        self.check_account_code(caller, account, purpose, None, typed)
+            .await
+    }
+
+    /// `purpose` and `target` must be those the code was asked for with.
+    pub(super) async fn check_account_code(
         &self,
         caller: &Caller,
         account: Uuid,
@@ -513,9 +534,6 @@ impl<P: AccountProduct> Accounts<P> {
         target: Option<&str>,
         typed: &str,
     ) -> Result<CheckedCode, FlowError> {
-        if purpose.names_no_account() || *purpose == Purpose::PasswordReset {
-            return Err(refused("auth.bad_request", "purpose_has_its_own_method"));
-        }
         let parts = self.parts()?;
         let guessed: Option<Guessed> = sqlx::query_as(
             r#"
@@ -606,8 +624,12 @@ impl CodeParts {
 /// Use up a checked code for a known account.
 ///
 /// Call it in the transaction that does what the code allows: for `login`, the one
-/// from [`Accounts::begin`] that goes on to `start_session`. It locks the account.
-/// If the transaction rolls back, the code still works.
+/// from [`Accounts::begin`] that goes on to `start_session`. It locks the account, so
+/// call it before the transaction locks anything else of theirs. If the transaction
+/// rolls back, the code still works.
+///
+/// `purpose` is what this transaction is about to do. A code checked for something
+/// else is refused.
 ///
 /// The address returned is where the code was sent. For `email_new_address` that is
 /// the only address it may be used for.
@@ -615,12 +637,17 @@ impl CodeParts {
 /// # Errors
 ///
 /// The refusal of a used code, if it was used, replaced, expired or put out of date
-/// since it was checked. [`FlowError::Unavailable`], also outside a transaction.
+/// since it was checked. The refusals for an account that is not active.
+/// [`FlowError::Unavailable`], also outside a transaction. Roll back on all of them.
 pub async fn claim_code(
     conn: &mut PgConnection,
+    purpose: &Purpose,
     checked: &CheckedCode,
 ) -> Result<EmailedCode, FlowError> {
     needs_transaction(conn).map_err(FlowError::Unavailable)?;
+    if checked.purpose != *purpose {
+        return Err(code_refused(purpose, "code_for_another_purpose"));
+    }
     let locked = match checked.account {
         Some(account) => LockedAccount::lock(conn, account)
             .await
@@ -629,6 +656,7 @@ pub async fn claim_code(
     };
     let locked = locked.ok_or_else(|| code_refused(&checked.purpose, "account_missing"))?;
     claim_locked(conn, &locked, checked).await?;
+    locked.check_status().map_err(refuse_status)?;
     Ok(EmailedCode {
         address: checked.address.clone(),
         id: Some(checked.id),

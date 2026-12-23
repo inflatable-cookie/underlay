@@ -179,13 +179,13 @@ fn a_setup_that_would_lock_people_out_is_reported() {
     // `ForAreas` would win for someone with both roles, and let them in without the
     // authenticator the other asks for. It is reported before anyone has both.
     for lists in [
-        vec![vec!["areas"], vec!["password", "google"]],
-        vec![vec!["areas", "google", "password"]],
+        vec![vec!["areas"], vec!["member"], vec!["password"]],
+        vec![vec!["areas", "member", "password"]],
     ] {
         assert_eq!(
             check_policies(&product, lists),
             Err(PolicyCheckError(vec![PolicyProblem::MixedSecondFactor {
-                when_enrolled: roles(&["google", "password"]),
+                when_enrolled: roles(&["member", "password"]),
                 for_areas: roles(&["areas"]),
             }]))
         );

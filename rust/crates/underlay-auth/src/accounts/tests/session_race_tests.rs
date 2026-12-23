@@ -49,6 +49,8 @@ pub(super) enum Change {
     Roles,
     PasskeyRemoved,
     SignedOutEverywhere,
+    /// By its owner, so the sessions stay. Not in [`CHANGES`], which end or lower them.
+    Address,
 }
 
 pub(super) const CHANGES: [Change; 5] = [
@@ -77,6 +79,7 @@ pub(super) async fn make(
             "DELETE FROM auth.credential WHERE user_id = $1 AND type = 'passkey'"
         }
         Change::SignedOutEverywhere => "SELECT $1",
+        Change::Address => "UPDATE auth.users SET email = 'new-' || email WHERE id = $1",
     };
     sqlx::query(sql).bind(id).execute(&mut *conn).await.unwrap();
     if change == Change::Roles {
@@ -84,6 +87,7 @@ pub(super) async fn make(
     } else {
         let sessions = match change {
             Change::PasskeyRemoved => SessionEffect::Lower { except: None },
+            Change::Address => SessionEffect::Keep,
             _ => SessionEffect::EndAll { reason: "changed" },
         };
         security_changed(conn, account, sessions).await.unwrap();

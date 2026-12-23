@@ -130,7 +130,7 @@ impl<P: AccountProduct> Accounts<P> {
     ) -> Result<ActionProof, FlowError> {
         check_action(action)?;
         let checked = self
-            .check_code(caller, action.account, action.purpose, action.target, typed)
+            .check_account_code(caller, action.account, action.purpose, action.target, typed)
             .await?;
         with_retry!(self.try_prove_by_code(action, &checked))
     }
@@ -159,7 +159,9 @@ impl<P: AccountProduct> Accounts<P> {
     /// Give an action proof for a password, authenticator code or passkey the
     /// product's own code has checked.
     ///
-    /// Call it in the transaction that claims the challenge or authenticator step.
+    /// Call it in the transaction that claims the challenge or authenticator step,
+    /// and call [`lock_accounts`](super::lock_accounts) in that first. Otherwise a
+    /// change to the account can deadlock with it.
     /// `security_version` is the account's as read when the check began: in the same
     /// query as the password hash, or as stored with the challenge. `None` is
     /// refused. It trusts `proof`, so state only what was checked.
@@ -332,7 +334,9 @@ impl<P: AccountProduct> Accounts<P> {
     /// works.
     ///
     /// What the account's rules accept is checked again here, except for `product.*`
-    /// purposes: look at the method returned if yours does not accept them all.
+    /// purposes. For those, look at the method returned if yours does not accept them
+    /// all, and call [`require_second_factor`](Self::require_second_factor) first if
+    /// the action belongs to an area.
     ///
     /// # Errors
     ///

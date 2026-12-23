@@ -407,7 +407,8 @@ impl<P: AccountProduct> Accounts<P> {
 }
 
 /// Use up a checked `contact_confirm` code, in the transaction that records what it
-/// is for. If the address has an account, it locks that first.
+/// is for. If the address has an account, it locks that, so call it before the
+/// transaction locks anything else of theirs.
 ///
 /// It creates no account, starts no session and verifies nothing on an account.
 ///

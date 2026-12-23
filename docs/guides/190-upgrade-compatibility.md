@@ -289,9 +289,10 @@ back with the code. Release that before the server change. Then:
    | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent |
 
 5. Claim a proof before the change and before `security_changed`, which closes every open
-   proof. Roll back if a claim is refused.
+   proof. Roll back if a claim is refused. In a transaction that also claims a challenge
+   of your own, call `lock_accounts` first.
 6. For your own `product.*` actions, look at the method `claim_proof` returns and refuse
-   any you do not accept.
+   any you do not accept. Call `require_second_factor` too if the action belongs to an area.
 7. Accept only purposes from a fixed list in your routes, never one the page sends as it
    likes.
 8. Schedule `PurgeEmailCodesJob`, `PurgeRateLimitCountersJob` and `PurgeActionProofsJob`

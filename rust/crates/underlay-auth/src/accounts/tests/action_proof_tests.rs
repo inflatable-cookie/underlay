@@ -8,7 +8,7 @@ use underlay_core::Uuid;
 
 use super::code_tests::{me, with_mailbox, Mailbox};
 use super::postgres_tests::{count, exec};
-use super::session_race_tests::{make, waiting, CHANGES};
+use super::session_race_tests::{make, waiting, Change, CHANGES};
 use super::session_tests::*;
 use super::*;
 
@@ -249,7 +249,7 @@ async fn a_change_to_the_account_closes_its_proofs() {
     let pool = world.pool();
     let (accounts, mail) = with_mailbox(world.accounts.clone());
     let purpose = Purpose::PasswordChange;
-    for (n, change) in CHANGES.into_iter().enumerate() {
+    for (n, change) in CHANGES.into_iter().chain([Change::Address]).enumerate() {
         let who = world.person(&format!("p{n}"), &["learner"]).await;
         world.add_method(who.id, "passkey").await;
         let action = Action {
@@ -285,9 +285,18 @@ async fn a_change_to_the_account_closes_its_proofs() {
                 tx.commit().await.unwrap();
             }
         );
-        for refused in [code(&spent), code(&earned), code(&stated)] {
-            assert_ne!(refused, "ok", "{change:?}");
-        }
+        let (spending, stating) = match change {
+            Change::Suspended => ("auth.account_suspended", "auth.account_suspended"),
+            Change::PasskeyRemoved | Change::Address => (INVALID, INVALID),
+            // The session went with the change.
+            _ => (INVALID, "auth.session_revoked"),
+        };
+        let earning = "auth.email_totp.no_active_code";
+        assert_eq!(
+            [code(&spent), code(&earned), code(&stated)],
+            [spending, earning, stating],
+            "{change:?}"
+        );
         let open = format!(
             "auth.verification_session WHERE user_id = '{}' AND used_at IS NULL",
             who.id
