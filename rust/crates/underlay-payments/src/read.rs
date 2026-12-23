@@ -552,7 +552,6 @@ impl Payments {
     }
 
     /// The same, about a subscription.
-    #[cfg_attr(not(feature = "subscriptions"), expect(clippy::unused_async))]
     pub(crate) async fn tell_subscription(
         &self,
         conn: &mut PgConnection,

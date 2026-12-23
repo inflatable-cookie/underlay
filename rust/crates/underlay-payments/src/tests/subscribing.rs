@@ -9,8 +9,8 @@ use super::objects::{invoice, with};
 use super::shop::{restored, staff, At, Shop};
 use super::{count, main_account};
 use crate::{
-    Asked, ErasureId, ErasureReceipt, ImportedSubscription, ObjectKind, PaymentError,
-    PaymentResult, StripeObject, SubscriptionFilter, SubscriptionId, SubscriptionStatus,
+    Asked, ErasureId, ErasureReceipt, ImportedSubscription, ObjectKind, PaymentResult,
+    StripeObject, SubscriptionFilter, SubscriptionId, SubscriptionStatus,
 };
 
 fn code<T: std::fmt::Debug>(result: PaymentResult<T>) -> &'static str {

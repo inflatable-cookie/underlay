@@ -434,16 +434,6 @@ impl Shop {
             .unwrap_or_default()
     }
 
-    /// `(has_access, opened)`.
-    pub(super) async fn plan(&self, id: &str) -> (bool, i32) {
-        sqlx::query_as("SELECT has_access, opened FROM product.plan WHERE id = $1")
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await
-            .unwrap()
-            .unwrap_or_default()
-    }
-
     pub(super) async fn events(&self) -> Vec<EventRow> {
         let filter = EventFilter::default();
         let page = self.payments.list_events(&filter, 200, 0).await.unwrap();

@@ -27,6 +27,8 @@ mod start;
 #[cfg(feature = "subscriptions")]
 mod subscribing;
 #[cfg(feature = "subscriptions")]
+mod subscription_moves;
+#[cfg(feature = "subscriptions")]
 mod subscriptions;
 #[cfg(feature = "axum")]
 mod web;

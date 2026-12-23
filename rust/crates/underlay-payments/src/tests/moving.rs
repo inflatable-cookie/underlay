@@ -44,7 +44,7 @@ async fn import(shop: &Shop, order: &str) {
 }
 
 /// How often each event was handled by old code.
-async fn most_handled(shop: &Shop) -> i64 {
+pub(super) async fn most_handled(shop: &Shop) -> i64 {
     sqlx::query_scalar(
         "SELECT coalesce(max(n), 0) FROM (SELECT count(*) AS n FROM product.fulfilled
          GROUP BY event_id) AS counted",
@@ -54,7 +54,7 @@ async fn most_handled(shop: &Shop) -> i64 {
     .unwrap()
 }
 
-async fn moving(shop: &Shop) -> (u64, u64) {
+pub(super) async fn moving(shop: &Shop) -> (u64, u64) {
     let moving = shop.payments.moving(&main_account()).await.unwrap();
     (moving.unread, moving.unfinished)
 }

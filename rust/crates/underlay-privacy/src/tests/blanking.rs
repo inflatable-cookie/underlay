@@ -44,6 +44,8 @@ const ROWS: &str = "
     INSERT INTO payment.erasure (id) VALUES (ID);
     INSERT INTO payment.payment (id, account_id, source, status, person_id)
     VALUES (ID, ID, 'found', 'ended', ID);
+    INSERT INTO payment.subscription (id, account_id, source, status, person_id)
+    VALUES (ID, ID, 'found', 'canceled', ID);
 
     INSERT INTO privacy.request (id, kind, person_id, known_as, asked_by, state, received_at,
         due_at, closed_at, close_reason)
@@ -57,7 +59,7 @@ const ROWS: &str = "
 fn own_code(table: &str, column: &str) -> &'static str {
     match (table, column) {
         ("auth.users", "email") => "'deleted-a1@deleted.invalid'",
-        ("payment.payment", "erasure_id") => ID,
+        ("payment.payment" | "payment.subscription", "erasure_id") => ID,
         (_, "forgotten_at" | "subject_cleared_at" | "person_cleared_at") => "now()",
         _ => "NULL",
     }
@@ -121,6 +123,6 @@ async fn every_row_underlay_blanks_can_be_blanked_as_registered() {
         assert_eq!(changed, marked, "{table}: fill every marked column above");
         blanked.insert(table);
     }
-    assert_eq!(blanked.len(), 10, "{blanked:?}");
+    assert_eq!(blanked.len(), 11, "{blanked:?}");
     db.cleanup().await.unwrap();
 }

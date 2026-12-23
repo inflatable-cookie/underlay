@@ -84,7 +84,7 @@ fn underlay() -> Vec<Tables> {
         parts::sign_in(kept),
         parts::profile(),
         parts::messages(kept),
-        parts::payments(),
+        parts::payments_with_subscriptions(),
         parts::jobs(kept),
         parts::events(kept),
         parts::errors(kept),

@@ -3,7 +3,6 @@
 //! description, and no account was asked.
 
 use serde_json::{json, Value};
-use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::main_account;
@@ -81,7 +80,9 @@ impl Member {
         with(
             self.checkout(),
             json!({ "status": "complete", "payment_status": "paid", "subscription": self.sub(),
-                "invoice": self.bill_id(0) }),
+                "invoice": self.bill_id(0),
+                // The old code would give an order for it.
+                "test_order": "none" }),
         )
     }
 
@@ -193,6 +194,16 @@ impl Shop {
         member
     }
 
+    /// `(has_access, opened)`.
+    pub(super) async fn plan(&self, id: &str) -> (bool, i32) {
+        sqlx::query_as("SELECT has_access, opened FROM product.plan WHERE id = $1")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    }
+
     pub(super) async fn sub(&self, id: SubscriptionId) -> SubscriptionView {
         let mut tx = self.pool().begin().await.unwrap();
         let views = self.payments.lock_subscriptions(&mut tx, &[id]).await;
@@ -216,13 +227,6 @@ impl Shop {
             .await
             .unwrap()
     }
-}
-
-pub(super) async fn count_where(conn: &mut PgConnection, from: &'static str) -> i64 {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {from}")))
-        .fetch_one(conn)
-        .await
-        .unwrap()
 }
 
 pub(super) fn flags(view: &SubscriptionView) -> Vec<String> {
