@@ -103,7 +103,8 @@ two builds.
    `Unclear`. An `Unclear` message is never sent again.
 4. In `queued`, write the key to the old outbox as sent, over whatever is there.
 5. Send codes with `send_code`, after commit, or through `CodeMailer` if you use
-   `underlay_auth::accounts`. It works in both builds. On public pages reply
+   `underlay_auth::accounts`; it also sends the notice that an address was verified. It
+   works in both builds. On public pages reply
    without waiting for it. Never send again by itself after `Unknown`.
 6. Move from `suppress` to `record_event` for provider events about service mail. Keep
    matching campaign events yourself, and call `suppress` for them, until step 4. Pass `accepted_as` with old
@@ -381,10 +382,13 @@ First, teach your web apps to keep the `attempt_id` a reset request returns and 
 back with the code. Release that before the server change. Then:
 
 1. If you send service mail through `underlay-delivery`, turn on its `accounts` feature and
-   use `CodeMailer`, with the service purpose for codes and a function that writes the
-   message. Your `check` must answer with `message.address` when it is set, or codes for a
-   new address are refused. Otherwise implement `AccountMailer` with the sender you have. Never store, queue or log the
-   message: it holds the code. Return `MailError::Unknown` when the provider may have
+   use `CodeMailer`, with the service purpose for codes and notices and a function that
+   writes the message, whichever `MessageContent` it holds. Match on it without a catch-all
+   arm: `MessageContent` is not `non_exhaustive`, so a new kind of message stops your code
+   compiling instead of being dropped. Your `check` must answer with `message.address` when
+   it is set, or codes for a new address are refused. Otherwise implement `AccountMailer`
+   with the sender you have. Never store, queue or log the
+   message: it can hold the code. Return `MailError::Unknown` when the provider may have
    taken it, such as after a timeout, and `NotSent` only when it did not.
 2. Add `.with_mailer(mailer, secret)` where you build `Accounts`. The secret is 32 random
    bytes or more, the same in every process. Set limits with
@@ -475,7 +479,12 @@ Then, in one release:
    Offer `verify_email_start` and `verify_email_finish` to
    someone signed in.
 7. Handle `MessageContent::AddressVerified` in your mailer. It has no code, and names
-   every method on the account.
+   every method on the account. `CodeMailer` sends it through the same `send_code` as a
+   code, so it has the same stops, restore hold, pause and outcomes, and your render
+   function writes it. It is not stored, so a crash between the proof and the send loses
+   it, and nothing sends it again. Treat it as a warning that helps, never as the
+   thing that makes the proof safe: the first proof has already removed the older methods
+   and ended the sessions.
 8. Close every other way to register. Where staff create accounts, store the address with
    `fold_address`, and check it with `address_is_free`. Never call that for a public
    request, because it says who has an account.

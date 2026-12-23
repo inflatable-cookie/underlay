@@ -51,8 +51,11 @@ pub struct AccountMessage {
 }
 
 /// What a message says. The product chooses the words.
+///
+/// Every kind is here to be handled. It is not `non_exhaustive`, so a mailer that
+/// matches without a catch-all stops compiling when a kind is added, and does not
+/// drop it.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum MessageContent {
     Code {
         purpose: Purpose,

@@ -318,6 +318,8 @@ impl<P: AccountProduct> Accounts<P> {
         session: Uuid,
         typed: &str,
     ) -> Result<(), FlowError> {
+        // Before the guess is counted: a session that is gone or basic gets nothing.
+        with_retry!(self.may_verify_now(account, session))?;
         let checked = self
             .check_account_code(caller, account, &Purpose::EmailVerify, None, typed)
             .await?;
@@ -353,6 +355,18 @@ impl<P: AccountProduct> Accounts<P> {
         }
         tx.commit().await?;
         Ok(methods)
+    }
+
+    /// [`may_verify`](Self::may_verify), for an account that is active, before a code is
+    /// checked. It holds nothing afterwards.
+    async fn may_verify_now(&self, account: Uuid, session: Uuid) -> Result<(), Stop> {
+        let mut tx = self.open().await?;
+        let locked = LockedAccount::lock(&mut tx, account)
+            .await?
+            .ok_or(AuthError::SessionRevoked)?;
+        locked.check_status().map_err(refuse_status)?;
+        self.may_verify(&mut tx, account, session).await?;
+        Ok(())
     }
 
     /// Refuse a session that is not live, or has not proved the second factor the

@@ -215,6 +215,12 @@ async fn a_proof_works_once_and_only_for_its_own_action() {
         let refused = state(&world, &ended, StatedProof::Password).await;
         assert_eq!(code(&refused), "auth.session_revoked");
     }
+    // Nobody counted a guess at it: the session is checked before the code.
+    let guessed = format!(
+        "auth.email_code WHERE purpose = '{}' AND used_at IS NULL AND attempts > 0",
+        close.as_str()
+    );
+    assert_eq!(count(pool, &guessed).await, 0);
     assert_eq!(code(&spend(&accounts, &action, proof).await), INVALID);
     let moved = Action {
         session: other_session,
@@ -291,7 +297,12 @@ async fn a_change_to_the_account_closes_its_proofs() {
             // The session went with the change.
             _ => (INVALID, "auth.session_revoked"),
         };
-        let earning = "auth.email_totp.no_active_code";
+        // The session and account are looked at before the code, which the change closed.
+        let earning = match change {
+            Change::Suspended => "auth.account_suspended",
+            Change::PasskeyRemoved | Change::Address => "auth.email_totp.no_active_code",
+            _ => "auth.session_revoked",
+        };
         assert_eq!(
             [code(&spent), code(&earned), code(&stated)],
             [spending, earning, stating],

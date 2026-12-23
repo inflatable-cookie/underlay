@@ -22,6 +22,15 @@ async fn left(world: &World, account: Uuid) -> Vec<String> {
         .unwrap()
 }
 
+/// The most guesses any open code has had.
+async fn guesses(world: &World) -> i32 {
+    let open = "SELECT coalesce(max(attempts), 0) FROM auth.email_code WHERE used_at IS NULL";
+    sqlx::query_scalar(open)
+        .fetch_one(world.pool())
+        .await
+        .unwrap()
+}
+
 async fn unverified(world: &World) -> i64 {
     count(world.pool(), "auth.users WHERE email_verified_at IS NULL").await
 }
@@ -253,10 +262,13 @@ async fn someone_signed_in_verifies_their_address_and_keeps_everything() {
     let typed = mail.code(address);
     let refused = finish(session, wrong(&typed)).await;
     assert_eq!(code(&refused), "auth.email_totp.invalid_code");
+    assert_eq!(guesses(&world).await, 1);
     assert_eq!(
         code(&finish(sams, typed.clone()).await),
         "auth.session_revoked"
     );
+    // Someone else's session is told before a guess is counted.
+    assert_eq!(guesses(&world).await, 1);
 
     // A second factor turned on meanwhile has to be proved in this session. A passkey
     // is one here.
@@ -264,6 +276,7 @@ async fn someone_signed_in_verifies_their_address_and_keeps_everything() {
     assert_eq!(code(&start(session).await), "auth.mfa_required");
     let refused = finish(session, typed.clone()).await;
     assert_eq!(code(&refused), "auth.mfa_required");
+    assert_eq!(guesses(&world).await, 1);
     assert_eq!(unverified(&world).await, 2);
     world.add_method(robin.id, "totp").await;
     world.raise(robin.id, session, AUTHENTICATOR).await.unwrap();

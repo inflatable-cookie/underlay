@@ -700,6 +700,15 @@ never becomes `queued` and has no job:
 | `not_ready`, or the stream is paused | `failed` at once. The stream still pauses and staff are alerted | `NotSent` |
 | `unknown` | `unknown` | `Unknown` |
 
+A code with no stream to send on, which no current stream setup gives, is `failed` at once
+with the reason `no_stream`, and is never left `sending` until it ends.
+
+The address-verified notice of [contract 030](030-auth-and-session-systems.md#the-seam)
+goes this way too, through `CodeMailer`: a row with `is_code` set and nothing stored, ending
+ten minutes after it is made. It has no code, but stays in memory like one, and it has the
+same checks, outcomes and sweep. After a crash it is gone and nothing sends it again; the
+sweep closes the row.
+
 After a crash the code is gone and the person asks for another. The sweep only closes
 the row: `unknown` if an attempt was left open past its lease, otherwise `failed` once
 `ends_at` has passed. It never sends.
@@ -737,6 +746,11 @@ transaction:
 | 7 | Optional only: consent | `skipped: no_consent` or `unsubscribed` |
 | 8 | Optional only: quiet hours, in the recipient's time zone | Stays `queued` with a later `not_before`. `expired` if that is too late |
 | 9 | Optional only: throttle. A claim held by this same message passes | `skipped: throttled`, or the throttle is reserved |
+
+A `queued` message whose `not_before` is still ahead is left as it is once checks 3 to 5
+have passed, so a second job for it, or one that runs early, brings no retry forward.
+Whatever set `not_before` has queued a job for then, and the sweep finds it if that job is
+lost.
 
 If all pass, the attempt and unsubscribe token are written, the message becomes
 `sending`, and the transaction commits.
@@ -1462,8 +1476,9 @@ Notes:
   erasure and export. Until then the product hears of it through `changed` and records the
   withdrawal in its own tables, which step 3 copies.
 - **Step 2 and contract 030.** `CodeMailer`, behind the `accounts` feature, gives its
-  account flows an `AccountMailer` that calls `send_code`. Codes in flight are not carried
-  across; the person asks again.
+  account flows an `AccountMailer` that calls `send_code`, for codes and for the
+  address-verified notice. Codes and notices in flight are not carried across; the person
+  asks again.
 - **Step 2, campaigns.** Until step 4 they keep their own sender but use the shared
   suppression. Their messages have no row here, so the product keeps matching their
   provider events itself and calls `suppress`. `record_event` would keep each stop only as
