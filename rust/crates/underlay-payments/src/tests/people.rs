@@ -300,7 +300,9 @@ async fn only_one_column_holds_a_person() {
     .fetch_all(shop.pool())
     .await
     .unwrap();
-    assert_eq!(columns, ["account.name", "payment.person_id"]);
+    let mut expected = vec!["account.name", "payment.person_id"];
+    expected.extend(cfg!(feature = "subscriptions").then_some("subscription.person_id"));
+    assert_eq!(columns, expected);
     shop.close().await;
 }
 

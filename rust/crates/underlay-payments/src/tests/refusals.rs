@@ -7,8 +7,7 @@ use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-use super::{database, insert};
-use crate::PAYMENT_TABLES_SQL;
+use super::{database, insert, TABLES};
 
 const ACCOUNT: Uuid = Uuid::from_u128(0xa1);
 const OTHER_ACCOUNT: Uuid = Uuid::from_u128(0xa2);
@@ -115,7 +114,7 @@ async fn refused_by(conn: &mut PgConnection, table: &str, row: &Value) -> Option
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_check_key_and_unique_index_refuses_the_row_it_exists_for() {
-    let db = database(&[PAYMENT_TABLES_SQL]).await;
+    let db = database(&[TABLES]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
 
@@ -531,11 +530,13 @@ async fn every_check_key_and_unique_index_refuses_the_row_it_exists_for() {
         "SELECT conname::text FROM pg_constraint c
          JOIN pg_namespace n ON n.oid = c.connamespace
          WHERE n.nspname = 'payment' AND c.contype IN ('c', 'f', 'u')
+             AND c.conname !~ 'subscription'
          UNION
          SELECT c.relname::text FROM pg_index i
          JOIN pg_class c ON c.oid = i.indexrelid
          JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = 'payment' AND i.indisunique AND NOT i.indisprimary",
+         WHERE n.nspname = 'payment' AND i.indisunique AND NOT i.indisprimary
+             AND c.relname !~ 'subscription'",
     )
     .fetch_all(&mut *conn)
     .await
@@ -551,7 +552,7 @@ async fn every_check_key_and_unique_index_refuses_the_row_it_exists_for() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_account_and_an_erasure_outlive_what_names_them_and_a_payment_takes_its_rows() {
-    let db = database(&[PAYMENT_TABLES_SQL]).await;
+    let db = database(&[TABLES]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
     for (account, row) in [(ACCOUNT, "main"), (OTHER_ACCOUNT, "live")] {

@@ -307,6 +307,7 @@ pub(crate) fn flag_all(rows: &mut Rows) {
     let kept: Vec<(Uuid, Option<crate::view::RecordRef>)> = rows
         .iter()
         .filter(|(_, row)| row.view.status == PaymentStatus::Paid && !row.asks_again)
+        .filter(|(_, row)| !row.is_subscriptions)
         .filter(|(_, row)| row.view.kept().is_some_and(|kept| kept.amount > 0))
         .map(|(id, row)| (*id, row.view.record.clone()))
         .collect();

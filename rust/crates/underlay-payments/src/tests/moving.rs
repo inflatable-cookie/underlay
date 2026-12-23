@@ -294,7 +294,7 @@ fn billed(shop: &Shop, bill: &str, pi: &str) -> Value {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_subscriptions_payments_stay_with_old_code() {
-    let mut shop = Shop::open().await;
+    let mut shop = Shop::open_at(At::Step2).await;
     shop.happen("invoice.paid", billed(&shop, "in_1", "pi_1"))
         .await;
     shop.happen("refund.created", refund("re_1", "pi_1", 900, "succeeded"))
@@ -322,7 +322,7 @@ async fn a_subscriptions_payments_stay_with_old_code() {
     }
     // They do not keep the hook off, now or after another start.
     assert_eq!(moving(&shop).await, (0, 0));
-    shop.restart(At::Switch).await;
+    shop.restart(At::Step2).await;
     shop.run_jobs().await;
     assert_eq!(most_handled(&shop).await, 1);
 
@@ -337,7 +337,7 @@ async fn a_subscriptions_payments_stay_with_old_code() {
     assert_eq!(moving(&shop).await.1, 0);
 
     // A product with no subscriptions of its own records one as unmatched.
-    let mut settings = shop.settings_at(At::Switch);
+    let mut settings = shop.settings_at(At::Step2);
     if let crate::Stage::Switch(product) = &mut settings.stage {
         product.old_subscriptions = false;
     }

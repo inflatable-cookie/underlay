@@ -6,6 +6,8 @@
 
 mod asking;
 mod checks;
+#[cfg(feature = "subscriptions")]
+mod club;
 mod crashes;
 mod database;
 mod event;
@@ -22,6 +24,10 @@ mod refusals;
 mod replay;
 mod shop;
 mod start;
+#[cfg(feature = "subscriptions")]
+mod subscribing;
+#[cfg(feature = "subscriptions")]
+mod subscriptions;
 #[cfg(feature = "axum")]
 mod web;
 
@@ -38,8 +44,16 @@ use crate::testing::ScriptedStripe;
 use crate::{
     AccountName, AccountSettings, AlertSink, EventHandler, HookError, PaymentAlert,
     PaymentSettings, PaymentSetupError, Payments, RestoreNumber, Stage, StoredEvent,
-    PAYMENT_TABLES_SQL,
 };
+
+/// Every migration this build needs.
+#[cfg(not(feature = "subscriptions"))]
+const TABLES: &str = crate::PAYMENT_TABLES_SQL;
+#[cfg(feature = "subscriptions")]
+const TABLES: &str = concat!(
+    include_str!("../../migrations/0001_create_payment_tables.sql"),
+    include_str!("../../migrations/0002_create_subscription_tables.sql")
+);
 
 /// What a product already has: an audit table, and somewhere to note its work.
 const PRODUCT_TABLES: &str = "
@@ -84,6 +98,7 @@ fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
         restore_number: RestoreNumber::default(),
         product_kinds: vec!["payout.paid".into()],
         audit: AuditTable::parse("product.audit_log").unwrap(),
+        is_previous_build: false,
     }
 }
 
@@ -115,7 +130,7 @@ struct Bench {
 
 impl Bench {
     async fn start() -> Self {
-        let db = database(&[PRODUCT_TABLES, PAYMENT_TABLES_SQL]).await;
+        let db = database(&[PRODUCT_TABLES, TABLES]).await;
         let stripe = ScriptedStripe::start().await;
         let alerts = Arc::new(Alerts::default());
         let payments = start(&db, &alerts, vec![stripe.settings(main_account())])

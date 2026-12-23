@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::event::is_plain_id;
 use crate::stripe::Listed;
-use crate::view::{is_currency, DisputeView, Money, RefundView};
-use crate::words::{DisputeStage, DisputeStatus, PaymentStatus, RefundStatus};
+use crate::view::{is_currency, DisputeView, Money, RefundView, SubscriptionItem};
+use crate::words::{BillingReason, DisputeStage, DisputeStatus, PaymentStatus, RefundStatus};
 
 /// A Stripe ID. Anything else makes the whole reply unreadable.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -69,11 +69,17 @@ impl TryFrom<i64> for Time {
 pub(crate) struct Metadata {
     #[serde(default)]
     underlay_payment_id: Option<String>,
+    #[serde(default)]
+    underlay_subscription_id: Option<String>,
 }
 
 impl Metadata {
     pub(crate) fn payment(&self) -> Option<Uuid> {
         self.underlay_payment_id.as_deref()?.parse().ok()
+    }
+
+    pub(crate) fn subscription(&self) -> Option<Uuid> {
+        self.underlay_subscription_id.as_deref()?.parse().ok()
     }
 }
 
@@ -82,7 +88,7 @@ pub(crate) struct Session {
     pub id: Id,
     pub livemode: bool,
     pub mode: String,
-    status: String,
+    pub status: String,
     payment_status: String,
     pub currency: Option<Currency>,
     pub payment_intent: Option<Id>,
@@ -183,6 +189,9 @@ pub(crate) struct Invoice {
     pub livemode: bool,
     status: String,
     pub currency: Currency,
+    total: i64,
+    billing_reason: Option<String>,
+    lines: Option<Lines>,
     starting_balance: i64,
     ending_balance: Option<i64>,
     total_discount_amounts: Option<Vec<Discount>>,
@@ -211,7 +220,34 @@ struct InvoiceParent {
 }
 
 #[derive(Debug, Deserialize)]
-struct SubscriptionDetails {}
+struct SubscriptionDetails {
+    subscription: Option<Id>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Lines {
+    has_more: bool,
+    data: Vec<Line>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Line {
+    id: Id,
+    period: LinePeriod,
+    parent: Option<LineParent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LinePeriod {
+    start: Time,
+    end: Time,
+}
+
+#[derive(Debug, Deserialize)]
+struct LineParent {
+    #[serde(rename = "type")]
+    kind: String,
+}
 
 impl Invoice {
     /// `processing` is whether one of its payments is on its way.
@@ -250,6 +286,55 @@ impl Invoice {
         self.parent
             .as_ref()
             .is_some_and(|parent| parent.subscription_details.is_some())
+    }
+
+    pub(crate) fn subscription(&self) -> Option<&Id> {
+        let details = self.parent.as_ref()?.subscription_details.as_ref()?;
+        details.subscription.as_ref()
+    }
+
+    /// What it asks for in all: its total, and any debt it collects from the
+    /// customer's balance, less any it leaves there. Stripe marks an invoice too
+    /// small to charge as paid, and adds it to the balance.
+    pub(crate) fn asked(&self) -> i64 {
+        let debt = |balance: i64| balance.max(0);
+        let left = self.ending_balance.map_or(0, |ending| {
+            debt(ending).saturating_sub(debt(self.starting_balance))
+        });
+        self.total.saturating_sub(left).max(0)
+    }
+
+    pub(crate) fn has_more_lines(&self) -> bool {
+        self.lines.as_ref().is_some_and(|lines| lines.has_more)
+    }
+
+    pub(crate) fn set_lines(&mut self, data: Vec<Line>) {
+        self.lines = Some(Lines {
+            has_more: false,
+            data,
+        });
+    }
+
+    /// What it pays for, in time. An invoice's own period is not that. A line
+    /// for the plan says it best, and one that also settles an earlier change
+    /// is for the later time.
+    pub(crate) fn period(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let lines = self.lines.iter().flat_map(|lines| &lines.data);
+        let line = lines.max_by_key(|line| {
+            let parent = line.parent.as_ref();
+            let is_plan = parent.is_some_and(|parent| parent.kind == "subscription_item_details");
+            (is_plan, line.period.end.0)
+        })?;
+        Some((line.period.start.0, line.period.end.0))
+    }
+
+    pub(crate) fn reason(&self) -> BillingReason {
+        match self.billing_reason.as_deref() {
+            Some("subscription_create" | "quote_accept") => BillingReason::First,
+            Some("subscription_cycle") => BillingReason::Renewal,
+            Some("subscription_update" | "subscription_threshold") => BillingReason::Change,
+            _ => BillingReason::Manual,
+        }
     }
 }
 
@@ -402,7 +487,73 @@ macro_rules! listed {
     )+};
 }
 
-listed!(CreditNote, Dispute, InvoicePayment, Refund);
+/// A subscription, with its items. Stripe keeps periods on those.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Subscription {
+    pub id: Id,
+    pub livemode: bool,
+    pub status: String,
+    pub collection_method: Option<String>,
+    pub latest_invoice: Option<Id>,
+    cancel_at: Option<Time>,
+    cancel_at_period_end: bool,
+    ended_at: Option<Time>,
+    pub items: Items,
+    pub metadata: Option<Metadata>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Items {
+    pub has_more: bool,
+    pub data: Vec<Item>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Item {
+    id: Id,
+    price: Price,
+    quantity: Option<i64>,
+    current_period_start: Time,
+    current_period_end: Time,
+}
+
+#[derive(Debug, Deserialize)]
+struct Price {
+    id: Id,
+}
+
+impl Subscription {
+    pub(crate) fn items(&self) -> Vec<SubscriptionItem> {
+        let items = self.items.data.iter().map(|item| SubscriptionItem {
+            price: item.price.id.0.clone(),
+            quantity: item.quantity,
+            period_start: item.current_period_start.0,
+            period_end: item.current_period_end.0,
+        });
+        items.collect()
+    }
+
+    /// Stripe does not promise a time for one that ends with its period.
+    pub(crate) fn cancel_at(&self) -> Option<DateTime<Utc>> {
+        let last = || self.items.data.iter().map(|item| item.current_period_end.0);
+        let period_end = self.cancel_at_period_end.then(|| last().max()).flatten();
+        self.cancel_at.map(|time| time.0).or(period_end)
+    }
+
+    pub(crate) fn ended_at(&self) -> Option<DateTime<Utc>> {
+        self.ended_at.map(|time| time.0)
+    }
+}
+
+listed!(
+    CreditNote,
+    Dispute,
+    InvoicePayment,
+    Item,
+    Line,
+    Refund,
+    Session
+);
 
 /// Enough of a listed object to see whether it carries our ID.
 #[derive(Debug, Deserialize)]

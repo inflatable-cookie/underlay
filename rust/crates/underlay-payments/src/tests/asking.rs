@@ -267,7 +267,12 @@ async fn money_through_a_recovery_link_is_kept_and_alerts_by_published_descripti
     // Its checkout may or may not carry our ID.
     for (cs, pi, metadata, flag) in [
         ("cs_3", "pi_3", json!({}), "unmatched"),
-        ("cs_4", "pi_4", json!({ "underlay_payment_id": id.to_string() }), "paid_twice"),
+        (
+            "cs_4",
+            "pi_4",
+            json!({ "underlay_payment_id": id.to_string() }),
+            "paid_twice",
+        ),
     ] {
         shop.stripe.put(intent(pi, "succeeded", 5000));
         let recovered = with(
@@ -277,11 +282,16 @@ async fn money_through_a_recovery_link_is_kept_and_alerts_by_published_descripti
         shop.happen("checkout.session.completed", recovered).await;
         shop.run_jobs().await;
         let views = shop.all().await;
-        let mut found = views.iter().filter(|view| view.objects.contains(&checkout(cs)));
+        let mut found = views
+            .iter()
+            .filter(|view| view.objects.contains(&checkout(cs)));
         let view = found.next().unwrap();
         assert_eq!((view.status, kept(view)), (PaymentStatus::Paid, 5000));
         assert_eq!(flags(view), [flag]);
-        assert!(shop.alerts.take().contains(&format!("payments.{flag}").as_str()));
+        assert!(shop
+            .alerts
+            .take()
+            .contains(&format!("payments.{flag}").as_str()));
     }
     assert_eq!(shop.order("o1").await, (true, 1));
     shop.assert_settled().await;

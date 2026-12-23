@@ -448,30 +448,10 @@ async fn each_checkout_status_means_what_the_contract_says() {
             "requires_payment_method",
             PaymentStatus::Ended,
         ),
-        (
-            "complete",
-            "unpaid",
-            "canceled",
-            PaymentStatus::Ended,
-        ),
-        (
-            "complete",
-            "unpaid",
-            "invented",
-            PaymentStatus::Unknown,
-        ),
-        (
-            "invented",
-            "unpaid",
-            "processing",
-            PaymentStatus::Unknown,
-        ),
-        (
-            "expired",
-            "unpaid",
-            "canceled",
-            PaymentStatus::Ended,
-        ),
+        ("complete", "unpaid", "canceled", PaymentStatus::Ended),
+        ("complete", "unpaid", "invented", PaymentStatus::Unknown),
+        ("invented", "unpaid", "processing", PaymentStatus::Unknown),
+        ("expired", "unpaid", "canceled", PaymentStatus::Ended),
     ]
     .into_iter()
     .enumerate()

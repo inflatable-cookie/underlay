@@ -12,13 +12,12 @@ use uuid::Uuid;
 
 use super::messages::Post;
 use super::objects::{intent, session, with};
-use super::{database, main_account, settings, Alerts, PRODUCT_TABLES};
+use super::{database, main_account, settings, Alerts, PRODUCT_TABLES, TABLES};
 use crate::testing::ScriptedStripe;
 use crate::{
     Actor, AmountRule, Asked, EventFilter, EventHandler, EventRow, ExpectedAmount, ExpectedPayment,
     HookError, ObjectKind, PaymentChange, PaymentId, PaymentProduct, PaymentSettings, PaymentView,
     Payments, Product, RecordRef, RestoreNumber, Stage, StoredEvent, StripeObject, Told, Why,
-    PAYMENT_TABLES_SQL,
 };
 
 const SHOP_TABLES: &str = "
@@ -29,6 +28,13 @@ const SHOP_TABLES: &str = "
     );
     CREATE TABLE product.told (
         number BIGINT GENERATED ALWAYS AS IDENTITY, payment UUID NOT NULL, why TEXT NOT NULL,
+        facts JSONB NOT NULL
+    );
+    CREATE TABLE product.plan (
+        id TEXT PRIMARY KEY, has_access BOOLEAN NOT NULL, opened INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE product.plan_told (
+        number BIGINT GENERATED ALWAYS AS IDENTITY, subscription UUID NOT NULL, why TEXT NOT NULL,
         facts JSONB NOT NULL
     );";
 
@@ -82,6 +88,33 @@ async fn set_access(
     Ok(())
 }
 
+/// `opened` counts how often it went from no access to access.
+async fn set_plan(conn: &mut PgConnection, plan: &str, access: bool) -> Result<(), HookError> {
+    sqlx::query(
+        "INSERT INTO product.plan AS p (id, has_access, opened) VALUES ($1, $2, $2::int)
+         ON CONFLICT (id) DO UPDATE SET has_access = $2,
+             opened = p.opened + ($2 AND NOT p.has_access)::int",
+    )
+    .bind(plan)
+    .bind(access)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+impl Hook {
+    async fn answer(&self) -> Result<Told, HookError> {
+        let takes = self.takes_ms.load(Ordering::Relaxed);
+        tokio::time::sleep(std::time::Duration::from_millis(takes)).await;
+        match self.does.load(Ordering::Relaxed) {
+            FAILS => Err(HookError::new("stock_unavailable").with_source("zephyrine.LEAK")),
+            PANICS => panic!("the hook panicked"),
+            FLAGS => Ok(Told::Flag("no_seats")),
+            _ => Ok(Told::Done),
+        }
+    }
+}
+
 #[async_trait]
 impl PaymentProduct for Hook {
     async fn payment_changed(
@@ -97,7 +130,9 @@ impl PaymentProduct for Hook {
         .bind(serde_json::to_value(&change.now).unwrap())
         .fetch_one(&mut *conn)
         .await?;
-        if let Some(record) = &change.now.record {
+        let record = change.now.record.as_ref();
+        // The subscription's own call says what its payments come to.
+        if let Some(record) = record.filter(|record| record.purpose() != "subscription") {
             // Another payment for the order may already give access.
             let others: Vec<PaymentId> = sqlx::query_scalar(
                 "SELECT DISTINCT payment FROM product.told
@@ -116,14 +151,28 @@ impl PaymentProduct for Hook {
             let queued = post.queue(conn, &[person], Some(told)).await;
             queued.map_err(|error| HookError::new("message_not_queued").with_source(error))?;
         }
-        let takes = self.takes_ms.load(Ordering::Relaxed);
-        tokio::time::sleep(std::time::Duration::from_millis(takes)).await;
-        match self.does.load(Ordering::Relaxed) {
-            FAILS => Err(HookError::new("stock_unavailable").with_source("zephyrine.LEAK")),
-            PANICS => panic!("the hook panicked"),
-            FLAGS => Ok(Told::Flag("no_seats")),
-            _ => Ok(Told::Done),
+        self.answer().await
+    }
+
+    #[cfg(feature = "subscriptions")]
+    async fn subscription_changed(
+        &self,
+        conn: &mut PgConnection,
+        change: &crate::SubscriptionChange,
+    ) -> Result<Told, HookError> {
+        use crate::SubscriptionStatus::{Active, Trialing};
+        let now = &change.now;
+        sqlx::query("INSERT INTO product.plan_told (subscription, why, facts) VALUES ($1, $2, $3)")
+            .bind(now.id)
+            .bind(format!("{:?}", change.why))
+            .bind(serde_json::to_value(now).unwrap())
+            .execute(&mut *conn)
+            .await?;
+        if let Some(record) = &now.record {
+            let access = matches!(now.status, Active | Trialing) && now.is_paid_up();
+            set_plan(conn, record.id(), access).await?;
         }
+        self.answer().await
     }
 
     async fn person_active(
@@ -166,6 +215,11 @@ impl EventHandler for OldCode {
         match event.kind.as_str() {
             "checkout.session.completed" => set_access(conn, order, true, true).await,
             "refund.created" => set_access(conn, order, false, false).await,
+            kind if kind.starts_with("customer.subscription.") => {
+                let object = &body["data"]["object"];
+                let plan = object["test_plan"].as_str().unwrap_or("club");
+                set_plan(conn, plan, object["status"] == "active").await
+            }
             _ => Ok(()),
         }
     }
@@ -184,7 +238,13 @@ pub(super) struct Shop {
 pub(super) enum At {
     Receive,
     Ready,
+    /// The hook decides, except about subscriptions.
     Switch,
+    /// The same, in the build before subscriptions.
+    Step2,
+    /// The hook decides everything.
+    #[cfg(feature = "subscriptions")]
+    All,
 }
 
 impl Shop {
@@ -194,7 +254,7 @@ impl Shop {
     }
 
     pub(super) async fn open_at(at: At) -> Self {
-        let mut files = vec![PRODUCT_TABLES, SHOP_TABLES, PAYMENT_TABLES_SQL];
+        let mut files = vec![PRODUCT_TABLES, SHOP_TABLES, TABLES];
         files.extend(JOB_TABLES);
         let db = database(&files).await;
         let stripe = ScriptedStripe::start().await;
@@ -202,7 +262,7 @@ impl Shop {
         let (hook, old) = (Arc::new(Hook::default()), Arc::new(OldCode::default()));
         let payments = Payments::start(
             db.pool().clone(),
-            settings_at(&stripe, at, &hook, &old, true),
+            settings_at(&stripe, at, &hook, &old),
             alerts.clone(),
         )
         .await
@@ -221,7 +281,7 @@ impl Shop {
     }
 
     pub(super) fn settings_at(&self, at: At) -> PaymentSettings {
-        settings_at(&self.stripe, at, &self.hook, &self.old, true)
+        settings_at(&self.stripe, at, &self.hook, &self.old)
     }
 
     /// Stop this build and start another on the same database.
@@ -374,6 +434,16 @@ impl Shop {
             .unwrap_or_default()
     }
 
+    /// `(has_access, opened)`.
+    pub(super) async fn plan(&self, id: &str) -> (bool, i32) {
+        sqlx::query_as("SELECT has_access, opened FROM product.plan WHERE id = $1")
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await
+            .unwrap()
+            .unwrap_or_default()
+    }
+
     pub(super) async fn events(&self) -> Vec<EventRow> {
         let filter = EventFilter::default();
         let page = self.payments.list_events(&filter, 200, 0).await.unwrap();
@@ -414,19 +484,19 @@ fn settings_at(
     at: At,
     hook: &Arc<Hook>,
     old: &Arc<OldCode>,
-    old_subscriptions: bool,
 ) -> PaymentSettings {
     let product = Product {
         hook: hook.clone(),
         old_handler: old.clone(),
-        old_subscriptions,
+        old_subscriptions: matches!(at, At::Receive | At::Ready | At::Switch | At::Step2),
     };
     PaymentSettings {
         stage: match at {
             At::Receive => Stage::Receive,
             At::Ready => Stage::Ready(product),
-            At::Switch => Stage::Switch(product),
+            _ => Stage::Switch(product),
         },
+        is_previous_build: at == At::Step2,
         ..settings(vec![stripe.settings(main_account())])
     }
 }

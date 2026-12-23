@@ -172,6 +172,10 @@ pub struct Product {
     pub old_handler: Arc<dyn EventHandler>,
     /// Does the old handler still look after subscriptions? If not, their
     /// payments are recorded as unmatched.
+    ///
+    /// With the `subscriptions` feature we read and record them either way.
+    /// While this is true the old handler still decides, which is their Ready.
+    /// In [`Stage::Switch`], turn it off to switch them over too.
     pub old_subscriptions: bool,
 }
 
@@ -196,6 +200,9 @@ pub struct PaymentSettings {
     pub product_kinds: Vec<String>,
     /// Where changed keys and secrets, and what staff do, are written down.
     pub audit: AuditTable,
+    /// Act as step 2 did, which knew nothing of subscriptions.
+    #[cfg(test)]
+    pub(crate) is_previous_build: bool,
 }
 
 impl PaymentSettings {

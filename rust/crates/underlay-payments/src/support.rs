@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::ask::end_unasked;
 use crate::error::{PaymentError, PaymentResult};
 use crate::figures::flag_all;
+use crate::picture::Seeds;
 use crate::read::Reading;
 use crate::receive::EventId;
 use crate::rows::{self, Lock};
@@ -65,7 +66,8 @@ impl Payments {
         let event_id: Option<String> = sqlx::query_scalar(
             "UPDATE payment.provider_event
              SET status = CASE WHEN status = 'stuck' THEN 'received' ELSE status END,
-                 reason = NULL, settled_at = NULL, attempts = 0, next_attempt_at = now(),
+                 reason = CASE WHEN starts_with(reason, 'old_code') THEN 'old_code' END,
+                 settled_at = NULL, attempts = 0, next_attempt_at = now(),
                  updated_at = now()
              WHERE id = $1 AND object_id IS NOT NULL
                  AND (status = 'stuck' OR (status = 'applied' AND settled_at IS NULL
@@ -127,7 +129,8 @@ impl Payments {
         self.read(&Reading {
             account: &row.view.account,
             payment: Some(id.0),
-            seeds: Vec::new(),
+            subscription: None,
+            seeds: Seeds::default(),
             event: None,
             why: Why::Support,
             skip_hook: false,
@@ -155,7 +158,8 @@ impl Payments {
     ///
     /// # Errors
     ///
-    /// [`PaymentError::AlreadyMatched`], and [`PaymentError::RecordBusy`] while
+    /// [`PaymentError::AlreadyMatched`], also for a subscription's payment, which
+    /// follows its subscription. And [`PaymentError::RecordBusy`] while
     /// someone could still pay another payment for the record. A record that is
     /// already paid is allowed: the money is real, so both are flagged.
     pub async fn match_record(
@@ -180,7 +184,7 @@ impl Payments {
         let twins = rows::ids_for_records(&mut tx, std::slice::from_ref(&record)).await?;
         let mut now = rows::load(&mut tx, twins.into_iter().chain([id.0]), Lock::Yes).await?;
         let mut row = now.remove(&id.0).ok_or(PaymentError::PaymentUnknown)?;
-        if row.view.record.is_some() || row.merged_into.is_some() {
+        if row.view.record.is_some() || row.merged_into.is_some() || row.is_subscriptions {
             return Err(PaymentError::AlreadyMatched);
         }
         if let Some(person) = person {
@@ -206,7 +210,7 @@ impl Payments {
             .await?;
         row.view.record = Some(record);
         row.view.expected = Some(expected);
-        if !row.erased {
+        if row.erasure.is_none() {
             row.view.person = person;
         }
         now.insert(id.0, row);
@@ -228,7 +232,7 @@ impl Payments {
     ) -> PaymentResult<()> {
         flag_all(rows);
         let before = rows::load(conn, rows.keys().copied(), Lock::No).await?;
-        let hook = self.hook(conn, live.id).await?;
+        let hooks = self.hooks(conn, live.id).await?;
         for (id, row) in rows.iter_mut() {
             let is_same = (before.get(id)).is_some_and(|old| old.told_facts() == row.told_facts());
             if is_same {
@@ -236,7 +240,7 @@ impl Payments {
             }
             row.version += 1;
             rows::save(conn, row).await?;
-            if let Some(product) = hook {
+            if let Some(product) = hooks.of(row) {
                 self.tell(conn, live, product, row, why).await?;
             }
         }

@@ -202,6 +202,27 @@ async fn buys_two(shop: &Shop, person: Uuid) -> Vec<PaymentId> {
     ids
 }
 
+/// Wait for the workers to apply the first order's refund, so that the next
+/// change to it is a call of its own. One that lost a race is tried again much
+/// later, so do not wait for ever.
+async fn until_applied(shop: &Shop, person: Uuid, status: &str) {
+    for _ in 0..200 {
+        let applied: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM payment.refund
+                 WHERE provider_refund_id = $1 AND status = $2)",
+        )
+        .bind(format!("re_{}", named(person, 0)))
+        .bind(status)
+        .fetch_one(shop.pool())
+        .await
+        .unwrap();
+        if applied {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The hook queues a message while product flows, a deletion and other jobs
 /// want the same payments and people.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -251,7 +272,7 @@ async fn hooks_that_queue_messages_and_deletions_never_lock_each_other_out() {
                             refund(&format!("re_{name}"), &format!("pi_{name}"), 5000, status);
                         assert_eq!(shop.happen("refund.updated", made).await, 200);
                     }
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    until_applied(&shop, person, status).await;
                 }
             }));
         }

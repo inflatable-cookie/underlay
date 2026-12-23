@@ -10,7 +10,11 @@ use uuid::Uuid;
 use crate::error::{PaymentError, PaymentResult};
 use crate::rows::{self, Lock, Row, Rows};
 use crate::settings::AccountName;
+#[cfg(feature = "subscriptions")]
+use crate::subscriptions;
 use crate::view::{ExpectedAmount, Money, PaymentId, PaymentView, RecordRef, StripeObject};
+#[cfg(feature = "subscriptions")]
+use crate::view::{SubscriptionId, SubscriptionView};
 use crate::words::{Attention, PaymentSource, PaymentStatus};
 use crate::{jobs, locks, Payments};
 
@@ -57,6 +61,8 @@ pub struct ErasureId(pub Uuid);
 pub struct ErasureReceipt {
     pub erasure: ErasureId,
     pub payments: Vec<PaymentId>,
+    #[cfg(feature = "subscriptions")]
+    pub subscriptions: Vec<SubscriptionId>,
 }
 
 /// Everything stored about one person's payments.
@@ -64,6 +70,9 @@ pub struct ErasureReceipt {
 pub struct PersonPayments {
     /// With their refunds and disputes.
     pub payments: Vec<PaymentView>,
+    /// Each with its latest payment.
+    #[cfg(feature = "subscriptions")]
+    pub subscriptions: Vec<SubscriptionView>,
 }
 
 impl Payments {
@@ -131,6 +140,10 @@ impl Payments {
         }
         if let Some(id) = looked {
             let row = now.get_mut(&id).ok_or(PaymentError::Busy)?;
+            if row.is_subscriptions {
+                // The subscription says whose it is.
+                return Ok(Imported::Unchanged(PaymentId(id)));
+            }
             let was = row.view.clone();
             fill(row, &import, person);
             if row.view == was {
@@ -171,12 +184,12 @@ impl Payments {
             rows::link(conn, &row, object, None).await?;
         }
         if needs_read {
-            jobs::queue_read(conn, row.view.id.0, None).await?;
+            jobs::queue_read(conn, row.view.id).await?;
         }
         Ok(Imported::Added(row.view.id))
     }
 
-    /// Clear a person from every payment. The amounts, dates and records stay.
+    /// Clear a person from every payment and subscription. The amounts, dates and records stay.
     ///
     /// Call it in the transaction that deletes them, once
     /// [`person_active`](crate::PaymentProduct::person_active) says no and
@@ -186,7 +199,9 @@ impl Payments {
     /// # Errors
     ///
     /// The transaction must be read committed. [`PaymentError::Busy`] means run
-    /// the whole of it again.
+    /// the whole of it again. [`PaymentError::SubscriptionLive`] means that they
+    /// have a subscription that can still charge, or a checkout for one: end it
+    /// at Stripe, and [`refresh`](Self::refresh) it.
     pub async fn forget_person(
         &self,
         conn: &mut PgConnection,
@@ -194,7 +209,7 @@ impl Payments {
         person: Uuid,
     ) -> PaymentResult<ErasureReceipt> {
         let wait = locks::enter(conn).await?;
-        let result = forget(conn, id, person).await;
+        let result = self.forget(conn, id, person).await;
         locks::leave(conn, &wait, result).await
     }
 
@@ -214,40 +229,89 @@ impl Payments {
                 .fetch_all(&mut *conn)
                 .await?;
         let rows = rows::load(conn, ids, Lock::No).await?;
+        #[cfg(feature = "subscriptions")]
+        let subscriptions = {
+            let ids: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM payment.subscription WHERE person_id = $1 ORDER BY id",
+            )
+            .bind(person)
+            .fetch_all(&mut *conn)
+            .await?;
+            let rows = subscriptions::load(conn, ids, Lock::No).await?;
+            crate::subscription_calls::whole_views(conn, rows.into_values()).await?
+        };
         Ok(PersonPayments {
             payments: rows.into_values().map(|row| row.view).collect(),
+            #[cfg(feature = "subscriptions")]
+            subscriptions,
         })
     }
-}
 
-async fn forget(
-    conn: &mut PgConnection,
-    id: ErasureId,
-    person: Uuid,
-) -> PaymentResult<ErasureReceipt> {
-    locks::person(conn, person).await?;
-    sqlx::query("INSERT INTO payment.erasure (id) VALUES ($1) ON CONFLICT DO NOTHING")
-        .bind(id.0)
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(
-        "UPDATE payment.payment SET person_id = NULL, erasure_id = $1, updated_at = now()
+    async fn forget(
+        &self,
+        conn: &mut PgConnection,
+        id: ErasureId,
+        person: Uuid,
+    ) -> PaymentResult<ErasureReceipt> {
+        locks::person(conn, person).await?;
+        #[cfg(feature = "subscriptions")]
+        let live = {
+            let ids: Vec<Uuid> =
+                sqlx::query_scalar("SELECT id FROM payment.subscription WHERE person_id = $1")
+                    .bind(person)
+                    .fetch_all(&mut *conn)
+                    .await?;
+            subscriptions::load(conn, ids, Lock::Yes).await?
+        };
+        #[cfg(feature = "subscriptions")]
+        for row in live.values().filter(|row| row.is_live()) {
+            let is_held = self.hold(conn, row.account_id).await?.is_on();
+            if is_held || row.is_asked_for() {
+                return Err(PaymentError::SubscriptionLive);
+            }
+        }
+        sqlx::query("INSERT INTO payment.erasure (id) VALUES ($1) ON CONFLICT DO NOTHING")
+            .bind(id.0)
+            .execute(&mut *conn)
+            .await?;
+        #[cfg(feature = "subscriptions")]
+        let subscriptions = {
+            sqlx::query(
+                "UPDATE payment.subscription
+                 SET person_id = NULL, erasure_id = $1, updated_at = now(),
+                     status = CASE WHEN status = 'expected' THEN 'never_started' ELSE status END
+                 WHERE person_id = $2",
+            )
+            .bind(id.0)
+            .bind(person)
+            .execute(&mut *conn)
+            .await?;
+            let cleared = sqlx::query_scalar(
+                "SELECT id FROM payment.subscription WHERE erasure_id = $1 ORDER BY id",
+            );
+            cleared.bind(id.0).fetch_all(&mut *conn).await?
+        };
+        sqlx::query(
+            "UPDATE payment.payment SET person_id = NULL, erasure_id = $1, updated_at = now()
          WHERE id IN (SELECT id FROM payment.payment WHERE person_id = $2
              ORDER BY id FOR NO KEY UPDATE)",
-    )
-    .bind(id.0)
-    .bind(person)
-    .execute(&mut *conn)
-    .await?;
-    let payments =
-        sqlx::query_scalar("SELECT id FROM payment.payment WHERE erasure_id = $1 ORDER BY id")
-            .bind(id.0)
-            .fetch_all(conn)
-            .await?;
-    Ok(ErasureReceipt {
-        erasure: id,
-        payments,
-    })
+        )
+        .bind(id.0)
+        .bind(person)
+        .execute(&mut *conn)
+        .await?;
+        let payments =
+            sqlx::query_scalar("SELECT id FROM payment.payment WHERE erasure_id = $1 ORDER BY id")
+                .bind(id.0)
+                .fetch_all(conn)
+                .await?;
+        Ok(ErasureReceipt {
+            erasure: id,
+            payments,
+            #[cfg(feature = "subscriptions")]
+            subscriptions,
+        })
+    }
 }
 
 /// The payment that has any of these objects.
@@ -276,7 +340,7 @@ fn fill(row: &mut Row, import: &ImportedPayment, person: Option<Uuid>) {
     if row.view.expected.is_none() {
         row.view.expected.clone_from(&import.expected);
     }
-    if row.view.person.is_none() && !row.erased {
+    if row.view.person.is_none() && row.erasure.is_none() {
         row.view.person = person;
     }
 }

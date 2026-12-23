@@ -254,7 +254,8 @@ impl Payments {
         // From Ready on, a job reads the payment. It is queued with the event, so
         // one is never stored without the other.
         let moved = !matches!(self.inner.stage, Stage::Receive);
-        let has_job = ours && moved && !kind_is_subscription(&facts.kind);
+        let is_subscriptions = kind_is_subscription(&facts.kind);
+        let has_job = ours && moved && (!is_subscriptions || self.takes_subscriptions());
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         let made: Option<EventId> = sqlx::query_scalar(
             "INSERT INTO payment.provider_event
@@ -280,7 +281,9 @@ impl Payments {
         }
         tx.commit().await?;
         // In Switch the job finishes it, so there is nothing for old code to do.
-        let finished_by_job = has_job && self.switched().is_some();
+        let finished_by_job = has_job
+            && self.switched().is_some()
+            && !(is_subscriptions && self.has_old_subscriptions());
         let event = |id| StoredEvent {
             id,
             account: account.clone(),
@@ -372,7 +375,8 @@ impl Payments {
             "UPDATE payment.provider_event
              SET status = 'applied',
                  reason = CASE WHEN settled_at IS NULL THEN reason END,
-                 next_attempt_at = CASE WHEN reason IS DISTINCT FROM 'old_code'
+                 next_attempt_at = CASE
+                     WHEN settled_at IS NULL AND reason IS DISTINCT FROM 'old_code'
                      THEN next_attempt_at END,
                  updated_at = now()
              WHERE id = $1 AND status IN ('received', 'stuck')
@@ -407,7 +411,7 @@ fn is_finished(status: &str) -> PaymentResult<bool> {
     }
 }
 
-/// A subscription's own events stay with old code.
+/// Is it about a subscription itself, and not about money?
 pub(crate) fn kind_is_subscription(kind: &str) -> bool {
     kind.starts_with("customer.subscription.")
 }

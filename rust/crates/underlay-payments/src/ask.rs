@@ -6,7 +6,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
+use crate::hold::Hold;
 use crate::objects::Carrier;
+use crate::picture::Seeds;
 use crate::read::{merge_away, Outcome, Reading};
 use crate::rows::{self, Lock, Row, Rows};
 use crate::settings::AccountName;
@@ -42,7 +44,8 @@ pub struct ExpectedPayment {
 /// Leave to ask Stripe for this payment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AskKey {
-    payment: PaymentId,
+    /// The payment, or the subscription.
+    id: Uuid,
     use_before: DateTime<Utc>,
 }
 
@@ -66,19 +69,34 @@ impl AskKey {
         if now >= self.use_before {
             return Err(PaymentError::AskExpired);
         }
-        Ok(format!("underlay-{}-{call}", self.payment))
+        Ok(format!("underlay-{}-{call}", self.id))
+    }
+
+    /// Write down that this is asked for now, unless it already was. `None`
+    /// means that it was so long ago that Stripe may have forgotten.
+    pub(crate) fn take(
+        id: Uuid,
+        asked_at: &mut Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Option<Self> {
+        let asked = *asked_at.get_or_insert(now);
+        let is_recent = now - asked <= Duration::hours(SAME_KEYS_HOURS);
+        is_recent.then(|| Self {
+            id,
+            use_before: asked + Duration::hours(USE_KEYS_HOURS),
+        })
     }
 }
 
 /// What was already asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Asked {
+pub enum Asked<Status = PaymentStatus> {
     /// This can still take money. Send the customer back to it, or end it.
     Live(StripeObject),
     /// Nothing can take money any more, or it is on its way. If this is
     /// [`PaymentStatus::Open`], nobody ever asked, so
     /// [`may_ask`](Payments::may_ask) will do.
-    Now(PaymentStatus),
+    Now(Status),
     /// Nothing yet, but a call may still be on its way.
     WaitUntil(DateTime<Utc>),
 }
@@ -182,7 +200,7 @@ impl Payments {
         if self.hold(&mut tx, row.account_id).await?.is_on() {
             return Err(PaymentError::Held);
         }
-        if row.erased {
+        if row.erasure.is_some() {
             return Err(PaymentError::PersonErased);
         }
         let mut others = others.values();
@@ -204,20 +222,14 @@ impl Payments {
         }
         let now = rows::now(&mut tx).await?;
         let is_ours = row.source == PaymentSource::Expected;
-        let is_recent = match row.asked_at {
-            Some(asked) => now - asked <= Duration::hours(SAME_KEYS_HOURS),
-            None => row.view.objects.is_empty(),
-        };
-        if !is_ours || !is_recent {
+        let is_known = row.asked_at.is_some() || row.view.objects.is_empty();
+        let key = AskKey::take(id.0, &mut row.asked_at, now);
+        let Some(key) = key.filter(|_| is_ours && is_known) else {
             return Err(PaymentError::LookFirst);
-        }
-        let asked = *row.asked_at.get_or_insert(now);
+        };
         rows::save(&mut tx, &row).await?;
         tx.commit().await?;
-        Ok(AskKey {
-            payment: id,
-            use_before: asked + Duration::hours(USE_KEYS_HOURS),
-        })
+        Ok(key)
     }
 
     /// Look at Stripe for what was already asked for.
@@ -263,7 +275,11 @@ impl Payments {
         let reading = Reading {
             account,
             payment: Some(id.0),
-            seeds,
+            subscription: None,
+            seeds: Seeds {
+                objects: seeds,
+                ..Seeds::default()
+            },
             event: None,
             why: Why::Event,
             skip_hook: false,
@@ -290,15 +306,10 @@ impl Payments {
             return Ok(Asked::Now(row.view.status));
         }
         let hold = self.hold(&mut tx, account).await?;
-        let asked = match row.asked_at {
-            Some(asked) => asked,
-            // Held, so the ask may have been forgotten.
-            None if hold.is_on() => row.created_at,
-            None => return Ok(Asked::Now(row.view.status)),
+        let Some(asked) = asked_or_held(row.asked_at, row.created_at, &hold) else {
+            return Ok(Asked::Now(row.view.status));
         };
-        // After a restore, every process that could still ask was stopped.
-        let arrived = asked + Duration::hours(ARRIVES_WITHIN_HOURS);
-        if looked < arrived && !hold.restored {
+        if let Some(arrived) = may_still_arrive(asked, looked, &hold) {
             return Ok(Asked::WaitUntil(arrived));
         }
         if !row.view.objects.is_empty() || asked > looked {
@@ -308,7 +319,7 @@ impl Payments {
         row.end();
         row.version += 1;
         rows::save(&mut tx, &row).await?;
-        if let Some(product) = self.hook(&mut tx, account).await? {
+        if let Some(product) = self.hooks(&mut tx, account).await?.payments {
             let (_, live) = self.account_by_id(account)?;
             self.tell(&mut tx, live, product, &mut row, Why::Event)
                 .await?;
@@ -408,7 +419,7 @@ impl Payments {
             }
             Some(holder) => {
                 let mut other = now.remove(&holder).ok_or(PaymentError::Busy)?;
-                if other.view.record.is_some() {
+                if other.view.record.is_some() || other.is_subscriptions {
                     return Err(PaymentError::ObjectTaken);
                 }
                 // All of it was one payment, so all of it moves. It counts
@@ -422,7 +433,7 @@ impl Payments {
         // A read is now owed. A sweep sees that it is, if the job is lost.
         row.read_ticket += 1;
         rows::save(conn, &row).await?;
-        jobs::queue_read(conn, id.0, None).await
+        jobs::queue_read(conn, id).await
     }
 
     pub(crate) async fn is_active(
@@ -451,6 +462,26 @@ impl Payments {
         }
         Ok((row.account_id, row))
     }
+}
+
+/// When it was asked for. A held account may have forgotten the ask.
+pub(crate) fn asked_or_held(
+    asked_at: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    hold: &Hold,
+) -> Option<DateTime<Utc>> {
+    asked_at.or(hold.is_on().then_some(created_at))
+}
+
+/// Until when something asked for may still turn up, if it was not there when we
+/// `looked`. After a restore, every process that could still ask was stopped.
+pub(crate) fn may_still_arrive(
+    asked: DateTime<Utc>,
+    looked: DateTime<Utc>,
+    hold: &Hold,
+) -> Option<DateTime<Utc>> {
+    let arrived = asked + Duration::hours(ARRIVES_WITHIN_HOURS);
+    (looked < arrived && !hold.restored).then_some(arrived)
 }
 
 /// Lock a record, then every payment for it and its purpose.
