@@ -348,6 +348,14 @@ async fn an_old_message_to_a_contact_joins_an_erasure_from_after_it() {
     assert_eq!((again.id, again.new), (known, false));
     let error = committed!(bench, |conn| delivery.queue(conn, &replayed)).unwrap_err();
     assert_eq!(error.code(), "delivery.person_erased");
+    // Nor in a row that was for another address.
+    let typo = Recipient::contact(address("typo@example.com"));
+    let typo = OldSend::new("typo", "sign_in", typo, before, OldState::Refused);
+    record(&bench, delivery, &typo).await.unwrap();
+    let right = message("typo", before);
+    let right = committed!(bench, |conn| delivery.queue(conn, &right)).unwrap();
+    assert!(!right.new);
+    assert_eq!(bench.status(right.id).await, "takeover");
     // Someone who came back is new.
     let new = message("new", Utc::now() + TimeDelta::seconds(1));
     let _ = committed!(bench, |conn| delivery.queue(conn, &new)).unwrap();
@@ -356,7 +364,7 @@ async fn an_old_message_to_a_contact_joins_an_erasure_from_after_it() {
     let _ = committed!(bench, |conn| delivery.erase(conn, id, kind)).unwrap();
     assert_eq!(
         bench
-            .count("delivery.message WHERE address IS NOT NULL")
+            .count("delivery.message WHERE address = 'cy@example.com'")
             .await,
         1
     );

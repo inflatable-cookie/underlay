@@ -115,14 +115,17 @@ impl Delivery {
         .fetch_all(&self.pool)
         .await?;
         for (attempt, message) in open {
-            let outcome = self.look_up(message).await;
-            let answer = Answer {
-                outcome: outcome.unwrap_or(DeliveryOutcome::Unknown {
-                    reason: OutcomeReason::TimedOut,
-                }),
-                heard: false,
+            let close = async {
+                let outcome = self.look_up(message).await;
+                let answer = Answer {
+                    outcome: outcome.unwrap_or(DeliveryOutcome::Unknown {
+                        reason: OutcomeReason::TimedOut,
+                    }),
+                    heard: false,
+                };
+                self.finish_attempt(attempt, &answer, Next::Fail).await
             };
-            if let Err(error) = caught(self.finish_attempt(attempt, &answer, Next::Fail)).await {
+            if let Err(error) = caught(close).await {
                 // One message must not keep the others from being closed.
                 tracing::warn!(message_id = %message, %error, "an attempt was not closed");
             }

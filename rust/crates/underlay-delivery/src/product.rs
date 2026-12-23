@@ -36,8 +36,9 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// While the product still has a stop table of its own, skip an address that is
     /// stopped there. The previous build may still be adding to it.
     ///
-    /// Asked just before each attempt, codes included. A contact, or a code that
-    /// names nobody, goes to `message.address`.
+    /// Asked just before each attempt, codes included. If `message.address`
+    /// is set, answer with that or skip, even for someone with an account: a code may go
+    /// to an address they are changing to.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check>;
 
     /// A message was queued under this key.

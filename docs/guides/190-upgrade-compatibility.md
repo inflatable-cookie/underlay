@@ -382,7 +382,8 @@ back with the code. Release that before the server change. Then:
 
 1. If you send service mail through `underlay-delivery`, turn on its `accounts` feature and
    use `CodeMailer`, with the service purpose for codes and a function that writes the
-   message. Otherwise implement `AccountMailer` with the sender you have. Never store, queue or log the
+   message. Your `check` must answer with `message.address` when it is set, or codes for a
+   new address are refused. Otherwise implement `AccountMailer` with the sender you have. Never store, queue or log the
    message: it holds the code. Return `MailError::Unknown` when the provider may have
    taken it, such as after a timeout, and `NotSent` only when it did not.
 2. Add `.with_mailer(mailer, secret)` where you build `Accounts`. The secret is 32 random
@@ -409,7 +410,9 @@ back with the code. Release that before the server change. Then:
    likes.
 8. Schedule `PurgeEmailCodesJob`, `PurgeRateLimitCountersJob` and `PurgeActionProofsJob`
    from `underlay_jobs::postgres::tasks::accounts`.
-9. At shutdown, once requests have stopped, wait for `finish_sending` with a time limit.
+9. At shutdown, once requests have stopped, wait for `finish_sending` with a time limit. With
+   `CodeMailer`, signal the shutdown in `SendSettings` only after that, because no new call
+   starts once it is given.
 
 `security_changed` with `SessionEffect::Lower` now also makes those sessions no longer a
 fresh sign-in. `check_policies` now refuses an app that mixes `WhenEnrolled` and

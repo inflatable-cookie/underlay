@@ -157,7 +157,16 @@ impl Delivery {
         for _ in 0..MAX_LOOKS {
             let id = match find(conn, &keys, key).await? {
                 Some(known) => {
-                    if !take_over(conn, &keys, known.id, message, canonical.as_ref()).await? {
+                    if !take_over(
+                        conn,
+                        &keys,
+                        known.id,
+                        message,
+                        canonical.as_ref(),
+                        &erasures,
+                    )
+                    .await?
+                    {
                         return Ok(Queued {
                             id: known.id,
                             new: false,
@@ -280,6 +289,7 @@ async fn take_over(
     id: Uuid,
     message: &ServiceMessage,
     canonical: Option<&CanonicalAddress>,
+    erasures: &[Uuid],
 ) -> DeliveryResult<bool> {
     let ServiceMessage { sent, template, .. } = message;
     let address = canonical.map(|address| keys.address(address)).transpose()?;
@@ -289,7 +299,8 @@ async fn take_over(
              template_key = $2, template_version = $3, inputs = $4, address = $6,
              address_hash = $7, address_key_id = $8, expires_at = least(expires_at, $9)
          WHERE id = $1 AND status = 'takeover' AND erasure_id IS NULL
-             AND person_id IS NOT DISTINCT FROM $5 AND expires_at > clock_timestamp()",
+             AND person_id IS NOT DISTINCT FROM $5 AND expires_at > clock_timestamp()
+             AND ($10 OR address IS NOT DISTINCT FROM $6)",
     )
     .bind(id)
     .bind(&template.key)
@@ -300,6 +311,8 @@ async fn take_over(
     .bind(address.as_ref().map(|address| address.hash().as_slice()))
     .bind(address.as_ref().map(|address| address.key_id()))
     .bind(sent.expires_at)
+    // An address that was erased since may not come back in another's row.
+    .bind(erasures.is_empty())
     .execute(conn)
     .await?;
     Ok(taken.rows_affected() == 1)

@@ -126,6 +126,12 @@ async fn a_requested_code_reaches_the_provider_and_the_answer_comes_back() {
     let named = "delivery.message WHERE is_code AND person_id IS NOT NULL";
     assert_eq!(bench.count(named).await, 2);
 
+    // One for an address the account is changing to goes there.
+    let sent = accounts.request_new_address_code(&me, ann, "new@example.com");
+    assert_eq!(sent.await.unwrap().delivery, Told::Accepted);
+    let (_, to, _) = bench.provider.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(to, "new@example.com");
+
     // Refused by the provider, then by a stop, without a call.
     bench.provider.will([refused]);
     let sent = accounts.request_code(&me, ann, &purpose, None).await;
