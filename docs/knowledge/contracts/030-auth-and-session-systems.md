@@ -1881,25 +1881,25 @@ step 11.
 
 [Contract 063](063-privacy-requests-retention-and-audit.md) decides when. These four
 calls do the work for the tables above, in its transaction. They ship with its steps 3
-and 5, not with the build steps below.
+and 4, not with the build steps below.
 
 | Call | Does |
 | --- | --- |
 | `close_account` | Locks the account, sets `deleted` and calls `security_changed`. Every session ends and every open code closes. Nothing is deleted |
-| `forget_account` | Deletes and blanks as below, and returns row counts. Refuses an account that is not closed. A repeat finds nothing and succeeds |
+| `forget_account` | Takes the class to clear: `records`, `methods` or `account`. Deletes and blanks its rows as below, and returns row counts. Refuses an account that is not closed, and `account` while a `methods` row is left. A repeat finds nothing and succeeds |
 | `export_account` | Returns the rows below, without hashes, secrets, fingerprints or challenge contents |
 | `remove_shell` | Deletes the shell, by itself in a transaction. Locks it `FOR UPDATE`, so no row can start pointing at it, then looks in every table with a foreign key to it. Refuses if any has a row |
 
-| Table | When forgotten | In an export |
-| --- | --- | --- |
-| `users` | Kept as a shell: `id`, `status`, `security_version` and dates. `email` becomes `deleted-<id>@deleted.invalid`, which frees the address. Every other column [listed above](#accounts-authusers) is cleared | Address, dates, status |
-| `credential`, `totp_credential` | Deleted | Kinds, names and dates |
-| `session` | Deleted | Dates, IP, browser |
-| `state`, `verification_session` | Deleted | Left out: gone in minutes |
-| `email_code` | Deleted, by account and by address | Left out: gone in minutes |
-| `login_attempt` | Rows for the account deleted. Rows for an unknown address have only an IP, and go by time | Dates, IP, result |
-| `security_alert_event` | Rows about the account deleted. Rows about an IP go by time | Dates and kind |
-| `rate_limit_counters` | Left. A keyed hash that ends with its window | Left out |
+| Table | Class | When forgotten | In an export |
+| --- | --- | --- | --- |
+| `users` | `account` | Kept as a shell: `id`, `status`, `security_version` and dates. `email` becomes `deleted-<id>@deleted.invalid`, which frees the address. Every other column [listed above](#accounts-authusers) is cleared | Address, dates, status |
+| `credential`, `totp_credential` | `methods` | Deleted | Kinds, names and dates |
+| `session` | `records` | Deleted | Dates, IP, browser |
+| `state`, `verification_session` | `methods` | Deleted | Left out: gone in minutes |
+| `email_code` | `methods` | Deleted, by account and by address | Left out: gone in minutes |
+| `login_attempt` | `records` | Rows for the account deleted. Rows for an unknown address have only an IP, and go by time | Dates, IP, result |
+| `security_alert_event` | `records` | Rows about the account deleted. Rows about an IP go by time | Dates and kind |
+| `rate_limit_counters` | None | Left. A keyed hash that ends with its window | Left out |
 
 - **Why a shell.** Records the law makes a product keep still point at the account, and
   deleting the row would cascade through every table that references it. A late job also
@@ -1908,7 +1908,10 @@ and 5, not with the build steps below.
   cascades on `user_id` never delete anything.
 - A product's own columns on these tables are the product's to register. See
   [Columns on another part's table](063-privacy-requests-retention-and-audit.md#columns-on-another-parts-table).
-- `forget_account` runs last, after the other records are cleared, and frees the address.
+- **One class at a time,** so a legal hold on `records` stops only those rows. `methods` goes
+  before `account`, because emailed codes are found by the address. `methods` cannot be held:
+  an owner must always be able to remove a stolen passkey.
+- `account` runs last, after everything else that is not held, and frees the address.
   Someone who signs up again gets a new account.
 
 ### The Seam

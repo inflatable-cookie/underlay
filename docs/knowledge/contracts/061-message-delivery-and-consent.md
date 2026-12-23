@@ -572,8 +572,9 @@ before the deletion. For a contact, the product's own `check` is therefore the g
 Each call returns one receipt per kind; the start returns its own. It holds the
 erasure ID, the kind, the time and, for each table, how many rows were cancelled,
 marked, added, cleared or deleted, with their row IDs. It holds no address, person,
-hash or token. The product saves it in the same transaction, so the proof and the
-deletion commit together. A held kind has no receipt.
+hash or token. The caller saves its counts in the same transaction, so the proof and the
+deletion commit together. It does not keep the row IDs beside the person. A held kind has
+no receipt.
 
 **A repeat is safe.** Calls for one erasure wait for each other. The same ID and kind
 changes nothing and returns empty lists with the time it was first done. The same ID
@@ -1072,6 +1073,11 @@ impl Delivery {
         -> DeliveryResult<Recovered>;
     pub async fn release_after_restore(&self, conn: &mut PgConnection,
         kind: MessageKind, lost: AcceptedLosses) -> DeliveryResult<u64>;
+
+    /// What became of these messages, and when. For the warning in contract 063,
+    /// and built with its step 4.
+    pub async fn message_status(&self, conn: &mut PgConnection, ids: &[Uuid])
+        -> DeliveryResult<Vec<MessageStatus>>;
 
     /// Addresses on this person's own rows. Call before starting an erasure.
     pub async fn subject_addresses(&self, conn: &mut PgConnection, person: Uuid)
