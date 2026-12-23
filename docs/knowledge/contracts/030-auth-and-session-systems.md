@@ -598,34 +598,106 @@ public file.
 | Policy | The product's sign-in rules for one account, worked out from its roles |
 | Area | A part of the product, such as its admin pages, that needs a second factor. Only the product knows which |
 | Basic, raised | A live session without, or with, a second factor proved recently enough to open areas |
-| Second factor | An authenticator or one of its recovery codes. Under `ForAreas`, a passkey too |
+| Second factor | An authenticator, with its recovery codes. Under `Always` and `ForAreas`, a passkey too |
+| Set-up window | The limited time in which an account can add its first second factor |
+| Security version | A number on the account. Raising it puts every unfinished proof out of date |
+| Way in | Methods on the account that together satisfy its policy, by [the proofs table](#which-proofs-start-a-session) |
 
 ### Rules every flow follows
 
 1. **One way to start a session.** Every sign-in ends in one function. It locks
-   the account row, checks status, reads roles, asks the product for the policy,
-   checks that the proofs satisfy it, writes the session and applies the session
-   limit. All of this is one transaction. Tokens leave only after commit.
+   the account row, checks status, reads roles, works out the policy, checks that
+   the proofs [still count](#when-a-proof-stops-counting) and satisfy it, writes the
+   session and applies the session limit. All of this is one transaction. Tokens
+   leave only after commit.
 2. **One use.** A code, challenge or action proof is claimed by a conditional
    update in the same transaction as the thing it allows. If that fails, the
    claim rolls back.
 3. **Count before checking.** A send or a guess is counted before the email or
-   the hash check, so parallel requests cannot pass a limit. If a limit cannot be
-   read, the request is refused, as today.
+   the hash check, so parallel requests cannot pass a limit. The count commits
+   before the flow's transaction opens and never rolls back with it. If a limit
+   cannot be read, the request is refused, as today.
 4. **Same answer for strangers.** Before a proof succeeds, known and unknown
    addresses get the same reply shape and similar timing. Locked, suspended and
    deleted are shown only after a correct password.
-5. **Lock order.** Account row first, then credentials, then sessions.
-6. **No secrets at rest or in logs.** Codes, recovery codes and passwords are
-   stored as Argon2 hashes and tokens as fingerprints. Authenticator secrets and
-   provider tokens are encrypted. Start-up fails without an
-   encryption key.
+5. **One [lock order](#lock-order).**
+6. **No secrets at rest or in logs.** Emailed codes and passwords are stored as
+   Argon2 hashes. Tokens are stored as fingerprints. Recovery codes are stored as
+   SHA-256, which is enough because each holds 80 random bits. Authenticator
+   secrets and provider tokens are encrypted. Start-up fails without an encryption
+   key.
 7. **Codes, not links.** Mail scanners follow links and use them up. (Tom,
    2026-10-08.)
-8. **Unknown means strict.** An unknown status cannot sign in. An unknown role
-   gets the strictest policy.
+8. **Unknown means strict.** An unknown status cannot sign in. An unknown role, or
+   no role, gets the [strictest policy](#one-policy-from-several-roles).
 9. **Limits live inside the flow.** A product cannot forget to add them to a
-   route. Products may add their own on top.
+   route. Products may add their own on top. On a public flow, a request with no
+   IP counts as coming from one shared address with one IP's limits. It is logged
+   and raises an alert, because it means the product is not resolving addresses.
+
+### When a proof stops counting
+
+A proof is checked before the account is locked, and may be used minutes later.
+`auth.users.security_version` shows whether it is still good by then.
+
+- Every challenge, code and action proof for a known account stores its `user_id`
+  and the version. Codes whose subject is an address
+  [are closed instead](#flow-one-time-codes). A password check reads the version in the
+  same query as the hash.
+- The function that uses the proof compares versions with the account locked. If
+  they differ, or the row has none, the proof is refused as if it were wrong or
+  used. A password refused this way does not count towards lockout.
+- A proof also names what it showed. The passkey or Google link must still be on
+  the account. A code or reset proof works only while its address is the account's,
+  and a code to a new address only for the change that asked for it.
+- A challenge or action proof made in a session needs that session to be live.
+
+These changes raise the version in their own transaction:
+
+| Change | Sessions |
+| --- | --- |
+| Password changed or reset | All end |
+| Password, passkey, authenticator or Google link removed by its owner | Stay. If it was a second factor, the others become basic |
+| Address changed by its owner | Stay |
+| Address changed, or two-factor reset, by support | All end |
+| [First proof](#unproved-addresses) of an address on an existing account | All earlier ones end |
+| Account suspended, deleted or reactivated, or its roles changed | All end |
+| Sign out everywhere, or support ending sessions | Those chosen end |
+
+Raising it also closes the account's other unfinished codes, challenges and action
+proofs, and every unfinished `entry` and `google_confirm` code sent to its address. The
+change claims its own proof first, so that proof has done its work.
+Sessions store no version, so a session meant to stay, stays. Anything the change
+creates afterwards takes the new version.
+
+Adding a method, raising a session, unlocking and opening set-up do not raise it.
+What they affect is read again under the lock.
+
+**One function does this:** `security_changed`, from step 1. From the release that
+adopts step 2, a product's own code that makes one of these changes calls it in the
+same transaction. It keeps doing so until the shared flow replaces that code.
+
+### Lock order
+
+1. The account. Work on several accounts locks them in ID order.
+2. Challenges, then codes, then action proofs, each in ID order.
+3. Credentials.
+4. Sessions.
+
+- Find the account without a lock, lock it, then check that the address or
+  credential still leads to it. If not, start again once, then refuse.
+- For a new address, insert the account first. The unique index picks one winner.
+  The loser locks the winner's row and starts its checks again.
+- The account lock is `FOR NO KEY UPDATE`. Two transactions that have each added a
+  row pointing at an account can then still take it in turn, without a deadlock.
+- Password hashing and calls to other services happen before the lock.
+- Starting a public code locks the folded address and nothing else in this list.
+- Refresh and signing out one session lock only that session.
+- Clean-up skips locked rows.
+- A product's admin transaction calls `lock_accounts` before it touches its own
+  rows, because product steps write those rows with the account already locked.
+- If Postgres stops a flow to break a deadlock, the flow runs its transaction once
+  more from the start. An `in_tx` call returns the error to the product.
 
 ### Refusal codes
 
@@ -639,14 +711,15 @@ One condition has one shared code:
    `auth.email_change.not_allowed` and `auth.mfa_enrolment_closed`.
 
 `auth.2fa_*` codes are about signing in. `auth.mfa_*` codes are about a session
-that is already live.
+that is already live, except that `auth.mfa_enrolment_closed` is also the answer when
+[first set-up](#flow-two-factor) cannot finish a sign-in.
 
 Three refusals hide the exact reason on purpose, and count as conditions of their
 own:
 
 | Refusal | Covers |
 | --- | --- |
-| `auth.email_entry.invalid` | Every email entry finish that fails, except a limit, a storage failure, a needed second factor or a product refusal |
+| `auth.email_entry.invalid` | Every email entry finish, or code after Google, that fails, except a limit, a storage failure, a missing or wrong second factor, or a product refusal |
 | `auth.password_reset.invalid_code` | Every reset code that fails, and an account that may not reset |
 | `auth.2fa_invalid` | A wrong authenticator, recovery or emailed code at the second step of sign-in |
 
@@ -681,7 +754,8 @@ A renamed 429 keeps its `Retry-After`.
 message arrives. What the person sees depends on who may be asking:
 
 - Email entry start, reset request and sign-in resend are public. They give their
-  usual success reply, and the failure is only logged.
+  usual success reply without waiting for the send, so its time shows nothing. A
+  failure is only logged.
 - After a correct password, or inside a session, the reply is
   `auth.email_send_failed`.
 
@@ -699,78 +773,170 @@ The policy must allow the method. Its `second_factor` is one of:
 | Passkey | Always. Underlay requires user verification, so it is device plus PIN or biometric |
 | Email code | `ForAreas`; or `WhenEnrolled` with no authenticator on |
 | Google | Same as email code |
-| Password | Same, and the request did not ask for a second factor |
+| Email code plus authenticator or recovery code | Always |
+| Password | Same as email code, and the request did not ask for a second factor |
 | Password plus authenticator or recovery code | Always |
-| Password plus email code | The policy accepts email as this account's second factor |
+| Password plus email code | The policy [accepts email](#emailed-code-as-a-second-factor) as this account's second factor |
 
-Under `ForAreas`, the first, fifth and sixth rows start a raised session and the
-rest a basic one. An action proof never starts or raises a session.
+Under `ForAreas`, a passkey or any row with two proofs starts a raised session and
+the rest a basic one. An action proof never starts or raises a session.
 
-People who sign in by emailed code and may also turn on an authenticator need
-`ForAreas`. Under `WhenEnrolled` the code alone would stop signing them in.
+Someone who signs in by emailed code and turns on an authenticator needs both under
+`WhenEnrolled`. Under `ForAreas` they need the authenticator only for areas.
+
+#### One policy from several roles
+
+The product answers for [one role at a time](#rust) and Underlay combines the
+answers. A role the product does not know counts as `SignInPolicy::default()`, and
+so does having no role. A product whose ordinary accounts have no role returns a
+named base role for them.
+
+| Field | Combined |
+| --- | --- |
+| Each method, and changing one's own address | Allowed only if every role allows it |
+| `second_factor` | `Always`, then `ForAreas`, then `WhenEnrolled` |
+| `factor_setup` | `WhileOpen`, then `AnyTime` |
+| `email_as_second_factor` | `Never`, then `WhenNoneEnrolled`, then `Always` |
+| Session limit | The lowest. No limit counts as highest |
+
+Where a list is given, the first one that any role says wins. So a role that needs a
+second factor only in its areas leaves ordinary sign-in as it was, and the area guard
+does the rest.
+
+Combining can leave no way in, for example one role with only passwords and another
+with only email entry. `check_policies` takes the role lists a product has in use. It
+names unknown roles, empty lists and combinations with no way in. The product runs it
+in its tests, and on real data before it adopts steps 2, 4 and 5.
 
 ### Flow: email entry, with or without an account
 
 States: `none` → `code sent` → `signed in` (new or existing account), or
 `expired`, `used up`, `replaced`.
 
-1. Start: fold the address, count the send, replace any live code, send.
-2. Finish: count the guess, check the code, then in one transaction claim it,
-   find or create the account, mark the address verified and start the session.
-3. New account: the product's gate runs before any row is written. A refusal
+1. Start: fold the address, count the send, send a code and return an attempt ID.
+   The reply is the same for every address. Codes sent to other browsers keep
+   working. A resend passes its attempt ID, and replaces only that code.
+2. Finish: takes the attempt ID and code. Count the guess against that attempt,
+   check the code, then in one transaction claim it, find or create the account,
+   mark the address verified and start the session.
+3. If the account has an authenticator that is needed here, finish also takes an
+   authenticator or recovery code. Without it the reply is `auth.2fa_required`,
+   and the emailed code stays usable.
+4. New account: the product's gate runs before any row is written. A refusal
    leaves the code usable, so the person can answer and retry.
-4. Two finishes with the same code: one wins. The other gets
+5. Two finishes with the same code: one wins. The other gets
    `auth.email_entry.invalid` and no session.
-5. Two different proofs racing to create one account, such as an email code and
+6. Two different proofs racing to create one account, such as an email code and
    Google: each is used once. One creates the account. The other finds it and
    signs in under the usual proof rules, or is refused by them.
 
-Refusals: `auth.email_entry.invalid` for a wrong, expired or used code, a
-disallowed role, and a suspended or deleted account;
-`auth.2fa_required`; `auth.rate_limited`; the product's own creation refusals.
+One address can have as many live codes as it can have sends in an hour. Start
+counts them under a lock on the folded address, and refuses one more with
+`auth.rate_limited`. It never closes someone else's code to make room.
+
+Refusals: `auth.email_entry.invalid` for a wrong, expired or used code, a wrong
+attempt ID, a disallowed role, and a suspended or deleted account;
+`auth.2fa_required`; `auth.2fa_invalid`; `auth.rate_limited`; the product's own
+creation refusals.
 
 | Attack | Stopped by |
 | --- | --- |
 | Finding out who has an account | Same start reply; one refusal code at finish. The two-factor and creation refusals need a correct code |
-| Guessing codes | 5 guesses per code, 5 sends per address per hour, 10-minute life, per-IP limit |
+| Guessing codes | A guess counts only against its own attempt: 5 per code, 5 sends per address per hour, 10-minute life, per-IP limit |
+| Killing someone's code by starting again or guessing wrong | A new start leaves other attempts alone, and guesses need the attempt ID |
+| Using up someone's sends | A lower limit per address and IP together, so one source cannot use them all |
 | Flooding an inbox | Send count is taken before sending, whether or not delivery works |
 | Using a code twice | One conditional claim |
-| Registering someone else's address first, then waiting for them to join | See below |
+| Old mailbox signing in while the address moves away | The address is checked again once the account is locked |
+| Registering someone else's address first, then waiting for them to join | [Unproved addresses](#unproved-addresses) |
 
-**Unproved addresses.** An address nobody has proved gives no lasting access:
+**What risk remains.** An attacker with several IP addresses can use up an address's
+sends every hour. The person can still use a code already sent, or any other method.
+Someone with only email entry has to wait, or ask support. A product that cannot
+accept this encourages a passkey.
+
+#### Unproved addresses
+
+An address nobody has proved gives no lasting access:
 
 - An account is created only after a code or Google proves the address. A
   password is added afterwards. There is no other self-service registration.
 - No method can be added until the address is verified.
 - **First proof of an existing account's address.** Email entry, a reset or a
-  Google sign-in can be that proof. The same transaction removes everything added
-  before it: passwords, passkeys, Google links and sessions. The reply says so. A
-  Google sign-in then adds, or keeps, only the link it just proved.
-- One function does this, and every flow that can verify an address calls it. A
-  new sign-in method cannot skip it.
-- A code used after a correct password verifies the address and removes nothing,
-  because the same person has shown both.
-- An authenticator is never removed this way. While one is on, email entry and
-  Google are refused with `auth.2fa_required` as an address's first proof, also
-  under `ForAreas`, so nothing is verified, joined or removed. A reset leaves the
-  authenticator on. Support sorts out the rest.
+  Google sign-in can be that proof. The same transaction removes what was added
+  before it: passwords, Google links, sessions, and passkeys that are not a second
+  factor under the account's policy. The reply says so. A Google sign-in then adds,
+  or keeps, only the link it just proved.
+- **It never removes a second factor,** and never opens the
+  [set-up window](#flow-first-enrolment-from-an-emailed-code). With one on the
+  account, a first proof goes like this:
 
-Verified means proved by a code, or by Google for that same address, for the
-address now on the account. A Google sign-in whose address differs from the
-account's proves nothing about the account's address.
+| First proof by | With a second factor on the account |
+| --- | --- |
+| Email entry | Refused with `auth.2fa_required`, under `ForAreas` too. With the account's authenticator or recovery code as well, it verifies the address and removes nothing |
+| Google | Joining is refused with `auth.2fa_required`. A Google ID already linked signs in as usual, but verifies and removes nothing |
+| Reset | Goes ahead and leaves the second factor on. The reply and an email name what stayed, so someone who does not recognise it asks support |
+
+- A refusal verifies, joins and removes nothing. Someone with a passkey signs in with
+  it instead, then verifies the address in the session.
+- **A code entered by someone already recognised** verifies the address and removes
+  nothing, because the same person has shown both. That is a code after a correct
+  password, or through `verify_email` in a live session. If the account has a second
+  factor, the session must have proved it. The email about it names every method on
+  the account.
+- One function, `address_proved`, does all this, and every flow that can verify an
+  address calls it. A new sign-in method cannot skip it.
+
+Verified means proved by a code, or by Google where Google
+[speaks for that address](#flow-google), for the address now on the account. A Google
+sign-in whose address differs from the account's proves nothing about it.
+
+**Who may set `email_verified_at`.** From step 1, only `address_proved`, or code that
+creates the account in the same transaction. Until step 4 ships that function, an
+existing account stays unverified. From step 4, a product's own reset and Google code
+calls it too, before steps 8 and 9 replace them. Otherwise a password that came from
+the mailbox could later pass for a separate proof, and older methods would never be
+cleared. Anything that changes an address clears the column, unless the same
+transaction proves the new one.
+
 Before adopting this, a product counts older accounts with a password or passkey
 and no verified address. Those people may have to set them up again once.
 
 ### Flow: one-time codes
 
-One store and one service for every emailed code. Purposes: `entry`, `login`,
-`password_reset`, `password_change`, `sensitive_action`, `email_change`, plus
-product purposes named `product.*`.
+One store and one service for every emailed code.
 
-States: `live` → `used`, `expired`, `used up` or `replaced`. One live code per
-purpose and subject. The subject is the address for `entry` and the account for
-everything else. A code records the address it went to and works only while that
-address is still the right one.
+| Purpose | Code | Action proof |
+| --- | --- | --- |
+| `entry`, `google_confirm` | To an address that may have no account | None |
+| `login` | Second step after a password | None |
+| `email_verify` | Proves the account's address in a session | None |
+| `email_new_address` | To the new address in an address change | None |
+| `password_reset` | To the account's address | For the new password only |
+| `password_set`, `password_change`, `email_change` | To the account's address | For that action |
+| `passkey_add`, `authenticator_add`, `google_add` | Same | For that action |
+| `passkey_remove`, `authenticator_remove`, `google_remove` | Same | For that action. `passkey_remove` also names the passkey |
+| `product.*` | Same | For the product's own action, with a target if it has one |
+
+No purpose covers two actions, so a proof given for something small cannot be spent
+on something bigger. `sensitive_action` is not a shared purpose, and no shared action
+accepts it. A product's own code may use it until the step that moves that action.
+
+States: `live` → `used`, `expired`, `used up` or `replaced`. The subject is the
+address for `entry` and `google_confirm`, and the account for everything else.
+
+- `entry`, `google_confirm` and `password_reset` can be started without signing in. They
+  use attempt IDs and allow several live codes, as
+  [email entry](#flow-email-entry-with-or-without-an-account) describes, so nobody can
+  kill another person's code by starting again. A reset request returns an attempt ID
+  whether or not there is an account.
+- Everything else has one live code per purpose and subject.
+- A code [stops counting](#when-a-proof-stops-counting) when the account changes.
+- `entry` and `google_confirm` codes never store an account or version, even if the
+  address has an account: it may be created, or move to another address, before the code
+  is used. Raising the version closes them by address instead. Finish claims the code
+  with the account locked, and only if it is still open, so one already being checked
+  fails too. A code to an address the account has left no longer leads to it.
 
 | Refusal | When |
 | --- | --- |
@@ -785,9 +951,10 @@ reset [hide the reason](#refusal-codes).
 
 | Attack | Stopped by |
 | --- | --- |
-| Using a code for another purpose or account | Purpose and subject are part of the lookup |
+| Using a code for another purpose, target or account | All three are part of the lookup |
 | Locking someone out by asking for codes | A capped request sends nothing and leaves the live code working |
 | Database error used to get free guesses, or to burn someone's guesses | The guess counts; on a storage failure the sign-in challenge's attempt is given back |
+| Holding a sign-in code from before the owner reset the password or signed out everywhere | That change closed every open code to the address |
 | Reading codes from storage or the mail queue | Only a hash is stored. The mail outbox holds no message body |
 
 ### Flow: passwords
@@ -797,14 +964,19 @@ reset: `requested` → `code proved` (action proof given) → `done`, or `expire
 
 - **Sign in.** Always run one hash check, even for unknown addresses. A wrong
   password is refused the same way whatever the account's state.
-- **First password.** Needs a verified address and a fresh sign-in or action
-  proof.
+- **First password.** Needs a verified address and a fresh sign-in or
+  `password_set` proof.
 - **Change.** Needs the current password, or a `password_change` action proof.
   Under `ForAreas`, an account with a second factor also needs a raised session.
 - **Reset.** Request → code → action proof → new password. Completion locks the
   account, claims the proof, stores the password, clears lockout and ends every
-  session, in one transaction. It never starts a session. A suspended account is
-  refused unless its reason is on the product's list of ones a reset may lift.
+  session, in one transaction. It never starts a session. The proof works only while
+  the address it was sent to is still the account's, and it verifies only that
+  address, as a [first proof](#unproved-addresses) if it is one. A suspended account
+  is refused unless its reason is on the product's list of ones a reset may lift.
+- **A reset code sent by support or as an invitation** carries its attempt ID in the
+  message, for the link to the reset page. The link alone does nothing: the person
+  still types the code.
 
 Policy: trim outer spaces, minimum length and strength from settings, refuse
 common passwords, optional breached-password check. Rules are checked before any
@@ -830,6 +1002,10 @@ A reset request always gets the same success reply. A reset code that fails gets
 | Password stuffing | Limits per address plus IP, lockout, IP alerts |
 | Reset as an account finder | Same reply for every address |
 | Old sessions after a change | Every change ends all sessions in the same transaction |
+| Old password checked just before a change, or waiting at the second step | The version no longer matches |
+| Reset code proved at an old mailbox, finished after the address changed | The proof names the old address and an old version |
+| Killing someone's reset code by asking again | Attempt IDs, as for email entry |
+| Guessing the current password from a stolen session | One hourly cap per account on every password guess made inside a session |
 | Two changes at once | Update applies only to the password that was checked |
 
 ### Flow: passkeys
@@ -839,6 +1015,9 @@ challenge: `open` → `claimed` or `expired`. A failed check uses it up.
 
 - **Add.** Start needs a verified address and a fresh sign-in or action proof.
   The challenge lives 15 minutes and is tied to the account and session.
+- **Discoverable passkeys.** A setting makes adding ask for a passkey that the
+  picker can find without an address. The default is to prefer one. Passkeys already
+  added keep working either way.
 - **Sign in.** Start with an address, or without one for the browser's own
   picker. Finish claims the challenge, checks the signature and starts the
   session.
@@ -854,17 +1033,16 @@ still belongs to one site:
   list is `auth.forbidden`.
 - Finish compares that origin with the request's `Origin` header and with the
   origin the browser signed. Being on the allowed list is not enough.
-- A mismatch is `auth.challenge_invalid` and uses the challenge up. Start again on
-  the site in use.
+- A mismatch uses the challenge up. Start again on the site in use.
 - Changing the RP ID makes every existing passkey useless.
 
 | Refusal | When |
 | --- | --- |
-| `auth.challenge_invalid` | Challenge is missing, old, used, or belongs to another account, session or site |
+| `auth.challenge_invalid` | Challenge is missing, old or used. In a session, also one that belongs to another account, session or site |
 | `auth.forbidden` | Start from a site not on the list |
 | `auth.passkey_registration_failed` | The new passkey does not check out, or is already registered |
-| `auth.passkey_authentication_failed` | Bad signature, site or user verification. Also a disallowed policy at sign-in |
-| `auth.passkey_credential_not_found` | The passkey is not on file |
+| `auth.passkey_authentication_failed` | Sign-in: everything that fails once the challenge is claimed and before a valid signature, plus a disallowed policy. In a session: bad signature or user verification |
+| `auth.passkey_credential_not_found` | In a session only: the passkey is not on this account |
 | `auth.passkey_counter_regression` | The counter went backwards |
 | `auth.2fa_not_set_up` | Confirming an action with no passkey on the account |
 | `auth.account_suspended`, `auth.account_deleted` | Only after a valid signature |
@@ -877,8 +1055,9 @@ still belongs to one site:
 | One of our own sites passing on a ceremony from another | The signed origin must be the one that started it |
 | Copied key | Signature counter going backwards is refused |
 | Same key on two accounts | Credential ID is unique across the product |
+| Passkey removed while a sign-in is being checked | It must still be on the account once the account is locked |
 | Stolen session adds a lasting way in | Adding needs a fresh sign-in or action proof |
-| Finding out who has passkeys | An address without passkeys gets stable decoy credential IDs made with a server key. Decoys are not perfect: ID lengths differ between makers. The picker without an address stays available |
+| Finding out who has passkeys | An address without passkeys gets stable decoy credential IDs made with a server key. Answering with a decoy, an unknown ID or a real ID and a bad signature gets the same refusal after similar work. Decoys are not perfect: ID lengths differ between makers. The picker without an address stays available |
 
 ### Flow: two-factor
 
@@ -888,27 +1067,38 @@ sign-in: `password proved` → `waiting for code` → `signed in`, or `expired`,
 
 - **Set up an authenticator.** Fresh sign-in or action proof → secret shown once,
   15-minute challenge → one correct code turns it on and returns 10 recovery
-  codes once.
+  codes once. The challenge is tied to the account and to the session, or the sign-in
+  challenge, that opened it. Finish checks the policy, the set-up window and what is
+  enrolled again.
+- **On or off.** An authenticator is on once its first code was accepted. One that was
+  never finished is off, and the next set-up replaces it. If its replay record is
+  missing, the reply is a storage failure, never "off".
+- **Turning it on must leave a [way in](#words-used-here).** Under `WhenEnrolled`,
+  someone whose only method is Google cannot turn one on until they add another,
+  because Google cannot carry the second factor.
 - **At sign-in.** Correct password → challenge (5 minutes, 10 for email) → code
   → session. The challenge is tied to a hash of IP and user agent, allows 5
   attempts, and is claimed once.
 - **Email fallback.** Swaps the challenge for an email one if the policy allows.
 - **First set-up.** For an account that must have a second factor, may not use
-  email for it, and has no authenticator or passkey yet: password plus email code
-  opens a set-up challenge, not a session. Adding a method finishes the sign-in.
-  `ForAreas` uses [its own first enrolment](#flow-first-enrolment-from-an-emailed-code).
+  email for it, and has none yet: password plus email code opens a set-up challenge,
+  not a session. Adding a method finishes the sign-in. This works only while the
+  [set-up window](#flow-first-enrolment-from-an-emailed-code) is open, whatever
+  `factor_setup` says. `ForAreas` enrols inside a session instead.
 - **Turn off.** Needs an action proof.
 
 | Refusal | When |
 | --- | --- |
 | `auth.2fa_required` | A one-request sign-in without the second factor, or one that cannot carry it |
 | `auth.2fa_invalid` | Wrong, old or replayed code, including an emailed one, or a wrong or used recovery code |
-| `auth.challenge_invalid` | Challenge is missing, old, used or from another browser; set-up when already on |
+| `auth.challenge_invalid` | Challenge is missing, old, used, or from another browser or session; set-up when already on |
 | `auth.rate_limited` | 5 attempts used, or an hourly cap on guesses or sends |
 | `auth.email_send_failed` | The sign-in code could not be sent |
 | `auth.2fa_not_set_up` | Asking to confirm with an authenticator that is off |
 | `auth.forbidden` | Email fallback the policy does not allow |
-| `auth.email_not_verified`, `auth.recent_sign_in_required`, `auth.mfa_required`, `auth.mfa_enrolment_closed` | Setting up without what it needs |
+| `auth.email_not_verified`, `auth.recent_sign_in_required`, `auth.mfa_required` | Setting up without what it needs |
+| `auth.mfa_enrolment_closed` | The set-up window is closed. At sign-in, only after a correct password |
+| `auth.sign_in_method.last_method` | Turning it on would leave no way in |
 | `auth.sensitive_action.proof_invalid` | Turning off without a good proof |
 | `auth.last_mfa_factor` | Turning off the last second factor when the policy needs one |
 
@@ -917,19 +1107,33 @@ code, so the reply does not say which kind was tried.
 
 | Attack | Stopped by |
 | --- | --- |
-| Guessing six digits | 5 per challenge and an hourly cap per account, so new challenges don't help |
+| Guessing six digits | 5 per challenge, and one hourly cap per account on every authenticator and recovery guess: at sign-in, in email entry, when raising and in `prove` |
+| Using up the hourly cap to keep the owner out | Guessing needs the password, the mailbox or a live session first. A reset or ending sessions takes that away, and a passkey is not affected |
 | Replaying a code | Last used time step only moves forward |
 | Using a recovery code twice | Hash removed by conditional update |
 | Skipping the step with a request flag | A flag can only ask for more, never less |
-| Using first set-up to get round the rule | Offered only while nothing is enrolled. A support reset brings it back, so support checks identity first |
-| Taking over the mailbox | `email_as_second_factor` is `Never` by default, so a code alone cannot replace the authenticator |
+| Using first set-up to get round the rule | Needs nothing enrolled and an open window. A reset by code opens no window, and leaves a second factor on |
+| Finishing an old invitation or set-up | The window closes. Only support opens it again, after an identity check |
+| Finishing set-up from another session | The challenge belongs to one session or sign-in |
+| Taking over the mailbox | `email_as_second_factor` is `Never` by default, so codes alone cannot stand in for the second factor |
 
-**Emailed code in place of an authenticator.** It is a policy setting with `Never`
-as the default. A product may allow it for ordinary accounts, which helps someone
-who lost their authenticator and makes the mailbox the only thing that matters.
-For an account with staff access it stops once an authenticator is enrolled: the
-policy says `Never` or `WithoutAuthenticator`, not `Always`. Someone who loses
-theirs uses a recovery code or a support reset. (Tom, 2026-12-22.)
+#### Emailed code as a second factor
+
+The policy setting `email_as_second_factor` decides, everywhere a second factor is
+asked for: sign-in, raising a session, action proofs and changes to methods.
+
+| Value | An emailed code counts |
+| --- | --- |
+| `Never`, the default | Never |
+| `WhenNoneEnrolled` | Only while the account has no second factor. That means no authenticator and, under `Always` and `ForAreas`, no passkey |
+| `Always` | Always |
+
+A product may accept an emailed code for one group of people and refuse it for
+another. Accepting it helps someone who lost their authenticator, and makes the
+mailbox the only thing that matters. For an account with staff access it stops
+counting once a stronger factor is enrolled, so its policy says `Never` or
+`WhenNoneEnrolled`. Someone who loses theirs uses a recovery code or a support reset.
+(Tom, 2026-12-22.)
 
 ### Flow: raising a live session
 
@@ -950,15 +1154,20 @@ passkey adds `challenge sent` before `raised`.
 
 - **How long.** 12 hours from the proof, or until the session ends if sooner. Then
   the session is basic again; it does not end. Proving again restarts the time.
-- **Refresh** copies `auth_methods` unchanged. It never extends or ends a raise,
-  and neither does a replay.
-- **Enrolling** a second factor also raises the session it was enrolled in.
+- **Refresh** never writes `auth_methods` or `authenticated_at`, and replies with what
+  the row holds. So it cannot extend, end or bring back a raise, and neither can a
+  replay.
+- **Enrolling** a second factor also raises the session it was enrolled in. Under
+  `WhenNoneEnrolled`, a raise that an emailed code gave to any session then stops
+  counting.
 - **Losing a factor.** Removing a second factor makes the account's other sessions
-  basic. A support reset ends them.
+  basic. A support reset ends them. Raising and lowering both lock the session row
+  and need it live.
 - **One session only.** Other sessions stay as they were. Sites that share a
   session share its raise.
 - **The check.** The product's guard on each area calls `require_second_factor`.
-  It reads the stored session on every request, never a token claim.
+  It reads the stored session on every request, never a token claim, and needs the
+  session to be [live](#flow-session-limits-and-ending-sessions).
 
 | | Raise | Action proof |
 | --- | --- | --- |
@@ -974,19 +1183,20 @@ sign-in.
 | --- | --- |
 | `auth.mfa_required` | Area: the session is basic and a second factor is enrolled |
 | `auth.mfa_enrolment_required` | Area: none is enrolled, and one can be now |
-| `auth.mfa_enrolment_closed` | Area: none is enrolled, and [first enrolment](#flow-first-enrolment-from-an-emailed-code) is closed |
+| `auth.mfa_enrolment_closed` | Area: none is enrolled, and the [set-up window](#flow-first-enrolment-from-an-emailed-code) is closed |
 | `auth.2fa_not_set_up` | Raising with a method that is not enrolled |
 | `auth.2fa_invalid` | Wrong, old or used code |
 | `auth.challenge_invalid`, `auth.passkey_*` | As for [passkeys](#flow-passkeys) |
 | `auth.forbidden` | An emailed code the policy does not accept here |
-| `auth.rate_limited` | The hourly cap on guesses, shared with sign-in |
+| `auth.rate_limited` | The account's [hourly cap on guesses](#flow-two-factor) |
 | Session refusals, `auth.account_suspended`, `auth.account_deleted` | The session or account is no longer good |
 
 | Attack | Stopped by |
 | --- | --- |
-| Stolen mailbox used to open an area | An emailed code alone only starts a basic session |
+| Stolen mailbox used to open an area | An emailed code alone only starts a basic session. Where the policy accepts email as a second factor, a reset and a code raise it: with `WhenNoneEnrolled` until a factor is enrolled, with `Always` at any time |
+| Refresh bringing back a raise after the factor was removed | Refresh does not write those columns |
 | Copied tokens used after the owner raises the session | The raise rotates the refresh token, so an old copy ends the session at its next use outside the replay window. A copied access token shares the raise until it expires, 15 minutes by default: the cost already accepted for [session-scoped access tokens](#jwt-and-session-contract) |
-| Guessing codes from a basic session | One hourly cap per account, for sign-in and raising together |
+| Guessing codes from a basic session | The same hourly cap as sign-in |
 | Finishing someone else's challenge | Tied to account, session and site |
 | Raising while being suspended or losing a role | Account lock, and the session must still be live |
 | Raised session left open | The raise lapses; shared devices also have idle and end times |
@@ -994,45 +1204,60 @@ sign-in.
 
 ### Flow: first enrolment from an emailed code
 
-Under `ForAreas` a person may have no password, so an emailed code is all they can
-show when they enrol their first second factor. If their role opens areas, that
-is only allowed for a limited time.
+Until someone has a second factor, their mailbox is all that protects adding the
+first one. So that is only allowed for a limited time, the **set-up window**. It
+applies under `Always`, where set-up [finishes a sign-in](#flow-two-factor), and under
+`ForAreas`, where it happens inside a session.
 
 States: `closed` → `open` → `enrolled`, or `closed` again when time runs out.
 
-1. The product grants the role and calls `open_factor_setup` in the same
-   transaction. It emails the person. With no second factor on the account, it
-   opens enrolment for 7 days. Otherwise enrolment stays closed, and it returns
-   what is there with dates, which the product shows to whoever is granting the
-   role.
-2. The person signs in with an emailed code. Within the 15 minutes of a fresh
-   sign-in, they enrol an authenticator or passkey.
-3. In one transaction, with the account locked: check that enrolment is open and
-   nothing is enrolled, store the factor, close enrolment and raise the session.
-4. The person is told by email. The product hears through `changed` and must tell
+1. Only `open_factor_setup` opens the window. The product calls it in the same
+   transaction when it creates an account that needs a second factor, grants a role
+   that does, or resets someone's second factor after checking who they are. Those
+   actions never open it on their own, and say in their reply that it is closed.
+2. With no second factor on the account, it opens for 7 days and the product emails
+   the person. Otherwise it stays closed, and the call returns what is there with
+   dates, which the product shows to whoever is granting the role.
+3. The person signs in. Under `ForAreas` they enrol an authenticator or passkey
+   within the 15 minutes of a fresh sign-in. Under `Always` they do it before the
+   session starts.
+4. In one transaction, with the account locked: check that the window is open and
+   nothing is enrolled, store the factor, close the window and raise or start the
+   session.
+5. The person is told by email. The product hears through `changed` and must tell
    whoever granted the role, because a mailbox thief can delete the email.
-5. If time ran out, support checks identity and calls `open_factor_setup` again.
-   Nothing else reopens it: not a role change, and not a two-factor reset.
+6. If time ran out, support checks identity and calls `open_factor_setup` again.
 
-An account whose policy says `factor_setup: AnyTime`, for people with no areas,
-can enrol whenever a fresh sign-in allows.
+`factor_setup: AnyTime` lets someone enrol from any fresh sign-in, for people with no
+areas or whose policy accepts email as the second factor. It never lets set-up finish
+a sign-in outside the window.
+
+**People already there when a product adopts this.** `open_factor_setup_for_existing`
+opens the window, one account at a time, for each active account whose policy needs a
+second factor, that has none, and whose window was never opened. The product runs it
+just before the release that first enforces the window, and again just after for
+accounts the old build made in between. Repeating it extends nothing. The product
+emails those people first, and gives support a list of who is left when the window
+closes. Support can let in anyone who missed it. While it is open, the mailbox is
+enough for those accounts, as below.
 
 | Refusal | When |
 | --- | --- |
-| `auth.mfa_enrolment_closed` | Enrolment was never opened, or time ran out |
+| `auth.mfa_enrolment_closed` | The window was never opened, or time ran out |
 | `auth.mfa_required` | Something is enrolled already, so that must be proved |
 | `auth.recent_sign_in_required`, `auth.email_not_verified` | As for adding any method |
 
 | Attack | Stopped by |
 | --- | --- |
 | Mailbox stolen after the person enrolled | A second factor is needed for every later change |
-| Mailbox of someone who never enrolled | Enrolment closes after 7 days |
+| Mailbox of someone who never enrolled | The window closes after 7 days, for an unfinished invitation too |
+| Proving an old account's address to get to first enrolment | A [first proof](#unproved-addresses) leaves the second factor on and opens nothing |
 | Thief and owner enrolling at once | Account lock; one wins and the other is refused |
 | Factor planted before the role was granted | Existing factors are shown to whoever grants the role |
 | Removing the factor to start again | The last one cannot be removed, and removal never reopens enrolment |
 
-**What risk remains.** Someone who holds the mailbox while enrolment is open, and
-acts first, gets the role's areas until somebody acts on the notice. So does
+**What risk remains.** Someone who holds the mailbox while the window is open, and
+acts first, gets what the role opens until somebody acts on the notice. So does
 someone whose earlier planted factor is not questioned at the grant. A product
 that cannot accept this checks the enrolled factor with the person before it
 grants the role.
@@ -1040,28 +1265,52 @@ grants the role.
 ### Flow: Google
 
 States: `started` (15-minute challenge) → `returned` → `signed in` or `linked`,
-or `refused`, `expired`.
+or `code sent` → `signed in`, or `refused`, `expired`.
 
-Finish claims the challenge, swaps the code with Google and reads the profile.
-A known Google ID signs in to its account. An unknown one joins the account with
-the same Google-verified address, or creates one through the product's gate.
+- **Start** sets a short-lived `HttpOnly`, `Secure`, `SameSite=Lax` cookie and stores
+  its hash in the challenge. A second start in the same browser reuses the cookie's
+  value, so two tabs both work. A link challenge also stores the account and session,
+  and claims any proof it needs.
+- **Finish** needs the state and the cookie. It claims the challenge, swaps the code
+  with Google and reads the profile. A client that is not a browser holds the
+  cookie's value itself, under the rules for [body mode](#web).
+- **Known Google ID:** signs in to its account, whatever its address now is. Google's
+  account ID is the key, never the address.
+- **Unknown Google ID:** joins the account with the same address, or creates one
+  through the product's gate.
 
-If that address was not yet verified on the account, this is its first proof, and
-the [unproved-address rule](#flow-email-entry-with-or-without-an-account) applies
-before the link is checked or added. It all happens in the sign-in transaction,
-so a refusal joins, verifies and removes nothing.
+**When Google speaks for an address.** Only if Google marks it verified, and either it
+ends in `@gmail.com` or Google also returns a hosted domain (`hd`). Google
+[says](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
+that for any other address the mailbox may have changed hands since, and advises
+another check. So joining, creating and first proof then need a code sent to
+that address as well. Finish replies with an attempt ID, the same whether or not there
+is an account, and `google_confirm` takes the ID and code in the same browser. Without
+the code, a known Google ID still signs in, but verifies nothing.
+
+**Joining adds a lasting method.** If the account has a second factor, joining is
+refused with `auth.2fa_required`. The person signs in another way and links Google
+from a session that has proved it. Every join sends the notice for an added method.
+
+If the address was not yet verified on the account, this is its
+[first proof](#unproved-addresses). That runs before the link is checked or added. It
+all happens in the sign-in transaction, so a refusal joins, verifies and removes
+nothing.
 
 Refusals: `auth.challenge_invalid`, `auth.oauth_error`,
 `auth.oauth_access_denied`, `auth.oauth_already_connected`, `auth.2fa_required`
-(authenticator enrolled, or the policy needs more), `auth.account_suspended`,
+(joining with a second factor on the account, or the policy needs more),
+`auth.email_entry.invalid` (the code after Google), `auth.account_suspended`,
 `auth.account_deleted`, `auth.rate_limited`, `auth.bad_request` (Google is not set
 up), and the product's creation refusals.
 
 | Attack | Stopped by |
 | --- | --- |
-| Feeding someone another person's Google reply | One-use state value and PKCE, checked before anything else |
+| Signing someone in to the attacker's account, or linking the attacker's Google account to theirs, by sending them a callback link | Finish needs the cookie from the browser that started. A link also needs the same session. One-use state and PKCE come on top |
 | Joining an account through an unverified Google address | Only an address Google marks verified can join or create |
-| Setting up an account on someone's address, then waiting for them to use Google | First proof of the address removes the older password, passkeys, links and sessions |
+| Former owner of an address using an old Google account | Google does not speak for that address, so a code to today's mailbox is needed too |
+| Mailbox thief joining their own Google account to keep access | Refused if there is a second factor. Otherwise the person is told, and can remove it |
+| Setting up an account on someone's address, then waiting for them to use Google | [First proof](#unproved-addresses) removes what was set up before, or is refused if a second factor is on |
 | One Google account on two accounts | Google ID is unique across the product |
 | Swapping the linked Google account | On a verified address, an existing link must match the Google ID |
 
@@ -1073,24 +1322,24 @@ States: `locked out` → `proved another way` or `identity checked by support` �
 | Lost | Way back |
 | --- | --- |
 | Password | Reset by code |
-| Authenticator | Recovery code, email fallback if allowed, or support reset |
-| Passkey | Any other method |
+| Authenticator | Recovery code, passkey, email fallback if allowed, or support reset |
+| Passkey | Any other way in. If it was the only second factor, support reset |
 | Mailbox | Sign in another way and [change the address](#flow-adding-removing-and-changing-methods), or support |
 | Everything | Support, after the product's own identity check |
 
-Support functions: unlock, reset two-factor (optionally passkeys), reopen first
-enrolment, change the address, send a reset code, end sessions. They run inside
+Support functions: unlock, reset two-factor (optionally passkeys), open the
+set-up window, change the address, send a reset code, end sessions. They run inside
 the product's admin transaction with the account locked. The product checks who
 may do it and writes the reason and audit row in that transaction. Each returns
-what it changed. A two-factor reset ends every session. There is no function that
+what it changed. A two-factor reset ends every session and leaves the
+[set-up window](#flow-first-enrolment-from-an-emailed-code) closed, so support opens
+it in the same transaction if the person must enrol again. There is no function that
 signs support staff in as someone else.
 
 A support address change leaves the new address unverified, ends every session and
 sends the old address a notice. The person's first proof of it clears older
-methods, under the
-[unproved-address rule](#flow-email-entry-with-or-without-an-account). If an
-authenticator is on, or areas need a new first enrolment, support resets or
-reopens that too.
+methods, under the [unproved-address rule](#unproved-addresses). If a second
+factor is on that the person no longer has, support resets it too.
 
 Self-service refusals are those of the flow used: passwords, two-factor or codes.
 Support functions refuse with:
@@ -1111,7 +1360,8 @@ The product's admin route decides what its staff see, and keeps its own codes fo
 | Talking support into a reset | Identity check is the product's job. The reset gives no session, ends existing ones and emails the person |
 | Support staff resetting a higher role | The product checks rank before calling, under the same lock |
 | Rogue support staff taking an account | They never see a code, password or token. Reason and audit row commit with the change or nothing does |
-| Reset by code after stealing a mailbox | Reset gives no session, and an authenticator stays on. A policy that accepts email in its place gives that protection up |
+| Reset by code after stealing a mailbox | Reset gives no session, and the second factor stays on. A policy that accepts email in its place gives that protection up |
+| Using something proved before support stepped in | Every support change here except unlocking and opening set-up puts [earlier proofs](#when-a-proof-stops-counting) out of date |
 | Guessing or reusing a recovery code | Same limits as authenticator codes; one use |
 | Flooding someone with reset codes | Per-address and per-account send limits |
 
@@ -1127,13 +1377,13 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
   `auth.mfa_required`. This covers every change below and a first password.
 - **Add:** verified address, plus a fresh sign-in or action proof. The other
   sessions stay. The person is told by email. A first second factor may also need
-  [enrolment to be open](#flow-first-enrolment-from-an-emailed-code).
+  an open [set-up window](#flow-first-enrolment-from-an-emailed-code).
 - **Remove:** always an action proof, claimed in the same transaction as the
   removal, with the account locked. A refused removal leaves the proof usable.
   The person is told by email.
-- **Last way in:** cannot be removed. An email code counts as a way in only if
-  the policy allows email entry. Turning off an authenticator is exempt, because
-  it is not a way in by itself.
+- **Last [way in](#words-used-here):** cannot be removed. What is left must be able to
+  satisfy the policy, including any second factor it asks for. Turning off an
+  authenticator is exempt, because it is not a way in by itself.
 - **Last second factor:** cannot be removed if the policy needs one that email
   cannot replace. Add another first.
 - **Change address:** a fresh sign-in, an `email_change` action proof from a method
@@ -1143,6 +1393,11 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
 **The address-change proof.** The request claims the proof before any code is
 sent, and opens a 10-minute challenge holding the session, the new address and the
 code. Only that session can confirm.
+
+**A new address that is taken** gets the same reply. Its mailbox is sent a notice
+instead of a code, counted as a send, and a code nobody is told is stored, so confirm
+fails like any wrong code. Only someone who enters a correct code learns that the
+address cannot be used, because it was taken in the meantime.
 
 If two rows fit, the lower one applies.
 
@@ -1154,20 +1409,24 @@ If two rows fit, the lower one applies.
 | No access to the old mailbox | Another method from the row that fits |
 | No working method | None. Support checks identity and changes the address |
 
-Action proofs live 5 minutes, work once, and are tied to account, purpose and
-the session that earned them. A password reset proof has no session.
+Action proofs live 5 minutes, work once, and are tied to account,
+[purpose](#flow-one-time-codes), target and the session that earned them. An action
+with two steps claims its proof at the first, and its challenge carries on from there.
+Only a `password_reset` proof may have no session. For any other purpose a missing
+session is refused, whoever wrote the row.
 
 | Refusal | When |
 | --- | --- |
 | `auth.recent_sign_in_required` | Sign-in is not fresh and no proof was sent |
-| `auth.sensitive_action.proof_invalid` | A proof was sent, or is required, and is missing, old, used, or for another account, purpose or session |
+| `auth.sensitive_action.proof_invalid` | A proof was sent, or is required, and is missing, old, used, out of date, or for another account, purpose, target or session |
 | `auth.email_not_verified` | Adding a method before the address is verified |
-| `auth.mfa_required`, `auth.mfa_enrolment_closed` | A second factor must be proved first; first enrolment is not open |
+| `auth.mfa_required`, `auth.mfa_enrolment_closed` | A second factor must be proved first; the set-up window is closed |
 | `auth.sign_in_method.last_method` | Removing the last way in |
 | `auth.last_mfa_factor` | Removing the last second factor the policy needs |
 | `auth.oauth_not_connected` | No Google link to remove |
 | `auth.email_change.not_allowed` | The policy says no |
-| `auth.email_change.same_address`, `.address_unavailable` | New address is the current one, or cannot be used |
+| `auth.email_change.same_address` | At start: it is the current address |
+| `auth.email_change.address_unavailable` | At confirm, after a correct code: it was taken meanwhile |
 | The [one-time code](#flow-one-time-codes) refusals | Address change: code is wrong, missing, old or used up, over the send limit, or not sent |
 
 Removing a passkey or authenticator that is not there succeeds, changes nothing
@@ -1178,12 +1437,14 @@ A missing `If-Match` gets the product's usual 428 reply, and a stale one 412.
 | Attack | Stopped by |
 | --- | --- |
 | Stolen session adds, removes or changes a method | Fresh sign-in or a proof the session alone cannot give; notice by email |
-| Reusing a proof, or one from another session | One conditional claim tied to account, purpose and session |
+| Reusing a proof, or one from another session | One conditional claim tied to account, purpose, target and session |
+| Spending a proof for one action on another | Each action has its own purpose |
+| Guessing a code or password through `prove` | The same hourly caps as [authenticator](#flow-two-factor) and [password](#flow-passwords) guesses elsewhere |
 | Two removals at once leaving no way in | Account lock; the check runs under it |
 | Removing another person's passkey | Looked up by account and passkey together |
 | Moving the account to a stranger's address | A proof from a method already on the account, a code to the new address, and a notice to the old one |
 | Mailbox thief changing methods on an account with a second factor | An emailed code does not count there unless the policy says so |
-| Finding accounts through address change | One "cannot be used" refusal, which never says why; hourly send limit |
+| Finding accounts through address change | A taken address gets the same reply as a free one, and its mailbox gets a notice; hourly send limit |
 | Two people claiming one address | Unique address index; the loser is refused and nothing changes |
 | Changing the address with a code sent to an older choice | The code works only for the address it was sent to |
 
@@ -1191,9 +1452,10 @@ A missing `If-Match` gets the product's usual 428 reply, and a stale one 412.
 
 States: `live` → `expired` or `ended` (with a reason). Neither comes back.
 
-- A session is **live** only if all of these hold: it is active, its refresh
-  token has not expired, its latest end has not passed, and it is inside its idle
-  time. One shared SQL condition says this. The limit, refresh, session list and
+- A session is **live** only if all of these hold: `is_active` is true and `status`
+  is `active`, its refresh token has not expired, its latest end has not passed, and
+  it is inside its idle time. One shared SQL condition says this. Access-token
+  checks, `require_second_factor`, raising, refresh, the limit, the session list and
   counts all use it.
 - Latest end is `absolute_expires_at`, or `created_at` plus the setting when
   null. Idle time runs from `last_used_at`; null means no idle limit.
@@ -1273,12 +1535,10 @@ States: `invited` (no credentials) → `password set by code` → `password prov
 `second factor proved` → `signed in`. A passkey goes straight to `signed in`.
 
 - Policy comes from stored roles, never from the request.
-- An account with several roles gets the strictest answer to each rule, with one
-  exception: a role that needs a second factor only in its areas adds nothing to
-  the sign-in rule. `Always` wins if any role says it, then `ForAreas`, then
-  `WhenEnrolled`. Ordinary pages stay open and the area guard does the rest.
-- Inviting staff is: product creates the account with no credentials, then sends
-  a reset code. First use verifies the address.
+- An account with several roles gets [one combined policy](#one-policy-from-several-roles).
+- Inviting staff is: the product creates the account with no credentials, opens the
+  [set-up window](#flow-first-enrolment-from-an-emailed-code), then sends a reset code.
+  First use verifies the address. A new code can be sent while the window is open.
 
 | Refusal | When |
 | --- | --- |
@@ -1293,9 +1553,9 @@ States: `invited` (no credentials) → `password set by code` → `password prov
 | Finding out which addresses are staff | Email entry gives staff the same refusal as a wrong code. The second-factor step appears only after a correct password |
 | Sending a flag to skip the second factor | Roles are read from storage |
 | Promotion or demotion during sign-in or after | Roles are read under the lock; a role change ends sessions |
-| A new role nobody wrote a policy for | Unknown role gets the strictest policy |
-| Taking over an invitation | It is a reset code: one use, 10 minutes, to the invited mailbox. The second factor still applies |
-| Taking over a staff mailbox | Once an authenticator is enrolled, an emailed code is not a second factor. See [two-factor](#flow-two-factor) |
+| A new role nobody wrote a policy for | The product returns nothing for it, and Underlay uses the strictest policy |
+| Taking over an invitation | It is a reset code: one use, 10 minutes, to the invited mailbox. The second factor can only be set up while the window is open |
+| Taking over a staff mailbox | Once a second factor is enrolled, an [emailed code](#emailed-code-as-a-second-factor) does not stand in for it, and proving the address does not remove it |
 
 ### Stored Shapes
 
@@ -1318,43 +1578,67 @@ once.
   `auth.users` is allowed if it has a default. Underlay never reads or writes it.
 - Underlay ships numbered migrations. Products copy them into their own
   migration folder. At start-up a schema check lists anything missing and stops.
+- The lists below are complete. A product may keep extra indexes that are not unique,
+  and its own length checks.
 
-**Moving from the plural names.** Step 1 does all of this in one migration:
+**Moving to these shapes.** Step 1 does all of this in one migration:
 
 - Rename `credentials`, `sessions`, `auth_state`, `verification_sessions`,
   `login_attempts` and `security_alert_events` where they exist. Create what is
   missing.
-- Add any missing `auth.users` columns from the table below.
-- Replace a unique index on `lower(email)` with the one below. First count
-  addresses that would clash, or that hold capitals outside `A`–`Z`.
+- Add the missing columns and indexes below, and loosen what the tables say is
+  nullable.
+- Replace every existing uniqueness rule on the address with the one below, including
+  a plain `UNIQUE` on `email`. First count addresses that would clash, have outer
+  spaces, or hold capitals outside `A`–`Z`. SQL that names the old rule in
+  `ON CONFLICT` changes first.
+- Stop if a Google link or passkey has no ID, or two links share a Google ID.
+- Delete authenticators that were never finished. Give a finished one with no
+  `auth.totp_credential` row an empty one, so it stays on, without recovery codes.
+- Where a session's `is_active` and `status` disagree, end it.
 - Copy a product's own second-factor columns on the session into `auth_methods`.
   Drop them once nothing reads them.
 - `email_verified_at` starts empty, so the next emailed sign-in counts as a
-  [first proof](#flow-email-entry-with-or-without-an-account) and clears older
-  passwords and passkeys. Fill it only from evidence that a code was used at that
-  address.
+  [first proof](#unproved-addresses) and clears older passwords and some passkeys.
+  Fill it only from evidence that a code was used at that address.
+- Report how many accounts have no verified address, and how many of those have a
+  passkey as their only second factor. They keep it, and must sign in with it.
 
 A rename is the one change here that the previous build cannot run on. A product
 with no live users goes back by resetting its data. One with live users agrees
 another way back before it starts.
 
+In the tables below, "now" means a default of `now()`. Every `user_id` is a foreign
+key to `auth.users (id)` with `ON DELETE CASCADE`. A `session_id` has no foreign key:
+the flow checks that the session is live, and deleting an old session then never locks
+these rows.
+
 #### Accounts: `auth.users`
 
-| Column | Notes |
-| --- | --- |
-| `id`, `email`, `status`, `created_at`, `updated_at` | As today. Address unique on `lower(email COLLATE "C")`; trimmed, and only `A`–`Z` folded |
-| `suspension_reason` | As today. Product text |
-| `email_verified_at`, `provider_verified_email` | As today |
-| `failed_login_count`, `lockout_until` | As today |
-| `factor_setup_until` | New, null. [First enrolment](#flow-first-enrolment-from-an-emailed-code) is open until then |
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | None | Primary key |
+| `email` | `TEXT` | No | None | Trimmed, and only `A`–`Z` folded |
+| `status` | `TEXT` | No | `active` | `CHECK`: `active`, `suspended`, `deleted` |
+| `suspension_reason` | `TEXT` | Yes | None | Product text |
+| `email_verified_at` | `TIMESTAMPTZ` | Yes | None | When the current address was [proved](#unproved-addresses) |
+| `provider_verified_email` | `TEXT` | Yes | None | Address on the linked Google account, folded. Shown to the person, never used to find an account |
+| `failed_login_count` | `INTEGER` | No | `0` | |
+| `lockout_until` | `TIMESTAMPTZ` | Yes | None | |
+| `factor_setup_until` | `TIMESTAMPTZ` | Yes | None | New. The [set-up window](#flow-first-enrolment-from-an-emailed-code) is open until then. Null means never opened. Closing it, or a two-factor reset, sets the time to now |
+| `security_version` | `INTEGER` | No | `0` | New. See [When a proof stops counting](#when-a-proof-stops-counting) |
+| `created_at`, `updated_at` | `TIMESTAMPTZ` | No | now | |
+
+Unique index: `lower(email COLLATE "C")`. It is the only uniqueness rule on the
+address.
 
 That is the whole Underlay-owned set. `role` and `display_name` are not in it.
 
 **Role.** Underlay's first migration gave `auth.users` a `role` column with a
 default and a list of role names from one product. Step 1 drops that default, that
 list and the `NOT NULL`. After it, no role name is left in the canonical schema or
-in any query a flow runs. Underlay does not drop the column, because that could
-lose a product's data, and the schema check does not ask for it.
+in any query a flow or clean-up job runs. Underlay does not drop the column, because
+that could lose a product's data, and the schema check does not ask for it.
 
 - A product that keeps its role there owns the column, default and list. Its
   version of the step 1 migration leaves them as they are.
@@ -1376,9 +1660,38 @@ means making `email` nullable, which is a breaking release.
 
 #### Credentials: `auth.credential`, `auth.totp_credential`
 
-Unchanged, plus one unique index on the Google user ID. At most one password,
-authenticator and Google link per account, and any number of passkeys.
-`secret_encrypted` holds a password hash or a value in the `enc:v1:` format.
+`auth.credential`:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | None | Primary key |
+| `user_id` | `UUID` | No | None | |
+| `type` | `TEXT` | No | None | `CHECK`: `password`, `totp`, `passkey`, `oauth_google` |
+| `secret_encrypted` | `TEXT` | No | None | Password hash, or a value in the `enc:v1:` format |
+| `metadata` | `JSONB` | No | None | |
+| `verified` | `BOOLEAN` | No | `true` | False means not finished, which every flow reads as not there |
+| `display_name` | `TEXT` | Yes | None | The person's label for a passkey |
+| `created_at`, `updated_at` | `TIMESTAMPTZ` | No | now | |
+| `last_used_at` | `TIMESTAMPTZ` | Yes | None | |
+
+- Two new `CHECK`s: a `passkey` row has a non-empty `metadata->>'credential_id'`, and
+  an `oauth_google` row a non-empty `metadata->>'google_user_id'`. Migration `0003`,
+  which settles those names, comes first.
+- Unique indexes: `user_id` for each of `password`, `totp` and `oauth_google`;
+  `metadata->>'credential_id'` for passkeys; `metadata->>'google_user_id'` for Google
+  links, new. So an account has at most one password, authenticator and Google link,
+  and any number of passkeys.
+- Indexes: `user_id`; `type`.
+
+`auth.totp_credential`:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `credential_id` | `UUID` | No | None | Primary key. Foreign key to `auth.credential (id)`, `ON DELETE CASCADE` |
+| `last_counter` | `BIGINT` | No | `0` | Last time step used |
+| `backup_code_hashes` | `JSONB` | No | None | Recovery codes left, as SHA-256 |
+
+Turning an authenticator on writes both rows in one transaction.
 
 Grows by: a new `type` value and, if needed, a side table like
 `totp_credential`. The `enc:` version allows a new key or cipher without a new
@@ -1387,41 +1700,155 @@ the next sign-in.
 
 #### Challenges
 
-| Table | Holds | Change |
-| --- | --- | --- |
-| `auth.email_code` | Every emailed code: `id`, `user_id` (null for `entry`), `email`, `purpose`, `code_hash`, `attempts`, `max_attempts`, `expires_at`, `used_at`, `created_at` | New. Replaces any older email-code tables |
-| `auth.state` | Sign-in, passkey, authenticator set-up, Google and address-change steps in progress | None |
-| `auth.verification_session` | Action proofs | Adds `session_id`, null for a reset proof, which has no session. Allows method `password`. Allows `verified_email` for any emailed code. Step 1 drops every `CHECK` that lists purposes or ties `verified_email` to one purpose |
-| `auth.rate_limit_counters` | All send and guess limits | Also replaces older hourly tables. Addresses in keys are keyed hashes |
+`auth.email_code`, new. It holds every emailed code and replaces older email-code
+tables:
 
-`auth.email_code` has two unique indexes on live rows: purpose plus folded
-address where `user_id` is null, and purpose plus account where it is not.
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | `gen_random_uuid()` | Primary key. Also the attempt ID, so it is random, never time-ordered |
+| `user_id` | `UUID` | Yes | None | Null for `entry` and `google_confirm`, always. Set for every other purpose |
+| `email` | `TEXT` | No | None | Where the code went, folded |
+| `purpose` | `TEXT` | No | None | [The list](#flow-one-time-codes) |
+| `target_id` | `TEXT` | Yes | None | What the action is on, copied to the action proof |
+| `code_hash` | `TEXT` | No | None | Argon2 |
+| `security_version` | `INTEGER` | Yes | None | The account's when sent. Null when `user_id` is |
+| `attempts` | `INTEGER` | No | `0` | |
+| `max_attempts` | `INTEGER` | No | `5` | |
+| `expires_at` | `TIMESTAMPTZ` | No | None | |
+| `used_at` | `TIMESTAMPTZ` | Yes | None | Used, replaced or put out of date |
+| `created_at` | `TIMESTAMPTZ` | No | now | |
+
+- `CHECK`: `user_id` and `security_version` are both null or both set.
+- Unique index: `(user_id, purpose)` where `user_id` is not null, `used_at` is null and
+  `purpose` is not `password_reset`.
+- Indexes, not unique: `(purpose, lower(email COLLATE "C"))` where `user_id` and
+  `used_at` are null, which finds, counts and closes `entry` and `google_confirm` codes;
+  `user_id` where it is not null;
+  `expires_at`.
+
+`auth.state` holds sign-in, passkey, authenticator set-up, Google and address-change
+steps in progress. It is deleted when claimed:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | None | Primary key |
+| `user_id` | `UUID` | Yes | None | Set whenever the account is known |
+| `session_id` | `UUID` | Yes | None | New. The session that started it, if one did |
+| `security_version` | `INTEGER` | Yes | None | New. Set with `user_id` |
+| `state_type` | `TEXT` | No | None | |
+| `state` | `JSONB` | No | None | |
+| `created_at` | `TIMESTAMPTZ` | No | now | |
+| `expires_at` | `TIMESTAMPTZ` | No | None | |
+
+Indexes: `user_id`; `expires_at`; `state_type`.
+
+`auth.verification_session` holds action proofs:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | `gen_random_uuid()` | Primary key |
+| `user_id` | `UUID` | No | None | |
+| `session_id` | `UUID` | Yes | None | New. The session that earned it. Null only for `password_reset` |
+| `purpose` | `TEXT` | No | None | |
+| `target_id` | `TEXT` | Yes | None | New |
+| `method` | `TEXT` | No | None | Now also `password` |
+| `verified_email` | `TEXT` | Yes | None | The address, if an emailed code earned it |
+| `security_version` | `INTEGER` | Yes | None | New. The account's when earned |
+| `created_at` | `TIMESTAMPTZ` | No | now | |
+| `expires_at` | `TIMESTAMPTZ` | No | None | |
+| `used_at` | `TIMESTAMPTZ` | Yes | None | Used, or put out of date |
+
+- Indexes: `(user_id, purpose, expires_at)` where `used_at` is null; `user_id`;
+  `expires_at`.
+- Step 1 drops every `CHECK` that lists purposes or methods, or ties `verified_email`
+  to one purpose.
+
+The new columns are nullable only so the previous build can still write. Shared flows
+refuse a row about a known account that has no version.
+
+`auth.rate_limit_counters` holds all send and guess limits, and replaces older hourly
+tables. Addresses in keys are keyed hashes:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `key` | `TEXT` | No | None | Primary key |
+| `window_started_at` | `TIMESTAMPTZ` | No | now | |
+| `count` | `BIGINT` | No | `0` | |
 
 Grows by: a new purpose needs no migration. A text-message code would add a
-`channel` column with default `email`. All rows here expire within 15 minutes,
-so a later redesign loses only codes in flight.
+`channel` column with default `email`. Codes, challenges and proofs expire within 15
+minutes, so a later redesign loses only those in flight.
 
 #### Sessions: `auth.session`
 
-Existing columns stay. `is_active` stays for existing readers, with a `CHECK`
-that it agrees with `status`. New columns:
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | None | Primary key |
+| `user_id` | `UUID` | No | None | |
+| `roles` | `JSONB` | No | None | Copied from the account at sign-in and refresh |
+| `is_active` | `BOOLEAN` | No | None | |
+| `status` | `TEXT` | No | `active` | `CHECK`: `active`, `revoked`, `expired` |
+| `revocation_reason` | `TEXT` | Yes | None | |
+| `revoked_at` | `TIMESTAMPTZ` | Yes | None | |
+| `access_token_fingerprint`, `refresh_token_fingerprint` | `TEXT` | No | None | |
+| `refresh_token_id` | `UUID` | No | None | |
+| `refresh_token_version` | `INTEGER` | No | None | |
+| `access_token_expires_at`, `refresh_token_expires_at` | `TIMESTAMPTZ` | No | None | |
+| `ip_address`, `user_agent` | `TEXT` | Yes | None | |
+| `auth_methods` | `JSONB` | No | `[]` | New. Proofs used, as `{method, at}`: at sign-in, then each raise. Empty means an older session, which is basic |
+| `authenticated_at` | `TIMESTAMPTZ` | Yes | None | New. Last full sign-in or raise. Null falls back to `created_at` |
+| `absolute_expires_at` | `TIMESTAMPTZ` | Yes | None | New. Latest end. Null falls back to the setting |
+| `idle_timeout_secs` | `INTEGER` | Yes | None | New. Null means no idle limit. Counted from `last_used_at` |
+| `device_kind` | `TEXT` | No | `personal` | New. `personal` or `shared` |
+| `created_at`, `updated_at`, `last_used_at` | `TIMESTAMPTZ` | No | now | |
 
-| Column | Type | Use |
-| --- | --- | --- |
-| `auth_methods` | `JSONB`, default `[]` | Proofs used, as `{method, at}`: at sign-in, then each raise. Empty means an older session, which is basic |
-| `authenticated_at` | `TIMESTAMPTZ`, null | Last full sign-in or raise. Null falls back to `created_at` |
-| `absolute_expires_at` | `TIMESTAMPTZ`, null | Latest end. Null falls back to the setting |
-| `idle_timeout_secs` | `INTEGER`, null | Null means no idle limit. Counted from `last_used_at` |
-| `device_kind` | `TEXT`, default `personal` | `personal` or `shared` |
+Indexes: `user_id`; `(user_id, is_active)`; `refresh_token_id`;
+`refresh_token_expires_at`.
+
+There is no `CHECK` that `is_active` and `status` agree. A writer that sets only one of
+them would then fail, and the session it meant to end would stay live. Instead a
+session is live only if both say so, so setting either one ends it. Shared code sets
+both.
 
 Grows by: further nullable columns. Employer or centre choice inside a session is
 product state keyed by session ID.
 
 #### Records
 
-`auth.login_attempt` and `auth.security_alert_event` stay as they are. A product's
-own evidence, link and claim tables stay its own, even inside the `auth` schema.
-It writes them from its product steps.
+`auth.login_attempt`:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | `gen_random_uuid()` | Primary key |
+| `user_id` | `UUID` | Yes | None | Null when no account has the address |
+| `ip_address` | `INET` | Yes | None | |
+| `attempted_at` | `TIMESTAMPTZ` | No | now | |
+| `success` | `BOOLEAN` | No | `false` | |
+| `failure_reason` | `TEXT` | Yes | None | |
+
+Indexes: `(user_id, attempted_at DESC)`; `(ip_address, attempted_at DESC)` where the IP
+is not null; `attempted_at`. Where the time is in `created_at`, step 1 renames it, and
+an IP held as text is converted, or cleared if it cannot be read. Any other column is the product's, and must be
+nullable or have a default.
+
+`auth.security_alert_event`:
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | `UUID` | No | `gen_random_uuid()` | Primary key |
+| `created_at` | `TIMESTAMPTZ` | No | now | |
+| `alert_type` | `TEXT` | No | None | |
+| `scope_key` | `TEXT` | No | `''` | What the alert is about: an IP, an account ID or empty. Filled from the IP on old rows |
+| `ip_address` | `INET` | Yes | None | |
+| `window_started_at`, `window_ended_at` | `TIMESTAMPTZ` | No | None | |
+| `failed_attempts`, `distinct_user_count`, `lockout_count` | `BIGINT` | No | `0` | |
+| `details` | `JSONB` | No | `{}` | |
+
+Indexes: `created_at DESC`; `(alert_type, ip_address, created_at DESC)`;
+`(alert_type, scope_key, created_at DESC)`.
+
+A product's own evidence, link and claim tables stay its own, even inside the `auth`
+schema. It writes them from its product steps.
 
 How long rows are kept is a product setting. Underlay supplies the batched
 clean-up and removes expired challenges on its own. A product with a privacy
@@ -1456,12 +1883,14 @@ pub trait AccountProduct: Send + Sync + 'static {
     /// The product's sign-up answers: age, terms, invitation code.
     type SignUp: DeserializeOwned + Send + Sync;
 
-    /// Current roles. Called with the account row locked.
+    /// Current roles. Called with the account row locked. If accounts can
+    /// have no role, return a named base role instead of an empty list.
     async fn roles(&self, conn: &mut PgConnection, account: Uuid)
         -> AuthResult<Vec<String>>;
 
-    /// Rules for those roles. Pure, so it can be tested as a table.
-    fn policy(&self, roles: &[String]) -> SignInPolicy;
+    /// Rules for one role, or `None` if the product does not know it. Pure.
+    /// Underlay combines the answers.
+    fn policy_for(&self, role: &str) -> Option<SignInPolicy>;
 
     /// The address is already proved. Refuse with the product's own code.
     async fn may_create(&self, conn: &mut PgConnection, who: &ProvedIdentity,
@@ -1488,7 +1917,7 @@ pub trait AccountProduct: Send + Sync + 'static {
 /// Who is asking. Every event a request causes carries it.
 pub struct Caller {
     pub request_id: String,
-    pub ip: Option<IpAddr>,          // already resolved
+    pub ip: Option<IpAddr>,          // already resolved; None is limited strictly
     pub user_agent: Option<String>,
     pub origin: Option<String>,      // needed for passkeys
     pub device: DeviceKind,          // Personal | Shared
@@ -1500,7 +1929,6 @@ pub struct ProvedIdentity {
     pub display_name: Option<String>, // from Google; a suggestion, not proved
 }
 
-/// `SignedIn` carries the last three as well.
 pub struct SignedInEvent {
     pub caller: Caller,
     pub account: Uuid,
@@ -1538,14 +1966,26 @@ pub struct SignInPolicy {
     pub google: bool,
     pub second_factor: SecondFactor,        // WhenEnrolled | Always | ForAreas
     pub factor_setup: FactorSetup,          // WhileOpen (has areas) | AnyTime
-    pub email_as_second_factor: EmailFactor, // Never | WithoutAuthenticator | Always
+    pub email_as_second_factor: EmailFactor, // Never | WhenNoneEnrolled | Always
     pub change_own_email: bool,
     pub session_limit: Option<NonZeroU32>,
 }
 
 pub enum SignIn {
-    Done(SignedIn),                  // account, session, tokens, raised or basic
+    Done(SignedIn),
     NeedsSecondFactor(PendingLogin), // challenge ID and the choices
+    NeedsEmailCode(PendingCode),     // Google only: attempt ID
+}
+
+pub struct SignedIn {
+    pub account: Uuid,
+    pub session: Uuid,
+    pub tokens: Tokens,
+    pub second_factor: SecondFactorState, // enrolled, proved at, raised until
+    pub methods: Vec<Method>,        // every proof this sign-in used
+    pub auth_outcome: AuthOutcome,   // Signup | Signin
+    pub email_code: Option<Uuid>,    // the emailed code used, if any
+    pub first_proof: Option<FirstProof>, // methods removed, factors kept
 }
 
 pub enum FlowError {
@@ -1559,9 +1999,11 @@ pub enum FlowError {
 `Accounts<P>` is built once from pool, keys, settings, product and mailer.
 Each method takes a `Caller`:
 
-- `email_entry_start`, `email_entry_finish`
+- `email_entry_start`, `email_entry_finish`; `verify_email_start`,
+  `verify_email_finish`
 - `password_sign_in`, `second_factor`, `second_factor_by_email`
-- `passkey_start`, `passkey_finish`, `google_start`, `google_finish`
+- `passkey_start`, `passkey_finish`, `google_start`, `google_finish`,
+  `google_confirm`
 - `raise_start`, `raise_finish`, and `require_second_factor` for guards
 - `refresh`, `sign_out`, `sign_out_everywhere`, `sessions`, `end_session`
 - `request_code`, `prove` (gives an action proof)
@@ -1570,14 +2012,15 @@ Each method takes a `Caller`:
 - `google_status`: linked or not, address and date; never tokens
 - `in_tx` forms for the product's admin work: `create_account`, `suspend`,
   `roles_changed`, `open_factor_setup`, `change_email`, `unlock`,
-  `reset_two_factor`, `end_sessions`
+  `reset_two_factor`, `end_sessions`, `address_proved`
+- `open_factor_setup_for_existing`, once at [adoption](#flow-first-enrolment-from-an-emailed-code)
 
 The `in_tx` forms return what they changed, so the product can audit it: whether
-the account was locked, which factors were removed or found, how many passkeys, and
-the IDs of the sessions ended.
+the account was locked, which factors were removed or found, how many passkeys, the
+IDs of the sessions ended, and whether the set-up window is open.
 
-Two helpers are exported for a product's own queries: the address folding, and the
-check that an address is free.
+Exported for a product's own code: `security_changed`, `lock_accounts`,
+`check_policies`, the address folding, and the check that an address is free.
 
 Rules:
 
@@ -1596,10 +2039,11 @@ Rules:
   `Always`, or `ForAreas` with `WhileOpen`.
 - `Refusal` is non-exhaustive and carries a code, so nothing sorts errors by
   message text.
-- `AccountMessage` hides the code when printed for debugging. A public flow never
-  returns `NotSent`; see [failed sends](#refusal-codes).
+- `AccountMessage` hides the code when printed for debugging. A reset code sent by
+  support carries its attempt ID. A public flow never returns `NotSent`; see
+  [failed sends](#refusal-codes).
 
-`AccountMailer` sends through `send_code` once
+`AccountMailer` sends codes through `send_code` once
 [contract 061](061-message-delivery-and-consent.md#queue) has landed.
 
 #### Web
@@ -1614,11 +2058,18 @@ What a browser gets:
 
 - **Signed in:** `access_token`, `session_id`, expiry, `user` (`id`, `email`,
   `email_verified`), `roles`, `auth_outcome` (`signup` or `signin`),
-  `second_factor` (`enrolled`, `proved_at`, `until`), plus any fields the product
-  adds. A raise and a refresh reply in the same shape, without `auth_outcome`. The
-  refresh token goes only in an `HttpOnly`, `Secure` cookie. It appears in the
-  body only when a non-browser client asks with `X-Auth-Token-Mode: body`.
-- **Second factor needed:** `login_state_id` and the choices.
+  `second_factor` (`enrolled`, `proved_at`, `until`), what a first proof removed and
+  kept, plus any fields the product adds. A raise and a refresh reply in the same
+  shape, without `auth_outcome`. The refresh token goes only in an `HttpOnly`,
+  `Secure` cookie.
+- **Body mode:** a client that is not a browser asks for the refresh token in the
+  body with `X-Auth-Token-Mode: body`. The request is refused with
+  `auth.bad_request`, before any proof or token is used, if it carries the refresh
+  cookie, `Origin` or `Sec-Fetch-Site`. Script in a page cannot leave those out, so it
+  can never read a refresh token. A cookie session never changes to body mode.
+- **Email entry or reset started:** `attempt_id`. Finish sends it back.
+- **Second factor needed:** `login_state_id` and the choices. In email entry it is
+  the refusal `auth.2fa_required`, and the page sends finish again with both codes.
 - **Refused:** the usual error envelope with a stable code and, for limits, the
   wait.
 - **Methods list:** kinds, labels and dates. Never secrets, hashes or credential
@@ -1644,7 +2095,7 @@ These invented apps test the seam. They are not planned products.
 | `may_create` | Age confirmed | Address is on a centre's list | Live invitation for the proved address | Always refuses; the product creates accounts |
 | Ordinary policy | Email entry, Google, limit 2 | Email entry, limit 3 | Email entry, no Google | Email entry, `ForAreas`, `AnyTime` |
 | Higher-trust policy | Staff: `Always` | Assessor and staff: `Always`, email never | Manager: `Always` | Officer: `ForAreas`, `WhileOpen`, email never |
-| Several roles | One per account | Learner and assessor at once: strictest rule wins | One per employer | Officer of one or more clubs; club kept by the product |
+| Several roles | One per account, learner if none | Learner and assessor at once: strictest rule wins | One per employer | Officer of one or more clubs; club kept by the product |
 | Employer or centre | None | Membership, product table | Membership, product table | Club on each role, product table |
 | Product steps | Profile, welcome event | Link to candidate record | Accept invitation | Tell whoever granted a role about enrolment |
 | Sites | One | One | One | `northfold.example` and `admin.northfold.example`, one RP ID |
@@ -1657,8 +2108,8 @@ What this shaped:
   the mailbox.
 - **Creation is refused after the code**, so an uninvited stranger cannot learn
   who was invited.
-- **Roles are a list and policy is a function**, so no role name appears in
-  Underlay's SQL.
+- **Roles are a list and policy is asked per role**, so no role name appears in
+  Underlay's SQL, and a forgotten role cannot fall through to ordinary rules.
 - **Shared devices** need end times on the session, not only in settings.
 - **One person, two hats.** An officer reads ordinary pages like any member, so the
   second factor belongs to the area and the session, not to sign-in.
@@ -1679,10 +2130,13 @@ design. Stop and revisit if that happens.
 | Session latest end | 30 days | Shared devices: 24 hours at most |
 | Idle time | None | At least twice the access-token life |
 | Wrong passwords before lockout, and length | 5, 15 minutes | 3–10, 5–60 minutes |
-| Code life, guesses, sends per hour | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
+| Code life, guesses, sends per address per hour | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
+| Public sends per address and IP per hour | 3 | Lower than the limit per address |
+| Per account per hour: authenticator and recovery guesses; password guesses in a session | 10; 10 | 5 to 30 each |
 | Action proof life; fresh sign-in | 5 minutes; 15 minutes | 15 minutes at most each |
 | How long a raise lasts | 12 hours | 15 minutes to 24 hours |
-| First enrolment stays open | 7 days | 1 hour to 14 days |
+| Set-up window | 7 days | 1 hour to 14 days |
+| Passkeys the picker can find | Preferred | Preferred or required |
 | Allowed methods, per policy | Password and passkey | At least one way in |
 | Suspension reasons a reset may lift | None | Product text |
 
@@ -1699,52 +2153,101 @@ admin work and clean-up stay with it and pass at every step.
 New tests, in Underlay, on real Postgres:
 
 - every row of the proofs table, for every policy value and enrolled method
+- combining policies, field by field; an unknown role alone and beside a known one; no
+  role; a combination with no way in is reported
+- each change that raises the security version, against each kind of code, challenge
+  and action proof made before it: all refused. The change's own proof is accepted, and
+  sessions end or stay as the table says
+- a password being checked, a second step waiting and a passkey being checked while the
+  password changes, the account is suspended or the passkey is removed: no session
+- `entry` and `google_confirm` codes sent before each such change, with one already being
+  checked: closed, also when the account was created after the code was sent
+- a reset proof finished after an address change: refused, and nothing is verified
+- a row for a known account with no version, as an older build writes it: refused
+- pairs of flows on one account in both orders, two accounts swapping addresses, a
+  product step against an admin transaction, and clean-up against all of them: no
+  deadlock reaches the person
+- counts stay after the flow rolls back
 - each product step failing: nothing is left behind and the code still works
 - role change and suspension racing a sign-in, a refresh and a raise
 - raising by each method: opens areas in that session only; the old refresh token
   stops working after the replay window; refresh and replay neither extend nor end
   it; it lapses to basic without ending the session
+- removing a factor while another session refreshes, in both orders: that session ends
+  up basic
 - a basic session under `ForAreas` cannot add, remove or change anything once a
   second factor is on the account, including with a proof from an emailed code
 - a raise cannot be used as an action proof, nor an action proof as a raise
 - roles where one needs a second factor in its areas: ordinary sign-in is unchanged
-- first enrolment: refused before the grant and after the time limit; two at once
-  give one factor; it closes on success; only `open_factor_setup` reopens it; the
-  notice and the product event are sent
+- the set-up window, under `Always` and `ForAreas`: refused before it opens and after
+  the time limit; two at once give one factor; it closes on success; only
+  `open_factor_setup` reopens it; the notice and the product event are sent
+- opening it for existing accounts: only those that need a factor and have none;
+  repeating it changes nothing; after it, everyone active can either sign in or set up
 - the last second factor cannot be removed when the policy needs one
 - two sites with one RP ID: a passkey from one works on the other; each ceremony,
   started on one and finished on the other, is refused and used up, in both
   directions, and also when only the signed origin differs
-- address change: each row of its proof table, and confirm from another session
-- migration from the plural names, with a nullable display name and no role column
+- address change: each row of its proof table, and confirm from another session; a
+  taken and a free address give the same replies and timing at start, and at confirm
+  for every wrong code. An address taken after its code was sent is refused with
+  `auth.email_change.address_unavailable` only once the correct code is entered
+- a session raised by an emailed code, once a factor is enrolled elsewhere: basic under
+  `WhenNoneEnrolled`
+- adding a passkey asks for a discoverable one as preferred by default and as required
+  when set; passkeys added before still sign in
+- a passkey answer with a decoy, an unknown ID, a bad signature and a wrong origin:
+  same refusal and similar timing
+- migration from the plural names, with a nullable display name and no role column; it
+  stops on a passkey or Google link with no ID, and keeps a finished authenticator on
 - each product hook gets the fields listed in the seam; a failing alert hook does
   not change the reply
 - first proof of an address, by each of email entry, reset and Google: an older
-  password, passkey, Google link and session are all gone, and none of them signs
-  in again
-- the same with an authenticator enrolled: email entry and Google are refused and
-  nothing is verified, joined or removed; a reset leaves the authenticator on
+  password, Google link and session are gone, and so is a passkey under
+  `WhenEnrolled`. None of them signs in again
+- the same with an authenticator, and with only a passkey under `Always` and
+  `ForAreas`: email entry and joining by Google are refused, a linked Google ID signs
+  in where the policy allows Google, and in all three nothing is verified, joined or removed; a reset leaves the
+  factor on; nothing opens the set-up window
+- the thief's whole path on such an account: reset, password, code, then set-up. No
+  session and no new factor
+- email entry with an authenticator code as well: signs in, verifies, removes nothing.
+  `verify_email` in a session that has not proved the second factor is refused
 - Google joining an account whose address is already verified removes nothing. A
   Google address that differs from the account's verifies nothing
-- an action proof from another session, account or purpose is refused
+- Google with a Gmail address, a verified address with and without `hd`, and an
+  unverified one: only the first two join, create or verify without a code
+- Google joining an account with a second factor is refused; every join sends a notice
+- a Google callback opened in another browser is refused, for sign-in and for linking
+- an action proof from another session, account, target or purpose, or with no session,
+  is refused
 - adding each method without a fresh sign-in is refused
 - latest end and idle time on refresh, including the replay window
 - session limit with an ended, idle and past-its-end session present: none counts,
   and no live session is pushed out
+- a stranger starting and guessing from another browser and IP: the person's code
+  still works, for email entry, reset and the code after Google. The live-code limit
+  holds under parallel starts
 - same code finished twice: one session, one refusal. Email code and Google
   racing for a new address: one account, each proof used once
 - every support function: rolls back with the product's transaction, refuses a
   missing or deleted account, and does nothing harmful when repeated
-- support two-factor reset ends sessions and brings back first set-up; a support
-  reset code obeys the send limit
+- support two-factor reset ends sessions and leaves the set-up window closed; a
+  support reset code obeys the send limit and works from its message
 - lockout: the locking attempt and later wrong ones look the same; a correct
   password gets 429 and the seconds left; reset, unlock and success each clear
   the count; passkey, email entry and reset work while locked
-- recovery codes: one use, also when two arrive at once; count towards the limits
-- email fallback: refused when the policy says no, including `WithoutAuthenticator`
-  once one is enrolled; the old challenge stops working
+- recovery codes: one use, also when two arrive at once; count towards the limits;
+  codes given out before the step still work
+- one hourly cap across sign-in, email entry, raising and `prove`
+- email fallback: refused when the policy says no, including `WhenNoneEnrolled` once a
+  second factor is enrolled, for each `second_factor` value and with only a passkey;
+  the old challenge stops working
 - first set-up: gives no session until a method is added, and is refused once one
   is enrolled
+- turning on an authenticator, or removing a method, that would leave no way in: refused
+- body mode is refused with the refresh cookie, `Origin` or `Sec-Fetch-Site`
+- a request with no IP is limited, logged and raises an alert
 - a staff invitation from creation to first session, and staff refused by email
   entry, Google and address change
 - each refusal's shared code and status, and a rename table that changes code and
@@ -1755,7 +2258,9 @@ New tests, in Underlay, on real Postgres:
 - limits refuse when their storage fails
 - no code, password, token or secret in logs or debug output
 - the four apps above as test products, with their policies and creation rules
-- schema check: missing column, missing index, plural names
+- schema check: missing column, missing index, plural names, a leftover uniqueness rule
+  on the address
+- a session ended by writing only `is_active` or only `status` is not live
 - each product's previous build against the new schema, for each migration except a
   rename
 - a browser test of each flow with a virtual passkey device
@@ -1765,8 +2270,8 @@ New tests, in Underlay, on real Postgres:
 A reviewer who did not write the code does both reviews. Findings are fixed or
 accepted by Tom. A serious finding stops the next step.
 
-**Review A, before step 1 is merged.** Stored shapes, the proofs table, the seam
-and lock order, read from step 1's change and this contract. Step 1 is not merged,
+**Review A, before step 1 is merged.** Stored shapes, the proofs table, the seam,
+when a proof stops counting and the lock order, read from step 1's change and this contract. Step 1 is not merged,
 and no consumer pins it, until its serious findings are closed. The same reviewer
 then checks the one session function in step 2's change before that is merged.
 It must read:
@@ -1778,7 +2283,7 @@ It must read:
    each one accepts.
 3. [Adding, removing and changing methods](#flow-adding-removing-and-changing-methods),
    above all the second-factor rule and the address-change proof.
-4. The [unproved-address rule](#flow-email-entry-with-or-without-an-account).
+4. The [unproved-address rule](#unproved-addresses).
 5. The several-sites rule in [passkeys](#flow-passkeys).
 6. [Stored shapes](#stored-shapes) and [the seam](#the-seam).
 7. Step 1's migration, types and schema check, including the move from the plural
@@ -1835,13 +2340,13 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 
 | Step | Underlay adds | The product |
 | --- | --- | --- |
-| 1. Shapes | Migration, types, schema check, singular names | Counts first: `is_active` against `status`, repeated Google IDs, clashing addresses. Migrates. Confirms every environment has an encryption key |
-| 2. Sessions | Session function, limit, policy, refresh, sign out, stored raises and the area check, session clean-up | Every sign-in path calls it. Role changes end sessions. Area guards use the check |
-| 3. Codes | One code store, action proofs, mailer, code clean-up | Moves every code except email entry, including its own `product.*` purposes |
-| 4. Email entry | Email entry, creation steps, unproved-address rule, address helpers | Moves its creation work into product steps. Closes any other self-service registration |
-| 5. Password sign-in | Password, lockout, alerts, second step, email fallback | Supplies its policies |
-| 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code, first enrolment | Set-up and turning off. Calls `open_factor_setup` when it grants a role with areas |
-| 7. Passkeys | Add, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
+| 1. Shapes | Migration, types, schema check, singular names, `security_changed` | Runs the [counts](#stored-shapes) first. Migrates. Moves its clean-up schedules. Confirms every environment has an encryption key |
+| 2. Sessions | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
+| 3. Codes | One code store, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
+| 4. Email entry | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
+| 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
+| 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |
+| 7. Passkeys | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google | Link, create, sign in, status, disconnect | Google routes |
 | 10. Web | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
@@ -1852,25 +2357,43 @@ is in its own repository.
 
 Notes:
 
+- **Step 1, clean-up jobs.** Underlay's auth clean-up jobs name their tables, so step 1
+  adds jobs for the new names beside the old ones, which go in step 11. The new job
+  for inactive accounts asks the product which accounts it may suspend instead of
+  reading a role column, and calls `security_changed`. A product changes its
+  schedules in the same release as the rename.
 - **Step 2** calls the session function from code Underlay does not own yet, so
-  that code states which proofs it checked, for sign-in and for raises. That trust
-  ends at step 9.
+  that code states which proofs it checked, for sign-in and for raises, and the
+  security version it read when it began. That trust ends at step 9.
+- **Step 2, product tables.** `security_changed` closes rows only in the shared tables.
+  A product closes its own codes and proofs in the same place it calls it: until step 4
+  for email entry, and until step 3 for the rest.
 - **Steps 3 and 4:** codes sent by one build are unknown to the other. Around a
   release or a way back, a person may need a new code. Hourly counts restart
   once.
 - **Step 3:** a product's own address-change confirm reads `auth.email_code` until
   step 8 replaces it.
+- **Steps 3 and 4, attempt IDs.** Reset codes need them from step 3 and email entry from
+  step 4. The web apps first learn to keep an attempt ID if the
+  reply has one and send it back. Then the server moves. A page opened before that
+  starts again. Reset codes in support and invitation emails carry theirs in the link.
 - **Step 4** adds the unproved-address rule and applies it to email entry. Reset
-  joins it in step 8 and Google in step 9.
+  moves in step 8 and Google in step 9. Until then the product's own code for both
+  calls [`address_proved`](#unproved-addresses).
+- **Step 5** is the first to enforce the set-up window. From then until steps 6 and 7,
+  a product's own authenticator and passkey code calls the same check. The previous
+  build does not look at the window, so going back locks nobody out.
 - **Step 4, other registration routes.** Everything that calls one, including tests
   and scripts, moves first in a change of its own. A product may have closed the
   route before this step; either order works.
 - **Step 6, way back:** the previous build needs the encryption key, which step 1
   confirms. State helpers that passkeys and Google share stay in the product until
   step 9.
-- **Step 6** opens first enrolment for authenticators. Until step 7, a product's
-  own passkey code calls the same check.
-- **Step 8** needs web apps able to ask for a proof before the server moves.
+- **Step 8** needs web apps able to ask for a proof, by its own purpose, before the
+  server moves. The same goes for adding and removing methods in steps 6, 7 and 9.
+- **Step 9** reads the hosted domain, and sets the browser cookie at start.
+- **Step 10.** A browser app that keeps its refresh token in the page moves to the
+  cookie when it adopts the shared handlers.
 - **Step 11** starts once step 10 has passed its gate and Review B has no open
   serious finding. The dropped tables hold only expired codes and counts, so the
   way back is to create them empty.
@@ -1884,8 +2407,9 @@ password. Ship each alone.
   product columns do not change. Product queries that read `auth.session` and
   `auth.users` directly keep working too.
 - **On the plural names.** Step 1 renames the tables and every query that uses
-  them. `AuthStateStore` keeps its `auth.auth_state` default until step 11, so a
-  product that has renamed passes `auth.state` itself.
+  them. `AuthStateStore` keeps its `auth.auth_state` default, and the old clean-up
+  jobs keep their names, until step 11. A product that has renamed passes
+  `auth.state` itself and schedules the new jobs.
 - **Using only the parts.** Nothing changes before step 11. The provider,
   extractors, JWT, session service, credential modules and `RateLimitBackend` stay
   public.

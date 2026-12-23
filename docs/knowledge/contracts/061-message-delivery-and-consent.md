@@ -371,7 +371,7 @@ therefore cannot hold up a receipt.
 **Code messages** are not queued. `send_code` takes the finished message in memory and
 writes a row with `is_code` set, no inputs and status `sending`. It makes the same
 checks and attempts. It is what a product's
-[`AccountMailer`](030-auth-and-session-systems.md#the-seam) calls. The row never
+[`AccountMailer`](030-auth-and-session-systems.md#the-seam) calls for a code. The row never
 becomes `queued` and has no job:
 
 | Outcome | Row | `send_code` returns |
