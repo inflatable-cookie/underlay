@@ -17,7 +17,7 @@ use underlay_jobs::{
 use uuid::Uuid;
 
 use crate::delivery::{begin, Delivery};
-use crate::error::DeliveryResult;
+use crate::error::{DeliveryError, DeliveryResult};
 use crate::restore::is_held;
 use crate::send::{is_paused, Answer, Next};
 
@@ -52,7 +52,7 @@ impl JobHandler for Send {
             return Err(JobHandlerError::permanent("the job names no message"));
         };
         // The message stays queued after an error, and the sweep makes a new job.
-        quiet(self.0.send_queued(id)).await
+        caught(self.0.send_queued(id)).await.map_err(failed)
     }
 }
 
@@ -65,22 +65,23 @@ impl JobHandler for Sweep {
     }
 
     async fn handle(&self, _: Job) -> Result<(), JobHandlerError> {
-        quiet(self.0.sweep()).await
+        caught(self.0.sweep()).await.map_err(failed)
     }
 }
 
-/// Run the work of a job. The runner would store the words of a panic in the job's
-/// row, and one in the product's code may name somebody.
-async fn quiet(work: impl Future<Output = DeliveryResult<()>>) -> Result<(), JobHandlerError> {
+/// Turn a panic in the product's code into an error. Otherwise one message would end
+/// the whole sweep, and the runner would store words that may name somebody.
+async fn caught(work: impl Future<Output = DeliveryResult<()>>) -> DeliveryResult<()> {
     let mut work = pin!(work);
     poll_fn(|cx| {
-        let polled = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)));
-        match polled {
-            Ok(polled) => polled.map_err(|error| JobHandlerError::new(error.to_string())),
-            Err(_) => Poll::Ready(Err(JobHandlerError::new("the delivery code panicked"))),
-        }
+        catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)))
+            .unwrap_or_else(|_| Poll::Ready(Err(DeliveryError::product("it panicked"))))
     })
     .await
+}
+
+fn failed(error: DeliveryError) -> JobHandlerError {
+    JobHandlerError::new(error.to_string())
 }
 
 impl Delivery {
@@ -121,7 +122,7 @@ impl Delivery {
                 }),
                 heard: false,
             };
-            if let Err(error) = self.finish_attempt(attempt, &answer, Next::Fail).await {
+            if let Err(error) = caught(self.finish_attempt(attempt, &answer, Next::Fail)).await {
                 // One message must not keep the others from being closed.
                 tracing::warn!(message_id = %message, %error, "an attempt was not closed");
             }
@@ -146,7 +147,7 @@ impl Delivery {
         .fetch_all(&self.pool)
         .await?;
         for id in late {
-            if let Err(error) = self.close(id, None).await {
+            if let Err(error) = caught(self.close(id, None)).await {
                 tracing::warn!(message_id = %id, %error, "a late message was not closed");
             }
         }

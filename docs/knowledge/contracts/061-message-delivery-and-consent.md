@@ -564,8 +564,9 @@ that rather than lose it.
 - **Nothing sends.** The check stops any message that is part of an erasure. An open
   attempt that ends in `try_later` or `not_ready` becomes `cancelled`, not `queued`.
 - **Nothing new starts.** `queue`, `send_code` and agreeing to a purpose refuse the
-  person with `person_erased`. For a contact, `queue` refuses what happened before the
-  erasure. Using an erased message's dedupe key again returns that
+  person with `person_erased`. A contact's message with no row
+  here yet is refused if it is from before an erasure that was given its address. That is so
+  even if the address came with no time, because times are not kept. Using an erased message's dedupe key again returns that
   message and queues nothing.
 - **Consent does not count.** A held `granted` never allows a message, and never
   answers for a new account or contact at the same address.

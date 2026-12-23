@@ -115,6 +115,7 @@ pub(crate) struct Keyed {
     pub(crate) status: String,
     /// Whether it was queued here, and not only copied or claimed by the old code.
     pub(crate) ours: bool,
+    pub(crate) erasure_id: Option<Uuid>,
 }
 
 impl Delivery {
@@ -124,8 +125,8 @@ impl Delivery {
     /// # Errors
     ///
     /// Refuses an unknown purpose or template, a person being deleted, and
-    /// something that happened over 30 days ago or before a restore. Those last ones
-    /// are `Expired`: acknowledge the event and move on.
+    /// something that happened over 30 days ago or before a restore. The last two are
+    /// `Expired`. After that or `PersonErased`, acknowledge the event and move on.
     pub async fn queue(
         &self,
         conn: &mut PgConnection,
@@ -152,12 +153,7 @@ impl Delivery {
                 version: template.version.clone(),
             });
         }
-        if !erasures_of(conn, &keys, sent, canonical.as_ref())
-            .await?
-            .is_empty()
-        {
-            return Err(DeliveryError::PersonErased);
-        }
+        let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
         for _ in 0..MAX_LOOKS {
             let id = match find(conn, &keys, key).await? {
                 Some(known) => {
@@ -170,6 +166,9 @@ impl Delivery {
                     known.id
                 }
                 None => {
+                    if !erasures.is_empty() {
+                        return Err(DeliveryError::PersonErased);
+                    }
                     if self.is_too_late(conn, sent).await? {
                         return Err(DeliveryError::Expired);
                     }
@@ -263,7 +262,7 @@ pub(crate) async fn find(
 ) -> DeliveryResult<Option<Keyed>> {
     let lookup = keys.dedupe_lookup(key);
     Ok(sqlx::query_as(
-        "SELECT id, status, template_key IS NOT NULL AS ours FROM delivery.message
+        "SELECT id, status, template_key IS NOT NULL AS ours, erasure_id FROM delivery.message
          WHERE (dedupe_key_id, dedupe_hash) IN (SELECT * FROM unnest($1::text[], $2::bytea[]))
          ORDER BY id LIMIT 1 FOR NO KEY UPDATE",
     )

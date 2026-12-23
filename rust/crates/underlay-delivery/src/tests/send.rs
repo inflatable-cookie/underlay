@@ -816,12 +816,12 @@ async fn the_sweep_ends_what_nobody_can_send_and_one_fault_stops_nothing_else() 
     *bench.acme.says.lock().unwrap() = "panic".into();
     bench.work().await;
     let rows = everything(&bench).await;
-    assert!(rows.contains("the delivery code panicked"), "{rows}");
     assert!(!rows.contains("no template"), "{rows}");
     *bench.acme.says.lock().unwrap() = "Thank you".into();
 
     // Its end comes, a second one has lost its job, and the product's screen fails.
     let lost = queue(&bench, "lost").await;
+    let job = "platform.job WHERE status = 'pending'";
     bench.run("DELETE FROM platform.job").await;
     bench.later().await;
     sqlx::query("UPDATE delivery.message SET expires_at = now() WHERE id = $1")
@@ -832,7 +832,14 @@ async fn the_sweep_ends_what_nobody_can_send_and_one_fault_stops_nothing_else() 
     bench.acme.fails.store(true, Ordering::Relaxed);
     bench.delivery.sweep().await.unwrap();
     assert_eq!(bench.status(id).await, "queued");
+    assert_eq!(bench.count(job).await, 2, "the lost one has a job again");
     bench.acme.fails.store(false, Ordering::Relaxed);
+    bench.run("DELETE FROM platform.job").await;
+    *bench.acme.says.lock().unwrap() = "panic".into();
+    bench.delivery.sweep().await.unwrap();
+    assert_eq!(bench.status(id).await, "queued");
+    assert_eq!(bench.count(job).await, 2, "the lost one has a job again");
+    *bench.acme.says.lock().unwrap() = "Thank you".into();
     // During a restore hold nobody can say that it did not go.
     let held = bench.process(Build::Switch, 1).await;
     held.sweep().await.unwrap();

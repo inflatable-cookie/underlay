@@ -316,6 +316,22 @@ async fn an_old_message_to_a_contact_joins_an_erasure_from_after_it() {
     let hour = TimeDelta::hours(1);
     let theirs =
         SubjectAddress::new(address("cy@example.com")).theirs(before - hour, Utc::now() + hour);
+    // A row that is here already is judged by its own erasure, and this one gives the
+    // address with no time.
+    let known = record(&bench, delivery, &old("known")).await.unwrap().id;
+    let ann = Subject::person(ANN).with_address(address("cy@example.com"));
+    let _ = committed!(bench, |conn| delivery.forget_person(
+        conn,
+        Uuid::from_u128(6),
+        &ann
+    ))
+    .unwrap();
+    let check = committed!(bench, |conn| delivery.check_old_send(conn, &old("known"))).unwrap();
+    assert_eq!(check, OldCheck::Send(known));
+    let sent = OldSend::new("known", "sign_in", who(), before, OldState::Sent);
+    record(&bench, delivery, &sent).await.unwrap();
+    assert_eq!(bench.status(known).await, "sent");
+
     let id = Uuid::from_u128(7);
     let subject = Subject::contact(theirs);
     let _ = committed!(bench, |conn| delivery.start_erasure(conn, id, &subject)).unwrap();
@@ -327,6 +343,9 @@ async fn an_old_message_to_a_contact_joins_an_erasure_from_after_it() {
         ServiceMessage::new(key, "sign_in", who(), at, template)
     };
     let replayed = message("replayed", before);
+    let again = message("known", before);
+    let again = committed!(bench, |conn| delivery.queue(conn, &again)).unwrap();
+    assert_eq!((again.id, again.new), (known, false));
     let error = committed!(bench, |conn| delivery.queue(conn, &replayed)).unwrap_err();
     assert_eq!(error.code(), "delivery.person_erased");
     // Someone who came back is new.

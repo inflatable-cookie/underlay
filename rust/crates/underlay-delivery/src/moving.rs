@@ -233,12 +233,18 @@ impl Delivery {
         let (keys, canonical) = self.lock_sent(conn, sent).await?;
         let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
         let erasure = erasures.last().copied();
-        if any_cleared(conn, &erasures, ErasureKind::Messages).await? {
-            return Err(DeliveryError::PersonErased);
-        }
 
         for _ in 0..MAX_LOOKS {
-            let kept = match find(conn, &keys, &old.key).await? {
+            let known = find(conn, &keys, &old.key).await?;
+            // A row that is here already says itself which erasure it is in.
+            let joined = match &known {
+                Some(known) => known.erasure_id.as_slice(),
+                None => &erasures,
+            };
+            if any_cleared(conn, joined, ErasureKind::Messages).await? {
+                return Err(DeliveryError::PersonErased);
+            }
+            let kept = match known {
                 Some(known) => {
                     // The key of a message queued here is in the old outbox too, as sent.
                     // A copy that believed it would lose the message.

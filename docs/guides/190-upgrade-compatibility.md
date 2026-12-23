@@ -95,8 +95,9 @@ two builds.
 1. Start with `Build::Ready` and the restore number. Call `register_jobs`, and schedule
    `sweep_task`. Without the sweep, a lost job or crashed send is never settled.
 2. In the old code, call `lock_recipients` before locking its row. Call `record_old_send`
-   where it queues and at each result, and `check_old_send` before every try. Send only on
-   `Send`, and give the provider that message ID. Build the key exactly as you will for
+   where it queues and at each result, and `check_old_send` before every try. Add
+   the old row only if `new` is true. Send only on `Send`, and give the provider that message
+   ID. On `Wait` keep the row for later, and on `Close` close it. Build the key exactly as you will for
    `queue`.
 3. Report `Refused` only when the provider certainly did not take it. Anything else is
    `Unclear`. An `Unclear` message is never sent again.
