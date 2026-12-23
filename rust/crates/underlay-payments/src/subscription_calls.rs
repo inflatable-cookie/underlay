@@ -55,7 +55,6 @@ pub struct ImportedSubscription {
 #[derive(Debug, Clone, Default)]
 pub struct SubscriptionFilter {
     pub account: Option<AccountName>,
-    pub status: Option<SubscriptionStatus>,
     pub flag: Option<Attention>,
     /// Every subscription for this record, whatever its purpose.
     pub record: Option<RecordRef>,
@@ -295,89 +294,6 @@ impl Payments {
         locks::leave(conn, &wait, result).await
     }
 
-    /// Link the subscription that Stripe made, by its ID, and read it soon.
-    /// Repeating it changes nothing. A checkout's own ID is not needed.
-    ///
-    /// Call it in your own transaction, before you lock or change your own
-    /// existing rows.
-    ///
-    /// # Errors
-    ///
-    /// [`PaymentError::ObjectWrongAccount`] if `account` is not this one's,
-    /// [`PaymentError::ObjectTaken`] if another matched row has it, and
-    /// [`PaymentError::AlreadySubscribed`] if this row has another, or is over.
-    pub async fn attach_subscription(
-        &self,
-        conn: &mut PgConnection,
-        id: SubscriptionId,
-        account: &AccountName,
-        provider_id: &str,
-    ) -> PaymentResult<()> {
-        self.product()?;
-        check_id(provider_id)?;
-        let wait = locks::enter(conn).await?;
-        let result = self
-            .attach_subscription_locked(conn, id, account, provider_id)
-            .await;
-        locks::leave(conn, &wait, result).await
-    }
-
-    async fn attach_subscription_locked(
-        &self,
-        conn: &mut PgConnection,
-        id: SubscriptionId,
-        account: &AccountName,
-        provider_id: &str,
-    ) -> PaymentResult<()> {
-        let looked = find(conn, id).await?;
-        if self.account(account)?.id != looked.account_id {
-            return Err(PaymentError::ObjectWrongAccount);
-        }
-        let holder = holder(conn, looked.account_id, provider_id).await?;
-        if holder == Some(id.0) {
-            return Ok(());
-        }
-        locks::records(conn, &looked.view.record).await?;
-        let mut now = load(conn, holder.into_iter().chain([id.0]), Lock::Yes).await?;
-        let mut row = now.remove(&id.0).ok_or(PaymentError::SubscriptionUnknown)?;
-        let still = self::holder(conn, looked.account_id, provider_id).await?;
-        if row.view.record != looked.view.record || still != holder {
-            return Err(PaymentError::Busy);
-        }
-        if row.view.status != SubscriptionStatus::Expected || row.view.provider_id.is_some() {
-            return Err(PaymentError::AlreadySubscribed);
-        }
-        if let Some(mut other) = now.into_values().next() {
-            if other.view.record.is_some() {
-                return Err(PaymentError::ObjectTaken);
-            }
-            // All of it was one subscription, so all of it moves. The read, a
-            // moment from now, gives its payments their record.
-            for table in ["subscription_payment", "provider_event"] {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "UPDATE payment.{table} SET subscription_id = $2, updated_at = now()
-                     WHERE subscription_id = $1"
-                )))
-                .bind(other.view.id)
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
-            }
-            other.view.provider_id = None;
-            other.latest = None;
-            other.view.earlier_unpaid = false;
-            other.view.flags.clear();
-            other.set_status(SubscriptionStatus::NeverStarted);
-            other.version += 1;
-            save(conn, &other).await?;
-        }
-        row.view.provider_id = Some(provider_id.to_owned());
-        // A read is now owed. A sweep sees that it is, if the job is lost.
-        row.read_ticket += 1;
-        save(conn, &row).await?;
-        jobs::queue_subscription(conn, id).await
-    }
-
     /// Lock these subscriptions and read them, as
     /// [`lock_payments`](Self::lock_payments) does.
     ///
@@ -524,8 +440,9 @@ impl Payments {
     }
 
     /// Add a subscription the product already has, or say whose it is if we found
-    /// it first. Running it again changes nothing. One that is not over is then
-    /// read from Stripe, with its latest payment, and the read wins.
+    /// it first. Running it again changes nothing. It is then read from Stripe,
+    /// with its latest payments, and the read wins. Until that, it counts as one
+    /// that is not over.
     ///
     /// Call it in your own transaction, before you lock or change your own
     /// existing rows.
@@ -593,12 +510,10 @@ impl Payments {
         row.set_status(import.status);
         row.set_flag(Attention::Unmatched, import.record.is_none());
         fill(&mut row, import.record, person);
-        let needs_read = row.is_live();
-        row.read_ticket = i64::from(needs_read);
+        // Even one that is over. If it is not, someone is still being charged.
+        row.read_ticket = 1;
         save(conn, &row).await?;
-        if needs_read {
-            jobs::queue_subscription(conn, row.view.id).await?;
-        }
+        jobs::queue_subscription(conn, row.view.id).await?;
         Ok(row.view.id)
     }
 
@@ -620,13 +535,11 @@ impl Payments {
             "SELECT s.id, count(*) OVER () FROM payment.subscription s
              JOIN payment.account a ON a.id = s.account_id
              WHERE ($1::text IS NULL OR a.name = $1)
-                 AND ($2::text IS NULL OR s.status = $2)
-                 AND ($3::text IS NULL OR $3 = ANY (s.attention))
-                 AND ($4::text IS NULL OR (s.record_kind = $4 AND s.record_id = $5))
-             ORDER BY s.created_at DESC, s.id DESC LIMIT $6 OFFSET $7",
+                 AND ($2::text IS NULL OR $2 = ANY (s.attention))
+                 AND ($3::text IS NULL OR (s.record_kind = $3 AND s.record_id = $4))
+             ORDER BY s.created_at DESC, s.id DESC LIMIT $5 OFFSET $6",
         )
         .bind(filter.account.as_ref().map(AccountName::as_str))
-        .bind(filter.status.map(SubscriptionStatus::as_str))
         .bind(filter.flag.as_ref().map(ToString::to_string))
         .bind(record.map(RecordRef::kind))
         .bind(record.map(RecordRef::id))
@@ -681,21 +594,11 @@ impl Payments {
     }
 }
 
-impl SubscriptionRow {
-    /// Could someone already be able to start it? A held account may have
-    /// forgotten the ask, so its callers check that first.
-    pub(crate) fn is_asked_for(&self) -> bool {
-        self.asked_at.is_some()
-            || self.view.provider_id.is_some()
-            || self.view.status != SubscriptionStatus::Expected
-    }
-}
-
 fn check_id(provider_id: &str) -> PaymentResult<()> {
-    if is_plain_id(provider_id) {
+    if provider_id.starts_with("sub_") && is_plain_id(provider_id) {
         Ok(())
     } else {
-        Err(PaymentError::Invalid("that is not a Stripe ID"))
+        Err(PaymentError::Invalid("that is not a subscription's ID"))
     }
 }
 

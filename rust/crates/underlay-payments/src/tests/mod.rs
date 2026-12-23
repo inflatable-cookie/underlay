@@ -25,11 +25,11 @@ mod replay;
 mod shop;
 mod start;
 #[cfg(feature = "subscriptions")]
-mod subscribing;
+mod subscribing_by_published_description;
 #[cfg(feature = "subscriptions")]
-mod subscription_moves;
+mod subscription_moves_by_published_description;
 #[cfg(feature = "subscriptions")]
-mod subscriptions;
+mod subscriptions_by_published_description;
 #[cfg(feature = "axum")]
 mod web;
 

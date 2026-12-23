@@ -131,6 +131,21 @@ pub fn sweep_task() -> ScheduledTaskDefinition {
 pub(crate) async fn take_over(payments: &Payments) -> PaymentResult<()> {
     let mut tx = payments.inner.pool.begin_with(BEGIN).await?;
     let owned = payments.owned();
+    if payments.switched().is_some() {
+        // Our rows include it, and old code gave up on it. It is ours to finish,
+        // or going back would give old code old news.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE payment.provider_event SET status = 'received', updated_at = now()
+             WHERE id IN (SELECT id FROM payment.provider_event
+                 WHERE {owned} AND status = 'stuck' AND settled_at IS NOT NULL
+                     AND coalesce(reason, '') <> 'hook_failed'
+                     AND NOT ($1 AND {OF_SUBSCRIPTION})
+                 FOR NO KEY UPDATE SKIP LOCKED)"
+        )))
+        .bind(payments.has_old_subscriptions())
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE payment.provider_event
          SET next_attempt_at = now(), attempts = 0, updated_at = now()
@@ -351,8 +366,21 @@ impl Payments {
             why: Why::Event,
             skip_hook,
         };
-        if matches!(self.read(&reading).await?, Outcome::OldCode) {
-            return self.leave_to_old_code(id, account, this).await;
+        let outcome = match self.read(&reading).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // Old code still decides, so it must hear even of what we cannot
+                // read. We try again.
+                let is_theirs = self.hands_over_subscriptions()
+                    && matches!(self.is_for_old_code(&reading).await, Ok(true));
+                if is_theirs {
+                    self.leave_to_old_code(id, account, this, false).await?;
+                }
+                return Err(error);
+            }
+        };
+        if matches!(outcome, Outcome::OldCode) {
+            return self.leave_to_old_code(id, account, this, true).await;
         }
         if self.hands_over_subscriptions() {
             // Read for ourselves. The old handler still decides, whatever kind
@@ -372,25 +400,30 @@ impl Payments {
     }
 
     /// The event is about a subscription, and led to nothing of ours. Say so, and
-    /// in Switch run the old handler for it, because nothing else will.
+    /// in Switch run the old handler for it, because nothing else will. If it is
+    /// not `is_read`, our own read of it is still to come.
     async fn leave_to_old_code(
         &self,
         id: EventId,
         account: &AccountName,
         this: &Try,
+        is_read: bool,
     ) -> PaymentResult<()> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
         let status: String = sqlx::query_scalar(
             "UPDATE payment.provider_event
-             SET reason = 'old_code', updated_at = now(),
+             SET reason = CASE WHEN $4 THEN 'old_code' ELSE 'old_code:unread' END,
                  settled_at = CASE WHEN $3 THEN coalesce(settled_at, now()) ELSE settled_at END,
-                 next_attempt_at = CASE WHEN $2 AND status = 'received' THEN next_attempt_at END
+                 next_attempt_at = CASE WHEN NOT $4 OR ($2 AND status = 'received')
+                     THEN next_attempt_at END,
+                 updated_at = now()
              WHERE id = $1 RETURNING status",
         )
         .bind(id)
         .bind(self.switched().is_some())
-        .bind(self.takes_subscriptions())
+        .bind(is_read && self.takes_subscriptions())
+        .bind(is_read)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -794,8 +827,11 @@ impl Payments {
     /// While only subscriptions are left to old code, only theirs.
     async fn hand_back(&self, account: &AccountName, id: Uuid) -> PaymentResult<()> {
         let (owned, theirs) = match self.switched() {
-            Some(_) => (self.owned(), OF_SUBSCRIPTION),
-            None => (self.owned(), "TRUE"),
+            Some(_) => (
+                self.owned(),
+                format!("({OF_SUBSCRIPTION} OR starts_with(coalesce(reason, ''), 'old_code'))"),
+            ),
+            None => (self.owned(), "TRUE".to_owned()),
         };
         let left: Vec<(EventId, String, String, Option<String>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(

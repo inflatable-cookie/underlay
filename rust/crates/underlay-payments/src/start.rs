@@ -468,7 +468,8 @@ async fn retire(
         let live = sqlx::query_scalar(
             "SELECT id FROM payment.subscription
              WHERE account_id = $1
-                 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started')
+                 AND (status NOT IN ('canceled', 'incomplete_expired', 'never_started')
+                     OR (source = 'import' AND applied_ticket = 0 AND read_ticket > 0))
              ORDER BY id FOR NO KEY UPDATE",
         );
         live.bind(row.id).fetch_all(&mut *tx).await?
@@ -495,6 +496,7 @@ async fn retire(
     if !subscriptions.is_empty() {
         sqlx::query(
             "UPDATE payment.subscription SET updated_at = now(), ended_at = coalesce(ended_at, now()),
+                 read_ticket = applied_ticket,
                  status = CASE WHEN status = 'expected' THEN 'never_started' ELSE 'canceled' END
              WHERE id = ANY($1)",
         )

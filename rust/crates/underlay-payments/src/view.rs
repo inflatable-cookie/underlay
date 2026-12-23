@@ -34,6 +34,9 @@ pub trait PaymentProduct: Send + Sync + 'static {
     /// Set your own rows from `change.now`, as for a payment. `Active` does not
     /// mean paid: decide access with [`SubscriptionView::is_paid_up`], and add
     /// any grace of your own.
+    ///
+    /// A record can have had several. News of one that is over must not take
+    /// away what another gives.
     #[cfg(feature = "subscriptions")]
     async fn subscription_changed(
         &self,
@@ -300,6 +303,7 @@ pub struct PaymentView {
 /// Which subscription a payment is for. The payment has its record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentSubscriptionLink))]
 pub struct SubscriptionLink {
     pub id: SubscriptionId,
     /// The time it pays for, as far as Stripe says.
@@ -311,6 +315,7 @@ pub struct SubscriptionLink {
 /// Everything known about one subscription.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentSubscriptionView))]
 pub struct SubscriptionView {
     pub id: SubscriptionId,
     /// The product's name for the account.
@@ -326,7 +331,8 @@ pub struct SubscriptionView {
     pub status: SubscriptionStatus,
     pub items: Vec<SubscriptionItem>,
     pub collection_method: Option<CollectionMethod>,
-    /// The payment for its latest invoice, which may be for a small change.
+    /// The payment for its latest invoice, which may be for a small change. Not
+    /// for a change that Stripe has not made because nobody paid for it.
     pub latest_payment: Option<PaymentView>,
     /// Another payment for the same time is not paid, or not kept in full.
     pub earlier_unpaid: bool,
@@ -337,22 +343,28 @@ pub struct SubscriptionView {
 
 #[cfg(feature = "subscriptions")]
 impl SubscriptionView {
-    /// Is everything for the latest payment's time paid, and still kept? It says
-    /// nothing of whether the subscription is over.
+    /// Is everything for the time it is in now paid, and still kept? Never for
+    /// one that is paused, or in a state we do not know. It says nothing of
+    /// whether the subscription is over.
     ///
     /// Stripe leaves a renewal's invoice open for about an hour before it takes
-    /// the money, and this is false until it has.
+    /// the money, and this is false until it has. For one paid by invoice, that
+    /// is until the customer pays.
     pub fn is_paid_up(&self) -> bool {
+        use SubscriptionStatus::{Paused, Unknown};
         let latest = self.latest_payment.as_ref();
-        !self.earlier_unpaid && latest.is_some_and(PaymentView::is_kept_in_full)
+        !matches!(self.status, Paused | Unknown)
+            && !self.earlier_unpaid
+            && latest.is_some_and(PaymentView::is_kept_in_full)
     }
 }
 
 /// One thing a subscription is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentSubscriptionItem))]
 pub struct SubscriptionItem {
-    /// Stripe's ID, `price_…`.
+    /// Stripe's ID, `price_…`, or one the seller chose.
     pub price: String,
     /// Empty for one charged by use.
     pub quantity: Option<i64>,

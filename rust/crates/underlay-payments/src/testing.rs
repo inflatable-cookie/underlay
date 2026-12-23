@@ -394,11 +394,7 @@ impl Script {
                     .as_object_mut()
                     .map(|object| object.remove("amount_paid_off_stripe"));
             }
-            for inner in ["lines", "items"] {
-                if let Some(all) = object[inner]["data"].as_array() {
-                    object[inner] = self.list(&all.iter().collect::<Vec<_>>(), None);
-                }
-            }
+            self.shorten(&mut object);
             return Some(object);
         }
         // Cancelled ones are left out unless every status is asked for.
@@ -412,12 +408,28 @@ impl Script {
                 "payment[payment_intent]" => object["payment"]["payment_intent"] == *value,
                 "limit" | "starting_after" => true,
                 "status" if *value == "all" => true,
+                "subscription" if *kind == "invoice" => {
+                    object["parent"]["subscription_details"]["subscription"] == *value
+                }
                 name => object[name] == *value,
             }) && (every_status || *kind != "subscription" || object["status"] != "canceled")
         };
         let mut newest_first: Vec<&Value> = of_kind.filter(matches).collect();
         newest_first.reverse();
-        Some(self.list(&newest_first, after))
+        let mut page = self.list(&newest_first, after);
+        for object in page["data"].as_array_mut().into_iter().flatten() {
+            self.shorten(object);
+        }
+        Some(page)
+    }
+
+    /// Only the first page of a list inside another object is sent with it.
+    fn shorten(&self, object: &mut Value) {
+        for inner in ["lines", "items"] {
+            if let Some(all) = object[inner]["data"].as_array() {
+                object[inner] = self.list(&all.iter().collect::<Vec<_>>(), None);
+            }
+        }
     }
 
     /// A page of a list, from after the object with this ID.

@@ -118,7 +118,7 @@ impl Member {
         with(
             invoice(&self.bill_id(month), status, None),
             json!({
-                "total": PRICE, "billing_reason": reason,
+                "total": PRICE, "billing_reason": reason, "created": starts(month),
                 "parent": { "type": "subscription_details", "subscription_details": {
                     "subscription": self.sub(), "metadata": self.metadata() } },
                 "lines": { "object": "list", "has_more": false, "data": [line(month)] },

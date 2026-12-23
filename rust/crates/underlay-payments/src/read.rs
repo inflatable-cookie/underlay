@@ -129,12 +129,7 @@ impl Payments {
             let involved = involved(&picture, &known);
             check_gone(&mut conn, live.id, &picture, &known).await?;
             drop(conn);
-            let is_old_codes = self.has_old_subscriptions()
-                && picture.has_subscription()
-                && picture.subscriptions.is_empty()
-                && involved.subscriptions.is_empty()
-                && involved.payments.is_subset(&known.subscriptions_own);
-            if is_old_codes {
+            if self.has_old_subscriptions() && is_old_codes(&picture, &known, &involved) {
                 return Ok(Outcome::OldCode);
             }
             let had = set.clone();
@@ -152,6 +147,25 @@ impl Payments {
             }
         }
         Err(PaymentError::Busy)
+    }
+
+    /// Is it about a subscription that old code looks after? This asks Stripe
+    /// for nothing about the subscription itself, so it can answer when we
+    /// cannot read that.
+    pub(crate) async fn is_for_old_code(&self, reading: &Reading<'_>) -> PaymentResult<bool> {
+        if !reading.seeds.subscriptions.is_empty() {
+            return Ok(true);
+        }
+        let live = self.account(reading.account)?;
+        let seeds = Seeds {
+            objects: reading.seeds.objects.clone(),
+            subscriptions: Vec::new(),
+        };
+        let is_live = live.mode == crate::Mode::Live;
+        let picture = Picture::gather(&live.stripe, is_live, seeds, false).await?;
+        let mut conn = self.inner.pool.acquire().await?;
+        let known = know(&mut conn, live.id, &picture).await?;
+        Ok(is_old_codes(&picture, &known, &involved(&picture, &known)))
     }
 
     async fn take_tickets(
@@ -307,15 +321,14 @@ impl Payments {
         }
         figures::flag_all(&mut now);
         for (id, row) in &mut subs {
-            let read = (row.view.provider_id.as_ref())
-                .and_then(|id| picture.subscriptions.get(id))
-                .and_then(|read| read.latest_invoice.as_ref());
-            let latest = read.and_then(|invoice| {
-                let has = |objects: &[StripeObject]| objects.iter().any(|has| has.id == invoice.0);
+            let bills = picture.bills(row.view.provider_id.as_deref().unwrap_or_default());
+            let payments = bills.into_iter().filter_map(|bill| {
+                let has = |objects: &[StripeObject]| objects.iter().any(|has| has.id == bill.id.0);
                 let mut objects = objects.iter();
                 objects.find(|(_, objects)| has(objects)).map(|(id, _)| *id)
             });
-            subscriptions::work_out(row, picture, latest);
+            let payments: Vec<&Row> = payments.filter_map(|id| now.get(&id)).collect();
+            subscriptions::work_out(row, picture, &payments);
             if let Some(start) = picture.starts_of(*id).find(|start| start.status == "open") {
                 if reading.subscription == Some(*id) {
                     found.live = Some(StripeObject {
@@ -330,6 +343,8 @@ impl Payments {
             let is_lost = is_unmatched && has_no_row(&mut tx, "subscription", &named).await?;
             row.set_flag(Attention::Unmatched, is_unmatched);
             row.set_flag(Attention::LostRow, is_lost);
+            let is_second = subscriptions::has_twin(&mut tx, row).await?;
+            row.set_flag(Attention::PaidTwice, is_second);
             row.applied_ticket = tickets.get(id).copied().unwrap_or(1);
             row.applied_read_at = Some(started);
             if !subs_before.contains_key(id) {
@@ -367,7 +382,6 @@ impl Payments {
             subscriptions::save_link(&mut tx, row).await?;
         }
         for (id, row) in &mut subs {
-            row.view.earlier_unpaid = subscriptions::is_earlier_unpaid(&mut tx, row).await?;
             if row.is_news(subs_before.get(id), &before, &now) {
                 row.version += 1;
             }
@@ -740,6 +754,13 @@ fn involved(picture: &Picture, known: &Known) -> Involved {
         subscriptions,
         payments,
     }
+}
+
+fn is_old_codes(picture: &Picture, known: &Known, involved: &Involved) -> bool {
+    picture.has_subscription()
+        && picture.subscriptions.is_empty()
+        && involved.subscriptions.is_empty()
+        && involved.payments.is_subset(&known.subscriptions_own)
 }
 
 fn home_of(picture: &Picture, object: &StripeObject, known: &Known) -> Option<Uuid> {

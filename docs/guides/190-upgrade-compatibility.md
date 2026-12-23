@@ -216,11 +216,12 @@ passed.
    called yet.
 4. `import_subscription` every one you have, then compare `list_subscriptions` with your own rows.
    One your old code sells later shows as `unmatched` and alerts until you import again.
-5. For a new one, call `expect_subscription`, `may_ask_subscription` and `attach_subscription` as
-   you do for a payment. Put its ID under `SUBSCRIPTION_ID_METADATA` in the checkout's `metadata`
-   **and** in `subscription_data.metadata`. Make one checkout for each ask.
+5. For a new one, call `expect_subscription` and `may_ask_subscription` as you do for a payment. Put
+   its ID under `SUBSCRIPTION_ID_METADATA` in the checkout's `metadata` **and** in
+   `subscription_data.metadata`. There is nothing to attach. Make one checkout for each ask.
 6. Before `forget_person`, cancel the person's subscriptions at Stripe and call
-   `refresh_subscription`. It refuses while one can still charge.
+   `refresh_subscription`. Expire an open checkout and call `find_asked_subscription`. It refuses
+   while one can still charge.
 7. If you use the privacy register, use `payments_with_subscriptions()` in place of `payments()`.
 
 **Build 2, Switch.** Not until the
@@ -234,14 +235,20 @@ subscriptions. Stop every Ready process first, and ship nothing else with it.
 **In `subscription_changed`:**
 
 - Decide access with `is_paid_up()`, never `status` alone. `Active` can be unpaid.
-- It is false for about an hour at each renewal, before Stripe takes the money. Allow for that with
-  your own grace, counted from the items' periods.
+- It is false for about an hour at each renewal, before Stripe takes the money, and until the
+  customer pays if you send invoices. Allow for that with your own grace, counted from the items'
+  periods.
+- It is false after any refund of the current period, however small, and while you have paused
+  collection. If you want to keep access then, decide from `latest_payment`.
 - It says nothing of whether the subscription is over. Check `status` and `ended_at` too.
+- One record can have had several. News of one that is over must not take away what another gives.
 - `payment_changed` is also called for each of its payments. A refund on an earlier renewal arrives
   only there.
 
 **Way back:** from Switch, set `old_subscriptions: true` again. From Ready, turn the feature off in
 this build or a later one once `moving()` says `unfinished` is 0. Do not go back to your older pin.
+With the feature off, check for a live subscription yourself before `forget_person`, and add
+subscriptions to an export yourself.
 
 ## Adopting the privacy register, step 1
 

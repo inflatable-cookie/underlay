@@ -386,6 +386,154 @@ async fn an_earlier_invoice_for_the_same_time_still_counts_by_published_descript
     shop.close().await;
 }
 
+/// An invoice of theirs, paid if there is money, and now the latest.
+async fn billed(
+    shop: &Shop,
+    member: &Member,
+    (id, status, reason): (&str, &str, &str),
+    (from, until): (i64, i64),
+    plan: Value,
+) {
+    let line = json!({ "id": format!("il_{id}"), "period": { "start": from, "end": until },
+        "parent": { "type": "subscription_item_details",
+            "subscription_item_details": { "proration": false } } });
+    let bill = with(
+        member.bill(status, 0),
+        json!({ "id": id, "created": from, "billing_reason": reason,
+            "lines": { "data": [line] } }),
+    );
+    if status == "paid" {
+        let pi = format!("pi_{id}");
+        shop.stripe.put(intent(&pi, "succeeded", PRICE));
+        shop.stripe.put(applied(id, &pi, "paid"));
+    }
+    let item = with(
+        member.item("a", 0),
+        // The seller may choose an ID.
+        json!({ "price": { "id": "gold-monthly" }, "current_period_start": from, "current_period_end": until }),
+    );
+    let now = json!({ "latest_invoice": id, "items": { "has_more": false, "data": [item] } });
+    shop.stripe
+        .put(with(with(member.plan("active", 0), now), plan));
+    shop.happen("invoice.updated", bill).await;
+    shop.run_jobs().await;
+}
+
+/// Stripe keeps the plan as it was until the change is paid for, and voids the
+/// invoice if it never is.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_change_that_nobody_paid_for_takes_nothing_away() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.join("ann").await;
+    let month = (starts(0), starts(1));
+    let change = |status| ("in_up", status, "subscription_update");
+    let waits = json!({ "pending_update": { "expires_at": starts(1) } });
+    for (status, plan, access) in [
+        ("open", waits, true),
+        // Made at once, and owed.
+        ("open", json!({}), false),
+        ("void", json!({}), true),
+    ] {
+        billed(&shop, &ann, change(status), month, plan).await;
+        let view = shop.member(&ann).await;
+        assert_eq!(
+            (view.is_paid_up(), shop.plan("ann").await.0),
+            (access, access)
+        );
+        let latest = view.latest_payment.unwrap().subscription.unwrap();
+        assert_eq!(latest.reason == BillingReason::Change, !access, "{status}");
+    }
+    // A renewal that is void was never paid.
+    shop.happen("invoice.voided", ann.bill("void", 1)).await;
+    shop.happen("customer.subscription.updated", ann.plan("active", 1))
+        .await;
+    shop.run_jobs().await;
+    assert!(!shop.plan("ann").await.0);
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+/// They leave a yearly plan and get the rest of the money back, or the other way
+/// about.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn money_back_for_a_plan_they_left_is_not_about_the_new_one() {
+    let shop = Shop::open_at(At::All).await;
+    for (name, old, new) in [("ann", 12, 1), ("bob", 1, 12)] {
+        let member = shop.join(name).await;
+        let part = 86_400 * 3;
+        let old = (starts(1), starts(1 + old));
+        let new = (starts(1) + part, starts(1 + new) + part);
+        let [first, second] = ["old", "new"].map(|id| format!("in_{name}_{id}"));
+        for (id, time) in [(&first, old), (&second, new)] {
+            let bill = (id.as_str(), "paid", "subscription_update");
+            billed(&shop, &member, bill, time, json!({})).await;
+        }
+        for (invoice, access) in [(first, true), (second, false)] {
+            let back = refund(
+                &format!("re_{invoice}"),
+                &format!("pi_{invoice}"),
+                PRICE,
+                "succeeded",
+            );
+            shop.happen("refund.created", back).await;
+            shop.run_jobs().await;
+            assert_eq!(shop.plan(name).await.0, access, "{invoice}");
+        }
+    }
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+/// An import is of one we have heard nothing about, so all that counts is read.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_unpaid_renewal_from_before_we_knew_it_counts() {
+    let shop = Shop::open_at(At::Switch).await;
+    shop.stripe.set_page(1);
+    let ann = Member::stranger("ann");
+    ann.pays(&shop, 0);
+    let month = (starts(1), starts(2));
+    shop.stripe.put(with(
+        ann.bill("open", 1),
+        // The credit for the old plan runs longer than what the new one costs.
+        json!({ "lines": { "data": [line(1), { "id": "il_credit",
+            "period": { "start": starts(1), "end": starts(9) },
+            "parent": { "type": "subscription_item_details",
+                "subscription_item_details": { "proration": true } } }] } }),
+    ));
+    let change = ("in_change", "paid", "subscription_update");
+    billed(&shop, &ann, change, month, json!({})).await;
+    let view = shop.subs().await.remove(0);
+    assert!(view.latest_payment.as_ref().unwrap().status == PaymentStatus::Paid);
+    assert!(view.earlier_unpaid && !view.is_paid_up());
+    let renewal = shop.all().await.into_iter().find(|payment| {
+        let link = payment.subscription.as_ref().unwrap();
+        link.reason == BillingReason::Renewal
+    });
+    let link = renewal.unwrap().subscription.unwrap();
+    assert_eq!(seconds(link.period_end), Some(starts(2)));
+    // Last month is not about now, so nobody asked for it.
+    assert_eq!(shop.all().await.len(), 2);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_paused_one_is_not_paid_up() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.join("ann").await;
+    for (status, access) in [("paused", false), ("active", true)] {
+        shop.happen("customer.subscription.updated", ann.plan(status, 0))
+            .await;
+        shop.run_jobs().await;
+        assert_eq!(shop.member(&ann).await.is_paid_up(), access);
+        assert_eq!(shop.plan("ann").await.0, access);
+    }
+    shop.close().await;
+}
+
 /// Stripe marks an invoice too small to charge as paid, and adds it to what the
 /// customer owes. The next one collects it.
 #[tokio::test]

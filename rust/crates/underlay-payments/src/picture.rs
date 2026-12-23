@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
 use crate::objects::{
-    Charge, CreditNote, Dispute, Id, Intent, Invoice, InvoicePayment, Metadata, Refund, Session,
-    Subscription,
+    Charge, CreditNote, Dispute, Id, Intent, Invoice, InvoicePayment, ListedInvoice, Metadata,
+    Refund, Session, Subscription,
 };
 use crate::stripe::{Answer, StripeClient};
 use crate::view::StripeObject;
@@ -277,6 +277,17 @@ impl Picture {
         }
         let latest = subscription.latest_invoice.as_ref();
         queue.extend(latest.map(|id| object(ObjectKind::Invoice, &id.0)));
+        // The latest may be for a small change, made after a renewal failed.
+        if let Some(since) = subscription.since() {
+            let since = (since - chrono::Duration::days(1)).timestamp();
+            let filter = format!("{filter}&created[gte]={since}");
+            let bills: Vec<ListedInvoice> = stripe.list("/v1/invoices", &filter).await?;
+            let bills = bills.into_iter().filter(|bill| {
+                let ends = bill.lines.period().map(|(_, end)| end);
+                bill.lines.has_more || subscription.is_for_now(bill.created, ends)
+            });
+            queue.extend(bills.map(|bill| object(ObjectKind::Invoice, &bill.id.0)));
+        }
         self.subscriptions.insert(id, subscription);
         Ok(())
     }
@@ -513,6 +524,26 @@ impl Picture {
             let metadata = start.metadata.as_ref();
             start.subscription.is_none() && metadata.and_then(Metadata::subscription) == Some(id)
         })
+    }
+
+    /// The invoices that say whether a subscription is paid for now, its latest
+    /// first.
+    pub(crate) fn bills(&self, id: &str) -> Vec<&Invoice> {
+        let Some(subscription) = self.subscriptions.get(id) else {
+            return Vec::new();
+        };
+        let is_latest = |bill: &Invoice| subscription.latest_invoice.as_ref() == Some(&bill.id);
+        let all = self.invoices.values().map(|read| &read.invoice);
+        let mut bills: Vec<_> = all
+            .filter(|bill| bill.subscription().is_some_and(|of| of.0 == id))
+            .filter(|bill| {
+                let ends = bill.period().map(|(_, end)| end);
+                is_latest(bill) || subscription.is_for_now(bill.created, ends)
+            })
+            .filter(|bill| !subscription.has_not_made(bill))
+            .collect();
+        bills.sort_by_key(|bill| std::cmp::Reverse((is_latest(bill), bill.created.0)));
+        bills
     }
 
     /// The IDs an event could name for a subscription.

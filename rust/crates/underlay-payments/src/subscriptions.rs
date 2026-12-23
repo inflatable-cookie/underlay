@@ -14,7 +14,7 @@ use crate::event::is_plain_id;
 use crate::locks;
 use crate::objects::Session;
 use crate::picture::{Known, Picture};
-use crate::rows::{self, known, Lock, Row, Rows};
+use crate::rows::{known, Lock, Row, Rows};
 use crate::settings::AccountName;
 use crate::view::{
     ExpectedAmount, RecordRef, StripeObject, SubscriptionId, SubscriptionItem, SubscriptionLink,
@@ -95,8 +95,21 @@ impl SubscriptionRow {
         status.as_str().clone_into(&mut self.word);
     }
 
+    /// Could it still charge someone? What a product believes of an import proves
+    /// nothing until we have asked Stripe.
     pub(crate) fn is_live(&self) -> bool {
-        !self.view.status.is_final()
+        let is_unread = self.source == PaymentSource::Import
+            && self.applied_ticket == 0
+            && self.read_ticket > 0;
+        is_unread || !self.view.status.is_final()
+    }
+
+    /// Could someone already be able to start it? A held account may have
+    /// forgotten the ask, so its callers check that first.
+    pub(crate) fn is_asked_for(&self) -> bool {
+        self.asked_at.is_some()
+            || self.view.provider_id.is_some()
+            || self.view.status != SubscriptionStatus::Expected
     }
 
     /// What the product is told about, beside the latest payment.
@@ -439,9 +452,9 @@ pub(crate) fn bill(
     }
 }
 
-/// Write on `row` what Stripe says. `latest` is the payment for its latest
-/// invoice.
-pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, latest: Option<Uuid>) {
+/// Write on `row` what Stripe says. `payments` are those for the time that is
+/// paid for now, the latest first.
+pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &[&Row]) {
     let read = (row.view.provider_id.as_ref()).and_then(|id| picture.subscriptions.get(id));
     let Some(read) = read else {
         // Only its checkout can say anything.
@@ -461,8 +474,7 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, latest: Opt
             use SubscriptionStatus::{Expected, NeverStarted, Unknown};
             !matches!(status, Expected | NeverStarted | Unknown)
         });
-    let is_unread_import = row.source == PaymentSource::Import && row.applied_ticket == 0;
-    let undoes = !row.is_live() && !is_unread_import && status != Some(row.view.status);
+    let undoes = !row.is_live() && status != Some(row.view.status);
     if !undoes {
         row.view.status = status.unwrap_or(SubscriptionStatus::Unknown);
         row.word = match status {
@@ -475,7 +487,11 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, latest: Opt
     view.items = read.items();
     view.collection_method = (read.collection_method.as_deref()).and_then(CollectionMethod::parse);
     view.cancel_at = read.cancel_at();
-    row.latest = latest;
+    // The latest may be for a small change, made after a renewal that failed or
+    // was given back.
+    view.earlier_unpaid = (payments.iter().skip(1))
+        .any(|other| other.view.status != PaymentStatus::Ended && !other.view.is_kept_in_full());
+    row.latest = payments.first().map(|payment| payment.view.id.0);
     row.set_flag(Attention::GoesBackwards, undoes);
     row.set_flag(Attention::UnknownStatus, status.is_none());
 }
@@ -490,28 +506,27 @@ fn unknown_word(word: &str) -> String {
     }
 }
 
-/// Is another payment for the same time as the latest one not kept in full? The
-/// latest may be for a small change, made after a renewal that failed or was
-/// given back. The payments must be saved first.
-pub(crate) async fn is_earlier_unpaid(
+/// Does the record have another that Stripe has made and that is not over? Then
+/// someone may be paying for both.
+pub(crate) async fn has_twin(
     conn: &mut PgConnection,
     row: &SubscriptionRow,
 ) -> PaymentResult<bool> {
-    let others: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT other.payment_id FROM payment.subscription_payment latest
-         JOIN payment.subscription_payment other
-             ON other.subscription_id = latest.subscription_id
-                 AND other.payment_id <> latest.payment_id
-         WHERE latest.payment_id = $1 AND latest.subscription_id = $2
-             AND coalesce(other.period_start = latest.period_start
-                 OR (other.period_start < latest.period_end
-                     AND latest.period_start < other.period_end), TRUE)",
-    )
-    .bind(row.latest)
-    .bind(row.view.id)
-    .fetch_all(&mut *conn)
-    .await?;
-    let others = rows::load(conn, others, Lock::No).await?;
-    Ok((others.values())
-        .any(|row| row.view.status != PaymentStatus::Ended && !row.view.is_kept_in_full()))
+    let (Some(record), Some(_), true) = (&row.view.record, &row.view.provider_id, row.is_live())
+    else {
+        return Ok(false);
+    };
+    let has_twin = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payment.subscription
+             WHERE record_kind = $1 AND record_id = $2 AND purpose = $3 AND id <> $4
+                 AND provider_subscription_id IS NOT NULL
+                 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started'))",
+    );
+    Ok(has_twin
+        .bind(record.kind())
+        .bind(record.id())
+        .bind(record.purpose())
+        .bind(row.view.id)
+        .fetch_one(conn)
+        .await?)
 }

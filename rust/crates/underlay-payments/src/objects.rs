@@ -188,6 +188,7 @@ pub(crate) struct Invoice {
     pub id: Id,
     pub livemode: bool,
     status: String,
+    pub created: Time,
     pub currency: Currency,
     total: i64,
     billing_reason: Option<String>,
@@ -225,9 +226,17 @@ struct SubscriptionDetails {
 }
 
 #[derive(Debug, Deserialize)]
-struct Lines {
-    has_more: bool,
+pub(crate) struct Lines {
+    pub has_more: bool,
     data: Vec<Line>,
+}
+
+/// An invoice in a list. Only the first of its lines are there.
+#[derive(Debug, Deserialize)]
+pub(crate) struct ListedInvoice {
+    pub id: Id,
+    pub created: Time,
+    pub lines: Lines,
 }
 
 #[derive(Debug, Deserialize)]
@@ -247,6 +256,33 @@ struct LinePeriod {
 struct LineParent {
     #[serde(rename = "type")]
     kind: String,
+    subscription_item_details: Option<ItemDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ItemDetails {
+    #[serde(default)]
+    proration: bool,
+}
+
+impl LineParent {
+    /// Is it for the plan itself, and not for part of a period?
+    fn is_plan(&self) -> bool {
+        let details = self.subscription_item_details.as_ref();
+        self.kind == "subscription_item_details" && !details.is_some_and(|item| item.proration)
+    }
+}
+
+impl Lines {
+    /// What these pay for, in time. A line for the plan says it best, and one
+    /// that also settles an earlier change is for the later time.
+    pub(crate) fn period(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let line = self.data.iter().max_by_key(|line| {
+            let is_plan = line.parent.as_ref().is_some_and(LineParent::is_plan);
+            (is_plan, line.period.end.0)
+        })?;
+        Some((line.period.start.0, line.period.end.0))
+    }
 }
 
 impl Invoice {
@@ -315,17 +351,9 @@ impl Invoice {
         });
     }
 
-    /// What it pays for, in time. An invoice's own period is not that. A line
-    /// for the plan says it best, and one that also settles an earlier change
-    /// is for the later time.
+    /// What it pays for, in time. An invoice's own period is not that.
     pub(crate) fn period(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-        let lines = self.lines.iter().flat_map(|lines| &lines.data);
-        let line = lines.max_by_key(|line| {
-            let parent = line.parent.as_ref();
-            let is_plan = parent.is_some_and(|parent| parent.kind == "subscription_item_details");
-            (is_plan, line.period.end.0)
-        })?;
-        Some((line.period.start.0, line.period.end.0))
+        self.lines.as_ref()?.period()
     }
 
     pub(crate) fn reason(&self) -> BillingReason {
@@ -498,6 +526,9 @@ pub(crate) struct Subscription {
     cancel_at: Option<Time>,
     cancel_at_period_end: bool,
     ended_at: Option<Time>,
+    /// A change that waits for its invoice to be paid. If it never is, Stripe
+    /// voids the invoice and keeps the plan as it was.
+    pending_update: Option<serde::de::IgnoredAny>,
     pub items: Items,
     pub metadata: Option<Metadata>,
 }
@@ -519,13 +550,37 @@ pub(crate) struct Item {
 
 #[derive(Debug, Deserialize)]
 struct Price {
-    id: Id,
+    /// The seller may have chosen it, so it can hold anything.
+    id: String,
 }
 
 impl Subscription {
+    /// When the first of its items began the period it is in.
+    pub(crate) fn since(&self) -> Option<DateTime<Utc>> {
+        let starts = self.items.data.iter().map(|item| item.current_period_start);
+        starts.map(|time| time.0).min()
+    }
+
+    /// Is an invoice about the time that is paid for now? It was made since then
+    /// began, or it ends when that does. One for a yearly plan they have left is
+    /// neither.
+    pub(crate) fn is_for_now(&self, made: Time, ends: Option<DateTime<Utc>>) -> bool {
+        let items = &self.items.data;
+        let began = items.iter().map(|item| item.current_period_start.0).max();
+        began.is_some_and(|began| made.0 >= began)
+            || (items.iter()).any(|item| Some(item.current_period_end.0) == ends)
+    }
+
+    /// Is this invoice for a change that Stripe has not made, and may never?
+    pub(crate) fn has_not_made(&self, change: &Invoice) -> bool {
+        let is_latest = self.latest_invoice.as_ref() == Some(&change.id);
+        let waits = is_latest && self.pending_update.is_some();
+        change.reason() == BillingReason::Change && (change.status == "void" || waits)
+    }
+
     pub(crate) fn items(&self) -> Vec<SubscriptionItem> {
         let items = self.items.data.iter().map(|item| SubscriptionItem {
-            price: item.price.id.0.clone(),
+            price: item.price.id.clone(),
             quantity: item.quantity,
             period_start: item.current_period_start.0,
             period_end: item.current_period_end.0,
@@ -551,6 +606,7 @@ listed!(
     InvoicePayment,
     Item,
     Line,
+    ListedInvoice,
     Refund,
     Session
 );

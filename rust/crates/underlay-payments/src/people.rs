@@ -8,9 +8,8 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
-use crate::rows::{self, Lock, Row, Rows};
+use crate::rows::{self, Lock, Row, Rows, HAS_SUBSCRIPTIONS};
 use crate::settings::AccountName;
-#[cfg(feature = "subscriptions")]
 use crate::subscriptions;
 use crate::view::{ExpectedAmount, Money, PaymentId, PaymentView, RecordRef, StripeObject};
 #[cfg(feature = "subscriptions")]
@@ -200,8 +199,9 @@ impl Payments {
     ///
     /// The transaction must be read committed. [`PaymentError::Busy`] means run
     /// the whole of it again. [`PaymentError::SubscriptionLive`] means that they
-    /// have a subscription that can still charge, or a checkout for one: end it
-    /// at Stripe, and [`refresh`](Self::refresh) it.
+    /// have a subscription that can still charge, or a checkout for one. Cancel
+    /// the first at Stripe and call `refresh_subscription`, or expire the second
+    /// and call `find_asked_subscription`.
     pub async fn forget_person(
         &self,
         conn: &mut PgConnection,
@@ -254,43 +254,51 @@ impl Payments {
         person: Uuid,
     ) -> PaymentResult<ErasureReceipt> {
         locks::person(conn, person).await?;
-        #[cfg(feature = "subscriptions")]
-        let live = {
+        // The feature may be off for a while after a move back. The rows are still
+        // there, but only old code knows which of them are live.
+        let has_table = HAS_SUBSCRIPTIONS
+            || sqlx::query_scalar("SELECT to_regclass('payment.subscription') IS NOT NULL")
+                .fetch_one(&mut *conn)
+                .await?;
+        if HAS_SUBSCRIPTIONS {
             let ids: Vec<Uuid> =
                 sqlx::query_scalar("SELECT id FROM payment.subscription WHERE person_id = $1")
                     .bind(person)
                     .fetch_all(&mut *conn)
                     .await?;
-            subscriptions::load(conn, ids, Lock::Yes).await?
-        };
-        #[cfg(feature = "subscriptions")]
-        for row in live.values().filter(|row| row.is_live()) {
-            let is_held = self.hold(conn, row.account_id).await?.is_on();
-            if is_held || row.is_asked_for() {
-                return Err(PaymentError::SubscriptionLive);
+            let rows = subscriptions::load(conn, ids, Lock::Yes).await?;
+            for row in rows.values().filter(|row| row.is_live()) {
+                let is_held = self.hold(conn, row.account_id).await?.is_on();
+                if is_held || row.is_asked_for() {
+                    return Err(PaymentError::SubscriptionLive);
+                }
             }
         }
         sqlx::query("INSERT INTO payment.erasure (id) VALUES ($1) ON CONFLICT DO NOTHING")
             .bind(id.0)
             .execute(&mut *conn)
             .await?;
-        #[cfg(feature = "subscriptions")]
-        let subscriptions = {
+        if has_table {
             sqlx::query(
                 "UPDATE payment.subscription
                  SET person_id = NULL, erasure_id = $1, updated_at = now(),
-                     status = CASE WHEN status = 'expected' THEN 'never_started' ELSE status END
-                 WHERE person_id = $2",
+                     status = CASE WHEN status = 'expected' AND asked_at IS NULL
+                         THEN 'never_started' ELSE status END
+                 WHERE id IN (SELECT id FROM payment.subscription WHERE person_id = $2
+                     ORDER BY id FOR NO KEY UPDATE)",
             )
             .bind(id.0)
             .bind(person)
             .execute(&mut *conn)
             .await?;
-            let cleared = sqlx::query_scalar(
-                "SELECT id FROM payment.subscription WHERE erasure_id = $1 ORDER BY id",
-            );
-            cleared.bind(id.0).fetch_all(&mut *conn).await?
-        };
+        }
+        #[cfg(feature = "subscriptions")]
+        let subscriptions = sqlx::query_scalar(
+            "SELECT id FROM payment.subscription WHERE erasure_id = $1 ORDER BY id",
+        )
+        .bind(id.0)
+        .fetch_all(&mut *conn)
+        .await?;
         sqlx::query(
             "UPDATE payment.payment SET person_id = NULL, erasure_id = $1, updated_at = now()
          WHERE id IN (SELECT id FROM payment.payment WHERE person_id = $2

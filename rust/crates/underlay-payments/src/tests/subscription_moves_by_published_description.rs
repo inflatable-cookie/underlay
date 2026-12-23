@@ -304,6 +304,95 @@ async fn old_code_that_fails_in_ready_is_tried_again() {
     shop.close().await;
 }
 
+/// While old code decides, it hears of a payment even if we cannot read the
+/// subscription.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn old_code_hears_of_what_we_cannot_read() {
+    let shop = Shop::open_at(At::Switch).await;
+    let ann = Member::stranger("ann");
+    ann.pays(&shop, 0);
+    let odd = with(
+        ann.plan("active", 0),
+        json!({ "items": { "has_more": false,
+        "data": [{ "id": "si_1", "price": { "id": "price_1" } }] } }),
+    );
+    shop.stripe.put(odd.clone());
+    shop.happen("invoice.paid", ann.bill("paid", 0)).await;
+    shop.happen("customer.subscription.updated", odd).await;
+    shop.run_jobs().await;
+    assert_eq!(handled(&shop).await, 2);
+    assert_eq!(moving(&shop).await, (2, 0));
+    // Its own hook stays on for what is not a subscription's.
+    let order = shop.checkout("o1", "cs_1").await;
+    shop.pay(order, "cs_1", "pi_1").await;
+    assert_eq!(shop.order("o1").await, (true, 1));
+
+    // Old code fails too, until every try is used up. A sweep gives it both.
+    shop.old.fails.store(FAILS, Ordering::Relaxed);
+    let refund = refund_of(&ann, 0);
+    shop.happen("refund.created", refund).await;
+    shop.sql("UPDATE payment.provider_event SET received_at = now() - interval '25 hours'")
+        .await;
+    for _ in 0..13 {
+        shop.run_later().await;
+    }
+    assert_eq!(moving(&shop).await, (2, 1));
+    assert_eq!(shop.alerts.take(), ["payments.event_stuck"; 3]);
+    shop.old.fails.store(WORKS, Ordering::Relaxed);
+    shop.sweep().await;
+    assert_eq!(moving(&shop).await, (3, 0));
+
+    // We can read it now.
+    shop.stripe.put(ann.plan("active", 0));
+    let mut shop = shop;
+    shop.restart(At::Switch).await;
+    shop.run_jobs().await;
+    assert_eq!(moving(&shop).await, (0, 0));
+    assert_eq!(handled(&shop).await, 3);
+    assert_eq!(most_handled(&shop).await, 1);
+    assert!(!shop.subs().await[0].is_paid_up());
+    shop.close().await;
+}
+
+/// Old code gave up on an event that our rows include. Once we decide, it is
+/// done, so going back does not give old code old news.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn what_old_code_gave_up_on_is_finished_by_the_switch() {
+    let mut shop = Shop::open_at(At::Switch).await;
+    let ann = Member::stranger("ann");
+    ann.joined(&shop).await;
+    import(&shop, "ann", SubscriptionStatus::Active).await;
+    shop.old.fails.store(FAILS, Ordering::Relaxed);
+    shop.happen("customer.subscription.updated", ann.plan("active", 0))
+        .await;
+    shop.sql(
+        "UPDATE payment.provider_event SET received_at = now() - interval '25 hours'
+             WHERE status = 'received'",
+    )
+    .await;
+    for _ in 0..13 {
+        shop.run_later().await;
+    }
+    assert_eq!(moving(&shop).await, (0, 1));
+    shop.old.fails.store(WORKS, Ordering::Relaxed);
+    let before = handled(&shop).await;
+    shop.restart(At::All).await;
+    shop.run_jobs().await;
+    assert_eq!(moving(&shop).await, (0, 0));
+    shop.happen("customer.subscription.deleted", ann.plan("canceled", 0))
+        .await;
+    shop.run_jobs().await;
+    shop.restart(At::Switch).await;
+    wait_ten_minutes(&shop).await;
+    shop.run_jobs().await;
+    shop.sweep().await;
+    assert_eq!(handled(&shop).await, before);
+    assert!(!shop.plan("ann").await.0);
+    shop.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_paused_worker_cannot_write_old_news() {
