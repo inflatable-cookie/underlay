@@ -888,7 +888,8 @@ An address nobody has proved gives no lasting access:
 
 - An account is created only after a code or Google proves the address. A
   password is added afterwards. There is no other self-service registration.
-- No method can be added until the address is verified.
+- No method can be added until the address is verified. That is checked with the account
+  locked, together with the session, because a first proof may have just ended it.
 - **First proof of an existing account's address.** Email entry, a reset or a
   Google sign-in can be that proof. The same transaction removes what was added
   before it: passwords, Google links, sessions, and passkeys that are not a second
@@ -905,7 +906,7 @@ An address nobody has proved gives no lasting access:
 | --- | --- |
 | Email entry | Refused with `auth.2fa_required`, under `ForAreas` too. With the account's authenticator or recovery code as well, it verifies the address and removes nothing: sessions stay too, and the version is not raised |
 | Google | Joining is refused with `auth.2fa_required`. A Google ID already linked signs in as usual, but verifies and removes nothing |
-| Reset | Goes ahead and leaves the second factor on. The reply and an email name what stayed, so someone who does not recognise it asks support |
+| Reset | Goes ahead and leaves the second factor on. The reply and an email name what stayed, so someone who does not recognise it asks support. A passkey that stays still signs in by itself |
 
 - A refusal verifies, joins and removes nothing. Someone with a passkey signs in with
   it instead, then verifies the address in the session.
@@ -1014,6 +1015,8 @@ into it. It must not use up that person's sign-in codes.
   counts towards it. The numbers are the same.
 - Its live codes are counted apart too, so they never fill the places `entry` has.
 - So are its sends and guesses per IP.
+- Text that cannot be one address is refused at start with `auth.bad_request`, as for
+  email entry.
 - An overall cap per address or client may still cover both, but only if reaching it
   through `contact_confirm` cannot block a sign-in code. For example, the cap may refuse
   a `contact_confirm` send while `entry` answers only to its own count.
@@ -2054,8 +2057,8 @@ existing `session`, `password`, `totp`, `webauthn`, `oauth` and `ratelimit`
 modules, and Postgres directly. Names may be tidied while building; the split
 may not. Step 1 has the plain types, `check_schema` and `security_changed`. Step 2 has
 `AccountProduct`, `Accounts` and its session methods. Step 3 has `AccountMailer` and the
-code and action-proof methods. Step 4 has email entry, `verify_email`, `address_proved`
-and the address helpers, and is the first to call `may_create` and `created`.
+code and action-proof methods. Step 4 has email entry, `verify_email`, `address_proved`,
+`may_add_method` and the address helpers, and is the first to call `may_create` and `created`.
 `security_alert` and its types come with the step that first calls it.
 
 ```rust
@@ -2237,9 +2240,10 @@ of these lock the account, so they come before anything else of its that is lock
 [the table](#which-proofs-start-a-session) lists. State a passkey alone, even if the
 person gave another proof too.
 
-Exported for a product's own code: `security_changed`, `lock_accounts`,
-`check_policies`, `fold_address`, and `address_is_free`, which reads every account when
-the answer is yes.
+Exported for a product's own code, beside `address_proved` and
+[`may_add_method`](#unproved-addresses): `security_changed`, `lock_accounts`,
+`check_policies`, `fold_address`, and `address_is_free`. The last is only for staff who
+create accounts: it says who has one, and reads every account when the answer is yes.
 
 Rules:
 
@@ -2617,7 +2621,10 @@ Notes:
 - **Step 4, one release.** Email entry moves together with the product's reset and Google
   code, so every first proof follows the same rule from then on.
 - **Step 4, adding methods.** Until steps 6 to 9, the product's own code that adds a method
-  calls `lock_accounts` first and refuses an account whose address is not verified.
+  calls `may_add_method` first in the transaction that stores it. That locks the
+  account, then refuses a session that is no longer live and an address that is not
+  verified. Checking the session only before the lock lets a request that was waiting
+  add a method just after the owner's first proof.
 - **Step 4, removed methods.** A first proof deletes them until step 2 of contract 063
   brings `auth.removed_credential`.
 - **Step 4, other registration routes.** Everything that calls one, including tests

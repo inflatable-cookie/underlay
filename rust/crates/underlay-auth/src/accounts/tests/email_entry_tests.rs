@@ -270,6 +270,8 @@ async fn a_code_creates_one_account_and_then_signs_in_to_it() {
     ] {
         let started = accounts.email_entry_start(me(), text, None).await;
         assert_eq!(code(&started), "auth.bad_request", "{text:?}");
+        let started = accounts.contact_confirm_start(me(), text, None).await;
+        assert_eq!(code(&started), "auth.bad_request", "{text:?}");
     }
     world.done().await;
 }
@@ -561,6 +563,9 @@ async fn an_authenticator_or_recovery_code_works_once_and_guesses_are_capped() {
             let refused = sent.enter_with(&accounts, second, &none).await;
             assert_eq!(code(&refused), INVALID, "{change} {second:?}");
         }
+        // Nor does it use up the account's guesses.
+        let counted = "auth.rate_limit_counters WHERE key LIKE '%authenticator%' AND count > 1000";
+        assert_eq!(count(pool, counted).await, 0, "{change}");
         assert!(sent.is_open(&world).await);
         exec(pool, "UPDATE auth.users SET status = 'active'".to_string()).await;
         if change.starts_with("INSERT") {
@@ -963,7 +968,11 @@ async fn entries_and_changes_at_once_never_deadlock() {
                         .await
                         .unwrap();
                     tx.commit().await.unwrap();
-                    exec(&pool, "DELETE FROM auth.rate_limit_counters".into()).await;
+                    // As the clean-up job does it: a plain delete could itself deadlock
+                    // with the counts.
+                    let clean = "DELETE FROM auth.rate_limit_counters WHERE ctid IN \
+                         (SELECT ctid FROM auth.rate_limit_counters FOR UPDATE SKIP LOCKED)";
+                    exec(&pool, clean.into()).await;
                     tokio::time::sleep(Duration::from_millis(20)).await;
                     continue;
                 }

@@ -34,7 +34,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - **Email entry, step 4 of the shared sign-in flows (additive).** `Accounts` gains
   `email_entry_start` and `email_entry_finish`, which sign in or create an account through
   the product's `may_create` and `created`, `with_authenticator` for accounts that need a
-  second factor, `verify_email_start` and `verify_email_finish`, and `address_proved`. The
+  second factor, `verify_email_start` and `verify_email_finish`, `address_proved` and `may_add_method`. The
   first proof of an address removes older methods and sessions. `fold_address` and
   `address_is_free` are exported, and mailers get a new `MessageContent::AddressVerified`.
   The `accounts` feature now includes `totp`. See the

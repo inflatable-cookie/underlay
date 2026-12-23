@@ -2,10 +2,10 @@
 
 use underlay_core::Uuid;
 
-use super::address::{account_holding, can_be_an_address};
+use super::address::account_holding;
 use super::codes::{code_refused, CheckedCode};
 use super::product::AccountProduct;
-use super::proofs::{fold_address, AuthenticatorProof, EmailedCode, SignInProofs};
+use super::proofs::{AuthenticatorProof, EmailedCode, SignInProofs};
 use super::public_codes::claim_for_address;
 use super::refusal::{refused, with_retry, Stop};
 use super::service::{Accounts, LockedAccount};
@@ -13,12 +13,6 @@ use super::start::NewSession;
 use super::types::{
     AuthOutcome, Caller, FlowError, Method, PendingCode, ProvedIdentity, Purpose, SignedIn,
 };
-
-/// An authenticator or recovery code, and whether counting it let it through.
-struct SecondCode<'a> {
-    typed: &'a str,
-    counted: Result<(), FlowError>,
-}
 
 fn refuse(reason: &'static str) -> FlowError {
     code_refused(&Purpose::Entry, reason)
@@ -40,9 +34,6 @@ impl<P: AccountProduct> Accounts<P> {
         address: &str,
         resend: Option<Uuid>,
     ) -> Result<PendingCode, FlowError> {
-        if !can_be_an_address(&fold_address(address)) {
-            return Err(refused("auth.bad_request", "not_an_address"));
-        }
         self.start_for_address(caller, &Purpose::Entry, address, resend)
             .await
     }
@@ -110,14 +101,11 @@ impl<P: AccountProduct> Accounts<P> {
             };
             let entered = match (account, second) {
                 (Some(account), second) => {
-                    let second = match second {
-                        Some(typed) => Some(SecondCode {
-                            typed,
-                            counted: self.count_authenticator_guess(account).await,
-                        }),
-                        None => None,
-                    };
-                    with_retry!(self.try_enter(caller, checked, account, second.as_ref()))?
+                    if second.is_some() {
+                        with_retry!(self.may_enter(account))?;
+                        self.count_authenticator_guess(account).await?;
+                    }
+                    with_retry!(self.try_enter(caller, checked, account, second))?
                 }
                 (None, Some(_)) => return Err(refused("auth.2fa_invalid", "no_authenticator")),
                 (None, None) => with_retry!(self.try_create(caller, checked, answers))?,
@@ -129,13 +117,31 @@ impl<P: AccountProduct> Accounts<P> {
         Err(refuse("address_moved"))
     }
 
+    /// Someone who may not sign in this way hears the usual refusal, whatever their
+    /// second code is and however many were tried. It comes before the guess is counted,
+    /// so a mailbox that does not open the account cannot use its guesses up.
+    async fn may_enter(&self, account: Uuid) -> Result<(), Stop> {
+        let mut tx = self.open().await?;
+        // An account that has just gone is dealt with when it is locked again.
+        if let Some(locked) = LockedAccount::lock(&mut tx, account).await? {
+            locked
+                .check_status()
+                .map_err(|(_, reason)| refuse(reason))?;
+            let (_, policy) = self.policy(&mut tx, account).await?;
+            if !policy.email_entry {
+                return Err(refuse("method_not_allowed").into());
+            }
+        }
+        Ok(())
+    }
+
     /// `None` if the address is no longer this account's.
     async fn try_enter(
         &self,
         caller: &Caller,
         checked: &CheckedCode,
         account: Uuid,
-        second: Option<&SecondCode<'_>>,
+        second: Option<&str>,
     ) -> Result<Option<SignedIn>, Stop> {
         let mut tx = self.open().await?;
         let Some(locked) = LockedAccount::lock(&mut tx, account)
@@ -147,22 +153,7 @@ impl<P: AccountProduct> Accounts<P> {
         claim_for_address(&mut tx, checked).await?;
         let second = match second {
             None => None,
-            Some(second) => {
-                // Someone who may not sign in this way hears the usual refusal,
-                // whatever the second code was and however many were tried.
-                locked
-                    .check_status()
-                    .map_err(|(_, reason)| refuse(reason))?;
-                let (_, policy) = self.policy(&mut tx, account).await?;
-                if !policy.email_entry {
-                    return Err(refuse("method_not_allowed").into());
-                }
-                second.counted.clone()?;
-                Some(
-                    self.use_authenticator(&mut tx, account, second.typed)
-                        .await?,
-                )
-            }
+            Some(typed) => Some(self.use_authenticator(&mut tx, account, typed).await?),
         };
         let signed_in = self
             .start(

@@ -10,12 +10,13 @@ use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
 
 use super::action_proofs::{ActionProof, Earned};
+use super::address::can_be_an_address;
 use super::codes::{claim_locked, code_refused, needs_transaction, CheckedCode, Guessed, NewCode};
 use super::limits::{group, source, Count};
 use super::mailer::{AccountMessage, MessageContent};
 use super::product::AccountProduct;
 use super::proofs::fold_address;
-use super::refusal::{limited, with_retry, Stop};
+use super::refusal::{limited, refused, with_retry, Stop};
 use super::service::{Accounts, LockedAccount};
 use super::types::{Caller, FlowError, Method, PendingCode, Purpose};
 
@@ -197,7 +198,8 @@ impl<P: AccountProduct> Accounts<P> {
     ///
     /// # Errors
     ///
-    /// `auth.rate_limited` or [`FlowError::Unavailable`].
+    /// `auth.rate_limited`, `auth.bad_request` for text that is not an address, or
+    /// [`FlowError::Unavailable`].
     pub async fn contact_confirm_start(
         &self,
         caller: &Caller,
@@ -235,6 +237,9 @@ impl<P: AccountProduct> Accounts<P> {
         resend: Option<Uuid>,
     ) -> Result<PendingCode, FlowError> {
         let address = fold_address(address);
+        if !can_be_an_address(&address) {
+            return Err(refused("auth.bad_request", "not_an_address"));
+        }
         self.take(&self.public_send(caller, purpose, &address)?)
             .await?;
         let (code, hash) = self

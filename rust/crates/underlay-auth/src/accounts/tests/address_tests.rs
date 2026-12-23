@@ -333,3 +333,49 @@ async fn someone_signed_in_verifies_their_address_and_keeps_everything() {
     assert_eq!(unverified(&world).await, 2);
     world.done().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn whoever_was_there_first_cannot_add_a_method_as_the_address_is_proved() {
+    let world = World::new().await;
+    let pool = world.pool();
+    let accounts = &world.accounts;
+    let robin = world.person("robin", &["learner"]).await;
+    let sam = world.person("sam", &["learner"]).await;
+    let theirs = world.sign_in(&robin).await.session;
+    let sams = world.sign_in(&sam).await.session;
+    let may_add = |session| async move {
+        let mut tx = pool.begin().await.unwrap();
+        accounts.may_add_method(&mut tx, robin.id, session).await
+    };
+    assert_eq!(code(&may_add(theirs).await), "auth.email_not_verified");
+
+    // The request arrives while the owner's proof is being recorded, and waits for it.
+    let mut owner = pool.begin().await.unwrap();
+    accounts
+        .address_proved(
+            &mut owner,
+            robin.id,
+            "robin@acme.example",
+            AddressProof::Reset,
+        )
+        .await
+        .unwrap();
+    let (late, ()) = tokio::join!(may_add(theirs), async {
+        waiting(pool, 1).await;
+        owner.commit().await.unwrap();
+    });
+    assert_eq!(code(&late), "auth.session_revoked");
+
+    world.add_method(robin.id, "password").await;
+    let own = world.sign_in(&robin).await.session;
+    assert_eq!(code(&may_add(own).await), "ok");
+    assert_eq!(code(&may_add(sams).await), "auth.session_revoked");
+    let mut conn = pool.acquire().await.unwrap();
+    let outside = accounts.may_add_method(&mut conn, robin.id, own).await;
+    assert!(matches!(outside, Err(FlowError::Unavailable(_))));
+    drop(conn);
+    exec(pool, "UPDATE auth.users SET status = 'suspended'".into()).await;
+    assert_eq!(code(&may_add(own).await), "auth.account_suspended");
+    world.done().await;
+}

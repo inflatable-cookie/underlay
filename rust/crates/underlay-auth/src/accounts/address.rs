@@ -64,6 +64,9 @@ enum Older {
 
 /// Whether no account has this address, in any state. It folds the address first.
 ///
+/// Only for staff who create accounts. It says who has one, and reads every account
+/// when the answer is yes, so never call it for a public request.
+///
 /// Someone else can still take it before you commit. The unique index decides, so
 /// handle its refusal too.
 ///
@@ -247,6 +250,34 @@ impl<P: AccountProduct> Accounts<P> {
                 .map_err(FlowError::Unavailable)?;
         }
         Ok(first_proof)
+    }
+
+    /// Lock the account, and refuse to add a method unless this session is still live
+    /// and the address is verified.
+    ///
+    /// Until Underlay adds methods itself, the product's own code calls it first in the
+    /// transaction that stores one. Checking the session before that is not enough: the
+    /// address may be proved for the first time in between, which ends the sessions of
+    /// whoever was there before. It does not check for a recent sign-in or a second
+    /// factor.
+    ///
+    /// # Errors
+    ///
+    /// `auth.email_not_verified`, the session refusals and those for an account that is
+    /// not active. [`FlowError::Unavailable`], also outside a transaction. Roll back on
+    /// all of them.
+    pub async fn may_add_method(
+        &self,
+        conn: &mut PgConnection,
+        account: Uuid,
+        session: Uuid,
+    ) -> Result<(), FlowError> {
+        needs_transaction(conn).map_err(FlowError::Unavailable)?;
+        let locked = self.lock_with_session(conn, account, session).await?;
+        if !locked.address_verified {
+            return Err(refused("auth.email_not_verified", "add_method"));
+        }
+        Ok(())
     }
 
     /// Send a code that verifies the account's address, to someone signed in.

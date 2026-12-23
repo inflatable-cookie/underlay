@@ -345,7 +345,7 @@ back with the code. Release that before the server change. Then:
    | A sensitive action | `request_code` and `prove_by_code`, or `give_proof` for a password, authenticator or passkey you checked. Then `claim_proof` in the action's transaction |
    | A password reset | `reset_start`, `reset_verify`, then `claim_reset_proof` in the transaction that stores the password |
    | A reset sent by support, or an invitation | `send_reset_code`. Put the message's `attempt_id` in the link |
-   | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent |
+   | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent. Text that is not one address is `auth.bad_request` |
 
 5. Claim a proof before the change and before `security_changed`, which closes every open
    proof. Roll back if a claim is refused. In a transaction that also claims a challenge
@@ -405,16 +405,21 @@ Then, in one release:
    [speaks for the address](../knowledge/contracts/030-auth-and-session-systems.md#flow-google).
    Pass the `security_version` it returns to `start_session`. Remove your own kinds of
    credential when it returns a `first_proof`, and tell the person what went and what
-   stayed.
+   stayed. After a reset, a passkey that stayed under `ForAreas` or `Always` still signs in
+   by itself, so say how to have it removed.
 5. Set `email_verified_at` nowhere else, except when you create an account from a proved
    address in the same transaction. Clear it whenever you change an address.
-6. In your code that adds a method, call `lock_accounts`, then refuse an account whose
-   address is not verified. Offer `verify_email_start` and `verify_email_finish` to
+6. In your code that adds a method, call `may_add_method` first in the transaction that
+   stores it. Checking the session or the address earlier is not enough: whoever was
+   there before the owner could still add a way in. Where that code has no session, call
+   `lock_accounts`, then refuse an account whose address is not verified or whose
+   `security_version` is not the one read when the flow began. Offer `verify_email_start` and `verify_email_finish` to
    someone signed in.
 7. Handle `MessageContent::AddressVerified` in your mailer. It has no code, and names
    every method on the account.
 8. Close every other way to register. Where staff create accounts, store the address with
-   `fold_address`, and check it with `address_is_free`.
+   `fold_address`, and check it with `address_is_free`. Never call that for a public
+   request, because it says who has an account.
 
 Ten authenticator and recovery codes an hour are allowed for each account
 (`authenticator_guesses_per_hour`). Your own sign-in keeps its own count until step 5.
