@@ -9,16 +9,13 @@ The canonical source of truth is the auth migration set:
 
 - [rust/crates/underlay-auth/migrations/0001_create_auth_tables.sql](../../../rust/crates/underlay-auth/migrations/0001_create_auth_tables.sql)
 - [rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql](../../../rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql)
+- [rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 
 The shared Rust type surface in
 [rust/crates/underlay-auth/src/types.rs](../../../rust/crates/underlay-auth/src/types.rs)
 is the matching application model.
 
 If this doc drifts from either of those, the migration and shared types win.
-
-The agreed next shape, including singular table names, is in
-[Stored Shapes](../contracts/030-auth-and-session-systems.md#stored-shapes). It
-moves here when its migration lands.
 
 ## Boundary
 
@@ -38,136 +35,43 @@ It does not own full identity and personalization. That belongs in
 
 ```
 auth.users
-  ├─ auth.credentials
-  ├─ auth.sessions
-  └─ auth.auth_state
+  ├─ auth.credential
+  │    └─ auth.totp_credential
+  ├─ auth.session
+  ├─ auth.state
+  ├─ auth.email_code
+  ├─ auth.verification_session
+  └─ auth.login_attempt
 
-auth.credentials
-  └─ auth.totp_credential
+auth.security_alert_event
+auth.rate_limit_counters
 ```
 
-## Core Tables
+Columns, defaults, checks and indexes are listed once, in
+[Stored Shapes](../contracts/030-auth-and-session-systems.md#stored-shapes).
+`underlay_auth::accounts::check_schema` compares a live database with that list and
+names each table and column that differs.
 
-### auth.users
+Migration `0001` creates plural names (`credentials`, `sessions`, `auth_state`).
+Migration `0004` renames them and adds the rest. Until an app applies `0004` it keeps
+the plural names, which the older clean-up jobs and the `AuthStateStore` default still
+use.
 
-Stores the shared authentication account row.
+## Table Notes
 
-| Column | Type | Constraints | Description |
-|---|---|---|---|
-| `id` | `UUID` | PK | Shared user identifier |
-| `email` | `TEXT` | NOT NULL, UNIQUE | Login email |
-| `role` | `TEXT` | NOT NULL, checked enum | Coarse primary role |
-| `status` | `TEXT` | NOT NULL, checked enum | `active`, `suspended`, `deleted` |
-| `created_at` | `TIMESTAMPTZ` | NOT NULL | Creation time |
-| `updated_at` | `TIMESTAMPTZ` | NOT NULL | Last update time |
-
-Notes:
-
-- there is no `display_name` column in the live shared auth user table
-- `role` exists in the canonical migration even though higher auth logic also
-  supports multi-role principals and session role snapshots. Its default and
-  allowed list become product-owned in
-  [build step 1](../contracts/030-auth-and-session-systems.md#accounts-authusers)
-- richer profile and naming data belongs in `account.user_profile`
-
-### auth.credentials
-
-Stores user authentication methods.
-
-| Column | Type | Constraints | Description |
-|---|---|---|---|
-| `id` | `UUID` | PK | Credential identifier |
-| `user_id` | `UUID` | NOT NULL, FK -> `auth.users` | Owning user |
-| `type` | `TEXT` | NOT NULL, checked enum | `password`, `totp`, `passkey`, `oauth_google` |
-| `secret_encrypted` | `TEXT` | NOT NULL | Hash or encrypted blob |
-| `metadata` | `JSONB` | NOT NULL | Shared `CredentialMetadata` payload |
-| `verified` | `BOOLEAN` | NOT NULL | Verification state |
-| `display_name` | `TEXT` | NULL | Optional user-facing label, mainly for devices |
-| `created_at` | `TIMESTAMPTZ` | NOT NULL | Creation time |
-| `updated_at` | `TIMESTAMPTZ` | NOT NULL | Last update time |
-| `last_used_at` | `TIMESTAMPTZ` | NULL | Last use time |
-
-Rules:
-
-- password, TOTP, and OAuth Google are unique per user
-- passkeys allow multiple credentials per user
-- passkey credential IDs are globally unique through
-  `idx_auth_passkey_credential_id_unique` on
-  `(metadata->>'credential_id')` where `type = 'passkey'`
-- `metadata` uses the snake_case `CredentialMetadata` JSON keys. Migration
-  `0003_repair_passkey_credential_id_unique.sql` renames legacy camelCase keys
-  (`credentialId` to `credential_id`, `lastCounter` to `last_counter`,
-  `memoryKb` to `memory_kb`, and `googleUserId` to `google_user_id`) where the
-  snake_case key is absent, stops with a clear error when existing duplicate
-  passkey credential IDs remain, and rebuilds the unique index under the same
-  name. It never deletes or merges duplicate rows, and is safe when an app has
-  already rebuilt the index on `credential_id`.
-
-### auth.sessions
-
-Stores active and historical shared session state.
-
-| Column | Type | Constraints | Description |
-|---|---|---|---|
-| `id` | `UUID` | PK | Session identifier |
-| `user_id` | `UUID` | NOT NULL, FK -> `auth.users` | Owning user |
-| `roles` | `JSONB` | NOT NULL | Session role snapshot |
-| `is_active` | `BOOLEAN` | NOT NULL | Fast active flag |
-| `access_token_fingerprint` | `TEXT` | NOT NULL | Access-token fingerprint |
-| `refresh_token_fingerprint` | `TEXT` | NOT NULL | Refresh-token fingerprint |
-| `refresh_token_id` | `UUID` | NOT NULL | Current refresh token id |
-| `refresh_token_version` | `INTEGER` | NOT NULL | Rotation version counter |
-| `access_token_expires_at` | `TIMESTAMPTZ` | NOT NULL | Access expiry |
-| `refresh_token_expires_at` | `TIMESTAMPTZ` | NOT NULL | Refresh expiry |
-| `created_at` | `TIMESTAMPTZ` | NOT NULL | Creation time |
-| `updated_at` | `TIMESTAMPTZ` | NOT NULL | Last update time |
-| `last_used_at` | `TIMESTAMPTZ` | NOT NULL | Last use time |
-| `ip_address` | `TEXT` | NULL | Client IP |
-| `user_agent` | `TEXT` | NULL | Client user agent |
-| `status` | `TEXT` | NOT NULL, checked enum | `active`, `revoked`, `expired` |
-| `revocation_reason` | `TEXT` | NULL | Revocation reason |
-| `revoked_at` | `TIMESTAMPTZ` | NULL | Revocation time |
-
-Notes:
-
-- the live shared session model includes both `status` and `is_active`
-- refresh rotation state is first-class in the schema; the immediately previous
-  refresh version is accepted for the configured replay window (default 10s)
-  without storing the raw token or changing the schema
-- role snapshots live on sessions, not only on users; access verification reads
-  roles from this record
-- `access_token_fingerprint` is still written on issue and rotation for
-  rollback safety, but access verification checks the live session rather than
-  requiring the newest access-token fingerprint
-
-### auth.auth_state
-
-Stores short-lived workflow state for multi-step auth flows.
-
-| Column | Type | Constraints | Description |
-|---|---|---|---|
-| `id` | `UUID` | PK | State identifier |
-| `user_id` | `UUID` | NULL, FK -> `auth.users` | Related user when present |
-| `state_type` | `TEXT` | NOT NULL | Workflow state kind |
-| `state` | `JSONB` | NOT NULL | Opaque workflow payload |
-| `created_at` | `TIMESTAMPTZ` | NOT NULL | Creation time |
-| `expires_at` | `TIMESTAMPTZ` | NOT NULL | Expiry time |
-
-Purpose:
-
-- OAuth state
-- WebAuthn start/finish state
-- other expiring cross-request auth workflow state
-
-### auth.totp_credential
-
-Stores TOTP replay and recovery support alongside a TOTP credential.
-
-| Column | Type | Constraints | Description |
-|---|---|---|---|
-| `credential_id` | `UUID` | PK, FK -> `auth.credentials` | TOTP credential id |
-| `last_counter` | `BIGINT` | NOT NULL | Last accepted counter |
-| `backup_code_hashes` | `JSONB` | NOT NULL | Stored backup-code hashes |
+- **`auth.users`** has no `display_name`. Profile and naming data belongs in
+  `account.user_profile`. `role` may be there, but the product owns it.
+- **`auth.credential`** allows one password, authenticator and Google link per
+  account, and any number of passkeys. Passkey and Google IDs are unique across
+  accounts. `metadata` uses the snake_case `CredentialMetadata` keys.
+- **Migration `0003`** renames older camelCase metadata keys where the snake_case key
+  is absent, stops if duplicate passkey IDs remain, and rebuilds the unique index. It
+  never deletes or merges rows.
+- **`auth.session`** is live only if `is_active` is true and `status` is `active`.
+  Access checks read roles from this row. The previous refresh version is accepted
+  for the replay window (default 10s). `access_token_fingerprint` is still written
+  for rollback safety, but access checks do not require the newest one.
+- **`auth.state`** holds sign-in, passkey, Google and other steps in progress.
 
 ## Shared Types Mapping
 
@@ -203,4 +107,4 @@ Preferred extension pattern:
 - put product/domain state in app-local schemas
 - apps that use their own auth table or index names, such as a singular
   `auth.credential`, must port migration `0003` to their schema instead of
-  applying the canonical file to `auth.credentials` unchanged
+  applying the canonical file to `auth.credentials` unchanged, before they apply `0004`

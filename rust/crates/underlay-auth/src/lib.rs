@@ -13,6 +13,8 @@ mod types;
 #[cfg(feature = "hashing")]
 pub mod hashing;
 
+#[cfg(feature = "accounts")]
+pub mod accounts;
 #[cfg(feature = "email-totp")]
 pub mod email_totp;
 #[cfg(feature = "jwt")]
