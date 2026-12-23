@@ -98,6 +98,53 @@ Use the `testing` feature's `ScriptedStripe` and `EventSigner` in your tests, ne
 key. Check with `effigy rust:test:db -- -p underlay-payments`. Way back: the previous build,
 leaving the tables.
 
+## Adopting the privacy register, step 1
+
+Additive, and not yet in a release. Do not pin it before Review A of
+[contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md) has
+closed. Nothing deletes, holds or exports yet, so keep your own clean-up and deletion code.
+
+1. Copy
+   [`0001_create_privacy_tables.sql`](../../rust/crates/underlay-privacy/migrations/0001_create_privacy_tables.sql)
+   into your migrations. First make sure the build you would roll back to accepts a migration
+   it does not know (`set_ignore_missing(true)` in SQLx).
+2. In an Underlay checkout at the commit you pin, write the first draft from a local
+   database with your full schema:
+
+   ```bash
+   DATABASE_URL=postgres://... oxide run -p underlay-privacy --features cli \
+     --bin underlay-privacy-draft
+   ```
+
+   It lists what Underlay does not, with nothing decided. Tables Underlay owns appear only if
+   you added columns to them.
+3. Decide each one, table by table, with whoever answers for privacy. The database cannot tell
+   you what is true, so read [what the check cannot
+   see](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#what-the-check-cannot-see).
+   Move tables with nothing personal to `plain`. Add columns to `joined` if the owner deletes
+   the row, and keep them in a class of your own with `columns_only` if it blanks the row.
+4. Register `auth.users.role`, your audit table and any captured mail table yourself. Say
+   `CanHold::No` everywhere until step 2.
+5. Fail your database tests unless the check finds nothing:
+
+   ```rust
+   let register = Register::new(vec![
+       parts::sqlx_migrations(),
+       parts::sign_in(Period::Days(90)),
+       parts::profile(),
+       acme_tables(),
+   ]);
+   let found = register.check(&mut conn).await?;
+   assert!(found.is_empty(), "{found:#?}");
+   ```
+
+   Leave out a part whose tables you do not have.
+6. Call `Privacy::start` when the app starts, with an `AlertSink` that reaches staff. A
+   register that differs alerts and never stops the app. A missing `privacy` migration does.
+
+To rename, split or move a class later, give its old name with `Register::renamed` before any
+row is copied. Way back: the previous build, leaving the empty tables.
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames

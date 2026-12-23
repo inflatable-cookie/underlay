@@ -16,6 +16,7 @@ Underlay is a reusable foundation that provides:
 | `underlay-email` | Email with SMTP, SES and Postmark adapters, delivery outcomes and the mail account guard |
 | `underlay-delivery` | Message delivery and consent tables, with their start-up checks |
 | `underlay-payments` | Checks and stores payment provider events, and runs your handler for each one once |
+| `underlay-privacy` | Lists which tables and columns hold personal data, and checks the list against the database |
 | `underlay-storage` | Opt-in blob adapters, media types and media processing |
 
 ## How Underlay Enters the Workspace

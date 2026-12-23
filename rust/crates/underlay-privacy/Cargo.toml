@@ -1,0 +1,32 @@
+[package]
+name = "underlay-privacy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# The `underlay-privacy-draft` command.
+cli = ["dep:tokio"]
+
+[[bin]]
+name = "underlay-privacy-draft"
+path = "src/bin/draft.rs"
+required-features = ["cli"]
+
+[dependencies]
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+underlay-db = { path = "../underlay-db" }
+
+tokio = { workspace = true, optional = true, features = ["macros", "rt"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+underlay-testing = { path = "../underlay-testing", features = ["db"] }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

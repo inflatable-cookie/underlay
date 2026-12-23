@@ -1,0 +1,733 @@
+//! Everything the check must catch, and what it must let through.
+
+use underlay_testing::TestDatabase;
+
+use super::{database, decided, findings, owned, register, run};
+use crate::{
+    CanHold, Class, Export, Kind, LeadsTo, Limit, OnDelete, Period, Problem, Register, Table,
+    Tables,
+};
+use Problem::*;
+
+struct Bench(TestDatabase);
+
+impl Bench {
+    async fn new() -> Self {
+        Self(database(&[]).await)
+    }
+
+    /// Build `sql` in an empty `acme` schema and compare what the check says.
+    async fn expect(&self, sql: &str, register: &Register, expected: &[(&str, Problem)]) {
+        let sql = format!("DROP SCHEMA IF EXISTS acme CASCADE; CREATE SCHEMA acme; {sql}");
+        run(self.0.pool(), &sql).await;
+        let mut conn = self.0.pool().acquire().await.unwrap();
+        let found = findings(&mut conn, register).await;
+        let found: Vec<_> = found.iter().map(|(at, p)| (at.as_str(), *p)).collect();
+        assert_eq!(found, expected, "{sql}");
+    }
+
+    async fn done(self) {
+        self.0.cleanup().await.unwrap();
+    }
+}
+
+const A: &str = "CREATE TABLE acme.a (id UUID PRIMARY KEY, person_id UUID);";
+
+fn a() -> Class {
+    decided("a", owned("acme.a"))
+}
+
+fn plain(name: &'static str, columns: &'static str) -> Table {
+    Table::new(name, LeadsTo::Nobody).columns(columns, Kind::Plain)
+}
+
+fn parts(parts: Vec<(&'static str, Vec<Class>)>) -> Register {
+    let parts = parts.into_iter().map(|(part, classes)| Tables {
+        part,
+        classes,
+        ..Tables::default()
+    });
+    Register::new(parts.collect())
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn anything_not_listed_or_gone_is_named() {
+    let bench = Bench::new().await;
+    bench.expect(A, &register(vec![a()]), &[]).await;
+    let more = "ALTER TABLE acme.a ADD COLUMN phone TEXT;
+        CREATE TABLE acme.b (id UUID);
+        CREATE MATERIALIZED VIEW acme.names AS SELECT * FROM acme.a;
+        CREATE VIEW acme.not_stored AS SELECT * FROM acme.a;
+        CREATE FUNCTION acme.f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END';
+        CREATE TRIGGER copy_old AFTER DELETE ON acme.a FOR EACH ROW EXECUTE FUNCTION acme.f();
+        CREATE TRIGGER not_on_delete AFTER UPDATE ON acme.a FOR EACH ROW EXECUTE FUNCTION acme.f();
+        CREATE RULE keep AS ON DELETE TO acme.a DO INSTEAD NOTHING;";
+    bench
+        .expect(
+            &format!("{A}{more}"),
+            &register(vec![a()]),
+            &[
+                ("acme.a trigger copy_old", NotListed),
+                ("acme.a trigger keep", NotListed),
+                ("acme.a.phone", NotListed),
+                ("acme.b", NotListed),
+                ("acme.names", NotListed),
+            ],
+        )
+        .await;
+
+    let mut listed = a();
+    listed.tables[0] = owned("acme.a")
+        .columns("phone", Kind::Personal)
+        .delete_trigger("copy_old")
+        .delete_trigger("keep");
+    listed.views.push("acme.names");
+    let mut listed = register(vec![listed]);
+    listed.parts[0].plain.push(plain("acme.b", "id"));
+    bench.expect(&format!("{A}{more}"), &listed, &[]).await;
+    bench
+        .expect(
+            A,
+            &listed,
+            &[
+                ("acme.a trigger copy_old", Gone),
+                ("acme.a trigger keep", Gone),
+                ("acme.a.phone", Gone),
+                ("acme.b", Gone),
+                ("acme.names", Gone),
+            ],
+        )
+        .await;
+
+    // Columns a class only names must be there too.
+    let mut wrong = a();
+    wrong.tables[0].leads_to = LeadsTo::PersonOrAddress {
+        person: "person_id",
+        address: "email",
+        written_at: "made_at",
+    };
+    wrong.tables[0].counts_from = Some("ended_at");
+    let gone = [
+        ("acme.a.email", Gone),
+        ("acme.a.ended_at", Gone),
+        ("acme.a.made_at", Gone),
+    ];
+    bench.expect(A, &register(vec![wrong]), &gone).await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_partition_counts_as_its_table_but_its_own_trigger_is_seen() {
+    let bench = Bench::new().await;
+    let sql = "CREATE TABLE acme.a (id UUID, person_id UUID) PARTITION BY HASH (id);
+        CREATE TABLE acme.a_0 PARTITION OF acme.a FOR VALUES WITH (MODULUS 1, REMAINDER 0);";
+    bench.expect(sql, &register(vec![a()]), &[]).await;
+    let trigger =
+        "CREATE FUNCTION acme.f() RETURNS TRIGGER LANGUAGE plpgsql AS 'BEGIN RETURN OLD; END';
+        CREATE TRIGGER hidden AFTER DELETE ON acme.a_0 FOR EACH ROW EXECUTE FUNCTION acme.f();";
+    let seen = [("acme.a trigger hidden", NotListed)];
+    bench
+        .expect(&format!("{sql}{trigger}"), &register(vec![a()]), &seen)
+        .await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn every_rule_left_out_is_named() {
+    let bench = Bench::new().await;
+    let class = |change: fn(&mut Class)| {
+        let mut class = a();
+        change(&mut class);
+        register(vec![class])
+    };
+    let undecided = [
+        class(|c| c.on_delete = OnDelete::Unsorted),
+        class(|c| c.on_delete = OnDelete::Keep { reason: " " }),
+        class(|c| c.limit = Limit::Unsorted),
+        class(|c| c.limit = Limit::None { why: "" }),
+        class(|c| c.export = Export::Unsorted),
+        class(|c| c.export = Export::LeftOut { why: "" }),
+        class(|c| c.hold = CanHold::Unsorted),
+        class(|c| c.hold = CanHold::No { why: "" }),
+        // A kept class still needs a limit, or a reason for none.
+        class(|c| {
+            c.on_delete = OnDelete::Keep { reason: "law" };
+            c.limit = Limit::Unsorted;
+        }),
+    ];
+    for register in &undecided {
+        bench.expect(A, register, &[("a", Undecided)]).await;
+    }
+    let table = [
+        class(|c| c.tables[0].leads_to = LeadsTo::Unsorted),
+        class(|c| c.limit = Limit::After(Period::Days(9))),
+    ];
+    for register in &table {
+        bench.expect(A, register, &[("acme.a", Undecided)]).await;
+    }
+    let column = [
+        class(|c| c.tables[0].columns[0].kind = Kind::Unsorted),
+        class(|c| c.tables[0].columns[0].kind = Kind::Json(vec![("name", Kind::Unsorted)])),
+        // Marked to be blanked in a class that blanks nothing.
+        class(|c| c.tables[0].columns[0] = Kind::Plain.blanked().named("id")),
+    ];
+    for register in &column {
+        bench.expect(A, register, &[("acme.a.id", Undecided)]).await;
+    }
+    let nobody = class(|c| c.tables[0].leads_to = LeadsTo::Nobody);
+    bench.expect(A, &nobody, &[("acme.a", LeadsToNobody)]).await;
+    for kind in [Kind::Secret, Kind::OthersText] {
+        let mut wrong = a();
+        wrong.tables[0].columns[0] = kind.exported().named("id");
+        let never = [("acme.a.id", NeverExported)];
+        bench.expect(A, &register(vec![wrong]), &never).await;
+    }
+
+    let mut wrong = register(vec![]);
+    wrong.parts[0].plain = vec![plain("acme.a", "id").columns("person_id", Kind::Person)];
+    let personal = [("acme.a.person_id", PersonalInPlain)];
+    bench.expect(A, &wrong, &personal).await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_personal_column_nobody_blanked_is_named() {
+    let bench = Bench::new().await;
+    let sql = "CREATE TABLE acme.a (id UUID, person_id UUID, phone TEXT);";
+    let class = |phone| {
+        let table = Table::new("acme.a", LeadsTo::Person("person_id"))
+            .columns("id", Kind::Plain)
+            .columns("person_id", Kind::Person.stays())
+            .columns("phone", phone);
+        let mut class = decided("a", table);
+        class.on_delete = OnDelete::Blank;
+        register(vec![class])
+    };
+    let forgotten = class(Kind::Personal.exported());
+    bench
+        .expect(sql, &forgotten, &[("acme.a.phone", Undecided)])
+        .await;
+    for phone in [Kind::Personal.blanked(), Kind::Personal.stays()] {
+        bench.expect(sql, &class(phone), &[]).await;
+    }
+    bench.done().await;
+}
+
+/// `acme.a` as a blanked class whose `value` column is marked as `value` says.
+fn blanked(value: crate::Column) -> Register {
+    let table = Table::new("acme.a", LeadsTo::Person("person_id"))
+        .columns("id centre", Kind::Plain)
+        .columns("person_id", Kind::Person.stays())
+        .columns("value", value);
+    let mut class = decided("a", table);
+    class.on_delete = OnDelete::Blank;
+    register(vec![class])
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_column_that_cannot_be_blanked_is_named() {
+    let bench = Bench::new().await;
+    let sql = |value: &str| {
+        format!(
+            "CREATE DOMAIN acme.needed AS TEXT NOT NULL;
+             CREATE TABLE acme.a (id UUID PRIMARY KEY, centre TEXT, person_id UUID, value {value});"
+        )
+    };
+    let mark = Kind::Personal.blanked();
+    let no_value = [("acme.a.value", BlankHasNoValue)];
+    for value in [
+        "TEXT NOT NULL",
+        "acme.needed",
+        "TEXT GENERATED ALWAYS AS (centre || 'x') STORED",
+    ] {
+        let sql = sql(value);
+        bench.expect(&sql, &blanked(mark.clone()), &no_value).await;
+        let own = blanked(Kind::Personal.blanked_by_own_code());
+        bench.expect(&sql, &own, &[]).await;
+    }
+    for value in [
+        "TEXT",
+        "TEXT NOT NULL DEFAULT ''",
+        "BIGINT GENERATED ALWAYS AS IDENTITY",
+    ] {
+        bench.expect(&sql(value), &blanked(mark.clone()), &[]).await;
+    }
+    // Blanked JSON keeps an object, so it needs neither.
+    let json = crate::Column::from(Kind::Json(vec![("size", Kind::Plain)])).blanked();
+    bench
+        .expect(&sql("JSONB NOT NULL"), &blanked(json), &[])
+        .await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_unique_rule_two_blanked_rows_would_break_is_named() {
+    let bench = Bench::new().await;
+    let sql = |value: &str, rule: &str| {
+        format!(
+            "CREATE TABLE acme.a (id UUID PRIMARY KEY, centre TEXT, person_id UUID, value {value});
+             {rule};"
+        )
+    };
+    let unique = |on: &str| format!("CREATE UNIQUE INDEX one ON acme.a {on}");
+    let empty = "TEXT NOT NULL DEFAULT ''";
+    let register = blanked(Kind::Personal.blanked());
+    let clash = [("acme.a rule acme.one", BlankedTwiceClashes)];
+    for (value, on) in [
+        (empty, "(value)"),
+        // Two people at one centre.
+        (empty, "(centre, value)"),
+        (empty, "(lower(value))"),
+        ("TEXT", "(value) NULLS NOT DISTINCT"),
+        ("TEXT", "(coalesce(value, ''))"),
+        // Blanking brings both rows under the rule.
+        ("TEXT", "(centre) WHERE value IS NULL"),
+    ] {
+        let sql = sql(value, &unique(on));
+        bench.expect(&sql, &register, &clash).await;
+        let own = blanked(Kind::Personal.blanked_by_own_code());
+        bench.expect(&sql, &own, &[]).await;
+    }
+    for (value, on) in [
+        ("TEXT", "(value)"),
+        ("TEXT", "(centre, value)"),
+        (empty, "(id, value)"),
+        ("UUID NOT NULL DEFAULT gen_random_uuid()", "(value)"),
+        (empty, "(centre)"),
+    ] {
+        bench.expect(&sql(value, &unique(on)), &register, &[]).await;
+    }
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_order_that_loops_or_names_nothing_is_named() {
+    let bench = Bench::new().await;
+    let sql = format!(
+        "{A} CREATE TABLE acme.b (id UUID, person_id UUID);
+         CREATE TABLE acme.c (id UUID, person_id UUID);"
+    );
+    let three = |change: fn(&mut [Class])| {
+        let mut classes = vec![
+            a(),
+            decided("b", owned("acme.b")),
+            decided("c", owned("acme.c")),
+        ];
+        change(&mut classes);
+        register(classes)
+    };
+    let fine = three(|c| {
+        c[0].after = vec!["b", "c"];
+        c[1].after = vec!["c"];
+        c[1].limit = Limit::WithRow("a");
+    });
+    bench.expect(&sql, &fine, &[]).await;
+    let itself = three(|c| c[0].after = vec!["a"]);
+    bench.expect(&sql, &itself, &[("a", OrderLoops)]).await;
+    let round = three(|c| {
+        c[0].after = vec!["b"];
+        c[1].after = vec!["c"];
+        c[2].after = vec!["a"];
+    });
+    let loops = [("a", OrderLoops), ("b", OrderLoops), ("c", OrderLoops)];
+    bench.expect(&sql, &round, &loops).await;
+    let never = three(|c| {
+        c[0].limit = Limit::WithRow("b");
+        c[1].limit = Limit::WithRow("a");
+        c[2].limit = Limit::WithRow("a");
+    });
+    bench.expect(&sql, &never, &loops[..2]).await;
+
+    let unknown = three(|c| {
+        c[0].after = vec!["x"];
+        c[1].limit = Limit::WithRow("y");
+    })
+    .renamed("z", "a");
+    let names = [
+        ("x", UnknownClass),
+        ("y", UnknownClass),
+        ("z", UnknownClass),
+    ];
+    bench.expect(&sql, &unknown, &names).await;
+    // Rows that hang on each other lead to nobody.
+    let circle = three(|c| {
+        c[0].tables[0].leads_to = LeadsTo::Row {
+            key: "id",
+            table: "acme.b",
+        };
+        c[1].tables[0].leads_to = LeadsTo::Row {
+            key: "id",
+            table: "acme.a",
+        };
+    });
+    let nobody = [("acme.a", LeadsToNobody), ("acme.b", LeadsToNobody)];
+    bench.expect(&sql, &circle, &nobody).await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn two_owners_of_a_table_column_or_name_are_named() {
+    let bench = Bench::new().await;
+    let sql = "CREATE TABLE acme.a (id UUID PRIMARY KEY, person_id UUID, theme TEXT);";
+    let base = || decided("a", owned("acme.a"));
+    let theme = || Table::new("acme.a", LeadsTo::Person("id")).columns("theme", Kind::Personal);
+    let with_joined = |classes: Vec<Class>, joined: Table| {
+        let mut register = parts(vec![("owner", classes), ("acme", vec![])]);
+        register.parts[1].joined.push(joined);
+        register
+    };
+
+    // Joining a row that is deleted.
+    let joined = with_joined(vec![base()], theme());
+    bench.expect(sql, &joined, &[]).await;
+    let mut full = base();
+    full.tables[0] = owned("acme.a").columns("theme", Kind::Personal);
+    let twice = with_joined(vec![full.clone()], theme());
+    bench
+        .expect(sql, &twice, &[("acme.a.theme", TwoOwners)])
+        .await;
+
+    // Two parts, or two classes with no condition.
+    let mut other = full.clone();
+    other.name = "b";
+    let two_parts = parts(vec![
+        ("one", vec![full.clone()]),
+        ("two", vec![other.clone()]),
+    ]);
+    bench
+        .expect(sql, &two_parts, &[("acme.a", TwoOwners)])
+        .await;
+    let one_part = |first: Option<&'static str>, second: Option<&'static str>| {
+        let (mut one, mut two) = (full.clone(), other.clone());
+        one.tables[0].condition = first;
+        two.tables[0].condition = second;
+        register(vec![one, two])
+    };
+    let half = one_part(Some("theme IS NULL"), None);
+    bench.expect(sql, &half, &[("acme.a", TwoOwners)]).await;
+    let split = one_part(Some("theme IS NULL"), Some("theme IS NOT NULL"));
+    bench.expect(sql, &split, &[]).await;
+    // Each class sharing a table lists all of it.
+    let mut short = one_part(Some("theme IS NULL"), Some("theme IS NOT NULL"));
+    short.parts[0].classes[1].tables[0].columns.pop();
+    bench
+        .expect(sql, &short, &[("acme.a.theme", NotListed)])
+        .await;
+
+    // One name for two classes.
+    let mut same = full.clone();
+    same.tables = vec![];
+    let same = register(vec![full.clone(), same]);
+    bench.expect(sql, &same, &[("a", TwoOwners)]).await;
+
+    let mut views = full.clone();
+    views.views = vec!["acme.names", "acme.names"];
+    let sql_with_view = format!("{sql} CREATE MATERIALIZED VIEW acme.names AS SELECT 1 AS one;");
+    let twice = [("acme.names", TwoOwners)];
+    bench
+        .expect(&sql_with_view, &register(vec![views]), &twice)
+        .await;
+
+    // Our columns on a row the owner blanks are a class of our own.
+    let mut kept = base();
+    kept.on_delete = OnDelete::Blank;
+    kept.tables[0].columns[1].on_blank = Some(crate::OnBlank::Cleared);
+    let ours = |mark: crate::Column| {
+        let table = Table::new("acme.a", LeadsTo::Person("id"))
+            .columns("theme", mark)
+            .columns_only();
+        let mut class = decided("theme", table);
+        class.on_delete = OnDelete::Blank;
+        class
+    };
+    let mark = Kind::Personal.blanked();
+    let own = parts(vec![
+        ("owner", vec![kept.clone()]),
+        ("acme", vec![ours(mark.clone())]),
+    ]);
+    bench.expect(sql, &own, &[]).await;
+    let wrong_place = [("acme.a", WrongPlace)];
+    let joined = with_joined(vec![kept.clone()], theme());
+    let mut expected = wrong_place.to_vec();
+    expected.push(("acme.a.theme", Undecided));
+    bench.expect(sql, &joined, &expected).await;
+    // And the other way round, or if we would delete the owner's row.
+    let own = parts(vec![
+        ("owner", vec![base()]),
+        ("acme", vec![ours(mark.clone())]),
+    ]);
+    bench.expect(sql, &own, &wrong_place).await;
+    let mut deletes = ours(Kind::Personal.into());
+    deletes.on_delete = OnDelete::Delete;
+    let own = parts(vec![("owner", vec![kept.clone()]), ("acme", vec![deletes])]);
+    bench.expect(sql, &own, &wrong_place).await;
+    let mut both = kept.clone();
+    both.tables[0] = both.tables[0].clone().columns("theme", mark.clone());
+    let own = parts(vec![
+        ("owner", vec![both]),
+        ("acme", vec![ours(mark.clone())]),
+    ]);
+    bench
+        .expect(sql, &own, &[("acme.a.theme", TwoOwners)])
+        .await;
+
+    let nobody = parts(vec![("acme", vec![ours(mark)])]);
+    bench.expect(sql, &nobody, &[("acme.a", NoOwner)]).await;
+    let nobody = with_joined(vec![], theme());
+    let unowned = [("acme.a", NotListed), ("acme.a", NoOwner)];
+    bench.expect(sql, &nobody, &unowned).await;
+    bench.done().await;
+}
+
+/// `acme.a` points at `acme.b`. Both are deleted, one person's, in order, and
+/// neither can be held.
+fn key(change: impl Fn(&mut Class, &mut Class)) -> Register {
+    let pointer = Table::new("acme.a", LeadsTo::Person("person_id"))
+        .columns("id", Kind::Plain)
+        .columns("person_id", Kind::Person)
+        .columns("b_id", Kind::Plain.same_person());
+    let mut from = decided("a", pointer);
+    let mut to = decided("b", owned("acme.b"));
+    to.after = vec!["a"];
+    change(&mut from, &mut to);
+    register(vec![from, to])
+}
+
+fn key_sql(on_delete: &str) -> String {
+    format!(
+        "CREATE TABLE acme.b (id UUID PRIMARY KEY, person_id UUID);
+         CREATE TABLE acme.a (id UUID PRIMARY KEY, person_id UUID,
+             b_id UUID REFERENCES acme.b (id) {on_delete});"
+    )
+}
+
+fn only_blanked(class: &mut Class) {
+    class.on_delete = OnDelete::Blank;
+    class.tables[0].columns[1].on_blank = Some(crate::OnBlank::Cleared);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_key_that_deletes_or_edits_a_row_is_refused() {
+    let bench = Bench::new().await;
+    let (cascade, set_null) = (key_sql("ON DELETE CASCADE"), key_sql("ON DELETE SET NULL"));
+    let set_default = key_sql("ON DELETE SET DEFAULT");
+    let deletes = [("acme.a.b_id", KeyDeletesRows)];
+    let changes = [("acme.a.b_id", KeyChangesRows)];
+    let as_is = key(|_, _| {});
+    let may_lose = key(|a, _| a.tables[0].columns[2] = Kind::MayLose.named("b_id"));
+    bench.expect(&cascade, &as_is, &deletes).await;
+    bench.expect(&cascade, &may_lose, &deletes).await;
+    bench.expect(&set_null, &as_is, &changes).await;
+    bench.expect(&set_default, &as_is, &changes).await;
+    bench.expect(&set_null, &may_lose, &[]).await;
+
+    // Hanging on the row makes it the same person's, but a cascade still would
+    // not ask about a hold.
+    let hangs = |class: &mut Class| {
+        class.tables[0].leads_to = LeadsTo::Row {
+            key: "b_id",
+            table: "acme.b",
+        };
+    };
+    bench
+        .expect(&cascade, &key(|a, _| hangs(a)), &deletes)
+        .await;
+    // One that is only ever blanked never triggers it.
+    let account = key(|_, b| only_blanked(b));
+    bench.expect(&cascade, &account, &[]).await;
+    bench.expect(&set_null, &account, &[]).await;
+    // Blanked now and deleted by time is not "only ever".
+    let timed = key(|_, b| {
+        only_blanked(b);
+        b.limit = Limit::After(Period::Months(72));
+        b.tables[0].counts_from = Some("id");
+    });
+    bench.expect(&cascade, &timed, &deletes).await;
+
+    // A table in no class can lose rows without asking too.
+    let mut to_plain = key(|_, _| {});
+    to_plain.parts[0].classes.pop();
+    to_plain.parts[0]
+        .plain
+        .push(plain("acme.b", "id person_id"));
+    bench.expect(&cascade, &to_plain, &deletes).await;
+    bench.expect(&set_null, &to_plain, &changes).await;
+    bench.expect(&key_sql(""), &to_plain, &[]).await;
+    // And a plain row that points at a person's row is not plain.
+    let mut from_plain = key(|_, _| {});
+    from_plain.parts[0].classes.remove(0);
+    from_plain.parts[0].classes[0].after.clear();
+    from_plain.parts[0]
+        .plain
+        .push(plain("acme.a", "id person_id b_id"));
+    let personal = [("acme.a.b_id", PersonalInPlain)];
+    bench.expect(&key_sql(""), &from_plain, &personal).await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_key_that_would_block_a_deletion_is_refused() {
+    let bench = Bench::new().await;
+    let sql = key_sql("ON DELETE RESTRICT");
+    let at = "acme.a.b_id";
+    bench.expect(&sql, &key(|_, _| {}), &[]).await;
+    bench.expect(&key_sql(""), &key(|_, _| {}), &[]).await;
+
+    let kept = key(|a, _| a.on_delete = OnDelete::Keep { reason: "law" });
+    bench.expect(&sql, &kept, &[(at, KeyBlocksForEver)]).await;
+    let blanks_key = |mark: Option<crate::OnBlank>| {
+        key(move |a, _| {
+            only_blanked(a);
+            a.tables[0].columns[2].on_blank = mark;
+        })
+    };
+    let stays = blanks_key(None);
+    bench.expect(&sql, &stays, &[(at, KeyBlocksForEver)]).await;
+    let clears = blanks_key(Some(crate::OnBlank::Cleared));
+    bench.expect(&sql, &clears, &[]).await;
+
+    let unordered = key(|_, b| b.after.clear());
+    bench.expect(&sql, &unordered, &[(at, KeyOutOfOrder)]).await;
+
+    let reply = |a: &mut Class| a.tables[0].columns[2].same_person = false;
+    let someone_else = key(|a, _| reply(a));
+    bench
+        .expect(&sql, &someone_else, &[(at, KeyToOtherPerson)])
+        .await;
+    let hangs = key(|a, _| {
+        reply(a);
+        a.tables[0].leads_to = LeadsTo::Row {
+            key: "b_id",
+            table: "acme.b",
+        };
+    });
+    bench.expect(&sql, &hangs, &[]).await;
+    // A row that is blanked now, and deleted by time, blocks nobody's request.
+    let timed = key(|a, b| {
+        reply(a);
+        only_blanked(b);
+        b.limit = Limit::After(Period::Months(72));
+        b.tables[0].counts_from = Some("id");
+    });
+    bench.expect(&sql, &timed, &[]).await;
+
+    let one_held = key(|a, _| a.hold = CanHold::Yes);
+    bench
+        .expect(&sql, &one_held, &[(at, KeyHoldNotShared)])
+        .await;
+    let both_held = key(|a, b| {
+        a.hold = CanHold::Yes;
+        b.hold = CanHold::Yes;
+    });
+    bench.expect(&sql, &both_held, &[]).await;
+    bench
+        .expect(&sql, &key(|_, b| b.hold = CanHold::Yes), &[])
+        .await;
+
+    // Deleted by time alone, it still cannot go while a kept row points at it.
+    let kept_by_time = key(|a, b| {
+        a.on_delete = OnDelete::Keep { reason: "law" };
+        b.on_delete = OnDelete::Keep { reason: "law" };
+        b.limit = Limit::After(Period::Months(1));
+        b.tables[0].counts_from = Some("id");
+    });
+    bench
+        .expect(&sql, &kept_by_time, &[(at, KeyBlocksForEver)])
+        .await;
+    let never_goes = key(|a, b| {
+        a.on_delete = OnDelete::Keep { reason: "law" };
+        b.on_delete = OnDelete::Keep { reason: "law" };
+        b.after.clear();
+    });
+    bench.expect(&sql, &never_goes, &[]).await;
+
+    // Order through another class counts.
+    let mut through = key(|_, b| b.after = vec!["c"]);
+    let mut c = decided("c", owned("acme.c"));
+    c.after = vec!["a"];
+    through.parts[0].classes.push(c);
+    let sql = format!("{sql} CREATE TABLE acme.c (id UUID, person_id UUID);");
+    bench.expect(&sql, &through, &[]).await;
+    bench.done().await;
+}
+
+/// A reply is in the same class as the post, and may be someone else's.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_key_inside_one_class_to_another_persons_row_is_refused() {
+    let bench = Bench::new().await;
+    let sql = |on_delete: &str| {
+        format!(
+            "CREATE TABLE acme.a (id UUID PRIMARY KEY, person_id UUID,
+                 reply_to UUID REFERENCES acme.a (id) {on_delete});"
+        )
+    };
+    let post = |mark: crate::Column| {
+        register(vec![decided(
+            "a",
+            owned("acme.a").columns("reply_to", mark),
+        )])
+    };
+    let at = "acme.a.reply_to";
+    let (cascade, restrict) = (sql("ON DELETE CASCADE"), sql(""));
+    let plain = || post(Kind::Plain.into());
+    bench
+        .expect(&cascade, &plain(), &[(at, KeyDeletesRows)])
+        .await;
+    bench
+        .expect(&restrict, &plain(), &[(at, KeyToOtherPerson)])
+        .await;
+    let set_null = sql("ON DELETE SET NULL");
+    bench
+        .expect(&set_null, &plain(), &[(at, KeyChangesRows)])
+        .await;
+    let may_lose = post(Kind::MayLose.into());
+    bench.expect(&set_null, &may_lose, &[]).await;
+    for sql in [&cascade, &restrict] {
+        bench
+            .expect(sql, &post(Kind::Plain.same_person()), &[])
+            .await;
+    }
+
+    // A child in its parent's class goes with it.
+    let mut both = a();
+    let child = Table::new(
+        "acme.child",
+        LeadsTo::Row {
+            key: "a_id",
+            table: "acme.a",
+        },
+    );
+    both.tables.push(child.columns("a_id", Kind::Plain));
+    let child = "CREATE TABLE acme.child (a_id UUID REFERENCES acme.a (id) ON DELETE CASCADE);";
+    let sql = format!("{A}{child}");
+    bench.expect(&sql, &register(vec![both]), &[]).await;
+    bench.done().await;
+}
+
+/// A finding may be printed anywhere, so it must not hold what a row holds.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_finding_prints_names_and_never_a_row() {
+    let db = database(&["CREATE SCHEMA acme;
+        CREATE TABLE acme.a (email TEXT NOT NULL DEFAULT 'zephyrine@example.com');
+        INSERT INTO acme.a DEFAULT VALUES;"])
+    .await;
+    let mut conn = db.pool().acquire().await.unwrap();
+    let found = Register::default().check(&mut conn).await.unwrap();
+    let text: Vec<_> = found.iter().map(ToString::to_string).collect();
+    assert_eq!(text, ["acme.a: is in the database but not in the register"]);
+    assert!(!format!("{found:?}").contains("zephyrine"));
+    drop(conn);
+    db.cleanup().await.unwrap();
+}
