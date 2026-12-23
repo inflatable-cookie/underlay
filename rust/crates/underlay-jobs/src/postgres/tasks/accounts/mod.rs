@@ -6,11 +6,15 @@
 
 mod purge;
 #[cfg(feature = "accounts")]
+mod settle;
+#[cfg(feature = "accounts")]
 mod suspend;
 
 pub use purge::{
     PurgeActionProofsJob, PurgeLoginAttemptsJob, PurgeSessionsJob, PurgeSignInStatesJob,
 };
+#[cfg(feature = "accounts")]
+pub use settle::SettleSessionsJob;
 #[cfg(feature = "accounts")]
 pub use suspend::{InactiveAccountPolicy, SuspendInactiveAccountsJob};
 

@@ -47,6 +47,7 @@ Primary:
 - [`rust/crates/underlay-auth/src/email_totp/mod.rs`](../../../rust/crates/underlay-auth/src/email_totp/mod.rs)
 - [`rust/crates/underlay-auth/src/webauthn/mod.rs`](../../../rust/crates/underlay-auth/src/webauthn/mod.rs)
 - [`rust/crates/underlay-auth/src/accounts/mod.rs`](../../../rust/crates/underlay-auth/src/accounts/mod.rs)
+- [`rust/crates/underlay-auth/src/accounts/start.rs`](../../../rust/crates/underlay-auth/src/accounts/start.rs), the one function that starts a session
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
@@ -576,8 +577,8 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Step 1 is built. [Build steps](#build-steps) gives the
-order. Until a step lands, the seams above describe the code. When it lands,
+Status: decided 2026-12-22. Steps 1 and 2 are built.
+[Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
 Underlay owns whole sign-in and account flows, including their tables. The
@@ -911,7 +912,7 @@ One store and one service for every emailed code.
 | Purpose | Code | Action proof |
 | --- | --- | --- |
 | `entry`, `google_confirm` | To an address that may have no account | None |
-| `contact_confirm` | To an address someone gives for optional mail | None |
+| `contact_confirm` | To an address someone gives for optional mail. [Counted apart](#limits-on-contact_confirm) | None |
 | `login` | Second step after a password | None |
 | `email_verify` | Proves the account's address in a session | None |
 | `email_new_address` | To the new address in an address change | None |
@@ -947,6 +948,19 @@ everything else.
   account's address or counts as any sign-in proof. The time it was used is the
   `address_proved_at` of a [consent record](061-message-delivery-and-consent.md#consent-change).
 
+#### Limits on `contact_confirm`
+
+A public form, such as a newsletter sign-up, sends these codes to any address typed
+into it. It must not use up that person's sign-in codes.
+
+- `contact_confirm` has its own hourly counts, per address and per address and IP. No
+  `contact_confirm` send counts towards `entry` or any other purpose, and none of theirs
+  counts towards it. The numbers are the same.
+- Its live codes are counted apart too, so they never fill the places `entry` has.
+- An overall cap per address or client may still cover both, but only if reaching it
+  through `contact_confirm` cannot block a sign-in code. For example, the cap may refuse
+  a `contact_confirm` send while `entry` answers only to its own count.
+
 | Refusal | When |
 | --- | --- |
 | `auth.email_totp.invalid_code` | Wrong code |
@@ -962,6 +976,7 @@ reset [hide the reason](#refusal-codes).
 | --- | --- |
 | Using a code for another purpose, target or account | All three are part of the lookup |
 | Locking someone out by asking for codes | A capped request sends nothing and leaves the live code working |
+| Using up someone's sign-in codes through a public form | `contact_confirm` is [counted apart](#limits-on-contact_confirm) |
 | Database error used to get free guesses, or to burn someone's guesses | The guess counts; on a storage failure the sign-in challenge's attempt is given back |
 | Holding a sign-in code from before the owner reset the password or signed out everywhere | That change closed every open code to the address |
 | Reading codes from storage or the mail queue | Only a hash is stored. The mail outbox holds no message body |
@@ -1192,7 +1207,7 @@ sign-in.
 | --- | --- |
 | `auth.mfa_required` | Area: the session is basic and a second factor is enrolled |
 | `auth.mfa_enrolment_required` | Area: none is enrolled, and one can be now |
-| `auth.mfa_enrolment_closed` | Area: none is enrolled, and the [set-up window](#flow-first-enrolment-from-an-emailed-code) is closed |
+| `auth.mfa_enrolment_closed` | Area: none is enrolled, and the [set-up window](#flow-first-enrolment-from-an-emailed-code) is closed. Until step 5 the reply is `auth.mfa_enrolment_required` either way |
 | `auth.2fa_not_set_up` | Raising with a method that is not enrolled |
 | `auth.2fa_invalid` | Wrong, old or used code |
 | `auth.challenge_invalid`, `auth.passkey_*` | As for [passkeys](#flow-passkeys) |
@@ -1476,15 +1491,18 @@ States: `live` → `expired` or `ended` (with a reason). Neither comes back.
 - Refresh rotates one row and is never a new session. Rotation and replay rules
   are in [JWT and session contract](#jwt-and-session-contract).
 - Shared devices set their own latest end and idle time. `last_used_at` moves
-  only at refresh, so idle time is accurate to one access-token life (15 minutes
+  only when the tokens rotate, at a refresh or a raise, so idle time is accurate to one access-token life (15 minutes
   by default). An idle setting must be at least twice that life, or a session in
   use would look idle.
 - An access token never outlives the session's latest end.
 - Changing roles ends the account's sessions. The product calls `roles_changed`
-  in the same transaction. A role may be limited to one part of the product, such
+  in the same transaction. Refresh and the area check read roles without the account
+  lock, and this is what keeps that safe. A role may be limited to one part of the product, such
   as one club. Underlay sees only role names: the product adds the limits to its
   replies and enforces them. Changing a limit is a role change too.
 - Suspending or deleting an account ends its sessions in the same transaction.
+- Clean-up marks sessions that are over as ended in both columns. Nothing here depends
+  on it. It keeps code that reads only one of them right.
 
 | Refusal | When |
 | --- | --- |
@@ -1968,9 +1986,10 @@ and 4, not with the build steps below.
 It lives in `underlay_auth::accounts`, behind an `accounts` feature. It uses the
 existing `session`, `password`, `totp`, `webauthn`, `oauth` and `ratelimit`
 modules, and Postgres directly. Names may be tidied while building; the split
-may not. Step 1 has the plain types, `check_schema` and `security_changed`. The two
-traits, and the message and alert types they take, come with the steps that first
-call them.
+may not. Step 1 has the plain types, `check_schema` and `security_changed`. Step 2 has
+`AccountProduct`, `Accounts` and its session methods. `may_create` and `created` are
+not called before step 4. `security_alert`, `AccountMailer` and their types come with
+the steps that first call them.
 
 ```rust
 /// What the product supplies. `conn` is the flow's open transaction.
@@ -1979,8 +1998,9 @@ pub trait AccountProduct: Send + Sync + 'static {
     /// The product's sign-up answers: age, terms, invitation code.
     type SignUp: DeserializeOwned + Send + Sync;
 
-    /// Current roles. Called with the account row locked. If accounts can
-    /// have no role, return a named base role instead of an empty list.
+    /// Current roles. Called with the account row locked, except by refresh
+    /// and the area check. If accounts can have no role, return a named base
+    /// role instead of an empty list.
     async fn roles(&self, conn: &mut PgConnection, account: Uuid)
         -> AuthResult<Vec<String>>;
 
@@ -2077,6 +2097,10 @@ pub struct SignedIn {
     pub account: Uuid,
     pub session: Uuid,
     pub tokens: Tokens,
+    pub access_token_expires_at: DateTime<Utc>,
+    pub refresh_token_expires_at: DateTime<Utc>,
+    pub roles: Vec<String>,
+    pub device: DeviceKind,
     pub second_factor: SecondFactorState, // enrolled, proved at, raised until
     pub methods: Vec<Method>,        // every proof this sign-in used
     pub auth_outcome: AuthOutcome,   // Signup | Signin
@@ -2114,6 +2138,19 @@ Each method takes a `Caller`:
 The `in_tx` forms return what they changed, so the product can audit it: whether
 the account was locked, which factors were removed or found, how many passkeys, the
 IDs of the sessions ended, and whether the set-up window is open.
+
+Until step 9, code Underlay does not own yet starts and raises sessions like this:
+
+1. Read `security_version` with the password hash, or from the challenge. Pass a null on
+   as it is; it is refused.
+2. `begin` opens the transaction. Call `lock_accounts`, then claim the code or challenge.
+3. `start_session` or `raise_session` takes the transaction and the proofs checked. It
+   commits, then returns the tokens. A refusal rolls back, claim included. A deadlock
+   comes back as an error, and the caller starts again from 2.
+
+`SignInProofs` and `RaiseProof` can only hold what
+[the table](#which-proofs-start-a-session) lists. State a passkey alone, even if the
+person gave another proof too.
 
 Exported for a product's own code: `security_changed`, `lock_accounts`,
 `check_policies`, the address folding, and the check that an address is free.
@@ -2228,6 +2265,7 @@ design. Stop and revisit if that happens.
 | Wrong passwords before lockout, and length | 5, 15 minutes | 3–10, 5–60 minutes |
 | Code life, guesses, sends per address per hour | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
 | Public sends per address and IP per hour | 3 | Lower than the limit per address |
+| The same two counts for `contact_confirm` | 5 and 3, [counted apart](#limits-on-contact_confirm) | As above |
 | Per account per hour: authenticator and recovery guesses; password guesses in a session | 10; 10 | 5 to 30 each |
 | Action proof life; fresh sign-in | 5 minutes; 15 minutes | 15 minutes at most each |
 | How long a raise lasts | 12 hours | 15 minutes to 24 hours |
@@ -2260,6 +2298,8 @@ New tests, in Underlay, on real Postgres:
   one already being checked: closed, also when the account was created after the code was sent
 - a correct `contact_confirm` code: no account, session or raise, nothing verified, and
   refused by every sign-in flow; an `entry` or `google_confirm` code does not pass for it
+- `contact_confirm` sends up to every limit, from one IP and from many: an `entry` code
+  to the same address, from the same IP, is still sent; and the other way round
 - a reset proof finished after an address change: refused, and nothing is verified
 - a row for a known account with no version, as an older build writes it: refused
 - pairs of flows on one account in both orders, two accounts swapping addresses, a
@@ -2439,7 +2479,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | Step | Underlay adds | The product |
 | --- | --- | --- |
 | 1. Shapes (built) | Migration, types, schema check, singular names, `security_changed` | Runs the [counts](#stored-shapes) first. Migrates. Moves its clean-up schedules. Confirms every environment has an encryption key |
-| 2. Sessions | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
+| 2. Sessions (built) | Session function, limit, combined policy, refresh, sign out, stored raises and the area check, session clean-up | Supplies a policy for each role and runs `check_policies`. Every sign-in path calls the function. Role changes end sessions. Area guards use the check. Calls `security_changed` in its own code |
 | 3. Codes | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
 | 4. Email entry | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
