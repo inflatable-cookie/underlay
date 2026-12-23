@@ -699,7 +699,7 @@ never becomes `queued` and has no job:
 A code with no stream to send on, which no current stream setup gives, is `failed` at once
 with the reason `no_stream`, and is never left `sending` until it ends.
 
-The address-verified and method-added notices of
+The address-verified, method-added, method-removed and recovery-code-used notices of
 [contract 030](030-auth-and-session-systems.md#the-seam) go this way too, through
 `CodeMailer`: a row with `is_code` set and nothing stored, ending
 ten minutes after it is made. A notice has no code, but stays in memory like one, and has the

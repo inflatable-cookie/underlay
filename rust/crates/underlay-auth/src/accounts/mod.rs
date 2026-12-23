@@ -1,19 +1,21 @@
 //! Whole sign-in and account flows, built in steps.
 //!
-//! These are steps 1 to 5 of the build steps in
+//! These are steps 1 to 6 of the build steps in
 //! `docs/knowledge/contracts/030-auth-and-session-systems.md`: the stored
 //! shapes (migrations `0004` to `0006`), [`check_schema`] for start-up, [`security_changed`],
-//! sessions, emailed codes with the action proofs they earn, email entry, and password
-//! sign-in with its second step. [`Accounts`] starts, refreshes, raises, checks, lists
-//! and ends sessions. With a mailer it also sends and checks codes, signs people in with
-//! them or with a password, and creates accounts for new addresses. The flows that check the other proofs follow. Until they do, the
-//! product checks them and states each as [`SignInProofs`], [`RaiseProof`] or
-//! [`StatedProof`].
+//! sessions, emailed codes with the action proofs they earn, email entry, password
+//! sign-in with its second step, and authenticators. [`Accounts`] starts, refreshes,
+//! raises, checks, lists and ends sessions. With a mailer it also sends and checks codes,
+//! signs people in with them or with a password, and creates accounts for new addresses.
+//! With a key it sets up, checks and turns off authenticators. The flows that check the
+//! other proofs follow. Until they do, the product checks them and states each as
+//! [`SignInProofs`], [`RaiseProof`] or [`StatedProof`].
 
 mod action_proofs;
 mod address;
 mod alerts;
 mod authenticator;
+mod authenticator_setup;
 mod codes;
 mod email_entry;
 mod ending;
@@ -40,6 +42,7 @@ mod types;
 
 pub use action_proofs::{Action, ActionProof, ProvedReset, StatedProof};
 pub use address::{address_is_free, AddressProof, AddressProved};
+pub use authenticator_setup::{AuthenticatorOn, AuthenticatorSetup};
 pub use codes::{claim_code, CheckedCode, CodeSent, Delivery};
 pub use ending::{settle_ended_sessions, EndedSession, SessionSummary};
 pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor};
@@ -113,3 +116,7 @@ mod factor_setup_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/removed_tests.rs"]
 mod removed_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/authenticator_tests.rs"]
+mod authenticator_tests;

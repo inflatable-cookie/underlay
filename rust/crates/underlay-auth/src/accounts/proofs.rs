@@ -27,7 +27,7 @@ pub enum AuthenticatorProof {
 }
 
 impl AuthenticatorProof {
-    fn method(self) -> Method {
+    pub(super) fn method(self) -> Method {
         match self {
             Self::Code => Method::Authenticator,
             Self::RecoveryCode => Method::RecoveryCode,

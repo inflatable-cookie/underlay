@@ -285,7 +285,8 @@ take this version.
    purges, old deletion code, and Underlay's jobs for the older sign-in tables and
    captured emails, which take no guard. If one delete of a class does
    not ask yet, set that class to `CanHold::No` in your register, Underlay's classes included.
-6. Call `move_to_removed` wherever a sign-in method is removed or its secret changes.
+6. Call `move_to_removed` wherever your own code removes a sign-in method or changes its
+   secret. `remove_authenticator` and the first proof of an address do it for you.
 7. Call `name_file` before saving a row that names a stored file, and `drop_file` when such a
    row or name goes. Index each such column, because the job looks in all of them before it
    deletes a file. Never use a storage key twice. An upload commits its row before it sends
@@ -414,7 +415,7 @@ back with the code. Release that before the server change. Then:
    | You have | Call |
    | --- | --- |
    | A code after a password | `request_code` with `Purpose::Login`, `check_code`, then `claim_code` between `begin` and `start_session` |
-   | A sensitive action | `request_code` and `prove_by_code`, or `give_proof` for a password, authenticator or passkey you checked. Then `claim_proof` in the action's transaction |
+   | A sensitive action | `request_code` and `prove_by_code`, `prove_by_authenticator`, or `give_proof` for a password or passkey you checked. Then `claim_proof` in the action's transaction |
    | A password reset | `reset_start`, `reset_verify`, then `claim_reset_proof` in the transaction that stores the password |
    | A reset sent by support, or an invitation | `send_reset_code`. Put the message's `attempt_id` in the link |
    | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent. Text that is not one address is `auth.bad_request` |
@@ -462,8 +463,8 @@ Then, in one release:
    writes nothing. `created` fills your columns, gives the account its role and uses up
    an invitation. Both can run again if a request is tried twice.
 2. If anyone has an authenticator, add `.with_authenticator(totp, cipher)` where you
-   build `Accounts`, with the `TotpService` and `SecretCipher` you use now. The stored
-   secret must be the Base32 text in the `enc:v1:` format.
+   build `Accounts`, with the `TotpService` and `SecretCipher` you use now. Secrets
+   stored in plain text have to be [encrypted](#unreleased-authenticator) first.
 3. Replace your email entry with `email_entry_start` and `email_entry_finish`. Show what
    `first_proof` says was removed.
 4. Call `address_proved` in your own reset and Google code:
@@ -542,11 +543,11 @@ Then, in one release:
    second step works only from the ones that gave the password. Every wrong password now
    takes as long as your strongest stored hash needs, so check that none costs far more
    than the rest. In your own code that sets passwords, hash with `Argon2Hasher::default()`.
-3. In your code that adds an authenticator or passkey, open the transaction with `begin`
-   and call `add_factor_in_session` in place of `may_add_method`. After
-   `NeedsFactorSetup`, call `add_factor_at_sign_in`. Check the first code or passkey,
-   store it, and end with `second_factor_added`. That raises or starts the session, so
-   remove your own call for that, and your own message to the person.
+3. Move authenticators to the [flows below](#unreleased-authenticator). In your code that
+   adds a passkey, open the transaction with `begin` and call `add_factor_in_session` in
+   place of `may_add_method`. After `NeedsFactorSetup`, call `add_factor_at_sign_in`. Check
+   the passkey, store it, and end with `second_factor_added`. That raises or starts the
+   session, so remove your own call for that, and your own message to the person.
 4. When you create an account that needs a second factor, grant a role that does, or reset
    someone's second factor after checking who they are, call `open_factor_setup` in the
    same transaction. Email the person. If it stays closed, show what it returns to whoever
@@ -579,6 +580,47 @@ contract says.
 Way back: the previous build, with `0005` left in place. Passwords, lockout and sessions
 work in both, and the old build ignores the window, so it locks nobody out. Someone halfway through a second step
 starts again. Going forward again, run `open_factor_setup_for_existing` once more.
+
+## Unreleased: authenticator
+
+Additive, with no migration, but a mailer that matches every message kind has two more to
+handle. `Accounts` sets up and turns off authenticators, gives recovery codes, encrypts
+stored secrets, and raises a session by code, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-two-factor).
+
+First, teach your web apps to ask for a proof before turning an authenticator off, and
+before setting one up when the sign-in is more than 15 minutes old.
+
+Then, in one release:
+
+1. Build `Accounts` with `with_authenticator`, and stop start-up if the key is not set.
+   If anyone has an authenticator, pass the settings and key it was set up with. If your
+   secrets are encrypted in another way, turn them into Base32 text in the same release,
+   and let the next point encrypt them.
+2. At start-up, before you serve anyone, call `encrypt_authenticator_secrets` and stop if
+   it fails. It encrypts secrets stored as Base32, with or without `plain:` in front, and
+   checks that the key opens the rest. It also moves authenticators that were never
+   finished to `auth.removed_credential`. Run it again after an interruption. Print its error with `{:?}`: that names
+   the row, never the secret. Backups made before this still hold the plain text.
+3. Replace your own code:
+
+   | You have | Call |
+   | --- | --- |
+   | Set-up when signed in | `start_authenticator`, `finish_authenticator` |
+   | Set-up after `NeedsFactorSetup` | `start_authenticator_at_sign_in`, `finish_authenticator_at_sign_in` |
+   | Turning it off | `prove_by_authenticator` for `AuthenticatorRemove`, then `remove_authenticator` |
+   | Opening an area with a code | `raise_by_authenticator`, or `raise_by_email_start` and `raise_by_email_finish` where the policy accepts email |
+   | Confirming an action with a code | `prove_by_authenticator` in place of `give_proof` |
+
+   Finish returns ten recovery codes and new tokens. Show the codes once and store the
+   tokens. Never log or cache the replies of start and finish.
+4. Remove your own count of guesses, and your own messages about these changes. There is no
+   call for new recovery codes: the person turns the authenticator off and on again.
+5. Handle `MessageContent::MethodRemoved` and `RecoveryCodeUsed` in your mailer. Neither has
+   a code. `CodeMailer` passes both to your render function.
+6. Handle `auth.last_mfa_factor`: the person adds a passkey first, or asks support.
+
+A support reset of someone's second factor is still your own code.
 
 ## Upgrading to 0.21.5
 

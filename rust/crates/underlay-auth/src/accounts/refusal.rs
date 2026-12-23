@@ -24,6 +24,7 @@ fn http_status(code: &str) -> u16 {
         | "auth.mfa_enrolment_required"
         | "auth.mfa_enrolment_closed" => 403,
         "auth.session_not_found" => 404,
+        "auth.sign_in_method.last_method" | "auth.last_mfa_factor" => 409,
         "auth.internal" => 500,
         _ => 400,
     }

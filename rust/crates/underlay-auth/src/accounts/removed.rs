@@ -100,3 +100,24 @@ pub(super) async fn move_locked(
     }
     Ok(())
 }
+
+/// Move the account's authenticator, or only one whose set-up was never finished. The
+/// caller has locked the account.
+pub(super) async fn move_authenticator(
+    conn: &mut PgConnection,
+    account: Uuid,
+    only_unfinished: bool,
+) -> Result<(), sqlx::Error> {
+    let found: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM auth.credential
+         WHERE user_id = $1 AND type = 'totp' AND NOT (verified AND $2) FOR UPDATE",
+    )
+    .bind(account.into_inner())
+    .bind(only_unfinished)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match found {
+        Some(id) => move_locked(conn, id.into(), RemovedBecause::Removed).await,
+        None => Ok(()),
+    }
+}
