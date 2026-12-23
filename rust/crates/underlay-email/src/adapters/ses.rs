@@ -16,15 +16,17 @@ use aws_sdk_sesv2::types::{
     SuppressionListReason,
 };
 use aws_sdk_sesv2::Client;
+use chrono::{DateTime, Utc};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
 use crate::adapter::EmailAdapter;
 use crate::deliver::{
-    clean_provider_id, DeliveryOutcome, MessageKind, OutcomeReason, OutgoingEmail, StreamCheck,
+    DeliveryOutcome, MessageKind, OutcomeReason, OutgoingEmail, StreamCheck,
     MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
 };
 use crate::error::{EmailError, EmailResult};
+use crate::events::{clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops};
 use crate::manager::SesConfig;
 use crate::types::{Email, EmailAddress, SendResult};
 
@@ -253,7 +255,7 @@ impl EmailAdapter for SesAdapter {
                 },
                 None => DeliveryOutcome::unknown(OutcomeReason::UnclearReply),
             },
-            Err(error) => failed_call(&error),
+            Err(error) => failed_call(&error, &email.from.email),
         }
     }
 
@@ -294,6 +296,53 @@ impl EmailAdapter for SesAdapter {
             Err(_) => StreamCheck::Unread,
         }
     }
+
+    /// The account's own list. It is shared by every configuration set.
+    async fn stops_since(&self, since: DateTime<Utc>) -> ProviderStops {
+        let mut stops = Vec::new();
+        let mut next = None;
+        loop {
+            let page = self
+                .client
+                .list_suppressed_destinations()
+                .start_date(aws_sdk_sesv2::primitives::DateTime::from_secs(
+                    since.timestamp(),
+                ))
+                .page_size(1000)
+                .set_next_token(next)
+                .send()
+                // The reply holds addresses, and the SDK can print it.
+                .with_subscriber(NoSubscriber::default())
+                .await;
+            let Ok(page) = page else {
+                return ProviderStops::Unavailable;
+            };
+            for listed in page.suppressed_destination_summaries() {
+                let at = listed.last_update_time();
+                let reason = match listed.reason() {
+                    SuppressionListReason::Bounce => ProviderStopReason::HardBounce,
+                    // A reason we do not know stops as little as a complaint.
+                    _ => ProviderStopReason::Complaint,
+                };
+                match (
+                    recipient(listed.email_address()),
+                    DateTime::from_timestamp(at.secs(), at.subsec_nanos()),
+                ) {
+                    (Some(address), Some(at)) => stops.push(ProviderStop {
+                        address,
+                        reason,
+                        at,
+                    }),
+                    // A list with a hole in it must not look complete.
+                    _ => return ProviderStops::Unavailable,
+                }
+            }
+            next = page.next_token;
+            if next.is_none() {
+                return ProviderStops::Listed(stops);
+            }
+        }
+    }
 }
 
 /// With connecting, this leaves time for the call itself.
@@ -327,7 +376,7 @@ impl ProvideCredentials for QuickCredentials {
 
 /// Codes from the [SendEmail reference](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html)
 /// and the [errors every action shares](https://docs.aws.amazon.com/ses/latest/APIReference-V2/CommonErrors.html).
-fn failed_call(error: &SdkError<SendEmailError>) -> DeliveryOutcome {
+fn failed_call(error: &SdkError<SendEmailError>, sender: &str) -> DeliveryOutcome {
     use OutcomeReason as Why;
 
     let status = error
@@ -341,13 +390,19 @@ fn failed_call(error: &SdkError<SendEmailError>) -> DeliveryOutcome {
             | "LimitExceededException"
             | "Throttling"
             | "ThrottlingException" => DeliveryOutcome::try_later(Why::RateLimited),
-            // SES sends the same code for an identity we have not verified.
+            // SES sends the same code for an identity we have not verified. In
+            // its sandbox that can be the recipient, and then the account is what
+            // needs fixing.
             "MessageRejected"
                 if error
                     .message()
                     .is_some_and(|text| text.starts_with("Email address is not verified")) =>
             {
-                DeliveryOutcome::not_ready(Why::Sender)
+                if error.message().is_some_and(|text| names(text, sender)) {
+                    DeliveryOutcome::not_ready(Why::Sender)
+                } else {
+                    DeliveryOutcome::not_ready(Why::Account)
+                }
             }
             "MessageRejected" | "BadRequestException" | "ValidationError" => {
                 DeliveryOutcome::refused(Why::InvalidMessage)
@@ -392,6 +447,13 @@ fn failed_call(error: &SdkError<SendEmailError>) -> DeliveryOutcome {
         }
         _ => DeliveryOutcome::unknown(Why::ConnectionLost),
     }
+}
+
+/// Whether SES's list of unverified identities holds this address or its domain.
+fn names(text: &str, sender: &str) -> bool {
+    let domain = sender.rsplit('@').next().unwrap_or(sender);
+    text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '<' | '>' | '"' | ':'))
+        .any(|word| word.eq_ignore_ascii_case(sender) || word.eq_ignore_ascii_case(domain))
 }
 
 fn caused_by<'a, T: StdError + 'static>(error: &'a (dyn StdError + 'static)) -> Option<&'a T> {

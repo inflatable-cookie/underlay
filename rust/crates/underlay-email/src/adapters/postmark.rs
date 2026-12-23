@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, RETRY_AFTER};
 use reqwest::{redirect, retry, Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -11,16 +12,20 @@ use uuid::Uuid;
 
 use crate::adapter::EmailAdapter;
 use crate::deliver::{
-    clean_provider_id, AdapterSupport, DeliveryOutcome, MailAccount, MessageKind, MessageLookup,
+    AdapterSupport, DeliveryOutcome, MailAccount, MessageKind, MessageLookup,
     OutcomeReason, OutgoingEmail, StreamCheck, MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
 };
 use crate::error::{EmailError, EmailResult};
+use crate::events::{clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops};
 use crate::types::{Email, EmailAddress, SendResult};
 
 const DEFAULT_BASE_URL: &str = "https://api.postmarkapp.com";
 const TOKEN_HEADER: &str = "x-postmark-server-token";
 
 const MAX_REPLY_BYTES: usize = 64 * 1024;
+/// The list of stopped addresses comes back whole, and only after a restore.
+const MAX_DUMP_BYTES: usize = 64 * 1024 * 1024;
+const DUMP_TIME: Duration = Duration::from_secs(60);
 
 /// Default limit on one Postmark request, from connecting to reading the reply.
 pub const DEFAULT_POSTMARK_TIMEOUT: Duration = PROVIDER_CALL_TIME;
@@ -137,6 +142,9 @@ impl PostmarkAdapter {
         &self,
         path: &[&str],
         query: &[(&str, &str)],
+        answers: &[u16],
+        limit: usize,
+        time: Duration,
     ) -> Option<T> {
         let mut url = reqwest::Url::parse(&self.base_url).ok()?;
         url.path_segments_mut().ok()?.pop_if_empty().extend(path);
@@ -146,16 +154,14 @@ impl PostmarkAdapter {
         let response = self
             .client
             .get(url)
-            .timeout(self.call_time)
+            .timeout(time)
             .send()
             .await
             .ok()?;
-        // A refusal comes back with its code. Only the caller knows whether that
-        // is an answer.
-        if !matches!(response.status().as_u16(), 200 | 404 | 422) {
+        if !answers.contains(&response.status().as_u16()) {
             return None;
         }
-        serde_json::from_slice(&read(response).await.ok()??).ok()
+        serde_json::from_slice(&read(response, limit).await.ok()??).ok()
     }
 }
 
@@ -244,6 +250,20 @@ struct Listed {
     metadata: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Dump {
+    suppressions: Vec<Suppressed>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Suppressed {
+    email_address: String,
+    suppression_reason: String,
+    created_at: DateTime<Utc>,
+}
+
 #[async_trait]
 impl EmailAdapter for PostmarkAdapter {
     /// A timeout returns [`EmailError::TransportError`], and Postmark may still
@@ -258,7 +278,7 @@ impl EmailAdapter for PostmarkAdapter {
             .await
             .map_err(transport_error)?;
         let status = response.status();
-        let body = read(response)
+        let body = read(response, MAX_REPLY_BYTES)
             .await
             .map_err(transport_error)?
             .unwrap_or_default();
@@ -311,7 +331,7 @@ impl EmailAdapter for PostmarkAdapter {
         };
         let status = response.status();
         let wait = retry_after(response.headers());
-        let reply = match read(response).await {
+        let reply = match read(response, MAX_REPLY_BYTES).await {
             Ok(Some(body)) => serde_json::from_slice(&body).ok(),
             Ok(None) | Err(_) => None,
         };
@@ -342,6 +362,9 @@ impl EmailAdapter for PostmarkAdapter {
                     ("messagestream", &self.message_stream),
                     (&filter, &message_id),
                 ],
+                &[200],
+                MAX_REPLY_BYTES,
+                self.call_time,
             )
             .await;
         let Some(found) = found else {
@@ -370,7 +393,14 @@ impl EmailAdapter for PostmarkAdapter {
     /// then hold back their codes.
     async fn check_stream(&self, kind: MessageKind) -> StreamCheck {
         let stream: Option<Stream> = self
-            .get(&["message-streams", &self.message_stream], &[])
+            .get(
+                &["message-streams", &self.message_stream],
+                &[],
+                // A refusal with its code is an answer here, and nowhere else.
+                &[200, 404, 422],
+                MAX_REPLY_BYTES,
+                self.call_time,
+            )
             .await;
         let Some(stream) = stream else {
             return StreamCheck::Unread;
@@ -392,11 +422,57 @@ impl EmailAdapter for PostmarkAdapter {
 
     /// Read the server's delivery type, which cannot change once it is created.
     async fn account(&self) -> MailAccount {
-        match self.get::<Server>(&["server"], &[]).await {
+        match self
+            .get::<Server>(&["server"], &[], &[200], MAX_REPLY_BYTES, self.call_time)
+            .await
+        {
             Some(server) if server.delivery_type == "Sandbox" => MailAccount::Test,
             Some(server) if server.delivery_type == "Live" => MailAccount::Live,
             _ => MailAccount::Unknown,
         }
+    }
+
+    async fn stops_since(&self, since: DateTime<Utc>) -> ProviderStops {
+        // Postmark filters by day in its own time zone, so ask for a day more.
+        let from = (since - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let dump: Option<Dump> = self
+            .get(
+                &[
+                    "message-streams",
+                    &self.message_stream,
+                    "suppressions",
+                    "dump",
+                ],
+                &[("fromdate", &from)],
+                &[200],
+                MAX_DUMP_BYTES,
+                DUMP_TIME,
+            )
+            .await;
+        let Some(dump) = dump else {
+            return ProviderStops::Unavailable;
+        };
+        let mut stops = Vec::new();
+        for listed in dump.suppressions {
+            let Some(address) = recipient(&listed.email_address) else {
+                // A list with a hole in it must not look complete.
+                return ProviderStops::Unavailable;
+            };
+            if listed.created_at >= since {
+                stops.push(ProviderStop {
+                    address,
+                    reason: match listed.suppression_reason.as_str() {
+                        "HardBounce" => ProviderStopReason::HardBounce,
+                        "SpamComplaint" => ProviderStopReason::Complaint,
+                        _ => ProviderStopReason::Unsubscribed,
+                    },
+                    at: listed.created_at,
+                });
+            }
+        }
+        ProviderStops::Listed(stops)
     }
 }
 
@@ -475,10 +551,13 @@ fn outcome(status: StatusCode, reply: Option<Reply>, wait: Option<Duration>) -> 
 }
 
 /// The whole reply, or `None` if it is larger than any Postmark sends us.
-async fn read(mut response: reqwest::Response) -> reqwest::Result<Option<Vec<u8>>> {
+async fn read(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> reqwest::Result<Option<Vec<u8>>> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if body.len() + chunk.len() > MAX_REPLY_BYTES {
+        if body.len() + chunk.len() > limit {
             return Ok(None);
         }
         body.extend_from_slice(&chunk);

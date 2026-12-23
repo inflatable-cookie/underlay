@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::deliver::{
@@ -7,6 +7,7 @@ use crate::deliver::{
     OutgoingEmail, StreamCheck,
 };
 use crate::error::EmailResult;
+use crate::events::ProviderStops;
 use crate::types::{Email, EmailAddress, SendResult};
 
 /// Trait for email sending backends.
@@ -73,6 +74,13 @@ pub trait EmailAdapter: Send + Sync {
     /// Check at the provider that the stream suits this kind of message.
     async fn check_stream(&self, _kind: MessageKind) -> StreamCheck {
         StreamCheck::Ready
+    }
+
+    /// List the addresses the provider has stopped since `since`, with dates.
+    ///
+    /// Used after a restore, when our own record of them is gone.
+    async fn stops_since(&self, _since: DateTime<Utc>) -> ProviderStops {
+        ProviderStops::NotSupported
     }
 }
 

@@ -265,6 +265,8 @@ async fn lookup_finds_only_a_message_with_our_id() {
             MessageLookup::NotFound,
         ),
         (Play::Reply(401, refusal(10)), MessageLookup::Unavailable),
+        (Play::Reply(404, listed(ours)), MessageLookup::Unavailable),
+        (Play::Reply(422, listed(ours)), MessageLookup::Unavailable),
         (
             Play::Reply(200, "<html>".into()),
             MessageLookup::Unavailable,
@@ -296,6 +298,9 @@ async fn the_guard_reads_the_servers_delivery_type() {
         (Play::Reply(200, "{}".into()), MailAccount::Unknown),
         (Play::Reply(200, "<html>".into()), MailAccount::Unknown),
         (Play::Reply(401, server("Sandbox")), MailAccount::Unknown),
+        // Only `check_stream` reads a refusal as an answer.
+        (Play::Reply(404, server("Sandbox")), MailAccount::Unknown),
+        (Play::Reply(422, server("Live")), MailAccount::Unknown),
         (Play::CutAfter, MailAccount::Unknown),
     ] {
         let (url, seen) = provider(play).await;
@@ -352,6 +357,67 @@ async fn the_stream_must_exist_and_suit_its_mail() {
         assert!(
             request.starts_with("GET /message-streams/outbound HTTP"),
             "{request}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_streams_list_is_read_with_its_dates_or_not_at_all() {
+    // Recorded from <https://postmarkapp.com/developer/api/suppressions-api>.
+    let listed = |address: &str, reason: &str, at: &str| {
+        json!({
+            "EmailAddress": address, "SuppressionReason": reason, "Origin": "Recipient",
+            "CreatedAt": at
+        })
+    };
+    let dump = |rows: serde_json::Value| json!({ "Suppressions": rows }).to_string();
+    let since = "2019-12-17T10:00:00Z".parse().unwrap();
+    let (url, seen) = provider(Play::Reply(
+        200,
+        dump(json!([
+            listed("early@example.com", "HardBounce", "2019-12-17T04:59:59-05:00"),
+            listed("bounced@example.com", "HardBounce", "2019-12-17T05:00:00-05:00"),
+            listed("annoyed@example.com", "SpamComplaint", "2019-12-17T08:58:33-05:00"),
+            listed("left@example.com", "ManualSuppression", "2019-12-18T08:58:33-05:00")
+        ])),
+    ))
+    .await;
+    let ProviderStops::Listed(stops) = adapter(&url).stops_since(since).await else {
+        panic!("expected a list");
+    };
+    let found: Vec<_> = stops
+        .iter()
+        .map(|stop| (stop.address.email.as_str(), stop.reason))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("bounced@example.com", ProviderStopReason::HardBounce),
+            ("annoyed@example.com", ProviderStopReason::Complaint),
+            ("left@example.com", ProviderStopReason::Unsubscribed),
+        ]
+    );
+    let request = seen.lock().unwrap()[0].clone();
+    assert!(
+        request.starts_with(
+            "GET /message-streams/outbound/suppressions/dump?fromdate=2019-12-16 HTTP"
+        ),
+        "{request}"
+    );
+
+    for play in [
+        Play::Reply(422, dump(json!([]))),
+        Play::Reply(200, "{}".into()),
+        Play::Reply(
+            200,
+            dump(json!([listed("no address", "HardBounce", "2019-12-18T08:58:33-05:00")])),
+        ),
+        Play::CutAfter,
+    ] {
+        let (url, _) = provider(play).await;
+        assert_eq!(
+            adapter(&url).stops_since(since).await,
+            ProviderStops::Unavailable
         );
     }
 }
