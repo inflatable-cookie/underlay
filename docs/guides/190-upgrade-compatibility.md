@@ -424,7 +424,7 @@ step 4 of [contract 063](../knowledge/contracts/063-privacy-requests-retention-a
 
 **Compile changes, even if you do not adopt it:** `SendSettings` and `PaymentSettings` have a
 `delete_guard`. `None` keeps today's behaviour until the app first calls `Privacy::start`.
-Using `underlay_auth::accounts::check_schema` also needs auth migration `0005` first, and so
+Using `underlay_auth::accounts::check_schema` also needs auth migration `0006` first, and so
 does proving an address for the first time, which now sets older methods aside. **If you do not
 use `Privacy`,** delete `auth.removed_credential` rows over a day old in a daily job of your own.
 
@@ -435,7 +435,7 @@ take this version.
 1. Copy
    [`0002_add_door_times.sql`](../../rust/crates/underlay-privacy/migrations/0002_add_door_times.sql)
    and
-   [`0005_create_removed_credential.sql`](../../rust/crates/underlay-auth/migrations/0005_create_removed_credential.sql).
+   [`0006_create_removed_credential.sql`](../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql).
    If you added a column to `auth.credential`, add it to `auth.removed_credential` and to your
    register too.
 2. Make a private bucket for the outside log, with different access from the database and its

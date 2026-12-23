@@ -2,7 +2,7 @@
 //!
 //! These are steps 1 to 5 of the build steps in
 //! `docs/knowledge/contracts/030-auth-and-session-systems.md`: the stored
-//! shapes (migrations `0004` and `0005`), [`check_schema`] for start-up, [`security_changed`],
+//! shapes (migrations `0004` to `0006`), [`check_schema`] for start-up, [`security_changed`],
 //! sessions, emailed codes with the action proofs they earn, email entry, and password
 //! sign-in with its second step. [`Accounts`] starts, refreshes, raises, checks, lists
 //! and ends sessions. With a mailer it also sends and checks codes, signs people in with

@@ -184,7 +184,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   database, deletes old records after a confirmed dry run, deletes files no row names, and
   shuts the app's door after a restore until the holds are back. `Privacy::start` now takes a
   pool and `PrivacySettings`. `underlay-auth` gains `auth.removed_credential` (migration
-  `0005`) and `move_to_removed`; `accounts::check_schema` now needs that table. `SendSettings`
+  `0006`) and `move_to_removed`; `accounts::check_schema` now needs that table. `SendSettings`
   and `PaymentSettings` gain a required `delete_guard`, where `None` changes nothing until an
   app uses holds. `BlobAdapter` gains `list_keys`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-holds-and-timed-deletion-step-2).
