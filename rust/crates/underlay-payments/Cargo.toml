@@ -37,6 +37,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+underlay-delivery = { path = "../underlay-delivery" }
+underlay-email = { path = "../underlay-email" }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

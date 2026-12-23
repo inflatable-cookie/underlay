@@ -1,7 +1,7 @@
 //! A small product with orders, to stand in for a real one.
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -10,6 +10,7 @@ use underlay_jobs::postgres::JobRepository;
 use underlay_jobs::{JobRegistry, JobRunner};
 use uuid::Uuid;
 
+use super::messages::Post;
 use super::objects::{intent, session, with};
 use super::{database, main_account, settings, Alerts, PRODUCT_TABLES};
 use crate::testing::ScriptedStripe;
@@ -49,6 +50,8 @@ pub(super) const FLAGS: u8 = 3;
 pub(super) struct Hook {
     pub does: AtomicU8,
     pub takes_ms: AtomicU64,
+    /// Once set, each call for someone queues them a message.
+    pub post: OnceLock<Post>,
 }
 
 pub(super) fn has_access(view: &PaymentView) -> bool {
@@ -86,12 +89,14 @@ impl PaymentProduct for Hook {
         conn: &mut PgConnection,
         change: &PaymentChange,
     ) -> Result<Told, HookError> {
-        sqlx::query("INSERT INTO product.told (payment, why, facts) VALUES ($1, $2, $3)")
-            .bind(change.now.id)
-            .bind(format!("{:?}", change.why))
-            .bind(serde_json::to_value(&change.now).unwrap())
-            .execute(&mut *conn)
-            .await?;
+        let told: i64 = sqlx::query_scalar(
+            "INSERT INTO product.told (payment, why, facts) VALUES ($1, $2, $3) RETURNING number",
+        )
+        .bind(change.now.id)
+        .bind(format!("{:?}", change.why))
+        .bind(serde_json::to_value(&change.now).unwrap())
+        .fetch_one(&mut *conn)
+        .await?;
         if let Some(record) = &change.now.record {
             // Another payment for the order may already give access.
             let others: Vec<PaymentId> = sqlx::query_scalar(
@@ -106,6 +111,10 @@ impl PaymentProduct for Hook {
                 let receipt = change.why != Why::Restore;
                 set_access(conn, record.id(), has_access(&change.now), receipt).await?;
             }
+        }
+        if let (Some(post), Some(person)) = (self.post.get(), change.now.person) {
+            let queued = post.queue(conn, &[person], Some(told)).await;
+            queued.map_err(|error| HookError::new("message_not_queued").with_source(error))?;
         }
         let takes = self.takes_ms.load(Ordering::Relaxed);
         tokio::time::sleep(std::time::Duration::from_millis(takes)).await;

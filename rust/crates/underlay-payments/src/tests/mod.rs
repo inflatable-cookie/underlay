@@ -9,6 +9,7 @@ mod checks;
 mod crashes;
 mod database;
 mod event;
+mod messages;
 mod money;
 mod moves;
 mod moving;
