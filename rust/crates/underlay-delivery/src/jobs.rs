@@ -71,7 +71,7 @@ impl JobHandler for Sweep {
 
 /// Turn a panic in the product's code into an error. Otherwise one message would end
 /// the whole sweep, and the runner would store words that may name somebody.
-async fn caught(work: impl Future<Output = DeliveryResult<()>>) -> DeliveryResult<()> {
+async fn caught<T>(work: impl Future<Output = DeliveryResult<T>>) -> DeliveryResult<T> {
     let mut work = pin!(work);
     poll_fn(|cx| {
         catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)))
@@ -115,17 +115,15 @@ impl Delivery {
         .fetch_all(&self.pool)
         .await?;
         for (attempt, message) in open {
-            let close = async {
-                let outcome = self.look_up(message).await;
-                let answer = Answer {
-                    outcome: outcome.unwrap_or(DeliveryOutcome::Unknown {
-                        reason: OutcomeReason::TimedOut,
-                    }),
-                    heard: false,
-                };
-                self.finish_attempt(attempt, &answer, Next::Fail).await
+            // A lookup that panics found nothing.
+            let found = caught(async { Ok(self.look_up(message).await) }).await;
+            let answer = Answer {
+                outcome: found.ok().flatten().unwrap_or(DeliveryOutcome::Unknown {
+                    reason: OutcomeReason::TimedOut,
+                }),
+                heard: false,
             };
-            if let Err(error) = caught(close).await {
+            if let Err(error) = caught(self.finish_attempt(attempt, &answer, Next::Fail)).await {
                 // One message must not keep the others from being closed.
                 tracing::warn!(message_id = %message, %error, "an attempt was not closed");
             }

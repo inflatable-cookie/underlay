@@ -209,6 +209,7 @@ pub(super) struct Provider {
     pub(super) calls: Mutex<Vec<(Uuid, String, String)>>,
     pub(super) refuses_duplicates: AtomicBool,
     pub(super) finds: AtomicBool,
+    pub(super) lookup_panics: AtomicBool,
     /// Looks at the database during a call.
     pub(super) watch: Mutex<Option<PgPool>>,
 }
@@ -248,6 +249,7 @@ impl EmailAdapter for Provider {
         can
     }
     async fn lookup(&self, id: Uuid) -> MessageLookup {
+        assert!(!self.lookup_panics.load(Ordering::Relaxed), "no lookup");
         MessageLookup::Found {
             provider_message_id: format!("found-{id}"),
         }

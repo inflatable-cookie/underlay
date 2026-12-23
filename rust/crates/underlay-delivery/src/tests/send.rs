@@ -848,6 +848,18 @@ async fn the_sweep_ends_what_nobody_can_send_and_one_fault_stops_nothing_else() 
     assert_eq!(bench.status(id).await, "expired");
     bench.work().await;
     assert_eq!(bench.status(lost).await, "sent");
+    // An attempt left open is closed even if the provider's lookup panics.
+    bench.provider.finds.store(true, Ordering::Relaxed);
+    bench.provider.lookup_panics.store(true, Ordering::Relaxed);
+    bench
+        .run(
+            "UPDATE delivery.message SET status = 'sending' WHERE status = 'sent';
+             UPDATE delivery.attempt SET outcome = NULL, finished_at = NULL,
+                 provider_message_id = NULL, lease_until = now() - interval '1 second'",
+        )
+        .await;
+    bench.delivery.sweep().await.unwrap();
+    assert_eq!(bench.status(lost).await, "unknown");
     assert_eq!(bench.provider.sent(), 1);
     bench.done().await;
 }

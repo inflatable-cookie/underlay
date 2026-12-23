@@ -1372,7 +1372,7 @@ Each product adopts a sending step in two builds:
 | The same event replayed after the switch | The key is built the same way, and the row is already there |
 | Being sent by old code | `old_sender`. The new queue leaves it alone |
 | Old attempt left open | Copied as `unknown`. Not sent again |
-| Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and its own address, and moves it to `queued`. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
+| Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and its own address, and moves it to `queued`. It leaves the row alone if that address is new to it and was erased since the event. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
 | Old reason does not prove a refusal | Copied as `unknown` |
 
 **In the old code,** call `lock_recipients` before locking the old row. `queue` takes them
