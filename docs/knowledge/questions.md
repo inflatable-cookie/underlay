@@ -18,10 +18,10 @@ owns the requirements. The five-root evidence is in Queue outcome
 
 ## Q-003 — Should an emailed code stand in for an authenticator, for staff?
 
-Answer: not once a staff account has an authenticator. A product may allow it for
-ordinary accounts; the default is `Never`.
-[Flow: two-factor](contracts/030-auth-and-session-systems.md#flow-two-factor) owns
-the rule.
+Answer: not once a staff account has a stronger factor. A product may accept an emailed
+code for one group of people and refuse it for another.
+[Emailed code as a second factor](contracts/030-auth-and-session-systems.md#emailed-code-as-a-second-factor)
+owns the rule.
 
 ## Q-004 — Should changing an email address need more than a fresh sign-in?
 
