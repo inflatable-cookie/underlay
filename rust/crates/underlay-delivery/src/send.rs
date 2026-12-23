@@ -61,6 +61,8 @@ pub(crate) struct Stored {
     forgotten: bool,
     /// Seconds until it expires.
     pub(crate) left: f64,
+    /// Whether `not_before` is still ahead.
+    not_yet: bool,
 }
 
 impl Stored {
@@ -71,7 +73,8 @@ impl Stored {
         sqlx::query_as(
             "SELECT id, kind, purpose, is_code, template_key, template_version, inputs, person_id,
                     address, status, erasure_id, forgotten_at IS NOT NULL AS forgotten,
-                    extract(epoch FROM expires_at - clock_timestamp())::float8 AS left
+                    extract(epoch FROM expires_at - clock_timestamp())::float8 AS left,
+                    coalesce(not_before > clock_timestamp(), FALSE) AS not_yet
              FROM delivery.message WHERE id = $1 AND channel = 'email'",
         )
         .bind(id)
@@ -309,6 +312,11 @@ impl Delivery {
         } else {
             None
         };
+        // A second job for the same message, or a late one, must not bring a retry
+        // forward. Whatever set `not_before` has queued the job for then.
+        if ended.is_none() && message.not_yet {
+            return Ok(Looked::Done(None));
+        }
         let to = match (ended, to) {
             (None, Ok(to)) => to,
             (ended, _) => {
@@ -339,6 +347,14 @@ impl Delivery {
                 .await;
         }
         let Some((provider, stream)) = self.streams.names(kind) else {
+            // Nobody holds a code for later, so it ends now. Anything else waits for a
+            // stream to be named.
+            if message.is_code {
+                let reason = Some("no_stream");
+                self.end(conn, &message, MessageStatus::Failed, reason)
+                    .await?;
+                tx.commit().await?;
+            }
             return Ok(Looked::Done(None));
         };
         if !passes_pause(conn, provider, &stream).await? {

@@ -39,6 +39,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `address_is_free` are exported, and mailers get a new `MessageContent::AddressVerified`.
   The `accounts` feature now includes `totp`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-email-entry).
+- **Notices through `CodeMailer`, and review fixes (additive).** `CodeMailer` sends the
+  address-verified notice as well as codes, through `send_code`, so it has the same
+  stops, restore hold and outcomes; it does not survive a crash. `MessageContent` is no
+  longer `non_exhaustive`, so a mailer that matches every kind stops compiling when one is
+  added instead of dropping it. A guess at an authenticator code is no longer counted when
+  the account has gone or its address has moved, and `verify_email_finish` and
+  `prove_by_code` check the session before the code. In `underlay-delivery`, a repeated job
+  no longer sends a retry before its `not_before`, and a code with no stream to send on
+  ends as `failed` at once.
 - **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
   now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
   shutdown variants for `JobRunner`, the Postgres notification runner, and
