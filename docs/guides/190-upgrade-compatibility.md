@@ -164,7 +164,8 @@ open transaction.
    `for_call` just before each Stripe call and pass it as the idempotency key. Put the payment ID
    under `PAYMENT_ID_METADATA` on every object you make, then `attach` the one that takes the
    money. On `payments.look_first`, call `find_asked`.
-6. Turn off recovery links on checkouts. Until one runs out, the payment cannot be asked for again.
+6. Leave recovery links off on checkouts. Underlay does not follow them. Money that comes through
+   one is stored and alerts, but the record could be asked for again meanwhile.
 7. Call `forget_person` where you delete an account, before its row goes.
 8. Compare `list_payments` with your own rows.
 9. Check whether you may start Switch, as below.
@@ -197,6 +198,50 @@ once `moving()` says `unfinished` is 0.
 **After a restore,** raise the restore number before any process starts. `expect` and `may_ask`
 refuse until staff call `lift_hold`. Send no refunds while `is_held`. Until step 4 there is no
 catch-up, so resend missed events from Stripe's dashboard before lifting it.
+
+## Adopting payment events, step 3
+
+Subscriptions. **If you have none, leave the `subscriptions` feature off and change nothing.**
+Otherwise adopt it after step 2's Switch, in two builds. Do not pin it before the step 3 part of
+Review A in [contract 062](../knowledge/contracts/062-payment-event-intake.md#security-review) has
+passed.
+
+**Build 1, Ready.** Your old code still decides.
+
+1. Turn on the feature, and copy
+   [`0002_create_subscription_tables.sql`](../../rust/crates/underlay-payments/migrations/0002_create_subscription_tables.sql)
+   into your migrations. It only adds, and is safe to run twice.
+2. Give a restricted key `subscription_read`.
+3. Keep `Stage::Switch` and `old_subscriptions: true`. Implement `subscription_changed`; it is not
+   called yet.
+4. `import_subscription` every one you have, then compare `list_subscriptions` with your own rows.
+   One your old code sells later shows as `unmatched` and alerts until you import again.
+5. For a new one, call `expect_subscription`, `may_ask_subscription` and `attach_subscription` as
+   you do for a payment. Put its ID under `SUBSCRIPTION_ID_METADATA` in the checkout's `metadata`
+   **and** in `subscription_data.metadata`. Make one checkout for each ask.
+6. Before `forget_person`, cancel the person's subscriptions at Stripe and call
+   `refresh_subscription`. It refuses while one can still charge.
+7. If you use the privacy register, use `payments_with_subscriptions()` in place of `payments()`.
+
+**Build 2, Switch.** Not until the
+[invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate) is open for
+subscriptions. Stop every Ready process first, and ship nothing else with it.
+
+1. Run the import again, then set `old_subscriptions: false`.
+2. Watch `moving()`, as in step 2. The subscription hook stays off while anything is unread.
+3. Keep writing the rows your old code reads, so that you can go back.
+
+**In `subscription_changed`:**
+
+- Decide access with `is_paid_up()`, never `status` alone. `Active` can be unpaid.
+- It is false for about an hour at each renewal, before Stripe takes the money. Allow for that with
+  your own grace, counted from the items' periods.
+- It says nothing of whether the subscription is over. Check `status` and `ended_at` too.
+- `payment_changed` is also called for each of its payments. A refund on an earlier renewal arrives
+  only there.
+
+**Way back:** from Switch, set `old_subscriptions: true` again. From Ready, turn the feature off in
+this build or a later one once `moving()` says `unfinished` is 0. Do not go back to your older pin.
 
 ## Adopting the privacy register, step 1
 
