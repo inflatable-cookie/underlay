@@ -204,6 +204,74 @@ async fn job_lifecycle_create_claim_succeed_fail_cancel() {
     untimed_paths_work_without_resolution_migration(&pool).await;
 }
 
+/// A worker whose clock is ten minutes behind the database's, or ahead of it.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn the_databases_clock_says_what_is_due() {
+    let server = underlay_testing::TestDbServer::new().await.expect("server");
+    for (skew, wait, claimed) in [
+        ("10 minutes", "0 minutes", true),
+        ("10 minutes", "5 minutes", false),
+        ("-10 minutes", "5 minutes", false),
+        ("-10 minutes", "0 minutes", true),
+    ] {
+        let db = server
+            .create_database(&sqlx::migrate::Migrator::DEFAULT)
+            .await
+            .expect("database");
+        for migration in MIGRATIONS {
+            db.pool()
+                .execute(sqlx::raw_sql(*migration))
+                .await
+                .expect("migrate");
+        }
+        // This database's own clock, seen by every connection made from here on.
+        let shim = format!(
+            "CREATE SCHEMA skewed;
+             CREATE FUNCTION skewed.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
+                 AS $$ SELECT pg_catalog.clock_timestamp() + interval '{skew}' $$;
+             CREATE FUNCTION skewed.statement_timestamp() RETURNS timestamptz LANGUAGE sql STABLE
+                 AS $$ SELECT pg_catalog.statement_timestamp() + interval '{skew}' $$;
+             ALTER DATABASE \"{}\" SET search_path = skewed, pg_catalog, public",
+            db.database_name()
+        );
+        db.pool()
+            .execute(sqlx::raw_sql(sqlx::AssertSqlSafe(shim)))
+            .await
+            .expect("skew the clock");
+        let options = (*db.pool().connect_options()).clone();
+        let pool = PgPool::connect_with(options).await.expect("connect");
+        let repo = JobRepository::new(pool.clone());
+        for batch in [false, true] {
+            repo.create("due", json!({}), &JobConfig::new())
+                .await
+                .expect("create");
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE platform.job SET scheduled_for = clock_timestamp() + interval '{wait}'"
+            )))
+            .execute(&pool)
+            .await
+            .expect("schedule");
+            let found = if batch {
+                !repo.claim_batch("w", 1).await.expect("claim").is_empty()
+            } else {
+                let types = ["due".to_string()];
+                repo.fetch_next(&types).await.expect("claim").is_some()
+            };
+            assert_eq!(
+                found, claimed,
+                "{skew} ahead, due in {wait}, batch: {batch}"
+            );
+            sqlx::query("DELETE FROM platform.job")
+                .execute(&pool)
+                .await
+                .expect("clear");
+        }
+        pool.close().await;
+        db.cleanup().await.expect("drop");
+    }
+}
+
 async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
     pool.execute(sqlx::raw_sql(
         r#"

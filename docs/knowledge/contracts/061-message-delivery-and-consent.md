@@ -1,7 +1,7 @@
 # Contract: Message Delivery and Consent
 
-Status: decided 2026-12-22. Steps 1 to 3 of the [build steps](#build-steps) are built:
-service mail, consent and unsubscribing.
+Status: decided 2026-12-22. Steps 1 to 4 of the [build steps](#build-steps) are built:
+service mail, consent, unsubscribing and campaigns.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -191,7 +191,7 @@ kept as long as message history.
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
 | `id` | `UUID` | No | Primary key. Also sent to the provider, so its events find their way back |
-| `dedupe_hash` | `BYTEA` | Codes | Keyed hash of the product's name for "this message to this person". The name itself is never stored, because it holds the person's ID |
+| `dedupe_hash` | `BYTEA` | Codes | Keyed hash of the product's name for "this message to this person". In a group, Underlay makes the name from the group and the person. The name itself is never stored, because it holds the person's ID |
 | `dedupe_key_id` | `TEXT` | Codes | |
 | `channel` | `TEXT` | No | `email` or `in_app` |
 | `kind` | `TEXT` | No | `CHECK`: `service`, `optional` |
@@ -389,7 +389,7 @@ Grows by: a wider choice, such as "stop everything", is a new `purpose` value.
 
 `delivery.click`: `id UUID` (primary key), `message_id UUID` (foreign key, `ON DELETE CASCADE`), `link
 TEXT`, `first_at` and `last_at` times, `count INTEGER`. All not null. Unique:
-`(message_id, link)`. Clicks are noisy because scanners follow links. They are never
+`(message_id, link)`. `link` is where the click leads. Clicks are noisy because scanners follow links. They are never
 proof of consent, reading or identity. There is no open tracking.
 
 `delivery.throttle_claim`:
@@ -662,14 +662,23 @@ recipient.
 
 The product calls `queue` in its own transaction. The message and one job are
 written together through `JobRepository::enqueue_in_tx`. The job holds only the
-message ID. A group has one lower-priority job that works through its messages for
-a set time, then queues its successor in the same transaction. A large campaign
-therefore cannot hold up a receipt.
+message ID. A group has one lower-priority job. It works through due messages for 5
+seconds, stops early if a single message's job is waiting, and then queues its successor.
+A large campaign therefore cannot hold up a receipt. Codes use no job at all.
+
+A group's job also stops when the provider says `try_later`. Its successor waits as long
+as the provider asked, or 30 seconds, and never more than a minute. If nothing it tried
+could be sent, it queues no successor. The sweep makes a job for any group that has a due
+message and no job, so a lost one costs about a minute.
+
+**Whose clock.** Everything that is due, expires or is compared with a stop uses the
+database's clock, including when a job may be claimed. Click links end by the server's
+own clock, because they work without the database.
 
 | | |
 | --- | --- |
 | States | None → `queued` |
-| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group leaves out an erased person and counts them. The same dedupe key returns the first message and queues nothing |
+| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group leaves out an erased person, or an address no mail can go to, and counts them. A part is otherwise queued whole or not at all. The same dedupe key returns the first message and queues nothing |
 | Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one, and ends any past `expires_at`. Code messages are never `queued`, so it never picks one up |
 
 **Old events.** `queue` takes the time the thing happened. More than 30 days ago is
@@ -940,17 +949,29 @@ Neither one implies the other, and it is never stored as a delivery purpose.
 ### Clicks
 
 A signed link names the message and the target, so it cannot be turned into an open
-redirect. `GET` counts and redirects; `HEAD` only redirects. If counting fails, or the
-message is in an erasure, the person is still redirected and nothing is stored. A bad
-signature goes nowhere. Service messages with codes have no tracked links.
+redirect. `GET` counts and redirects; `HEAD` only redirects. If counting fails or takes
+over a second, or the message is in an erasure, the person is still redirected and nothing
+is stored. A bad signature goes nowhere (404), and neither does a link past its end (410).
+The end counts from when the message was queued, so rendering it again gives the same link.
+Anyone holding the link can read the target. It is stored when opened, and exported. It must
+never sign someone in. Service messages with codes have no tracked links.
+
+**What the counts mean.** `group_counts` gives each message one status, so the statuses add
+up to everyone queued. `clicked` is how many messages had any counted link opened at least
+once, by anyone or anything. A repeat does not change it. A mail scanner does, so it is not
+a number of people. It falls when someone is deleted.
 
 ### Campaigns, automations and in-app messages
 
-- **Campaigns.** The product freezes its audience and queues one message per person
-  with a key made from the campaign and person. A crash part-way is safe to repeat.
+- **Campaigns.** The product freezes its audience and queues one message per person, in
+  parts of at most 200. Underlay makes the key from the group and the person, or the
+  address of someone with no account, so nobody gets two in one group. A crash part-way is
+  safe to repeat. Someone listed both ways, or two people at one address, get one each.
 - **Cancelling a group** sets `cancelled_at` under the group's row lock, then cancels
   its messages in `queued`. `queue_group` takes the same lock and refuses, so a campaign being
   queued in parts stops too. A message already `sending` may arrive, but is not retried.
+  One with an earlier `unknown` attempt ends `unknown`. During a restore hold nothing is
+  cancelled yet: the group is marked, and the release ends its messages as `unknown`.
 - **Automations.** The product decides that something happened. Its key is made from
   the automation, event and person. Quiet hours delay a message; they do not lose
   it unless it expires.
@@ -1044,8 +1065,10 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// Whether this build can render this version. If not, another one will.
     fn has_template(&self, template: &Template) -> bool;
 
-    /// The same message must give the same content. Step 4 adds its links.
-    async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent>;
+    /// The same message must give the same content. `links` makes its unsubscribe
+    /// and click links. Optional mail without the first is not sent.
+    async fn render(&self, message: &MessageRef, links: &MessageLinks<'_>)
+        -> DeliveryResult<EmailContent>;
 
     /// Is it still wanted, and at what address? Reads only; takes no lock.
     /// Step 5 adds limits.
@@ -1065,7 +1088,8 @@ pub struct Check { /* .. */ }
 
 /// Passed to `Delivery::start`.
 pub struct SendSettings { /* restore: RestoreNumber,
-    unsubscribe: Option<UnsubscribeSettings>, shutdown */ }
+    unsubscribe: Option<UnsubscribeSettings>, clicks: Option<ClickSettings>,
+    shutdown */ }
 
 pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
     retired, loosened_from: exactly what it was before */ }
@@ -1073,7 +1097,7 @@ pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
 /// Separate types. Neither converts into the other.
 pub struct ServiceMessage { /* service purpose, person or fixed address,
     dedupe key, happened_at, ... */ }
-pub struct OptionalMessage { /* optional purpose, and the same */ }
+pub struct OptionalMessage { /* the same without a key, for an optional purpose */ }
 
 /// Finished content in memory. Cannot be serialized or printed.
 pub struct CodeMessage { /* service purpose, person if known, address, content,
@@ -1088,12 +1112,19 @@ impl Delivery {
         who: &[Recipient]) -> DeliveryResult<()>;
     pub async fn queue(&self, conn: &mut PgConnection, message: ServiceMessage)
         -> DeliveryResult<Queued>;
-    pub async fn queue_optional(&self, conn: &mut PgConnection,
-        message: OptionalMessage) -> DeliveryResult<Queued>;
-    pub async fn queue_group(&self, conn: &mut PgConnection, group: GroupId,
-        messages: Vec<OptionalMessage>) -> DeliveryResult<GroupQueued>;
-    pub async fn cancel_group(&self, conn: &mut PgConnection, group: GroupId)
+    /// For automations. Built with step 5.
+    pub async fn queue_optional(&self, conn: &mut PgConnection, key: &str,
+        message: &OptionalMessage) -> DeliveryResult<Queued>;
+    /// `GroupQueued` says how many were queued, repeated, erased and unusable.
+    pub async fn queue_group(&self, conn: &mut PgConnection, group: Uuid,
+        messages: &[OptionalMessage]) -> DeliveryResult<GroupQueued>;
+    pub async fn cancel_group(&self, conn: &mut PgConnection, group: Uuid)
         -> DeliveryResult<u64>;
+    pub async fn group_counts(&self, conn: &mut PgConnection, group: Uuid)
+        -> DeliveryResult<GroupCounts>;
+    /// Where a click link leads. `click` also counts it.
+    pub async fn click(&self, token: &str) -> DeliveryResult<String>;
+    pub fn read_click_link(&self, token: &str) -> DeliveryResult<String>;
     /// Not in a transaction. Call after commit.
     pub async fn send_code(&self, message: CodeMessage)
         -> DeliveryResult<CodeOutcome>; // Accepted | NotSent | Unknown
@@ -1192,8 +1223,8 @@ pub enum EraseKind {
 Purposes come from the registered list, and each constructor refuses one of the
 other kind, so a stored string cannot cross the line either. Job handlers, HTTP
 handlers and read functions for admin lists come with the crate. The product
-chooses paths and who may use them. The one-click handler, `one_click`, needs the `axum`
-feature.
+chooses paths and who may use them. The handlers `one_click` and `follow_click` need the
+`axum` feature.
 
 **TypeScript:** generated request and reply types only. The unsubscribe page and
 preference switches are a button and a list, so there is nothing worth sharing.
@@ -1362,7 +1393,7 @@ events with their addresses replaced to exercise sending, stops and recovery.
 | 2a. Stops and events (built) | Locks, storing first keys, `promote_key` and `remove_key`, purpose list, suppression, checking and translating provider events, applying them, listing the provider's stops. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, stops, webhook checks, deletion and export | Its webhook checks |
 | 2b. Service mail (built) | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
 | 3. Consent and unsubscribe (built) | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
-| 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
+| 4. Campaigns (built) | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
 | 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | Retention and erasure schedules | Any redundant housekeeping jobs |
 
@@ -1380,14 +1411,14 @@ Notes:
   provider events itself and calls `suppress`. A product with choices in an older
   system imports them before it sends any optional mail.
 - **Step 3, optional mail.** The product still sends it. It asks `check_stops`, which now
-  answers `no_consent` too, and puts `unsubscribe_link` in the email. This build leaves an
-  optional message queued by step 4 alone, except to close it once it expires.
+  answers `no_consent` too, and puts `unsubscribe_link` in the email.
 - **Step 3, deletion.** Consent records go with the person unless the product sets a
   period. The stop is written first, so nothing waits on that choice.
 - **Step 3, imported consent.** Where the exact words are not known, the record names none,
   or a wording that says so. Nothing is filled in by guesswork. Old opt-outs become
   `withdrawn` records marked `imported`, with their stop.
-- **Step 4.** Audiences, approval, templates, rendering and admin screens stay in the
+- **Step 4.** `check_stops` and `unsubscribe_link` stay for optional mail that the product
+  sends itself until step 5. Audiences, approval, templates, rendering and admin screens stay in the
   product.
 - **Step 5.** Turning a purpose off now covers its in-app messages too, so the product
   checks each purpose's channels first. Throttle claims keep “once ever” true. Event

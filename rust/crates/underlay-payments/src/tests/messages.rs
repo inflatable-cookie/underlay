@@ -9,8 +9,8 @@ use chrono::Utc;
 use sqlx::{PgConnection, PgPool};
 use underlay_delivery::{
     Channel, Check, Delivery, DeliveryError, DeliveryProduct, DeliveryResult, HashKey, HashKeys,
-    KeyUse, MessageRef, Purpose, PurposeList, PurposeShape, Recipient, RestoreNumber, SendSettings,
-    ServiceMessage, Subject, Template, DELIVERY_TABLES_SQL,
+    KeyUse, MessageLinks, MessageRef, Purpose, PurposeList, PurposeShape, Recipient, RestoreNumber,
+    SendSettings, ServiceMessage, Subject, Template, DELIVERY_TABLES_SQL,
 };
 use underlay_email::{
     AccountCheck, EmailAddress, EmailContent, MailStream, MailStreams, NoopAdapter,
@@ -38,7 +38,7 @@ impl DeliveryProduct for Mail {
         true
     }
 
-    async fn render(&self, _: &MessageRef) -> DeliveryResult<EmailContent> {
+    async fn render(&self, _: &MessageRef, _: &MessageLinks<'_>) -> DeliveryResult<EmailContent> {
         EmailContent::new("Your order", "It changed").map_err(DeliveryError::product)
     }
 
@@ -77,6 +77,7 @@ impl Post {
         let settings = SendSettings {
             restore: RestoreNumber::default(),
             unsubscribe: None,
+            clicks: None,
             shutdown: ShutdownController::new().receiver(),
         };
         let delivery = Delivery::start(pool.clone(), keys, mail.streams, Arc::new(Mail), settings);

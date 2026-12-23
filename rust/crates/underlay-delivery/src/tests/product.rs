@@ -24,10 +24,10 @@ use super::consent::publish;
 use super::database::{database, insert, PREVIOUS};
 use super::{canonical, held};
 use crate::{
-    Channel, Check, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult,
-    EventKind, HashKeys, MessageChange, MessageRef, Purpose, PurposeList, PurposeRule,
-    PurposeShape, RestoreNumber, SendSettings, StopCheck, Template, UnsubscribeSettings,
-    DELIVERY_TABLES_SQL,
+    Channel, Check, ClickSettings, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct,
+    DeliveryResult, EventKind, HashKeys, MessageChange, MessageLinks, MessageRef, Purpose,
+    PurposeList, PurposeRule, PurposeShape, RestoreNumber, SendSettings, StopCheck, Template,
+    UnsubscribeSettings, DELIVERY_TABLES_SQL,
 };
 
 /// Accounts for the delivery fixtures.
@@ -38,6 +38,10 @@ const PEOPLE: &str = "
 
 /// Where the links in optional mail go.
 pub(super) const LINK: &str = "https://acme.example/unsubscribe/";
+
+/// Where click links start, and where the one in every campaign leads.
+pub(super) const CLICK: &str = "https://acme.example/c/";
+pub(super) const SHOP: &str = "https://acme.example/shop?from=news&item=1";
 
 pub(super) const ANN: Uuid = Uuid::from_u128(0xa1);
 pub(super) const BO: Uuid = Uuid::from_u128(0xb0);
@@ -93,10 +97,25 @@ impl DeliveryProduct for Acme {
         template.key == "receipt" && !self.no_template.load(Ordering::Relaxed)
     }
 
-    async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent> {
-        assert!(message.template.is_some(), "a code is never rendered");
-        let says = self.says.lock().unwrap().clone();
+    async fn render(
+        &self,
+        message: &MessageRef,
+        links: &MessageLinks<'_>,
+    ) -> DeliveryResult<EmailContent> {
+        let template = message.template.as_ref().expect("a code is never rendered");
+        let mut says = self.says.lock().unwrap().clone();
         assert_ne!(says, "panic", "no template for ann@example.com");
+        if template.inputs["broken"] == true {
+            return Err(DeliveryError::product("the template is broken"));
+        }
+        if let Some(stop) = links.unsubscribe() {
+            let shop = links.click(SHOP)?;
+            says = format!("{says}\n{shop}\n{stop}");
+            if template.inputs["no_link"] == true {
+                let content = EmailContent::new("News", says).map_err(DeliveryError::product)?;
+                return Ok(content.with_html("<p>News</p>"));
+            }
+        }
         EmailContent::new("Receipt", says).map_err(DeliveryError::product)
     }
 
@@ -240,6 +259,7 @@ pub(super) fn settings(restore: i32) -> SendSettings {
     SendSettings {
         restore: RestoreNumber::new(restore).unwrap(),
         unsubscribe: Some(UnsubscribeSettings::new(vec![b'u'; 32], LINK).unwrap()),
+        clicks: Some(ClickSettings::new(vec![b'c'; 32], CLICK).unwrap()),
         shutdown: ShutdownController::new().receiver(),
     }
 }
@@ -265,9 +285,15 @@ pub(super) async fn started_with(
     provider: Arc<Provider>,
     settings: SendSettings,
 ) -> Result<Delivery, crate::StartError> {
-    let from = address("mail@acme.example");
-    let stream = MailStream::new(provider, from, AccountCheck::NotChecked);
-    let mail = MailStreams::start(stream, None).await.unwrap();
+    let stream = |from| MailStream::new(provider.clone(), address(from), AccountCheck::NotChecked);
+    // A provider that lists its stops has one stream, so that it lists each once.
+    let news = provider
+        .stops
+        .is_none()
+        .then(|| stream("news@acme.example"));
+    let mail = MailStreams::start(stream("mail@acme.example"), news)
+        .await
+        .unwrap();
     Delivery::start(pool.clone(), keys, mail.streams, acme, settings).await
 }
 

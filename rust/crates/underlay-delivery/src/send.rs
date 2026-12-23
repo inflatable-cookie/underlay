@@ -4,23 +4,26 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection};
 use underlay_email::{
     DeliveryOutcome, EmailAddress, EmailContent, MessageKind, MessageLookup, OutcomeReason,
-    OutgoingEmail, PROVIDER_CALL_TIME,
+    OutgoingEmail, UnsubscribeUrl, PROVIDER_CALL_TIME,
 };
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
+use crate::clicks::MessageLinks;
 use crate::delivery::{begin, canonical_all, once_more, Delivery};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::{message_kind, MAX_LOOKS};
+use crate::groups::GROUP_CANCELLED;
 use crate::jobs::enqueue;
+use crate::links::Named;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, MessageChange, MessageRef, Template};
 use crate::purposes::StoredPurposes;
 use crate::restore::is_held;
-use crate::stops::stopped;
 use crate::words::MessageStatus;
 
 /// The most attempts for one message. `not_ready` uses none.
@@ -42,7 +45,6 @@ const WRITE_AGAIN: [Duration; 3] = [
 ];
 
 pub(crate) const ERASED: &str = "erased";
-pub(crate) const SUPPRESSED: &str = "suppressed";
 
 /// A message as stored.
 #[derive(FromRow)]
@@ -58,6 +60,9 @@ pub(crate) struct Stored {
     address: Option<String>,
     pub(crate) status: String,
     pub(crate) erasure_id: Option<Uuid>,
+    group_id: Option<Uuid>,
+    group_cancelled: bool,
+    created_at: DateTime<Utc>,
     forgotten: bool,
     /// Seconds until it expires.
     pub(crate) left: f64,
@@ -72,7 +77,10 @@ impl Stored {
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as(
             "SELECT id, kind, purpose, is_code, template_key, template_version, inputs, person_id,
-                    address, status, erasure_id, forgotten_at IS NOT NULL AS forgotten,
+                    address, status, erasure_id, group_id, created_at,
+                    EXISTS (SELECT FROM delivery.message_group g
+                        WHERE g.id = group_id AND g.cancelled_at IS NOT NULL) AS group_cancelled,
+                    forgotten_at IS NOT NULL AS forgotten,
                     extract(epoch FROM expires_at - clock_timestamp())::float8 AS left,
                     coalesce(not_before > clock_timestamp(), FALSE) AS not_yet
              FROM delivery.message WHERE id = $1 AND channel = 'email'",
@@ -178,21 +186,24 @@ macro_rules! until_steady {
 }
 
 impl Delivery {
-    /// Send a queued message, if it still waits and every check passes.
-    pub(crate) async fn send_queued(&self, id: Uuid) -> DeliveryResult<()> {
+    /// Send a queued message, if it still waits and every check passes. `None` if no
+    /// attempt was made.
+    pub(crate) async fn send_queued(&self, id: Uuid) -> DeliveryResult<Option<DeliveryOutcome>> {
         if self.settings.shutdown.is_signaled() {
-            return Ok(());
+            return Ok(None);
         }
         let mut conn = self.pool.acquire().await?;
         let message = Stored::read(&mut conn, id).await?;
         drop(conn);
-        // A later build queues optional mail, with checks and headers this one lacks.
-        let Some(message) = message.filter(|message| {
-            message.is_waiting()
-                && !message.is_code
-                && message_kind(&message.kind) == MessageKind::Service
-        }) else {
-            return Ok(());
+        let Some(message) = message.filter(|message| message.is_waiting() && !message.is_code)
+        else {
+            return Ok(None);
+        };
+        let links = MessageLinks {
+            message: id,
+            queued_at: message.created_at,
+            unsubscribe: self.unsubscribe_url(&message)?,
+            clicks: self.settings.clicks.as_ref(),
         };
         let message = message.message_ref()?;
         if !message
@@ -200,10 +211,20 @@ impl Delivery {
             .as_ref()
             .is_some_and(|template| self.product.has_template(template))
         {
-            return Ok(());
+            return Ok(None);
         }
-        let content = self.product.render(&message).await?;
-        self.attempt(id, &content, Next::Retry).await.map(drop)
+        let content = self.product.render(&message, &links).await?;
+        self.attempt(id, &content, Next::Retry).await
+    }
+
+    /// `None` for service mail, which carries no such link.
+    fn unsubscribe_url(&self, message: &Stored) -> DeliveryResult<Option<UnsubscribeUrl>> {
+        if message_kind(&message.kind) == MessageKind::Service {
+            return Ok(None);
+        }
+        let settings = self.settings.unsubscribe.as_ref();
+        let settings = settings.ok_or(DeliveryError::NoUnsubscribeSettings)?;
+        settings.of_message(message.id).map(Some)
     }
 
     /// Check, call and record, once. `None` if a check said no.
@@ -307,6 +328,8 @@ impl Delivery {
 
         let ended = if message.erasure_id.is_some() {
             Some((MessageStatus::Cancelled, Some(ERASED)))
+        } else if message.group_cancelled {
+            Some((MessageStatus::Cancelled, Some(GROUP_CANCELLED)))
         } else if message.left <= 0.0 {
             Some((MessageStatus::Expired, None))
         } else if let Err(reason) = to {
@@ -328,21 +351,27 @@ impl Delivery {
                 return self.no_attempt(tx, &message, status, reason, doubt).await;
             }
         };
-        let chain = purposes.chain(&message.purpose);
-        if stopped(conn, &keys, &to.1, kind, &chain, None).await? {
+        let person = message.person_id;
+        let refused = self
+            .refused(conn, &keys, &purposes, person, &to.1, &message.purpose)
+            .await?;
+        if refused.is_some() {
             let status = MessageStatus::Skipped;
-            return self
-                .no_attempt(tx, &message, status, Some(SUPPRESSED), doubt)
-                .await;
+            return self.no_attempt(tx, &message, status, refused, doubt).await;
         }
-        let Ok(email) = OutgoingEmail::service(id, to.0.clone(), content.clone()) else {
+        let unsubscribe = self.unsubscribe_url(&message)?;
+        let email = match unsubscribe.clone() {
+            None => OutgoingEmail::service(id, to.0.clone(), content.clone()),
+            Some(url) => OutgoingEmail::optional(id, to.0.clone(), content.clone(), url),
+        };
+        let Ok(email) = email else {
             let (status, reason) = (MessageStatus::Skipped, Some("address_unusable"));
             return self.no_attempt(tx, &message, status, reason, doubt).await;
         };
-        let whole = content_bytes(&email, self.refuses_duplicates_for().is_some());
+        let whole = content_bytes(&email, self.refuses_duplicates_for(kind).is_some());
         if doubt
             && !self
-                .may_repeat(conn, id, &keys.content_lookup(&whole))
+                .may_repeat(conn, id, kind, &keys.content_lookup(&whole))
                 .await?
         {
             let reason = Some("cannot_repeat");
@@ -368,6 +397,24 @@ impl Delivery {
                 tx.commit().await?;
             }
             return Ok(Looked::Done(None));
+        }
+
+        if let (Some(url), Some(settings)) = (&unsubscribe, &self.settings.unsubscribe) {
+            let token = settings.token_in(url);
+            let shown = |body: &str| body.contains(token);
+            if !shown(email.text()) || !email.html().is_none_or(shown) {
+                return Err(DeliveryError::product(
+                    "the template leaves out the unsubscribe link",
+                ));
+            }
+            let who = Named {
+                person,
+                purpose: &message.purpose,
+                canonical: &to.1,
+            };
+            settings
+                .store(conn, &keys, url, &who, &to.0, Some(id))
+                .await?;
         }
 
         let attempt = Uuid::now_v7();
@@ -434,10 +481,11 @@ impl Delivery {
         &self,
         conn: &mut PgConnection,
         id: Uuid,
+        kind: MessageKind,
         content: &crate::keys::Lookup,
     ) -> DeliveryResult<bool> {
-        let names = self.streams.names(MessageKind::Service);
-        let (Some(refuses), Some((provider, stream))) = (self.refuses_duplicates_for(), names)
+        let names = self.streams.names(kind);
+        let (Some(refuses), Some((provider, stream))) = (self.refuses_duplicates_for(kind), names)
         else {
             return Ok(false);
         };
@@ -461,10 +509,8 @@ impl Delivery {
         .await?)
     }
 
-    fn refuses_duplicates_for(&self) -> Option<Duration> {
-        self.streams
-            .supports(MessageKind::Service)?
-            .refuses_duplicates_for
+    fn refuses_duplicates_for(&self, kind: MessageKind) -> Option<Duration> {
+        self.streams.supports(kind)?.refuses_duplicates_for
     }
 
     /// Make the call, unless this process slept for too long since the check.
@@ -488,7 +534,7 @@ impl Delivery {
             });
         let outcome = match outcome {
             DeliveryOutcome::Unknown { .. } => self
-                .look_up(attempt.email.message_id())
+                .look_up(attempt.email.kind(), attempt.email.message_id())
                 .await
                 .unwrap_or(outcome),
             outcome => outcome,
@@ -500,8 +546,11 @@ impl Delivery {
     }
 
     /// Whether the provider has the message after all.
-    pub(crate) async fn look_up(&self, message: Uuid) -> Option<DeliveryOutcome> {
-        let kind = MessageKind::Service;
+    pub(crate) async fn look_up(
+        &self,
+        kind: MessageKind,
+        message: Uuid,
+    ) -> Option<DeliveryOutcome> {
         self.streams.supports(kind).filter(|can| can.lookup)?;
         let lookup = self.streams.lookup(kind, message);
         match tokio::time::timeout(PROVIDER_CALL_TIME, lookup).await {
@@ -631,6 +680,7 @@ impl Delivery {
         next: Next,
     ) -> DeliveryResult<()> {
         let reason = outcome.reason().map(OutcomeReason::as_str);
+        let kind = message_kind(&message.kind);
         let (used, doubt): (i64, bool) = sqlx::query_as(
             "SELECT count(*) FILTER (WHERE outcome <> 'not_ready'),
                     coalesce(bool_or(outcome = 'unknown'), FALSE)
@@ -648,7 +698,7 @@ impl Delivery {
             DeliveryOutcome::NotReady { .. } => None,
             // Safe only because the provider refuses a second copy.
             DeliveryOutcome::Unknown { .. }
-                if message.is_code || self.refuses_duplicates_for().is_none() =>
+                if message.is_code || self.refuses_duplicates_for(kind).is_none() =>
             {
                 None
             }
@@ -664,8 +714,15 @@ impl Delivery {
                 standard_wait(used).map(|standard| wait.unwrap_or(standard))
             }
         };
-        if let Some(wait) = wait.filter(|_| message.erasure_id.is_none()) {
-            let at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        let given_up = if message.erasure_id.is_some() {
+            Some(ERASED)
+        } else if message.group_cancelled {
+            Some(GROUP_CANCELLED)
+        } else {
+            None
+        };
+        if let Some(wait) = wait.filter(|_| given_up.is_none()) {
+            let at: Option<DateTime<Utc>> = sqlx::query_scalar(
                 "UPDATE delivery.message
                  SET status = 'queued', reason = $3, status_at = clock_timestamp(),
                      not_before = clock_timestamp() + make_interval(secs => $2)
@@ -679,8 +736,11 @@ impl Delivery {
             .fetch_optional(&mut *conn)
             .await?;
             if at.is_some() {
-                // The sweep picks one message at a time for a paused stream.
-                if !matches!(outcome, DeliveryOutcome::NotReady { .. }) {
+                // The sweep picks one message at a time for a paused stream. A group has
+                // one job for them all.
+                if !matches!(outcome, DeliveryOutcome::NotReady { .. })
+                    && message.group_id.is_none()
+                {
                     enqueue(conn, message.id, at).await?;
                 }
                 return Ok(());
@@ -688,10 +748,8 @@ impl Delivery {
         }
         let (status, reason) = if doubt {
             (MessageStatus::Unknown, reason)
-        } else if message.erasure_id.is_some()
-            && !matches!(outcome, DeliveryOutcome::Refused { .. })
-        {
-            (MessageStatus::Cancelled, Some(ERASED))
+        } else if given_up.is_some() && !matches!(outcome, DeliveryOutcome::Refused { .. }) {
+            (MessageStatus::Cancelled, given_up)
         } else {
             (MessageStatus::Failed, reason)
         };

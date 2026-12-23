@@ -19,6 +19,9 @@ use crate::purposes::StoredPurposes;
 use crate::restore::is_held;
 use crate::words::{ErasureKind, SuppressionReason, SuppressionScope, SuppressionSource};
 
+/// Why a message was skipped.
+pub(crate) const SUPPRESSED: &str = "suppressed";
+const NO_CONSENT: &str = "no_consent";
 /// The reason on a stop that another already covers.
 pub(crate) const MERGED: &str = "merged";
 /// The reason on a stop its owner lifted by agreeing again.
@@ -160,6 +163,8 @@ pub struct HeldStop {
 #[derive(Clone)]
 pub struct AddressProof {
     pub address: EmailAddress,
+    /// By the database's clock, as `underlay-auth` stores it. One from a clock that is
+    /// ahead could pass for newer than a stop that came after it.
     pub proved_at: DateTime<Utc>,
 }
 
@@ -377,32 +382,54 @@ impl Delivery {
         }
         let purposes = StoredPurposes::read(conn).await?;
         let kind = self.purposes.kind(&purposes, purpose)?;
-        let chain = purposes.chain(purpose);
-        let mut agreed = true;
-        let mut came_back = None;
-        if kind == MessageKind::Optional {
-            let here = keys.address_lookup([&canonical]);
-            let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
-            let answer = current(conn, Whose::of(who.person, &here), &names).await?;
-            agreed = match &answer {
-                Some(answer) => answer.is_granted(),
-                None => !self.purposes.needs_consent(&purposes, purpose),
-            };
-            // A contact cannot be told from whoever had the address before.
-            came_back = who
-                .person
-                .and(answer)
-                .and_then(|answer| answer.came_back(&here));
-        }
-        if stopped(conn, &keys, &canonical, kind, &chain, came_back).await? {
-            Ok(StopCheck::Stopped)
-        } else if !agreed {
-            Ok(StopCheck::NoConsent)
+        let refused = self
+            .refused(conn, &keys, &purposes, who.person, &canonical, purpose)
+            .await?;
+        if let Some(reason) = refused {
+            Ok(if reason == SUPPRESSED {
+                StopCheck::Stopped
+            } else {
+                StopCheck::NoConsent
+            })
         } else if is_held(conn, kind, self.settings.restore).await? {
             Ok(StopCheck::Held)
         } else {
             Ok(StopCheck::Clear)
         }
+    }
+
+    /// Why a stop, or their own answer, holds back mail for this purpose. Needs the
+    /// locks of the person and the address.
+    pub(crate) async fn refused(
+        &self,
+        conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
+        purposes: &StoredPurposes,
+        person: Option<Uuid>,
+        canonical: &CanonicalAddress,
+        purpose: &str,
+    ) -> DeliveryResult<Option<&'static str>> {
+        let kind = self.purposes.kind(purposes, purpose)?;
+        let chain = purposes.chain(purpose);
+        let mut no = None;
+        let mut came_back = None;
+        if kind == MessageKind::Optional {
+            let here = keys.address_lookup([canonical]);
+            let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
+            let answer = current(conn, Whose::of(person, &here), &names).await?;
+            no = match &answer {
+                Some(answer) if answer.is_granted() => None,
+                Some(_) => Some(SuppressionReason::Unsubscribed.as_str()),
+                None if self.purposes.needs_consent(purposes, purpose) => Some(NO_CONSENT),
+                None => None,
+            };
+            // A contact cannot be told from whoever had the address before.
+            came_back = person
+                .and(answer)
+                .and_then(|answer| answer.came_back(&here));
+        }
+        let stopped = stopped(conn, keys, canonical, kind, &chain, came_back).await?;
+        Ok(if stopped { Some(SUPPRESSED) } else { no })
     }
 
     /// Every live stop at an address, for support.
@@ -545,7 +572,8 @@ impl Delivery {
         };
         if unsubscribed {
             let latest = latest(conn, &lookup, &scopes, &stored_reason, erasure).await?;
-            proved_since(proof, &canonical, latest.max(Some(since)).unwrap_or(since))?;
+            let since = latest.max(Some(since)).unwrap_or(since);
+            proved_since(conn, proof, &canonical, since).await?;
         }
         lift(
             conn,
@@ -566,7 +594,7 @@ impl Delivery {
 /// `came_back` is when the person proved this address, if they have agreed to the
 /// purpose themselves. It passes over an unsubscribe from before then that is nobody's
 /// or a deleted person's.
-pub(crate) async fn stopped(
+async fn stopped(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
     canonical: &CanonicalAddress,
@@ -805,16 +833,21 @@ pub(crate) async fn lifted_since(
     .await?)
 }
 
-fn proved_since(
+async fn proved_since(
+    conn: &mut PgConnection,
     proof: Option<&AddressProof>,
     canonical: &CanonicalAddress,
     since: DateTime<Utc>,
 ) -> DeliveryResult<()> {
+    // Stops are dated by the database, so its clock says what is still to come.
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(conn)
+        .await?;
     match proof {
         Some(proof)
             if CanonicalAddress::new(&proof.address)? == *canonical
                 && proof.proved_at > since
-                && proof.proved_at <= Utc::now() =>
+                && proof.proved_at <= now =>
         {
             Ok(())
         }

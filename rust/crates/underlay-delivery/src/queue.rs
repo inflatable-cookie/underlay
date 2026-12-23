@@ -1,4 +1,4 @@
-//! Queueing service mail, once for each key.
+//! Queueing a message, once for each key.
 //!
 //! See [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#queue).
 
@@ -24,6 +24,9 @@ use crate::words::MessageStatus;
 
 /// How long service mail is worth sending, unless the product says.
 const SERVICE_END: TimeDelta = TimeDelta::hours(24);
+/// The same for optional mail, and the longest it may be.
+const OPTIONAL_END: TimeDelta = TimeDelta::hours(72);
+const OPTIONAL_LONGEST: TimeDelta = TimeDelta::days(14);
 /// Message history is kept for at least this long, so anything older may have been
 /// sent and forgotten.
 pub(crate) const OLDEST: TimeDelta = TimeDelta::days(30);
@@ -42,7 +45,8 @@ pub(crate) struct Sent {
     pub(crate) purpose: String,
     pub(crate) who: Recipient,
     pub(crate) happened_at: DateTime<Utc>,
-    pub(crate) expires_at: DateTime<Utc>,
+    /// `None` is the usual time from when it is queued, by the database's clock.
+    pub(crate) expires_at: Option<DateTime<Utc>>,
 }
 
 impl Sent {
@@ -55,7 +59,7 @@ impl Sent {
             purpose: purpose.into(),
             who,
             happened_at,
-            expires_at: Utc::now() + SERVICE_END,
+            expires_at: None,
         }
     }
 }
@@ -83,9 +87,9 @@ impl ServiceMessage {
         }
     }
 
-    /// When it is no longer worth sending. Without this, 24 hours from now.
+    /// When it is no longer worth sending. Without this, 24 hours after it is queued.
     pub fn until(mut self, expires_at: DateTime<Utc>) -> Self {
-        self.sent.expires_at = expires_at;
+        self.sent.expires_at = Some(expires_at);
         self
     }
 }
@@ -134,13 +138,9 @@ impl Delivery {
     ) -> DeliveryResult<Queued> {
         let (key, sent, template) = (&message.key, &message.sent, &message.template);
         let (keys, canonical) = self.lock_sent(conn, sent).await?;
-        if !self.product.has_template(template) {
-            return Err(DeliveryError::TemplateUnknown {
-                key: template.key.clone(),
-                version: template.version.clone(),
-            });
-        }
+        self.knows(template)?;
         let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
+        lock_erasures(conn, erasures.iter().copied()).await?;
         for _ in 0..MAX_LOOKS {
             if let Some(id) = find(conn, &keys, key).await? {
                 return Ok(Queued { id, new: false });
@@ -148,12 +148,13 @@ impl Delivery {
             if !erasures.is_empty() {
                 return Err(DeliveryError::PersonErased);
             }
-            if self.is_too_late(conn, sent).await? {
-                return Err(DeliveryError::Expired);
-            }
+            let kind = MessageKind::Service;
             let new = NewMessage {
                 key: Some(key),
+                kind,
+                group: None,
                 sent,
+                expires_at: self.end_of(conn, sent, kind).await?,
                 canonical: canonical.as_ref(),
                 template: Some(template),
                 status: MessageStatus::Queued,
@@ -181,27 +182,51 @@ impl Delivery {
         lock_people(conn, sent.who.person).await?;
         lock_addresses(conn, &canonical).await?;
         let purposes = StoredPurposes::read(conn).await?;
-        self.purposes.for_service_email(&purposes, &sent.purpose)?;
+        self.purposes
+            .for_email(&purposes, &sent.purpose, MessageKind::Service)?;
         Ok((keys, canonical.pop()))
     }
 
-    /// Whether it may have been sent and forgotten, or has no time left.
-    pub(crate) async fn is_too_late(
+    pub(crate) fn knows(&self, template: &Template) -> DeliveryResult<()> {
+        if self.product.has_template(template) {
+            return Ok(());
+        }
+        Err(DeliveryError::TemplateUnknown {
+            key: template.key.clone(),
+            version: template.version.clone(),
+        })
+    }
+
+    /// When it is no longer worth sending. `Expired` if that has passed, or if it may
+    /// have been sent and forgotten.
+    pub(crate) async fn end_of(
         &self,
         conn: &mut PgConnection,
         sent: &Sent,
-    ) -> DeliveryResult<bool> {
+        kind: MessageKind,
+    ) -> DeliveryResult<DateTime<Utc>> {
         let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *conn)
             .await?;
-        let kind = MessageKind::Service;
-        Ok(sent.expires_at <= now
+        let end = match kind {
+            MessageKind::Service => sent.expires_at.unwrap_or(now + SERVICE_END),
+            MessageKind::Optional => sent
+                .expires_at
+                .unwrap_or(now + OPTIONAL_END)
+                .min(now + OPTIONAL_LONGEST),
+        };
+        if end <= now
             || sent.happened_at < now - OLDEST
-            || is_forgotten(conn, kind, sent.happened_at).await?)
+            || is_forgotten(conn, kind, sent.happened_at).await?
+        {
+            return Err(DeliveryError::Expired);
+        }
+        Ok(end)
     }
 }
 
-/// The erasures that a message is part of, now locked. A contact who came back is
+/// The erasures that a message is part of. The person's and the address's locks keep
+/// new ones out. A contact who came back is
 /// somebody new, so for them only one from after the event counts.
 pub(crate) async fn erasures_of(
     conn: &mut PgConnection,
@@ -209,20 +234,18 @@ pub(crate) async fn erasures_of(
     sent: &Sent,
     canonical: Option<&CanonicalAddress>,
 ) -> DeliveryResult<Vec<Uuid>> {
-    let erasures = match (sent.who.person, canonical) {
+    Ok(match (sent.who.person, canonical) {
         (Some(person), _) => erasure_of(conn, person).await?.into_iter().collect(),
         (None, Some(address)) => {
             let given = Erasures::given(conn, &keys.address_lookup([address])).await?;
             given.since(sent.happened_at)
         }
         (None, None) => Vec::new(),
-    };
-    lock_erasures(conn, erasures.iter().copied()).await?;
-    Ok(erasures)
+    })
 }
 
 /// Find and lock the message with this key, stored under any hash key.
-async fn find(
+pub(crate) async fn find(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
     key: &str,
@@ -243,7 +266,10 @@ async fn find(
 pub(crate) struct NewMessage<'a> {
     /// A code has none, because nothing may ever find and repeat it.
     pub(crate) key: Option<&'a str>,
+    pub(crate) kind: MessageKind,
+    pub(crate) group: Option<Uuid>,
     pub(crate) sent: &'a Sent,
+    pub(crate) expires_at: DateTime<Utc>,
     pub(crate) canonical: Option<&'a CanonicalAddress>,
     pub(crate) template: Option<&'a Template>,
     pub(crate) status: MessageStatus,
@@ -266,9 +292,10 @@ impl NewMessage<'_> {
             "INSERT INTO delivery.message
                  (id, dedupe_hash, dedupe_key_id, channel, kind, purpose, template_key,
                   template_version, inputs, is_code, person_id, address, address_hash,
-                  address_key_id, expires_at, status, reason, status_at, erasure_id)
-             VALUES ($1, $2, $3, 'email', 'service', $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
-                 $12, $13, $14, clock_timestamp(), $15)
+                  address_key_id, expires_at, status, reason, status_at, erasure_id,
+                  group_id)
+             VALUES ($1, $2, $3, 'email', $17, $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
+                 $12, $13, $14, clock_timestamp(), $15, $16)
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(Uuid::now_v7())
@@ -282,10 +309,12 @@ impl NewMessage<'_> {
         .bind(sent.who.address.as_ref().map(|address| &address.email))
         .bind(address.as_ref().map(|address| address.hash().as_slice()))
         .bind(address.as_ref().map(|address| address.key_id()))
-        .bind(sent.expires_at)
+        .bind(self.expires_at)
         .bind(self.status.as_str())
         .bind(self.reason)
         .bind(self.erasure)
+        .bind(self.group)
+        .bind(self.kind.as_str())
         .fetch_optional(conn)
         .await?)
     }

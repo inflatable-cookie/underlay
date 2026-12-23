@@ -1,13 +1,14 @@
-//! Service mail that is sent once and never after a stop: queueing, codes,
-//! provider events, consent, unsubscribe links, erasure and export.
+//! Mail that is sent once and never after a stop: queueing, campaigns, codes,
+//! provider events, consent, unsubscribe and click links, erasure and export.
 //!
 //! Applications copy [`DELIVERY_TABLES_SQL`] into their own migrations and call
 //! [`Delivery::start`] before any worker runs. It checks the schema, the three
 //! secrets behind every stored hash ([`HashKeys`]) and the product's purposes.
 //!
 //! [`Delivery::queue`] adds a service email to the caller's own transaction, and
-//! [`Delivery::send_code`] sends a code from memory. Optional
-//! mail is still the product's to send. It asks [`Delivery::check_stops`] first, then
+//! [`Delivery::send_code`] sends a code from memory. [`Delivery::queue_group`] queues a
+//! campaign, part by part, and [`Delivery::cancel_group`] stops it. Other optional mail
+//! is still the product's to send. It asks [`Delivery::check_stops`] first, then
 //! [`Delivery::unsubscribe_link`]. What people agree to and turn off goes through
 //! [`Delivery::record_consent`] and [`Delivery::unsubscribe`].
 //!
@@ -18,6 +19,7 @@
 mod accounts;
 mod address;
 mod choices;
+mod clicks;
 mod code;
 mod consent;
 mod delivery;
@@ -25,6 +27,7 @@ mod erasure;
 mod error;
 mod events;
 mod export;
+mod groups;
 mod jobs;
 mod keys;
 mod links;
@@ -45,6 +48,7 @@ mod words;
 pub use accounts::CodeMailer;
 pub use address::{AddressError, CanonicalAddress};
 pub use choices::OldChoice;
+pub use clicks::{ClickSettings, ClickSettingsError, MessageLinks};
 pub use code::{CodeMessage, CodeOutcome};
 pub use consent::{AgreedBy, ConsentChange, ConsentEntry, WithdrawnBy, Wording, WordingRef};
 pub use delivery::{Delivery, Recipient, SendSettings, StartError};
@@ -52,6 +56,7 @@ pub use erasure::{EraseKind, ErasureReceipt, Subject, SubjectAddress, TableRecei
 pub use error::{DatabaseError, DeliveryError, DeliveryResult};
 pub use events::EventResult;
 pub use export::{ExportedRow, FoundBy, SubjectExport};
+pub use groups::{GroupCounts, GroupQueued, OptionalMessage};
 pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProblem, KeyedHash};
 pub use links::{UnsubscribeLink, UnsubscribeSettings, UnsubscribeSettingsError, Unsubscribed};
 pub use product::{Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageRef, Template};
@@ -64,7 +69,7 @@ pub use underlay_db::RestoreNumber;
 pub use underlay_email::{EventKind, MessageKind};
 pub use underlay_jobs::ShutdownReceiver;
 #[cfg(feature = "axum")]
-pub use web::one_click;
+pub use web::{follow_click, one_click};
 pub use words::{
     AttemptOutcome, Channel, Decision, ErasureKind, KeyUse, MessageStatus, PurposeRule,
     SuppressionReason, SuppressionScope, SuppressionSource, ThrottleState,

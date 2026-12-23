@@ -1,0 +1,732 @@
+//! Campaigns: one message each, none after a no, none after cancelling, and nothing
+//! urgent kept waiting. On real Postgres.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::{json, Value};
+use tokio::sync::Notify;
+use underlay_email::{AccountCheck, DeliveryOutcome, MailStream, MailStreams, OutcomeReason};
+use uuid::Uuid;
+
+use super::consent::{agreed, withdraw, FORGET_CONSENT};
+use super::held;
+use super::product::{
+    accepted, address, bench, committed, settings, started_with, Act, Bench, ANN, BO, LINK,
+};
+use super::send::{clear, not_ready, receipt, refused, try_later, unknown};
+use super::stops::suppress;
+use crate::{
+    Delivery, DeliveryError, DeliveryResult, GroupCounts, GroupQueued, MessageKind, MessageStatus,
+    OptionalMessage, Recipient, Stop, StopOwner, Subject, SuppressionSource, Template,
+};
+
+const NEWS: &str = "newsletter";
+const ANNS: &str = "ann@example.com";
+const GROUP: Uuid = Uuid::from_u128(0x90);
+
+fn news_with(who: Recipient, inputs: Value) -> OptionalMessage {
+    OptionalMessage::new(NEWS, who, Utc::now(), Template::new("receipt", "1", inputs))
+}
+
+fn news(who: Recipient) -> OptionalMessage {
+    news_with(who, json!({}))
+}
+
+fn ann() -> Recipient {
+    Recipient::person(ANN, None)
+}
+
+/// People with no account who agreed to the newsletter.
+async fn readers(bench: &Bench, count: usize) -> Vec<Recipient> {
+    let mut all = Vec::new();
+    for number in 0..count {
+        let to = format!("reader{number}@example.com");
+        agreed(bench, None, &to, NEWS, Some(Utc::now())).await;
+        all.push(Recipient::contact(address(&to)));
+    }
+    all
+}
+
+async fn queue_by(
+    bench: &Bench,
+    delivery: &Delivery,
+    group: Uuid,
+    messages: &[OptionalMessage],
+) -> DeliveryResult<GroupQueued> {
+    committed!(bench, |conn| delivery.queue_group(conn, group, messages))
+}
+
+async fn queue(bench: &Bench, who: &[Recipient]) -> GroupQueued {
+    let messages: Vec<_> = who.iter().cloned().map(news).collect();
+    queue_by(bench, &bench.delivery, GROUP, &messages)
+        .await
+        .unwrap()
+}
+
+async fn cancel(bench: &Bench) -> u64 {
+    committed!(bench, |conn| bench.delivery.cancel_group(conn, GROUP)).unwrap()
+}
+
+async fn counts(bench: &Bench) -> GroupCounts {
+    committed!(bench, |conn| bench.delivery.group_counts(conn, GROUP)).unwrap()
+}
+
+/// The status and reason of the only message.
+async fn only(bench: &Bench) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, reason FROM delivery.message")
+        .fetch_one(bench.pool())
+        .await
+        .unwrap()
+}
+
+/// Everyone the provider was called for, in order.
+fn called(bench: &Bench) -> Vec<String> {
+    let calls = bench.provider.calls.lock().unwrap();
+    calls.iter().map(|(_, to, _)| to.clone()).collect()
+}
+
+fn hold(bench: &Bench, then: DeliveryOutcome) -> Arc<Notify> {
+    let gate = Arc::new(Notify::new());
+    let mut script = bench.provider.script.lock().unwrap();
+    script.push_back(Act::Hold(gate.clone(), then));
+    gate
+}
+
+async fn until_sent(bench: &Bench, count: usize) {
+    while bench.provider.sent() < count {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn sweep(bench: &Bench) {
+    bench.later().await;
+    bench.delivery.sweep().await.unwrap();
+    bench.work().await;
+}
+
+const FAILED: &str = "platform.job WHERE status = 'failed'";
+const JOBS: &str = "platform.job WHERE job_type = 'delivery.group' AND status = 'pending'";
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn each_person_gets_a_campaign_once_however_often_anything_is_repeated() {
+    let bench = bench().await;
+    agreed(&bench, Some(ANN), ANNS, NEWS, None).await;
+    let mut who = readers(&bench, 11).await;
+    who.push(ann());
+
+    let messages: Vec<_> = who.iter().cloned().map(news).collect();
+    let mut tx = bench.pool().begin().await.unwrap();
+    let part = bench.delivery.queue_group(&mut tx, GROUP, &messages).await;
+    assert_eq!(part.unwrap().queued, 12);
+    tx.rollback().await.unwrap();
+    assert_eq!(bench.count("delivery.message").await, 0);
+    assert_eq!(bench.count("platform.job").await, 0);
+
+    // Two processes queue parts that overlap, at once. One part names someone twice,
+    // with another address, spelling and content.
+    let other = bench.process(0).await;
+    let twice = [
+        news_with(Recipient::person(ANN, Some(address(ANNS))), json!({"n": 2})),
+        news(Recipient::contact(address("READER1@EXAMPLE.com"))),
+    ];
+    let second: Vec<_> = messages[4..].iter().chain(&twice).cloned().collect();
+    let (one, two) = tokio::join!(
+        queue_by(&bench, &bench.delivery, GROUP, &messages[..8]),
+        queue_by(&bench, &other, GROUP, &second),
+    );
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert_eq!(one.queued + two.queued, 12);
+    assert_eq!(one.repeated + two.repeated, 6);
+    assert_eq!(bench.count("delivery.message").await, 12);
+    assert_eq!(bench.count(JOBS).await, 1, "one job for the whole group");
+    let alone = "platform.job WHERE priority < 0
+        AND payload = jsonb_build_object('group_id', (SELECT id FROM delivery.message_group))";
+    assert_eq!(bench.count(alone).await, 1, "it holds the ID and no more");
+
+    // Several workers, each with a job for it.
+    let (delivery, job) = (&bench.delivery, Uuid::now_v7());
+    let results = tokio::join!(
+        bench.work(),
+        bench.work_as(&other),
+        delivery.send_group(GROUP, job),
+        other.send_group(GROUP, job),
+    );
+    results.2.unwrap();
+    results.3.unwrap();
+    for _ in 0..3 {
+        assert_eq!(queue(&bench, &who).await.repeated, 12);
+        sweep(&bench).await;
+    }
+    let mut to = called(&bench);
+    to.sort_unstable();
+    to.dedup();
+    assert_eq!((bench.provider.sent(), to.len()), (12, 12));
+    let all = counts(&bench).await;
+    assert_eq!((all.of(MessageStatus::Sent), all.total()), (12, 12));
+    let streams = "delivery.attempt WHERE stream = 'optional'";
+    assert_eq!(bench.count(streams).await, 12);
+    assert_eq!(bench.count(JOBS).await, 0, "a finished group has no job");
+    assert_eq!(bench.count(FAILED).await, 0);
+
+    // The link in the message turns it off, for that person only.
+    let calls = bench.provider.calls.lock().unwrap().clone();
+    let (id, _, text) = calls.iter().find(|(_, to, _)| to == ANNS).unwrap();
+    let token = text.lines().last().unwrap().strip_prefix(LINK).unwrap();
+    let stored = "delivery.unsubscribe_token WHERE message_id IS NOT NULL";
+    assert_eq!(bench.count(stored).await, 12);
+    bench.delivery.unsubscribe(token).await.unwrap();
+    let check = bench.check(Some(ANN), ANNS, NEWS).await;
+    assert_eq!(check, crate::StopCheck::Stopped);
+    assert_eq!(bench.status(*id).await, "sent");
+
+    // Another campaign is another message, and she is left out of it.
+    let next: Vec<_> = who.iter().cloned().map(news).collect();
+    let group = Uuid::from_u128(0x91);
+    let queued = queue_by(&bench, &bench.delivery, group, &next).await;
+    assert_eq!(queued.unwrap().queued, 12);
+    bench.work().await;
+    assert_eq!(bench.provider.sent(), 23);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_crash_loses_no_campaign_and_repeats_no_message() {
+    let bench = bench().await;
+    let who = readers(&bench, 5).await;
+    *bench.provider.watch.lock().unwrap() = Some(bench.pool().clone());
+
+    // The job is lost, dead, or held by a worker that is gone.
+    for lose in [
+        "DELETE FROM platform.job",
+        "UPDATE platform.job SET status = 'failed'",
+        "UPDATE platform.job SET status = 'running',
+             claimed_at = clock_timestamp() - interval '6 minutes'",
+    ] {
+        clear(&bench).await;
+        queue(&bench, &who).await;
+        bench.run(lose).await;
+        bench.work().await;
+        assert_eq!(bench.provider.sent(), 0);
+        bench.delivery.sweep().await.unwrap();
+        bench.delivery.sweep().await.unwrap();
+        assert_eq!(bench.count(JOBS).await, 1, "the sweep adds one: {lose}");
+        bench.work().await;
+        assert_eq!(bench.provider.sent(), 5, "{lose}");
+    }
+
+    // One that is running is left to go on.
+    clear(&bench).await;
+    queue(&bench, &who).await;
+    bench
+        .run("UPDATE platform.job SET status = 'running', claimed_at = clock_timestamp()")
+        .await;
+    bench.delivery.sweep().await.unwrap();
+    assert_eq!(bench.count(JOBS).await, 0);
+
+    // The process dies in the middle of the third call. The provider has it.
+    clear(&bench).await;
+    queue(&bench, &who).await;
+    bench.provider.will([accepted("1"), accepted("2")]);
+    let _gate = hold(&bench, accepted("never heard"));
+    let dying = tokio::spawn({
+        let delivery = bench.delivery.clone();
+        async move { delivery.send_group(GROUP, Uuid::nil()).await }
+    });
+    until_sent(&bench, 3).await;
+    dying.abort();
+    for _ in 0..3 {
+        sweep(&bench).await;
+        queue(&bench, &who).await;
+    }
+    let mut to = called(&bench);
+    to.sort_unstable();
+    to.dedup();
+    assert_eq!((bench.provider.sent(), to.len()), (5, 5));
+    let all = counts(&bench).await;
+    assert_eq!(all.of(MessageStatus::Sent), 4);
+    assert_eq!(all.of(MessageStatus::Unknown), 1);
+
+    // The provider took each, and no result could be written.
+    clear(&bench).await;
+    queue(&bench, &who[..1]).await;
+    bench.acme.fails.store(true, Ordering::Relaxed);
+    bench.work().await;
+    bench.acme.fails.store(false, Ordering::Relaxed);
+    sweep(&bench).await;
+    sweep(&bench).await;
+    assert_eq!(only(&bench).await.0, "unknown");
+    assert_eq!(bench.provider.sent(), 1);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn nobody_gets_a_campaign_without_a_yes_or_after_a_no() {
+    let bench = bench().await;
+    let to = "ann@example.com";
+    let own = StopOwner::Person(ANN);
+    let off = Stop::unsubscribed(address(to), NEWS, own, SuppressionSource::Preferences);
+    for (which, status, reason) in [
+        ("never agreed", "skipped", "no_consent"),
+        ("only a no", "skipped", "unsubscribed"),
+        ("turned off", "skipped", "suppressed"),
+        ("a stop", "skipped", "suppressed"),
+        ("a complaint", "skipped", "suppressed"),
+        ("a bounce", "skipped", "suppressed"),
+        ("deleted", "cancelled", "erased"),
+        ("not wanted", "skipped", "has_left"),
+        ("another purpose", "skipped", "no_consent"),
+    ] {
+        clear(&bench).await;
+        bench.run(FORGET_CONSENT).await;
+        match which {
+            "never agreed" => {}
+            "another purpose" => agreed(&bench, Some(ANN), to, "offers", None).await,
+            _ => agreed(&bench, Some(ANN), to, NEWS, None).await,
+        }
+        // They were in the audience when it was queued.
+        assert_eq!(queue(&bench, &[ann()]).await.queued, 1);
+        match which {
+            "only a no" => {
+                withdraw(&bench, Some(ANN), to, NEWS).await.unwrap();
+                bench.run("DELETE FROM delivery.suppression").await;
+            }
+            "turned off" => withdraw(&bench, Some(ANN), to, NEWS).await.unwrap(),
+            "a stop" => suppress(&bench, off.clone()).await.unwrap(),
+            "a complaint" => suppress(&bench, Stop::complaint(address(to)))
+                .await
+                .unwrap(),
+            "a bounce" => suppress(&bench, Stop::hard_bounce(address(to)))
+                .await
+                .unwrap(),
+            "deleted" => {
+                let (id, who) = (Uuid::from_u128(1), Subject::person(ANN));
+                let _ =
+                    committed!(bench, |conn| bench.delivery.start_erasure(conn, id, &who)).unwrap();
+            }
+            "not wanted" => *bench.acme.unwanted.lock().unwrap() = Some("has_left"),
+            _ => {}
+        }
+        bench.work().await;
+        sweep(&bench).await;
+        *bench.acme.unwanted.lock().unwrap() = None;
+        let found = only(&bench).await;
+        assert_eq!(found, (status.into(), Some(reason.into())), "{which}");
+        assert_eq!(bench.provider.sent(), 0, "{which}");
+        // Nobody was sent a link either.
+        assert_eq!(bench.count("delivery.unsubscribe_token").await, 0);
+        if which == "deleted" {
+            clear(&bench).await;
+            bench.run(FORGET_CONSENT).await;
+            // Deleted before it was queued, too.
+            let group = Uuid::from_u128(0x92);
+            let queued = queue_by(&bench, &bench.delivery, group, &[news(ann())]).await;
+            let queued = queued.unwrap();
+            assert_eq!((queued.queued, queued.erased), (0, 1));
+            bench
+                .run("DELETE FROM delivery.erasure_kind; DELETE FROM delivery.erasure")
+                .await;
+        }
+    }
+
+    // A yes to one address goes to the address they have now.
+    clear(&bench).await;
+    bench.run(FORGET_CONSENT).await;
+    agreed(&bench, Some(BO), "old@example.com", NEWS, None).await;
+    queue(&bench, &[Recipient::person(BO, None)]).await;
+    bench.work().await;
+    assert_eq!(called(&bench), ["bo@example.com"]);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_no_or_a_cancel_that_meets_a_campaign_is_never_followed_by_a_send() {
+    let bench = bench().await;
+    let who = readers(&bench, 3).await;
+    for round in 0..30_u32 {
+        clear(&bench).await;
+        bench.run(FORGET_CONSENT).await;
+        bench
+            .run("DELETE FROM delivery.erasure_kind; DELETE FROM delivery.erasure")
+            .await;
+        agreed(&bench, Some(ANN), ANNS, NEWS, None).await;
+        queue(&bench, &[ann()]).await;
+        let kind = round % 3;
+        let change = async {
+            tokio::time::sleep(Duration::from_micros(u64::from(round) * 400)).await;
+            match kind {
+                0 => withdraw(&bench, Some(ANN), ANNS, NEWS).await.unwrap(),
+                1 => {
+                    let (id, who) = (Uuid::from_u128(1), Subject::person(ANN));
+                    let _ = committed!(bench, |conn| bench.delivery.start_erasure(conn, id, &who))
+                        .unwrap();
+                }
+                _ => drop(cancel(&bench).await),
+            }
+            bench.provider.sent()
+        };
+        let (sent, before) = tokio::join!(bench.delivery.send_group(GROUP, Uuid::nil()), change);
+        sent.unwrap();
+        // The one message may have been on its way when the change was made.
+        let open = "delivery.attempt a, (
+             SELECT started_at AS at FROM delivery.erasure
+             UNION ALL SELECT stopped_at FROM delivery.suppression) s
+             WHERE a.started_at > s.at";
+        assert_eq!(bench.count(open).await, 0, "round {round}");
+        let status = only(&bench).await.0;
+        let expected = match (bench.provider.sent(), kind) {
+            (1, _) => "sent",
+            (_, 0) => "skipped",
+            _ => "cancelled",
+        };
+        assert_eq!(status, expected, "round {round}, {before} before");
+    }
+
+    // One more is being queued and others are being sent while it is cancelled.
+    for round in 0..8_u64 {
+        clear(&bench).await;
+        bench.run(FORGET_CONSENT).await;
+        let who = readers(&bench, 6).await;
+        queue(&bench, &who[..3]).await;
+        let late: Vec<_> = who[3..].iter().cloned().map(news).collect();
+        let stop = async {
+            tokio::time::sleep(Duration::from_millis(round * 2)).await;
+            cancel(&bench).await
+        };
+        let (_, queued, _) = tokio::join!(
+            bench.work(),
+            queue_by(&bench, &bench.delivery, GROUP, &late),
+            stop,
+        );
+        if let Err(error) = queued {
+            assert!(matches!(error, DeliveryError::GroupCancelled));
+        }
+        let waiting = "delivery.message WHERE status IN ('queued', 'sending')";
+        assert_eq!(bench.count(waiting).await, 0, "round {round}");
+        let sent = bench.provider.sent();
+        sweep(&bench).await;
+        assert_eq!(bench.provider.sent(), sent);
+    }
+    drop(who);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn cancelling_stops_everything_that_is_not_being_sent() {
+    let bench = bench().await;
+    let who = readers(&bench, 6).await;
+
+    // Between two parts, while the second is being queued.
+    queue(&bench, &who[..3]).await;
+    let mut tx = bench.pool().begin().await.unwrap();
+    let part = [news(who[3].clone())];
+    let queued = bench.delivery.queue_group(&mut tx, GROUP, &part).await;
+    assert_eq!(queued.unwrap().queued, 1);
+    let commit = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        tx.commit().await.unwrap();
+    };
+    let (count, ()) = tokio::join!(cancel(&bench), commit);
+    assert_eq!(count, 4, "it waits for the part, and ends that too");
+    let late = queue_by(&bench, &bench.delivery, GROUP, &[news(who[4].clone())]).await;
+    assert_eq!(late.unwrap_err().code(), "delivery.group_cancelled");
+    let again = queue_by(&bench, &bench.delivery, GROUP, &[news(who[0].clone())]).await;
+    assert_eq!(again.unwrap_err().code(), "delivery.group_cancelled");
+    bench.work().await;
+    sweep(&bench).await;
+    assert_eq!(bench.provider.sent(), 0);
+    assert_eq!(counts(&bench).await.of(MessageStatus::Cancelled), 4);
+    let told = bench.acme.changes.lock().unwrap().clone();
+    assert_eq!(told.len(), 4);
+    assert!(told.iter().all(|change| {
+        change.status == Some(MessageStatus::Cancelled)
+            && change.kind == MessageKind::Optional
+            && change.address.is_some()
+    }));
+    assert_eq!(cancel(&bench).await, 0, "cancelling again changes nothing");
+
+    // Before anything was queued.
+    clear(&bench).await;
+    assert_eq!(cancel(&bench).await, 0);
+    let early = queue_by(&bench, &bench.delivery, GROUP, &[news(who[0].clone())]).await;
+    assert_eq!(early.unwrap_err().code(), "delivery.group_cancelled");
+
+    // During a call, however it ends.
+    for (answer, repeats, status) in [
+        (try_later(), false, "cancelled"),
+        (not_ready(), false, "cancelled"),
+        (refused(), false, "failed"),
+        (accepted("in time"), false, "sent"),
+        (unknown(), false, "unknown"),
+        (unknown(), true, "unknown"),
+    ] {
+        clear(&bench).await;
+        let refuses = &bench.provider.refuses_duplicates;
+        refuses.store(repeats, Ordering::Relaxed);
+        queue(&bench, &who[..2]).await;
+        let gate = hold(&bench, answer.clone());
+        let stop = async {
+            until_sent(&bench, 1).await;
+            assert_eq!(cancel(&bench).await, 1, "the other one");
+            gate.notify_one();
+        };
+        tokio::join!(bench.work(), stop);
+        for _ in 0..3 {
+            sweep(&bench).await;
+        }
+        let first = bench.provider.calls.lock().unwrap()[0].0;
+        assert_eq!(bench.status(first).await, status, "{answer:?}");
+        assert_eq!(bench.provider.sent(), 1, "{answer:?}");
+    }
+
+    // One that may have arrived is not called cancelled.
+    clear(&bench).await;
+    queue(&bench, &who[..1]).await;
+    bench.provider.will([unknown()]);
+    bench.work().await;
+    assert_eq!(only(&bench).await.0, "queued", "it would be tried again");
+    assert_eq!(cancel(&bench).await, 1);
+    let ended = only(&bench).await;
+    assert_eq!(ended, ("unknown".into(), Some("group_cancelled".into())));
+    let told = bench.acme.changes.lock().unwrap().last().unwrap().status;
+    assert_eq!(told, Some(MessageStatus::Unknown));
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_campaign_lets_a_receipt_go_first_and_slows_down_when_asked() {
+    let bench = bench().await;
+    let who = readers(&bench, 8).await;
+    queue(&bench, &who).await;
+    let gate = hold(&bench, accepted("first"));
+    // One worker, busy with the campaign when the receipt comes.
+    let urgent = async {
+        until_sent(&bench, 1).await;
+        committed!(bench, |conn| bench.delivery.queue(conn, &receipt("r"))).unwrap();
+        gate.notify_one();
+    };
+    tokio::join!(bench.work(), urgent);
+    let to = called(&bench);
+    assert_eq!(to.len(), 9);
+    assert_eq!(to[1], ANNS, "{to:?}");
+
+    // A provider that is busy is left alone for as long as it says.
+    for (asked, seconds) in [(None, 30.0), (Some(10), 10.0), (Some(3600), 60.0)] {
+        clear(&bench).await;
+        queue(&bench, &who).await;
+        let slow = DeliveryOutcome::TryLater {
+            reason: OutcomeReason::RateLimited,
+            wait: asked.map(Duration::from_secs),
+        };
+        bench.provider.will([accepted("one"), slow]);
+        bench.work().await;
+        bench.delivery.sweep().await.unwrap();
+        bench.work().await;
+        assert_eq!(bench.provider.sent(), 2);
+        assert_eq!(
+            bench.count("platform.job WHERE status = 'pending'").await,
+            1
+        );
+        let wait: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM scheduled_for - clock_timestamp())::float8
+             FROM platform.job WHERE status = 'pending'",
+        )
+        .fetch_one(bench.pool())
+        .await
+        .unwrap();
+        assert!((seconds - 5.0..=seconds).contains(&wait), "{wait}");
+        sweep(&bench).await;
+        assert_eq!(counts(&bench).await.of(MessageStatus::Sent), 8);
+        assert_eq!(bench.provider.sent(), 9);
+    }
+
+    // A broken newsletter sender stops no receipt, and gets one test a minute.
+    clear(&bench).await;
+    queue(&bench, &who).await;
+    bench.provider.will([not_ready(), not_ready()]);
+    bench.work().await;
+    bench.delivery.sweep().await.unwrap();
+    bench.work().await;
+    assert_eq!(bench.provider.sent(), 1);
+    let paid = committed!(bench, |conn| bench.delivery.queue(conn, &receipt("p"))).unwrap();
+    // The receipt gets the next answer, so give it one of its own.
+    bench.provider.script.lock().unwrap().clear();
+    bench.work().await;
+    assert_eq!(bench.status(paid.id).await, "sent");
+    bench.provider.will([not_ready()]);
+    sweep(&bench).await;
+    assert_eq!(bench.provider.sent(), 3);
+    sweep(&bench).await;
+    sweep(&bench).await;
+    assert_eq!(counts(&bench).await.of(MessageStatus::Sent), 8);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_message_nobody_can_send_keeps_no_other_back_and_starts_no_busy_loop() {
+    let bench = bench().await;
+    let who = readers(&bench, 6).await;
+    let messages: Vec<_> = who
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(number, who)| match number {
+            0 | 1 => news_with(who, json!({ "broken": true })),
+            // One body lacks the unsubscribe link.
+            2 | 3 => news_with(who, json!({ "no_link": true })),
+            _ => news(who),
+        })
+        .collect();
+    queue_by(&bench, &bench.delivery, GROUP, &messages)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    bench.work().await;
+    assert!(started.elapsed() < Duration::from_secs(20), "it ends");
+    assert_eq!(bench.count("platform.job").await, 2, "one more, then none");
+    assert_eq!(bench.count(FAILED).await, 0);
+    let all = counts(&bench).await;
+    assert_eq!(all.of(MessageStatus::Sent), 2);
+    assert_eq!(all.of(MessageStatus::Queued), 4);
+    assert_eq!(bench.provider.sent(), 2);
+    assert_eq!(bench.count("delivery.attempt").await, 2);
+    sweep(&bench).await;
+    assert_eq!(bench.provider.sent(), 2);
+
+    // Their time runs out, and that shows.
+    bench
+        .run("UPDATE delivery.message SET expires_at = now()")
+        .await;
+    bench.delivery.sweep().await.unwrap();
+    assert_eq!(counts(&bench).await.of(MessageStatus::Expired), 4);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_part_that_cannot_be_sent_is_refused_whole() {
+    let bench = bench().await;
+    agreed(&bench, Some(ANN), ANNS, NEWS, None).await;
+    let template = || Template::new("receipt", "1", json!({}));
+    let made =
+        |purpose: &str, at: DateTime<Utc>| OptionalMessage::new(purpose, ann(), at, template());
+    let now = Utc::now();
+    let lost = Template::new("lost", "1", json!({}));
+    for (bad, code) in [
+        (made("sign_in", now), "delivery.not_optional"),
+        (made("nothing", now), "delivery.purpose_unknown"),
+        (made(NEWS, now - TimeDelta::days(31)), "delivery.expired"),
+        (made(NEWS, now).until(now), "delivery.expired"),
+        (
+            OptionalMessage::new(NEWS, ann(), now, lost),
+            "delivery.template_unknown",
+        ),
+    ] {
+        let good = news(Recipient::contact(address("reader@example.com")));
+        let error = queue_by(&bench, &bench.delivery, GROUP, &[good, bad]).await;
+        assert_eq!(error.unwrap_err().code(), code);
+    }
+    let many = vec![news(ann()); 201];
+    let error = queue_by(&bench, &bench.delivery, GROUP, &many).await;
+    assert_eq!(error.unwrap_err().code(), "delivery.too_many_recipients");
+    assert_eq!(bench.count("delivery.message").await, 0);
+    assert_eq!(bench.count("delivery.message_group").await, 0);
+
+    // A process with nothing to put in the footer, or no stream for it.
+    let mut how = settings(0);
+    how.unsubscribe = None;
+    let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
+    let bare = started_with(bench.pool(), held(None), acme, provider, how).await;
+    let error = queue_by(&bench, &bare.unwrap(), GROUP, &[news(ann())]).await;
+    let code = error.unwrap_err().code();
+    assert_eq!(code, "delivery.no_unsubscribe_settings");
+    let from = address("mail@acme.example");
+    let service = MailStream::new(bench.provider.clone(), from, AccountCheck::NotChecked);
+    let mut one = bench.delivery.clone();
+    one.streams = MailStreams::start(service, None).await.unwrap().streams;
+    let error = queue_by(&bench, &one, GROUP, &[news(ann())]).await;
+    assert_eq!(error.unwrap_err().code(), "delivery.no_stream");
+
+    // One unusable address is counted and keeps nobody else out.
+    let mut unusable = address("reader@example.com");
+    unusable.email = "reader@".into();
+    let part = [news(Recipient::contact(unusable)), news(ann())];
+    let queued = queue_by(&bench, &bench.delivery, GROUP, &part).await;
+    let queued = queued.unwrap();
+    assert_eq!((queued.queued, queued.unusable), (1, 1));
+
+    // It ends after 72 hours, and after 14 days whatever is asked.
+    let far = news(Recipient::person(BO, None)).until(now + TimeDelta::days(60));
+    queue_by(&bench, &bench.delivery, GROUP, &[far])
+        .await
+        .unwrap();
+    let ends: Vec<f64> = sqlx::query_scalar(
+        "SELECT extract(epoch FROM expires_at - created_at)::float8 / 3600 FROM delivery.message
+         ORDER BY 1",
+    )
+    .fetch_all(bench.pool())
+    .await
+    .unwrap();
+    assert!(
+        (ends[0] - 72.0).abs() < 0.1 && (ends[1] - 336.0).abs() < 0.1,
+        "{ends:?}"
+    );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_restore_holds_a_campaign_and_repeats_none_of_it() {
+    let bench = bench().await;
+    let who = readers(&bench, 3).await;
+    let started = Utc::now();
+    queue(&bench, &who).await;
+    let restored = bench.process(1).await;
+    bench.work_as(&restored).await;
+    bench.later().await;
+    restored.sweep().await.unwrap();
+    bench.work_as(&restored).await;
+    assert_eq!(bench.provider.sent(), 0);
+    // Some may have gone before the restore, so cancelling cannot say that they did not.
+    let ended = committed!(bench, |conn| restored.cancel_group(conn, GROUP)).unwrap();
+    assert_eq!(ended, 0);
+    assert_eq!(counts(&bench).await.of(MessageStatus::Queued), 3);
+
+    let found = restored.recover_stops(started).await.unwrap();
+    let kind = MessageKind::Optional;
+    let closed = committed!(bench, |conn| restored.release_after_restore(
+        conn,
+        kind,
+        Some(&found)
+    ));
+    assert_eq!(closed.unwrap(), 3);
+    assert_eq!(counts(&bench).await.of(MessageStatus::Unknown), 3);
+    // The same campaign queued again, as if its rows had been lost.
+    let part = OptionalMessage::new(
+        NEWS,
+        who[0].clone(),
+        started,
+        Template::new("receipt", "1", json!({})),
+    );
+    let group = Uuid::from_u128(0x93);
+    let error = queue_by(&bench, &restored, group, &[part]).await;
+    assert_eq!(error.unwrap_err().code(), "delivery.expired");
+    bench.work_as(&restored).await;
+    assert_eq!(bench.provider.sent(), 0);
+    bench.done().await;
+}
+
+#[test]
+fn nothing_about_a_group_prints_a_person() {
+    let message = news(Recipient::contact(address(ANNS)));
+    assert!(!format!("{message:?}").contains("ann@"));
+}

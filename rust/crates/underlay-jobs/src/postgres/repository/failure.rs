@@ -1,4 +1,4 @@
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 use tracing::{debug, instrument};
@@ -68,7 +68,10 @@ impl JobRepository {
             )));
         }
 
-        let now = Utc::now();
+        // A retry is due by the database's clock, which also decides when it is claimed.
+        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *conn)
+            .await?;
         let job_error = JobErrorRecord {
             attempt: attempts,
             error: error.to_string(),

@@ -35,19 +35,19 @@ pub(super) fn try_later() -> DeliveryOutcome {
     }
 }
 
-fn refused() -> DeliveryOutcome {
+pub(super) fn refused() -> DeliveryOutcome {
     DeliveryOutcome::Refused {
         reason: OutcomeReason::Recipient,
     }
 }
 
-fn not_ready() -> DeliveryOutcome {
+pub(super) fn not_ready() -> DeliveryOutcome {
     DeliveryOutcome::NotReady {
         reason: OutcomeReason::Credentials,
     }
 }
 
-fn unknown() -> DeliveryOutcome {
+pub(super) fn unknown() -> DeliveryOutcome {
     DeliveryOutcome::Unknown {
         reason: OutcomeReason::ConnectionLost,
     }
@@ -96,11 +96,13 @@ async fn code_row(bench: &Bench) -> (String, Option<String>) {
         .unwrap()
 }
 
-async fn clear(bench: &Bench) {
+pub(super) async fn clear(bench: &Bench) {
     bench
         .run(
             "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
-             DELETE FROM delivery.message; DELETE FROM platform.job;
+             DELETE FROM delivery.unsubscribe_token;
+             DELETE FROM delivery.message; DELETE FROM delivery.message_group;
+             DELETE FROM platform.job;
              DELETE FROM delivery.marker WHERE name LIKE 'paused:%'",
         )
         .await;
@@ -1050,25 +1052,6 @@ async fn an_unclear_answer_is_repeated_only_where_the_provider_refuses_a_second_
     bench.provider.will([unknown()]);
     assert_eq!(send_code(&bench).await, CodeOutcome::Unknown);
     assert_eq!(bench.provider.sent(), 1);
-    bench.done().await;
-}
-
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn optional_mail_that_a_later_build_queued_is_left_for_it() {
-    let bench = bench().await;
-    super::consent::agreed(&bench, Some(ANN), TO, "newsletter", None).await;
-    let id = bench.message(Some(ANN), TO, "newsletter", "queued").await;
-    bench
-        .run(
-            "UPDATE delivery.message SET template_key = 'receipt', template_version = 1,
-                 inputs = '{}'",
-        )
-        .await;
-    bench.delivery.sweep().await.unwrap();
-    bench.work().await;
-    assert_eq!(bench.status(id).await, "queued");
-    assert_eq!(bench.provider.sent(), 0);
     bench.done().await;
 }
 

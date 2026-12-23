@@ -2,10 +2,12 @@
 mod accounts;
 mod address;
 mod choices;
+mod clicks;
 mod consent;
 mod database;
 mod erasure;
 mod events;
+mod groups;
 mod keys;
 mod links;
 mod locks;
