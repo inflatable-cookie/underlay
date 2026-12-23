@@ -413,8 +413,35 @@ async fn a_contacts_stop_outlives_an_erasure_and_another_persons_lift() {
 
     // Lifted there, it is lifted here.
     let next = OldStop::new("next", off(StopOwner::Contact), Utc::now());
-    assert_eq!(copy(&bench, &[next.clone()]).await, [1, 0, 0, 0]);
+    assert_eq!(
+        copy(&bench, std::slice::from_ref(&next)).await,
+        [1, 0, 0, 0]
+    );
     assert_eq!(copy(&bench, &[next.lifted(Utc::now())]).await, [0, 0, 1, 0]);
+
+    // Of two alike, a lift there reaches only its own.
+    let block = |to: &str| Stop::operator_block(address(to), true);
+    for (first, second, stop) in [
+        ("a", "b", off(StopOwner::Contact)),
+        ("c", "d", block(INBOX)),
+    ] {
+        let first = OldStop::new(first, stop.clone(), ago(3));
+        let second = OldStop::new(second, stop, ago(3));
+        // Both from before an erasure that has cleared its stops.
+        bench
+            .run(
+                "DELETE FROM delivery.suppression;
+                 UPDATE delivery.erasure SET started_at = clock_timestamp()",
+            )
+            .await;
+        let both = [first.clone(), second.clone()];
+        assert_eq!(copy(&bench, &both).await, [1, 1, 0, 0]);
+        let one = [first.lifted(Utc::now()), second];
+        assert_eq!(copy(&bench, &one).await, [1, 0, 1, 0]);
+        assert_eq!(copy(&bench, &one).await, [0, 0, 0, 2]);
+        assert_eq!(live(&bench).await, 1);
+    }
+    bench.run("DELETE FROM delivery.suppression").await;
 
     // What a provider gives back joins the erasure as an unsubscribe, not as a fact.
     let stop = |reason| ProviderStop {

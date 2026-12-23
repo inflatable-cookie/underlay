@@ -431,6 +431,13 @@ async fn an_event_that_meets_a_clear_leaves_no_way_back_to_the_address() {
         .iter()
         .filter(|row| row.table == "provider_event");
     assert_eq!(events.count(), 7);
+    // One from outside the time may be about the next owner.
+    bench
+        .run("UPDATE delivery.provider_event SET received_at = '2020-01-01T00:00:00Z'")
+        .await;
+    let found = export(&bench, &Subject::contact(today())).await;
+    assert!(found.rows.iter().all(|row| row.table != "provider_event"));
+    assert!(found.rows.iter().any(|row| row.table == "erasure"));
     bench.done().await;
 }
 

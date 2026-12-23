@@ -798,7 +798,7 @@ pub(crate) enum LiftOf<'a> {
     Nobody(&'a [Uuid]),
 }
 
-/// Whether we lifted a stop like this at or after `at`.
+/// Whether a stop like this was lifted at or after `at`, for any reason but these.
 pub(crate) async fn lifted_since(
     conn: &mut PgConnection,
     lookup: &Lookup,
@@ -806,6 +806,7 @@ pub(crate) async fn lifted_since(
     reason: SuppressionReason,
     whose: LiftOf<'_>,
     at: DateTime<Utc>,
+    not_for: &[&str],
 ) -> DeliveryResult<bool> {
     let (anyone, nobody, owners) = match &whose {
         LiftOf::Anyone => (true, false, &[][..]),
@@ -816,7 +817,7 @@ pub(crate) async fn lifted_since(
         "SELECT EXISTS (
              SELECT FROM delivery.suppression
              WHERE scope = ANY($1) AND reason = $2 AND released_at >= $3
-                 AND release_reason <> 'merged'
+                 AND release_reason <> ALL($9)
                  AND ($4 OR CASE
                      WHEN $5 THEN person_id IS NULL
                          AND (erasure_id IS NULL OR erasure_id = ANY($6))
@@ -832,6 +833,7 @@ pub(crate) async fn lifted_since(
     .bind(owners)
     .bind(&lookup.keys)
     .bind(&lookup.hashes)
+    .bind(not_for)
     .fetch_one(conn)
     .await?)
 }

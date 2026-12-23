@@ -174,7 +174,14 @@ macro_rules! found {
             ELSE 'hash' END) AS found
         FROM delivery.provider_event v LEFT JOIN message m ON m.id = v.message_id
         WHERE m.id IS NOT NULL OR (v.message_id IS NULL AND (
-            v.erasure_id IN (SELECT id FROM erasure) OR EXISTS (
+            v.erasure_id IN (SELECT id FROM own_erasure) OR EXISTS (
+                -- Once cleared it has no hash of its own, but its erasure does.
+                SELECT FROM erasure e
+                JOIN delivery.erasure_address a ON a.erasure_id = e.id
+                JOIN given ON key = a.address_key_id AND hash = a.address_hash
+                WHERE e.id = v.erasure_id
+                    AND v.received_at >= since AND v.received_at < until
+            ) OR EXISTS (
                 SELECT FROM given WHERE key = v.address_key_id AND hash = v.address_hash
                     AND v.received_at >= since AND v.received_at < until)))
     ),

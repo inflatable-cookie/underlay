@@ -543,7 +543,9 @@ impl Copying<'_> {
                 None => LiftOf::Anyone,
             };
             let (reason, at) = (new.reason, old.stopped_at);
-            if lifted_since(conn, self.lookup, self.scopes, reason, whose, at).await? {
+            // A lift in the old table was for its own row only.
+            let not_for = [MERGED, LIFTED_THERE];
+            if lifted_since(conn, self.lookup, self.scopes, reason, whose, at, &not_for).await? {
                 return Ok(Copied::Already);
             }
             if self.erasure.is_some() {
