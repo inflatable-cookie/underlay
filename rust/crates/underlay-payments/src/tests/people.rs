@@ -393,7 +393,7 @@ impl DeleteGuard for Holds {
 #[ignore = "requires Postgres"]
 async fn a_hold_keeps_who_paid() {
     let mut shop = Shop::open_at(At::Ready).await;
-    let (ann, bo) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (ann, bo) = (shop.new_person().await, shop.new_person().await);
     for (person, order) in [(ann, "o1"), (bo, "o2")] {
         let session = format!("cs_{order}");
         shop.stripe.put(super::objects::session(&session, None));
@@ -418,4 +418,5 @@ async fn a_hold_keeps_who_paid() {
             .await
             .unwrap();
     assert_eq!(named, [ann]);
+    shop.close().await;
 }
