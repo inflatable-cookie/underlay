@@ -355,7 +355,8 @@ Grows by: a new reason is text.
 
 **Payment records are kept for seven years from the last payment, refund or dispute, and
 the link to the person is cleared as soon as they are deleted.** The period is a setting,
-because each product answers for its own records. (Tom, 2026-12-23.) The privacy design
+because each product answers for its own records. (Tom, 2026-12-23.) [Contract
+063](063-privacy-requests-retention-and-audit.md#delete) decides when to call these functions, and
 relies on this section.
 
 - **`forget_person`** clears every row for that person in the product's transaction and
@@ -383,7 +384,8 @@ relies on this section.
   longer. One that can still change does: a live payment, a pending refund or an open
   dispute. A final subscription goes once it is that old and has no payment left.
 - **Clearing is not making anonymous.** Stripe's IDs still lead to the person at Stripe, and
-  the record may lead to them in the product. Both belong to the privacy design.
+  the record may lead to them in the product. [Contract
+  063](063-privacy-requests-retention-and-audit.md#stripe) covers both.
 
 ## Working Out A Payment
 
@@ -907,7 +909,9 @@ writes an audit row.
 ### Restore a backup
 
 A restored database has forgotten recent payments and refunds, and thinks deleted people
-still exist. Stripe has not forgotten the money.
+still exist. Stripe has not forgotten the money. [Contract
+063](063-privacy-requests-retention-and-audit.md#restoring-a-backup) gives the one order for
+messages, payments and deletions together.
 
 The [restore number](061-message-delivery-and-consent.md#restoring-a-backup) is contract 061's.
 **One number, raised once before any process starts, covers both.** There is no separate command
@@ -970,8 +974,9 @@ pub trait PaymentProduct: Send + Sync + 'static {
     async fn payment_changed(&self, conn: &mut PgConnection,
         change: &PaymentChange) -> Result<Told, HookError>;
 
-    /// Does this person still exist? Reads only; takes no lock. Say no from
-    /// the transaction that calls `forget_person`.
+    /// Does this person still exist? Reads only; takes no lock. Say no once
+    /// their account is closed, at the latest in the transaction that calls
+    /// `forget_person`.
     async fn person_active(&self, conn: &mut PgConnection, person: Uuid)
         -> Result<bool, HookError>;
 
@@ -1418,5 +1423,5 @@ moved objects, what is settled and kept, and `settled_at` through a move.
 - the import: totals match Stripe, and nobody gains or loses access
 - a full restore from backup
 
-Out of scope: Stripe itself, the hosting platform, prices and access rules, and the
-later privacy design.
+Out of scope: Stripe itself, the hosting platform, prices and access rules, and
+[contract 063](063-privacy-requests-retention-and-audit.md), which has its own review.
