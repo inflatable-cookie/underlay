@@ -911,6 +911,8 @@ signature goes nowhere. Service messages with codes have no tracked links.
 
 A restored database has forgotten recent sends and stops, and thinks deleted people still
 exist. So after a restore nothing sends until someone releases it.
+[Contract 063](063-privacy-requests-retention-and-audit.md#restoring-a-backup) gives the one
+order for messages, payments and deletions together.
 
 **Holding.** A setting holds a restore number, 0 at first. Whoever restores a database
 raises it before any process starts on it. Each check compares it with the
