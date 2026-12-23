@@ -104,6 +104,7 @@ impl DeliveryProduct for Acme {
     async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent> {
         assert!(message.template.is_some(), "a code is never rendered");
         let says = self.says.lock().unwrap().clone();
+        assert_ne!(says, "panic", "no template for ann@example.com");
         EmailContent::new("Receipt", says).map_err(DeliveryError::product)
     }
 

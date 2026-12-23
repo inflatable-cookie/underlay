@@ -267,18 +267,12 @@ impl Delivery {
             },
         };
         lock_addresses(conn, to.as_ref().ok().map(|(_, canonical)| canonical)).await?;
+        // Before the time left is read, so that no delay after that adds to it.
+        let read_at = since.elapsed();
         let Some(message) = seen.lock(conn).await? else {
             return Ok(Looked::Again);
         };
-        type Earlier = (bool, bool);
-        let (open, doubt): Earlier = sqlx::query_as(
-            "SELECT coalesce(bool_or(outcome IS NULL), FALSE),
-                    coalesce(bool_or(outcome = 'unknown'), FALSE)
-             FROM delivery.attempt WHERE message_id = $1",
-        )
-        .bind(id)
-        .fetch_one(&mut *conn)
-        .await?;
+        let (open, doubt) = earlier(conn, id).await?;
         if !message.is_waiting() || open {
             return Ok(Looked::Done(None));
         }
@@ -333,7 +327,7 @@ impl Delivery {
             let (status, reason) = (MessageStatus::Skipped, Some("address_unusable"));
             return self.no_attempt(tx, &message, status, reason, doubt).await;
         };
-        let whole = content_bytes(&email);
+        let whole = content_bytes(&email, self.refuses_duplicates_for().is_some());
         if doubt
             && !self
                 .may_repeat(conn, id, &keys.content_lookup(&whole))
@@ -389,7 +383,7 @@ impl Delivery {
         Ok(Looked::Done(Some(Attempt {
             id: attempt,
             email,
-            expires_in: message.left + since.elapsed().as_secs_f64(),
+            expires_in: message.left + read_at.as_secs_f64(),
             since,
         })))
     }
@@ -422,7 +416,9 @@ impl Delivery {
         id: Uuid,
         content: &crate::keys::Lookup,
     ) -> DeliveryResult<bool> {
-        let Some(refuses) = self.refuses_duplicates_for() else {
+        let names = self.streams.names(MessageKind::Service);
+        let (Some(refuses), Some((provider, stream))) = (self.refuses_duplicates_for(), names)
+        else {
             return Ok(false);
         };
         Ok(sqlx::query_scalar(
@@ -430,7 +426,8 @@ impl Delivery {
                  started_at + make_interval(secs => $2)
                      > clock_timestamp() + make_interval(secs => $3)
                  AND (content_key_id, content_hash) IN
-                     (SELECT * FROM unnest($4::text[], $5::bytea[]))), FALSE)
+                     (SELECT * FROM unnest($4::text[], $5::bytea[]))
+                 AND (provider, stream) = ($6, $7)), FALSE)
              FROM delivery.attempt WHERE message_id = $1 AND outcome = 'unknown'",
         )
         .bind(id)
@@ -438,6 +435,8 @@ impl Delivery {
         .bind(self.lease.as_secs_f64())
         .bind(&content.keys)
         .bind(&content.hashes)
+        .bind(provider)
+        .bind(stream)
         .fetch_one(conn)
         .await?)
     }
@@ -679,6 +678,46 @@ impl Delivery {
         self.end(conn, message, status, reason).await
     }
 
+    /// End a message that gets no further try: a code given up for this reason, or
+    /// anything past its time.
+    pub(crate) async fn close(&self, id: Uuid, gave_up: Option<&str>) -> DeliveryResult<()> {
+        until_steady!(self.try_close(id, gave_up))
+    }
+
+    async fn try_close(&self, id: Uuid, gave_up: Option<&str>) -> DeliveryResult<Looked<()>> {
+        let mut tx = begin(&self.pool).await?;
+        let conn = &mut *tx;
+        let _entered = enter(conn, Isolation::ReadCommitted).await?;
+        self.live_keys(conn).await?;
+        let Some(seen) = Stored::read(conn, id).await? else {
+            return Ok(Looked::Done(()));
+        };
+        lock_people(conn, seen.person_id).await?;
+        lock_addresses(conn, &canonical_all(&seen.fixed()?)?).await?;
+        let Some(message) = seen.lock(conn).await? else {
+            return Ok(Looked::Again);
+        };
+        let (open, doubt) = earlier(conn, id).await?;
+        let waits = message.is_waiting() || message.status == MessageStatus::Takeover.as_str();
+        let over = gave_up.is_some() || message.left <= 0.0;
+        // After a restore, only the release can say what became of the rest.
+        let kind = message_kind(&message.kind);
+        let held = !message.is_code && is_held(conn, kind, self.settings.restore).await?;
+        if open || !waits || !over || held {
+            return Ok(Looked::Done(()));
+        }
+        let status = if doubt {
+            MessageStatus::Unknown
+        } else if message.is_code {
+            MessageStatus::Failed
+        } else {
+            MessageStatus::Expired
+        };
+        self.end(conn, &message, status, gave_up).await?;
+        tx.commit().await?;
+        Ok(Looked::Done(()))
+    }
+
     /// Give a message its last status, and tell the product.
     pub(crate) async fn end(
         &self,
@@ -701,6 +740,18 @@ impl Delivery {
         };
         self.product.changed(conn, &change).await
     }
+}
+
+/// Whether an attempt is open, and whether one ended without a clear answer.
+async fn earlier(conn: &mut PgConnection, message: Uuid) -> DeliveryResult<(bool, bool)> {
+    Ok(sqlx::query_as(
+        "SELECT coalesce(bool_or(outcome IS NULL), FALSE),
+                coalesce(bool_or(outcome = 'unknown'), FALSE)
+         FROM delivery.attempt WHERE message_id = $1",
+    )
+    .bind(message)
+    .fetch_one(conn)
+    .await?)
 }
 
 fn standard_wait(used: i64) -> Option<Duration> {
@@ -727,8 +778,9 @@ pub(crate) async fn set_status(
     Ok(())
 }
 
-/// Everything the product chose about a message, with no two alike.
-fn content_bytes(email: &OutgoingEmail) -> Vec<u8> {
+/// Everything the product chose about a message, with no two alike, and whether the
+/// provider was told to refuse a second copy. It cannot refuse one if it was not.
+fn content_bytes(email: &OutgoingEmail, once: bool) -> Vec<u8> {
     let named = |address: &EmailAddress| (address.name.clone(), address.email.clone());
     let parts = (
         named(email.to()),
@@ -736,6 +788,7 @@ fn content_bytes(email: &OutgoingEmail) -> Vec<u8> {
         email.text(),
         email.html(),
         email.reply_to().map(named),
+        once,
     );
     serde_json::to_vec(&parts).unwrap_or_default()
 }

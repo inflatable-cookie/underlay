@@ -13,7 +13,7 @@ use crate::delivery::{begin, once_more, Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::locks::{enter, Isolation};
 use crate::queue::{NewMessage, Sent};
-use crate::send::{Next, Stored};
+use crate::send::Next;
 use crate::stops::erasure_of;
 use crate::words::MessageStatus;
 
@@ -145,29 +145,7 @@ impl Delivery {
 
     /// Close a code that gets no further try. If this fails, the sweep does it.
     async fn give_up(&self, id: Uuid) {
-        let close = async {
-            let mut tx = begin(&self.pool).await?;
-            let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
-            let open: Option<Uuid> = sqlx::query_scalar(
-                "SELECT id FROM delivery.message m
-                 WHERE id = $1 AND status = 'sending' AND NOT EXISTS (
-                     SELECT FROM delivery.attempt a
-                     WHERE a.message_id = m.id AND a.outcome IS NULL)
-                 FOR NO KEY UPDATE",
-            )
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-            if open.is_some() {
-                if let Some(message) = Stored::read(&mut tx, id).await? {
-                    let status = MessageStatus::Failed;
-                    self.end(&mut tx, &message, status, Some("gave_up")).await?;
-                }
-            }
-            tx.commit().await?;
-            DeliveryResult::Ok(())
-        };
-        if let Err(error) = close.await {
+        if let Err(error) = self.close(id, Some("gave_up")).await {
             tracing::warn!(message_id = %id, %error, "a code was not closed");
         }
     }

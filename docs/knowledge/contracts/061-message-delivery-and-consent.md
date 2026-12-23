@@ -564,7 +564,8 @@ that rather than lose it.
 - **Nothing sends.** The check stops any message that is part of an erasure. An open
   attempt that ends in `try_later` or `not_ready` becomes `cancelled`, not `queued`.
 - **Nothing new starts.** `queue`, `send_code` and agreeing to a purpose refuse the
-  person with `person_erased`. Using an erased message's dedupe key again returns that
+  person with `person_erased`. For a contact, `queue` refuses what happened before the
+  erasure. Using an erased message's dedupe key again returns that
   message and queues nothing.
 - **Consent does not count.** A held `granted` never allows a message, and never
   answers for a new account or contact at the same address.
@@ -675,7 +676,7 @@ therefore cannot hold up a receipt.
 | --- | --- |
 | States | None → `queued`, or `takeover` → `queued` |
 | Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group leaves out an erased person and counts them. The same dedupe key returns the first message and queues nothing |
-| Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one. Code messages are never `queued`, so it never picks one up |
+| Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one, and ends any past `expires_at`. Code messages are never `queued`, so it never picks one up |
 
 **Old events.** `queue` takes the time the thing happened. More than 30 days ago is
 `expired`. Message history is kept for at least 30 days, so a replayed event either finds
@@ -796,7 +797,7 @@ may be a duplicate. This is not exactly-once delivery, and nothing should say it
 | Resend over SMTP | Yes, for 24 hours, by the `Resend-Idempotency-Key` header | Not used | May repeat within 24 hours if the content is the same |
 
 The Resend repeat stays off until a provider test account shows it refusing a
-duplicate. The same content must give the same bytes, including Message-ID, date
+duplicate. It never applies to an attempt made while it was off. The same content must give the same bytes, including Message-ID, date
 and part boundaries. If Resend says the key was used with other content, the
 attempt stays unknown.
 
@@ -1370,7 +1371,7 @@ Each product adopts a sending step in two builds:
 | The same event replayed after the switch | The key is built the same way, and the row is already there |
 | Being sent by old code | `old_sender`. The new queue leaves it alone |
 | Old attempt left open | Copied as `unknown`. Not sent again |
-| Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and moves it to `queued`. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
+| Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and its own address, and moves it to `queued`. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
 | Old reason does not prove a refusal | Copied as `unknown` |
 
 **In the old code,** call `lock_recipients` before locking the old row. `queue` takes them
@@ -1380,7 +1381,8 @@ in that order, so the other way round could deadlock.
 need no copy back: `queue` has the product write each one to the old outbox as sent, in the
 same transaction. Copying never changes a message queued here, so that row cannot make a
 waiting one look sent. It also never turns `old_sender` into `takeover`: only the old code,
-with its row locked, knows that it has not begun another try.
+with its row locked, knows that it has not begun another try. The other way is allowed: a
+`takeover` whose old row is being sent again becomes `old_sender`.
 
 - A stop, choice or claim is known by its `import_key`, so it is added once. One written to
   both places carries the key of its old row from the start.
@@ -1462,9 +1464,9 @@ Notes:
   first: the mailer calls whatever sender the product has, and this step changes that
   one call. Codes in flight are not carried across; the person asks again.
 - **Step 2, campaigns.** Until step 4 they keep their own sender but use the shared
-  suppression and pass our message ID, so provider events reach their screens through
-  `changed`. A late event for an older send still stops the address but may match no
-  message.
+  suppression. Their messages have no row here, so the product keeps matching their
+  provider events itself and calls `suppress`. `record_event` would keep each stop only as
+  a hash, and close [the way back](#moving-without-losing-or-repeating).
 - **Step 3, deletion.** Consent records go with the person unless the product sets a
   period. The stop is written first, so nothing waits on that choice.
 - **Step 3, copied consent.** Every past decision is copied in order with its time,

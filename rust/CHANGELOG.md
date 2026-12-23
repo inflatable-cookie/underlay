@@ -92,8 +92,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   A product that already pins step 2a must change: `Delivery::start` takes
   `SendSettings`, `DeliveryProduct` needs `has_template`, `render` and `check`, and
   `StopCheck` gains `Held`. `underlay-email` gains
-  `SmtpConfig::with_resend_refusing_duplicates`, off by default, and SMTP messages now take
-  their date and part boundaries from the message ID. See the
+  `SmtpConfig::with_resend_refusing_duplicates`, off by default. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2b-service-mail).
 - **Payment events, received and stored once (additive).** Step 1 of
   [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The new

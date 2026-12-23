@@ -33,6 +33,9 @@ pub trait DeliveryProduct: Send + Sync + 'static {
 
     /// Is it still wanted, and at what address? Reads only; takes no lock.
     ///
+    /// While the product still has a stop table of its own, skip an address that is
+    /// stopped there. The previous build may still be adding to it.
+    ///
     /// Asked just before each attempt, codes included. A contact, or a code that
     /// names nobody, goes to `message.address`.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check>;

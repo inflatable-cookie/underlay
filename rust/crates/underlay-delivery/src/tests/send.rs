@@ -809,6 +809,65 @@ async fn an_event_before_the_result_settles_the_message_and_cancels_a_retry() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn the_sweep_ends_what_nobody_can_send_and_one_fault_stops_nothing_else() {
+    let bench = bench().await;
+    // The product panics on one, and its words go nowhere.
+    let id = queue(&bench, "never").await;
+    *bench.acme.says.lock().unwrap() = "panic".into();
+    bench.work().await;
+    let rows = everything(&bench).await;
+    assert!(rows.contains("the delivery code panicked"), "{rows}");
+    assert!(!rows.contains("no template"), "{rows}");
+    *bench.acme.says.lock().unwrap() = "Thank you".into();
+
+    // Its end comes, a second one has lost its job, and the product's screen fails.
+    let lost = queue(&bench, "lost").await;
+    bench.run("DELETE FROM platform.job").await;
+    bench.later().await;
+    sqlx::query("UPDATE delivery.message SET expires_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(bench.pool())
+        .await
+        .unwrap();
+    bench.acme.fails.store(true, Ordering::Relaxed);
+    bench.delivery.sweep().await.unwrap();
+    assert_eq!(bench.status(id).await, "queued");
+    bench.acme.fails.store(false, Ordering::Relaxed);
+    // During a restore hold nobody can say that it did not go.
+    let held = bench.process(Build::Switch, 1).await;
+    held.sweep().await.unwrap();
+    assert_eq!(bench.status(id).await, "queued");
+    bench.delivery.sweep().await.unwrap();
+    assert_eq!(bench.status(id).await, "expired");
+    bench.work().await;
+    assert_eq!(bench.status(lost).await, "sent");
+    assert_eq!(bench.provider.sent(), 1);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_delay_before_the_call_does_not_add_to_its_time() {
+    let bench = bench().await;
+    bench
+        .run(
+            "CREATE FUNCTION public.slow() RETURNS trigger LANGUAGE plpgsql
+                 AS 'BEGIN PERFORM pg_sleep(1); RETURN NEW; END';
+             CREATE TRIGGER slow BEFORE INSERT ON delivery.attempt
+                 FOR EACH ROW EXECUTE FUNCTION public.slow()",
+        )
+        .await;
+    let content = EmailContent::new("Your code", CODE).unwrap();
+    let ends_at = Utc::now() + TimeDelta::milliseconds(800);
+    let code = CodeMessage::new("sign_in", Some(ANN), address(TO), content, ends_at);
+    let sent = bench.delivery.send_code(code).await.unwrap();
+    assert_eq!(sent, CodeOutcome::NotSent);
+    assert_eq!(bench.provider.sent(), 0);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn a_process_that_slept_or_is_stopping_makes_no_call() {
     let bench = bench().await;
     let mut slow = bench.delivery.clone();
@@ -907,6 +966,22 @@ async fn an_unclear_answer_is_repeated_only_where_the_provider_refuses_a_second_
         assert_eq!(bench.status(id).await, "unknown", "{spoil}");
         assert_eq!(bench.provider.sent(), 1, "{spoil}");
     }
+    // The first copy went without the key, so nobody can refuse a second.
+    clear(&bench).await;
+    let id = queue(&bench, "off, then on").await;
+    bench.provider.will([unknown()]);
+    let content = EmailContent::new("Receipt", "Something else").unwrap();
+    let begun = bench.delivery.attempt(id, &content, Next::Retry);
+    let turn_on = async {
+        while bench.provider.sent() == 0 {
+            tokio::task::yield_now().await;
+        }
+        refuses.store(true, Ordering::Relaxed);
+    };
+    let _ = tokio::join!(begun, turn_on);
+    next().await;
+    assert_eq!(bench.status(id).await, "unknown");
+    assert_eq!(bench.provider.sent(), 1);
     // Nor is a code.
     refuses.store(true, Ordering::Relaxed);
     clear(&bench).await;
@@ -984,6 +1059,17 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
     restored.sweep().await.unwrap();
     bench.work_as(&restored).await;
     assert_eq!(bench.provider.sent(), 1, "only what is new");
+
+    // One that missed the new number still may not queue what came before.
+    let old = ServiceMessage::new(
+        "older still",
+        "sign_in",
+        Recipient::person(ANN, None),
+        Utc::now() - TimeDelta::minutes(5),
+        Template::new("receipt", "1", json!({})),
+    );
+    let error = queue_with(&bench, &bench.delivery, &old).await.unwrap_err();
+    assert_eq!(error.code(), "delivery.expired");
 
     // A process with the old number is held now, and optional mail still is.
     let id = queue(&bench, "old process").await;

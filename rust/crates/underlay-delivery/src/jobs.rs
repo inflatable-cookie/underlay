@@ -1,5 +1,10 @@
 //! The job for one message, and the sweep that finds what was left behind.
 
+use std::future::{poll_fn, Future};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::pin;
+use std::task::Poll;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -14,8 +19,7 @@ use uuid::Uuid;
 use crate::delivery::{begin, Delivery};
 use crate::error::DeliveryResult;
 use crate::restore::is_held;
-use crate::send::{is_paused, Answer, Next, Stored};
-use crate::words::MessageStatus;
+use crate::send::{is_paused, Answer, Next};
 
 const SEND: &str = "delivery.send";
 const SWEEP: &str = "delivery.sweep";
@@ -48,7 +52,7 @@ impl JobHandler for Send {
             return Err(JobHandlerError::permanent("the job names no message"));
         };
         // The message stays queued after an error, and the sweep makes a new job.
-        self.0.send_queued(id).await.map_err(failed)
+        quiet(self.0.send_queued(id)).await
     }
 }
 
@@ -61,12 +65,22 @@ impl JobHandler for Sweep {
     }
 
     async fn handle(&self, _: Job) -> Result<(), JobHandlerError> {
-        self.0.sweep().await.map_err(failed)
+        quiet(self.0.sweep()).await
     }
 }
 
-fn failed(error: crate::DeliveryError) -> JobHandlerError {
-    JobHandlerError::new(error.to_string())
+/// Run the work of a job. The runner would store the words of a panic in the job's
+/// row, and one in the product's code may name somebody.
+async fn quiet(work: impl Future<Output = DeliveryResult<()>>) -> Result<(), JobHandlerError> {
+    let mut work = pin!(work);
+    poll_fn(|cx| {
+        let polled = catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)));
+        match polled {
+            Ok(polled) => polled.map_err(|error| JobHandlerError::new(error.to_string())),
+            Err(_) => Poll::Ready(Err(JobHandlerError::new("the delivery code panicked"))),
+        }
+    })
+    .await
 }
 
 impl Delivery {
@@ -116,32 +130,26 @@ impl Delivery {
         self.enqueue_lost().await
     }
 
-    /// A code whose process is gone, and a message nobody took over.
+    /// A code whose process is gone, a message nobody took over, and one that no
+    /// process could render in time.
     async fn close_late(&self) -> DeliveryResult<()> {
-        let mut tx = begin(&self.pool).await?;
         let late: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message m
-             WHERE expires_at <= clock_timestamp() AND (status = 'takeover'
-                 OR (status = 'sending' AND is_code AND NOT EXISTS (
+             WHERE expires_at <= clock_timestamp()
+                 AND (status IN ('takeover', 'queued') OR (status = 'sending' AND is_code))
+                 AND NOT EXISTS (
                      SELECT FROM delivery.attempt a
-                     WHERE a.message_id = m.id AND a.outcome IS NULL)))
-             ORDER BY id LIMIT $1 FOR NO KEY UPDATE SKIP LOCKED",
+                     WHERE a.message_id = m.id AND a.outcome IS NULL)
+             ORDER BY random() LIMIT $1",
         )
         .bind(SWEEP_ROWS)
-        .fetch_all(&mut *tx)
+        .fetch_all(&self.pool)
         .await?;
         for id in late {
-            let Some(message) = Stored::read(&mut tx, id).await? else {
-                continue;
-            };
-            let status = if message.status == MessageStatus::Takeover.as_str() {
-                MessageStatus::Expired
-            } else {
-                MessageStatus::Failed
-            };
-            self.end(&mut tx, &message, status, None).await?;
+            if let Err(error) = self.close(id, None).await {
+                tracing::warn!(message_id = %id, %error, "a late message was not closed");
+            }
         }
-        tx.commit().await?;
         Ok(())
     }
 
@@ -155,8 +163,8 @@ impl Delivery {
             Some((provider, stream)) => is_paused(&mut tx, provider, &stream).await?,
             None => true,
         };
-        // A paused stream gets one message at a time, and not the same one each
-        // minute: that one may have a fault of its own.
+        // In no order, so that messages nobody can send do not keep out the rest. A
+        // paused stream gets one at a time.
         let lost: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message m
              WHERE status = 'queued' AND kind = $1
@@ -169,7 +177,7 @@ impl Delivery {
                      SELECT FROM platform.job j
                      WHERE j.job_type = $2 AND (j.status IN ('claimed', 'running')
                          OR (j.status = 'pending' AND coalesce(j.scheduled_for <= clock_timestamp(), true)))))
-             ORDER BY CASE WHEN $4 THEN random() END, created_at, id LIMIT $3",
+             ORDER BY random() LIMIT $3",
         )
         .bind(kind.as_str())
         .bind(SEND)

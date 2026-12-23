@@ -19,7 +19,7 @@ use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{MessageRef, Template};
 use crate::purposes::StoredPurposes;
 use crate::restore::is_forgotten;
-use crate::stops::erasure_of;
+use crate::stops::{erasure_of, lock_erasures, Erasures};
 use crate::words::MessageStatus;
 
 /// How long service mail is worth sending, unless the product says.
@@ -152,15 +152,16 @@ impl Delivery {
                 version: template.version.clone(),
             });
         }
-        if let Some(person) = sent.who.person {
-            if erasure_of(conn, person).await?.is_some() {
-                return Err(DeliveryError::PersonErased);
-            }
+        if !erasures_of(conn, &keys, sent, canonical.as_ref())
+            .await?
+            .is_empty()
+        {
+            return Err(DeliveryError::PersonErased);
         }
         for _ in 0..MAX_LOOKS {
             let id = match find(conn, &keys, key).await? {
                 Some(known) => {
-                    if !take_over(conn, known.id, sent, template).await? {
+                    if !take_over(conn, &keys, known.id, message, canonical.as_ref()).await? {
                         return Ok(Queued {
                             id: known.id,
                             new: false,
@@ -230,8 +231,28 @@ impl Delivery {
         let kind = MessageKind::Service;
         Ok(sent.expires_at <= now
             || sent.happened_at < now - OLDEST
-            || is_forgotten(conn, kind, self.settings.restore, sent.happened_at).await?)
+            || is_forgotten(conn, kind, sent.happened_at).await?)
     }
+}
+
+/// The erasures that a message is part of, now locked. A contact who came back is
+/// somebody new, so for them only one from after the event counts.
+pub(crate) async fn erasures_of(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    sent: &Sent,
+    canonical: Option<&CanonicalAddress>,
+) -> DeliveryResult<Vec<Uuid>> {
+    let erasures = match (sent.who.person, canonical) {
+        (Some(person), _) => erasure_of(conn, person).await?.into_iter().collect(),
+        (None, Some(address)) => {
+            let given = Erasures::given(conn, &keys.address_lookup([address])).await?;
+            given.since(sent.happened_at)
+        }
+        (None, None) => Vec::new(),
+    };
+    lock_erasures(conn, erasures.iter().copied()).await?;
+    Ok(erasures)
 }
 
 /// Find and lock the message with this key, stored under any hash key.
@@ -256,14 +277,18 @@ pub(crate) async fn find(
 /// opposite change to the same row, so only one of them sends.
 async fn take_over(
     conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
     id: Uuid,
-    sent: &Sent,
-    template: &Template,
+    message: &ServiceMessage,
+    canonical: Option<&CanonicalAddress>,
 ) -> DeliveryResult<bool> {
+    let ServiceMessage { sent, template, .. } = message;
+    let address = canonical.map(|address| keys.address(address)).transpose()?;
     let taken = sqlx::query(
         "UPDATE delivery.message
          SET status = 'queued', reason = NULL, status_at = clock_timestamp(), not_before = NULL,
-             template_key = $2, template_version = $3, inputs = $4
+             template_key = $2, template_version = $3, inputs = $4, address = $6,
+             address_hash = $7, address_key_id = $8, expires_at = least(expires_at, $9)
          WHERE id = $1 AND status = 'takeover' AND erasure_id IS NULL
              AND person_id IS NOT DISTINCT FROM $5 AND expires_at > clock_timestamp()",
     )
@@ -272,6 +297,10 @@ async fn take_over(
     .bind(&template.version)
     .bind(&template.inputs)
     .bind(sent.who.person)
+    .bind(sent.who.address.as_ref().map(|address| &address.email))
+    .bind(address.as_ref().map(|address| address.hash().as_slice()))
+    .bind(address.as_ref().map(|address| address.key_id()))
+    .bind(sent.expires_at)
     .execute(conn)
     .await?;
     Ok(taken.rows_affected() == 1)

@@ -52,11 +52,10 @@ pub(crate) async fn is_held(
 pub(crate) async fn is_forgotten(
     conn: &mut PgConnection,
     kind: MessageKind,
-    restore: RestoreNumber,
     happened_at: DateTime<Utc>,
 ) -> DeliveryResult<bool> {
     let (_, at) = released(conn, kind).await?;
-    Ok(restore.was_raised() && at.is_some_and(|at| happened_at < at))
+    Ok(at.is_some_and(|at| happened_at < at))
 }
 
 impl Delivery {

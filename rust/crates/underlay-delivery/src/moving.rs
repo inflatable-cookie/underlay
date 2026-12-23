@@ -16,10 +16,10 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::MAX_LOOKS;
 use crate::locks::{enter, Isolation};
 use crate::purposes::StoredPurposes;
-use crate::queue::{find, NewMessage, Queued, Sent, OLDEST};
+use crate::queue::{erasures_of, find, NewMessage, Queued, Sent, OLDEST};
 use crate::restore::{is_forgotten, is_held, RESTORED};
 use crate::send::{set_status, Stored, ERASED, SUPPRESSED};
-use crate::stops::{any_cleared, erasure_of, stopped, Erasures};
+use crate::stops::{any_cleared, stopped};
 use crate::words::{ErasureKind, MessageStatus};
 
 const COPIED: &str = "copied:2b";
@@ -231,16 +231,8 @@ impl Delivery {
     ) -> DeliveryResult<Kept> {
         let sent = &old.sent;
         let (keys, canonical) = self.lock_sent(conn, sent).await?;
-        let erasure = match sent.who.person {
-            Some(person) => erasure_of(conn, person).await?,
-            None => None,
-        };
-        // One that names nobody may have been in an erasure made since.
-        let mut erasures: Vec<_> = erasure.into_iter().collect();
-        if let (None, Some(address)) = (sent.who.person, &canonical) {
-            let given = Erasures::given(conn, &keys.address_lookup([address])).await?;
-            erasures = given.since(sent.happened_at);
-        }
+        let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
+        let erasure = erasures.last().copied();
         if any_cleared(conn, &erasures, ErasureKind::Messages).await? {
             return Err(DeliveryError::PersonErased);
         }
@@ -317,7 +309,7 @@ impl Delivery {
             return Ok((MessageStatus::Cancelled, Some(ERASED)));
         }
         // The backup may be older than its send.
-        if is_forgotten(conn, kind, self.settings.restore, sent.happened_at).await? {
+        if is_forgotten(conn, kind, sent.happened_at).await? {
             return Ok((MessageStatus::Unknown, Some(RESTORED)));
         }
         if sent.expires_at <= Utc::now() || sent.happened_at < Utc::now() - OLDEST {
@@ -502,7 +494,8 @@ fn moved(status: &str, state: OldState, from: From) -> Option<MessageStatus> {
     use MessageStatus as S;
     let here = S::parse(status)?;
     let moves = match state {
-        OldState::Waiting => false,
+        // It may be sending that now, so the new queue may no longer take it.
+        OldState::Waiting => here == S::Takeover,
         // Only the old code knows that it has not begun another try since.
         OldState::Refused => here == S::OldSender && from == From::OldCode,
         // `queued` here means the old code sent one that was taken from it. That

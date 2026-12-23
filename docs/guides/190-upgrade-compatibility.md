@@ -103,9 +103,12 @@ two builds.
 4. In `queued`, write the key to the old outbox as sent, over whatever is there.
 5. Send codes with `send_code`, after commit. It works in both builds. On public pages reply
    without waiting for it. Never send again by itself after `Unknown`.
-6. Move from `suppress` to `record_event` for provider events. Pass `accepted_as` with old
+6. Move from `suppress` to `record_event` for provider events about service mail. Keep
+   matching campaign events yourself, and call `suppress` for them, until step 4. Pass `accepted_as` with old
    sends, or their later bounces are kept only as a hash and close the way back.
-7. At each start, copy stops both ways as in 2a, then pass at least 30 days of old sends to
+7. In `check`, skip an address that your own stop table stops. The previous build may still
+   be adding to it.
+8. At each start, copy stops both ways as in 2a, then pass at least 30 days of old sends to
    `copy_old_sends`, finished ones included.
 
 **Between them,** make sure no process of the previous build is left. Then run `finish_copy`
@@ -124,7 +127,8 @@ refuses while messages are unfinished or stops are uncopied, and for good once a
 kept only as a hash.
 
 **Resend over SMTP:** leave `with_resend_refusing_duplicates` off until a test account has
-shown that it refuses a duplicate.
+shown that it refuses a duplicate. Before changing to another provider account with it on,
+stop the workers and let open attempts finish.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 

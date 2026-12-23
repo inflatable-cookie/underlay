@@ -13,7 +13,8 @@ use super::send::{queue, receipt, try_later};
 use super::stops::suppress;
 use crate::{
     Build, Delivery, DeliveryError, DeliveryResult, EventKind, MessageKind, OldCheck, OldSend,
-    OldState, Queued, Recipient, StartError, Stop, Subject,
+    OldState, Queued, Recipient, ServiceMessage, StartError, Stop, Subject, SubjectAddress,
+    Template,
 };
 
 const TO: &str = "ann@example.com";
@@ -253,6 +254,95 @@ async fn the_old_sender_obeys_stops_erasure_time_and_the_restore_hold() {
     assert_eq!(may_send(&bench, delivery, "after").await, OldCheck::Close);
     let named = "delivery.message WHERE person_id IS NOT NULL OR address IS NOT NULL";
     assert_eq!(bench.count(named).await, 0);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_try_that_may_be_under_way_is_not_taken_over() {
+    let bench = unmoved(Acme::new(false), Build::Ready).await;
+    let ready = &bench.delivery;
+    let refused = [old("a", OldState::Refused)];
+    ready.copy_old_sends(&refused).await.unwrap();
+    // The previous build began another, and was stopped before it wrote the result.
+    copy_now(ready, &[old("a", OldState::Waiting)])
+        .await
+        .unwrap();
+    let new = switch(&bench).await.unwrap();
+    let queued = committed!(bench, |conn| new.queue(conn, &receipt("a"))).unwrap();
+    assert!(!queued.new);
+    assert_eq!(bench.status(queued.id).await, "old_sender");
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_message_taken_over_goes_where_the_new_one_says() {
+    let bench = bench().await;
+    let from = address("before@example.com");
+    let old = |key| {
+        let who = Recipient::person(ANN, Some(from.clone()));
+        OldSend::new(key, "sign_in", who, Utc::now(), OldState::Refused)
+    };
+    let fixed = ServiceMessage::new(
+        "fixed",
+        "sign_in",
+        Recipient::person(ANN, Some(address("right@example.com"))),
+        Utc::now(),
+        Template::new("receipt", "1", serde_json::json!({})),
+    );
+    for (message, to) in [(fixed, "right@example.com"), (receipt("account"), TO)] {
+        let key = if to == TO { "account" } else { "fixed" };
+        record(&bench, &bench.delivery, &old(key)).await.unwrap();
+        let queued = committed!(bench, |conn| bench.delivery.queue(conn, &message));
+        assert!(queued.unwrap().new);
+        bench.work().await;
+        let last = bench.provider.calls.lock().unwrap().pop().unwrap();
+        assert_eq!(last.1, to);
+    }
+    let left = "delivery.message WHERE address = 'before@example.com'";
+    assert_eq!(bench.count(left).await, 0);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_old_message_to_a_contact_joins_an_erasure_from_after_it() {
+    let bench = bench().await;
+    let delivery = &bench.delivery;
+    let who = || Recipient::contact(address("cy@example.com"));
+    let before = Utc::now() - TimeDelta::minutes(5);
+    let old = |key| OldSend::new(key, "sign_in", who(), before, OldState::Waiting);
+    let hour = TimeDelta::hours(1);
+    let theirs =
+        SubjectAddress::new(address("cy@example.com")).theirs(before - hour, Utc::now() + hour);
+    let id = Uuid::from_u128(7);
+    let subject = Subject::contact(theirs);
+    let _ = committed!(bench, |conn| delivery.start_erasure(conn, id, &subject)).unwrap();
+
+    let check = committed!(bench, |conn| delivery.check_old_send(conn, &old("held"))).unwrap();
+    assert_eq!(check, OldCheck::Close);
+    let message = |key, at| {
+        let template = Template::new("receipt", "1", serde_json::json!({}));
+        ServiceMessage::new(key, "sign_in", who(), at, template)
+    };
+    let replayed = message("replayed", before);
+    let error = committed!(bench, |conn| delivery.queue(conn, &replayed)).unwrap_err();
+    assert_eq!(error.code(), "delivery.person_erased");
+    // Someone who came back is new.
+    let new = message("new", Utc::now() + TimeDelta::seconds(1));
+    let _ = committed!(bench, |conn| delivery.queue(conn, &new)).unwrap();
+
+    let kind = crate::EraseKind::Messages;
+    let _ = committed!(bench, |conn| delivery.erase(conn, id, kind)).unwrap();
+    assert_eq!(
+        bench
+            .count("delivery.message WHERE address IS NOT NULL")
+            .await,
+        1
+    );
+    let check = committed!(bench, |conn| delivery.check_old_send(conn, &old("late"))).unwrap();
+    assert_eq!(check, OldCheck::Close);
     bench.done().await;
 }
 
