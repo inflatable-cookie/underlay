@@ -1,9 +1,12 @@
 //! What waits after a correct password: a second factor, or a first one to add.
 //!
-//! A challenge belongs to one account, one browser and one security version. Each try
+//! A challenge belongs to one account, one security version, and one browser or session.
+//! Setting up an authenticator in a session keeps its challenge here too. Each try
 //! is counted before the code is checked. It is deleted by the transaction that it lets
 //! through, so it works once.
 
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::{types::Json, PgConnection};
 use underlay_core::{RawUuid, Uuid};
 
@@ -31,14 +34,17 @@ pub(super) enum Waiting {
     EmailCode,
     /// A first second factor to be added.
     FactorSetup,
+    /// The first code from an authenticator being set up in a session.
+    AuthenticatorSetup,
 }
 
 impl Waiting {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Authenticator => "accounts.second_factor",
             Self::EmailCode => "accounts.second_factor_email",
             Self::FactorSetup => "accounts.factor_setup",
+            Self::AuthenticatorSetup => "accounts.authenticator_setup",
         }
     }
 
@@ -46,12 +52,20 @@ impl Waiting {
         match self {
             Self::Authenticator => 5,
             Self::EmailCode => 10,
-            Self::FactorSetup => 15,
+            Self::FactorSetup | Self::AuthenticatorSetup => 15,
         }
     }
 }
 
 const SECOND_FACTOR: &[Waiting] = &[Waiting::Authenticator, Waiting::EmailCode];
+
+/// Who a challenge was given to. Nobody else can use it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Owner<'a> {
+    /// The browser that gave the password.
+    Browser(&'a Caller),
+    Session(Uuid),
+}
 
 fn kinds(waiting: &[Waiting]) -> Vec<&'static str> {
     waiting.iter().map(|waiting| waiting.as_str()).collect()
@@ -60,7 +74,27 @@ fn kinds(waiting: &[Waiting]) -> Vec<&'static str> {
 pub(super) struct NewChallenge {
     pub id: Uuid,
     pub waiting: Waiting,
+    pub kept: Kept,
+    /// `None` is the usual time.
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// What a challenge keeps in `auth.state.state`, beside its browser.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Kept {
+    /// Tries counted so far.
     pub attempts: i32,
+    /// The encrypted secret of the authenticator being set up.
+    pub secret: Option<String>,
+    /// What allowed the set-up to start, in a session.
+    pub by: Option<Method>,
+}
+
+/// A challenge that has just been used up.
+pub(super) struct Claimed {
+    pub locked: LockedAccount,
+    pub kept: Kept,
+    pub expires_at: DateTime<Utc>,
 }
 
 /// Where an emailed code after a password leads.
@@ -87,7 +121,7 @@ pub(super) fn email_leads_to(
     }
 }
 
-fn invalid(reason: &'static str) -> FlowError {
+pub(super) fn invalid(reason: &'static str) -> FlowError {
     refused("auth.challenge_invalid", reason)
 }
 
@@ -128,7 +162,9 @@ impl<P: AccountProduct> Accounts<P> {
         id: Uuid,
         typed: &str,
     ) -> Result<SignIn, FlowError> {
-        let challenge = self.count_try(caller, id, 1).await?;
+        let challenge = self
+            .count_try(Owner::Browser(caller), id, SECOND_FACTOR, 1)
+            .await?;
         if challenge.waiting == Waiting::Authenticator {
             self.count_authenticator_guess(challenge.account).await?;
             return with_retry!(self.try_authenticator(caller, id, challenge.account, typed))
@@ -163,14 +199,16 @@ impl<P: AccountProduct> Accounts<P> {
         typed: &str,
     ) -> Result<SignedIn, Stop> {
         let mut tx = self.open().await?;
-        let (locked, _) = self
-            .claim_challenge(&mut tx, caller, id, account, SECOND_FACTOR)
+        let owner = Owner::Browser(caller);
+        let Claimed { locked, .. } = self
+            .claim_challenge(&mut tx, owner, id, account, SECOND_FACTOR)
             .await?;
-        let proof = self.use_authenticator(&mut tx, account, typed).await?;
-        let second = PasswordSecond::Authenticator(proof);
+        let used = self.use_authenticator(&mut tx, account, typed).await?;
+        let second = PasswordSecond::Authenticator(used.proof());
         let new = after_password(caller, &locked, second);
         let signed_in = self.start(&mut tx, new, false).await?;
         tx.commit().await?;
+        self.tell_of_recovery_code(&locked, used)?;
         Ok(signed_in)
     }
 
@@ -183,8 +221,9 @@ impl<P: AccountProduct> Accounts<P> {
         checked: &CheckedCode,
     ) -> Result<(SignIn, Option<Vec<Method>>), Stop> {
         let mut tx = self.open().await?;
-        let (locked, _) = self
-            .claim_challenge(&mut tx, caller, id, account, SECOND_FACTOR)
+        let owner = Owner::Browser(caller);
+        let Claimed { locked, .. } = self
+            .claim_challenge(&mut tx, owner, id, account, SECOND_FACTOR)
             .await?;
         claim_locked(&mut tx, &locked, checked).await?;
         let (_, policy) = self.policy(&mut tx, account).await?;
@@ -207,9 +246,10 @@ impl<P: AccountProduct> Accounts<P> {
                 let challenge = NewChallenge {
                     id: RawUuid::new_v4().into(),
                     waiting: Waiting::FactorSetup,
-                    attempts: 0,
+                    kept: Kept::default(),
+                    expires_at: None,
                 };
-                self.insert_challenge(&mut tx, caller, &locked, &challenge)
+                self.insert_challenge(&mut tx, owner, &locked, &challenge)
                     .await?;
                 SignIn::NeedsFactorSetup(PendingSetup {
                     setup_state_id: challenge.id,
@@ -240,7 +280,9 @@ impl<P: AccountProduct> Accounts<P> {
         caller: &Caller,
         login_state_id: Uuid,
     ) -> Result<PendingLogin, FlowError> {
-        let challenge = self.count_try(caller, login_state_id, 0).await?;
+        let challenge = self
+            .count_try(Owner::Browser(caller), login_state_id, SECOND_FACTOR, 0)
+            .await?;
         self.count_account_send(challenge.account, &Purpose::Login)
             .await?;
         let (code, hash) = self
@@ -284,10 +326,11 @@ impl<P: AccountProduct> Accounts<P> {
         account: Uuid,
         next: Uuid,
         hash: &str,
-    ) -> Result<(String, chrono::DateTime<chrono::Utc>), Stop> {
+    ) -> Result<(String, DateTime<Utc>), Stop> {
         let mut tx = self.open().await?;
-        let (locked, attempts) = self
-            .claim_challenge(&mut tx, caller, id, account, SECOND_FACTOR)
+        let owner = Owner::Browser(caller);
+        let Claimed { locked, kept, .. } = self
+            .claim_challenge(&mut tx, owner, id, account, SECOND_FACTOR)
             .await?;
         locked.check_status().map_err(refuse_status)?;
         let (_, policy) = self.policy(&mut tx, account).await?;
@@ -296,9 +339,10 @@ impl<P: AccountProduct> Accounts<P> {
         let challenge = NewChallenge {
             id: next,
             waiting: Waiting::EmailCode,
-            attempts: if next == id { attempts } else { 0 },
+            kept: if next == id { kept } else { Kept::default() },
+            expires_at: None,
         };
-        self.insert_challenge(&mut tx, caller, &locked, &challenge)
+        self.insert_challenge(&mut tx, owner, &locked, &challenge)
             .await?;
         close_codes(&mut tx, account, &Purpose::Login).await?;
         let expires_at = self
@@ -319,88 +363,104 @@ impl<P: AccountProduct> Accounts<P> {
         Ok((locked.address, expires_at))
     }
 
-    /// Whose challenge it is, from the browser it was given to.
-    fn browser(&self, caller: &Caller) -> Result<String, FlowError> {
-        let agent = caller.user_agent.as_deref().unwrap_or_default();
-        let limits = &self.parts()?.limits;
-        Ok(limits.hash("sign_in_browser", &[&source(caller), agent]))
+    /// The browser and the session a challenge belongs to. One of them is null, and has
+    /// to be null in its row too.
+    fn owner(&self, owner: Owner<'_>) -> Result<(Option<String>, Option<RawUuid>), FlowError> {
+        match owner {
+            Owner::Browser(caller) => {
+                let agent = caller.user_agent.as_deref().unwrap_or_default();
+                let limits = &self.parts()?.limits;
+                let browser = limits.hash("sign_in_browser", &[&source(caller), agent]);
+                Ok((Some(browser), None))
+            }
+            Owner::Session(session) => Ok((None, Some(session.into_inner()))),
+        }
     }
 
     pub(super) async fn insert_challenge(
         &self,
         conn: &mut PgConnection,
-        caller: &Caller,
+        owner: Owner<'_>,
         locked: &LockedAccount,
         new: &NewChallenge,
-    ) -> Result<(), Stop> {
-        let state = serde_json::json!({
-            "browser": self.browser(caller)?,
-            "attempts": new.attempts,
-        });
-        sqlx::query(
+    ) -> Result<DateTime<Utc>, Stop> {
+        let (browser, session) = self.owner(owner)?;
+        let expires_at = sqlx::query_scalar(
             r#"
             INSERT INTO auth.state (
-                id, user_id, security_version, state_type, state, created_at, expires_at
+                id, user_id, security_version, state_type, state, session_id,
+                created_at, expires_at
             )
-            VALUES ($1, $2, $3, $4, $5, clock_timestamp(),
-                    clock_timestamp() + make_interval(mins => $6))
+            VALUES ($1, $2, $3, $4, $5 || jsonb_build_object('browser', $7::text), $8,
+                    clock_timestamp(),
+                    COALESCE($9, clock_timestamp() + make_interval(mins => $6)))
+            RETURNING expires_at
             "#,
         )
         .bind(new.id.into_inner())
         .bind(locked.id.into_inner())
         .bind(locked.security_version)
         .bind(new.waiting.as_str())
-        .bind(Json(state))
+        .bind(Json(&new.kept))
         .bind(new.waiting.minutes())
-        .execute(conn)
+        .bind(browser)
+        .bind(session)
+        .bind(new.expires_at)
+        .fetch_one(conn)
         .await?;
-        Ok(())
+        Ok(expires_at)
     }
 
-    /// Read a second-factor challenge, and count `tries` at it in the same statement.
-    async fn count_try(
+    /// Read a challenge, and count `tries` at it in the same statement, which commits by
+    /// itself.
+    pub(super) async fn count_try(
         &self,
-        caller: &Caller,
+        owner: Owner<'_>,
         id: Uuid,
+        waiting: &[Waiting],
         tries: i32,
     ) -> Result<Challenge, FlowError> {
-        let browser = self.browser(caller)?;
+        let (browser, session) = self.owner(owner)?;
         let open: Option<(RawUuid, String)> = sqlx::query_as(
             r#"
             UPDATE auth.state SET state = jsonb_set(
                 state, '{attempts}', to_jsonb((state ->> 'attempts')::int + $4)
             )
-            WHERE id = $1 AND state_type = ANY ($2) AND state ->> 'browser' = $3
+            WHERE id = $1 AND state_type = ANY ($2)
+              AND state ->> 'browser' IS NOT DISTINCT FROM $3
+              AND session_id IS NOT DISTINCT FROM $6
               AND expires_at > clock_timestamp() AND (state ->> 'attempts')::int < $5
             RETURNING user_id, state_type
             "#,
         )
         .bind(id.into_inner())
-        .bind(kinds(SECOND_FACTOR))
+        .bind(kinds(waiting))
         .bind(&browser)
         .bind(tries)
         .bind(ATTEMPTS)
+        .bind(session)
         .fetch_optional(&self.pool)
         .await
         .map_err(Stop::from)?;
         if let Some((account, kind)) = open {
             return Ok(Challenge {
                 account: account.into(),
-                waiting: if kind == Waiting::EmailCode.as_str() {
-                    Waiting::EmailCode
-                } else {
-                    Waiting::Authenticator
-                },
+                waiting: *waiting
+                    .iter()
+                    .find(|waiting| waiting.as_str() == kind)
+                    .ok_or_else(|| invalid("challenge_missing"))?,
             });
         }
         let used_up: Option<f64> = sqlx::query_scalar(
             "SELECT EXTRACT(EPOCH FROM expires_at - clock_timestamp())::float8 FROM auth.state \
-             WHERE id = $1 AND state_type = ANY ($2) AND state ->> 'browser' = $3 \
-               AND expires_at > clock_timestamp()",
+             WHERE id = $1 AND state_type = ANY ($2) \
+               AND state ->> 'browser' IS NOT DISTINCT FROM $3 \
+               AND session_id IS NOT DISTINCT FROM $4 AND expires_at > clock_timestamp()",
         )
         .bind(id.into_inner())
-        .bind(kinds(SECOND_FACTOR))
+        .bind(kinds(waiting))
         .bind(&browser)
+        .bind(session)
         .fetch_optional(&self.pool)
         .await
         .map_err(Stop::from)?;
@@ -427,44 +487,51 @@ impl<P: AccountProduct> Accounts<P> {
         )
         .bind(id.into_inner())
         .bind(Waiting::FactorSetup.as_str())
-        .bind(self.browser(caller)?)
+        .bind(self.owner(Owner::Browser(caller))?.0)
         .fetch_optional(conn)
         .await?;
         Ok(account.ok_or_else(|| invalid("challenge_missing"))?.into())
     }
 
-    /// Lock the account and use the challenge up, if it is still good for both. Also
-    /// returns the tries counted at it.
+    /// Lock the account and use the challenge up, if it is still good for both.
     pub(super) async fn claim_challenge(
         &self,
         conn: &mut PgConnection,
-        caller: &Caller,
+        owner: Owner<'_>,
         id: Uuid,
         account: Uuid,
         waiting: &[Waiting],
-    ) -> Result<(LockedAccount, i32), Stop> {
+    ) -> Result<Claimed, Stop> {
         let locked = LockedAccount::lock(conn, account)
             .await?
             .ok_or_else(|| invalid("account_missing"))?;
-        let attempts: Option<i32> = sqlx::query_scalar(
+        let (browser, session) = self.owner(owner)?;
+        let used: Option<(Json<Kept>, DateTime<Utc>)> = sqlx::query_as(
             "DELETE FROM auth.state \
-             WHERE id = $1 AND state_type = ANY ($2) AND state ->> 'browser' = $3 \
+             WHERE id = $1 AND state_type = ANY ($2) \
+               AND state ->> 'browser' IS NOT DISTINCT FROM $3 \
+               AND session_id IS NOT DISTINCT FROM $6 \
                AND user_id = $4 AND security_version = $5 AND expires_at > clock_timestamp() \
-             RETURNING (state ->> 'attempts')::int",
+             RETURNING state, expires_at",
         )
         .bind(id.into_inner())
         .bind(kinds(waiting))
-        .bind(self.browser(caller)?)
+        .bind(browser)
         .bind(account.into_inner())
         .bind(locked.security_version)
+        .bind(session)
         .fetch_optional(conn)
         .await?;
-        let attempts = attempts.ok_or_else(|| invalid("challenge_no_longer_open"))?;
-        Ok((locked, attempts))
+        let (Json(kept), expires_at) = used.ok_or_else(|| invalid("challenge_no_longer_open"))?;
+        Ok(Claimed {
+            locked,
+            kept,
+            expires_at,
+        })
     }
 }
 
-struct Challenge {
+pub(super) struct Challenge {
     account: Uuid,
     waiting: Waiting,
 }

@@ -48,6 +48,7 @@ Primary:
 - [`rust/crates/underlay-auth/src/webauthn/mod.rs`](../../../rust/crates/underlay-auth/src/webauthn/mod.rs)
 - [`rust/crates/underlay-auth/src/accounts/mod.rs`](../../../rust/crates/underlay-auth/src/accounts/mod.rs)
 - [`rust/crates/underlay-auth/src/accounts/start.rs`](../../../rust/crates/underlay-auth/src/accounts/start.rs), the one function that starts a session
+- [`rust/crates/underlay-auth/src/accounts/authenticator_setup.rs`](../../../rust/crates/underlay-auth/src/accounts/authenticator_setup.rs), turning an authenticator on and off
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/migrations/0005_password_cost_index.sql`](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
@@ -350,8 +351,8 @@ Core contract:
 
 Rules:
 
-- storage and encryption of TOTP secrets are app-owned until
-  [Account Flows](#account-flows) step 6
+- storage and encryption of TOTP secrets belong to [Account Flows](#account-flows). An app
+  that uses only these parts owns its own
 - replay resistance and time-window rules are part of the shared primitive
   contract
 - second-factor verification results map into shared `AuthError` vocabulary
@@ -578,7 +579,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 5 are built.
+Status: decided 2026-12-22. Steps 1 to 6 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -662,7 +663,7 @@ These changes raise the version in their own transaction:
 | Change | Sessions |
 | --- | --- |
 | Password changed or reset | All end |
-| Password, passkey, authenticator or Google link removed by its owner | Stay. If it was a second factor, the others become basic |
+| Password, passkey, authenticator or Google link removed by its owner | Stay. If it was a second factor, the others become basic. So does this one if no second factor is left and the policy is not `WhenEnrolled` |
 | Address changed by its owner | Stay |
 | Address changed, or two-factor reset, by support | All end |
 | [First proof](#unproved-addresses) of an address on an existing account | All earlier ones end |
@@ -1164,7 +1165,9 @@ sign-in: `password proved` → `waiting for code` → `signed in`, or `expired`,
   15-minute challenge → one correct code turns it on and returns 10 recovery
   codes once. The challenge is tied to the account and to the session, or the sign-in
   challenge, that opened it. Finish checks the policy, the set-up window and what is
-  enrolled again.
+  enrolled again. The first code is then used up. A proof is spent at the start. Starting
+  again in a session replaces the challenge. At sign-in it replaces only the secret, and
+  the time and tries left stay as they were.
 - **On or off.** An authenticator is on once its first code was accepted. One that was
   never finished is off, and the next set-up replaces it. If its replay record is
   missing, the reply is a storage failure, never "off".
@@ -1182,7 +1185,12 @@ sign-in: `password proved` → `waiting for code` → `signed in`, or `expired`,
   not a session. Adding a method finishes the sign-in. This works only while the
   [set-up window](#flow-first-enrolment-from-an-emailed-code) is open, whatever
   `factor_setup` says. `ForAreas` enrols inside a session instead.
-- **Turn off.** Needs an action proof.
+- **Turn off.** Needs an action proof. It takes the recovery codes with it.
+- **Recovery code used.** The person is told by email, with how many are left. New ones
+  come only with a new set-up: turn it off, then on again.
+- **Lost phone.** A recovery code signs the person in, and another earns the proof to turn
+  the authenticator off. Where that is refused as the last second factor, they add a
+  passkey first, or ask for a support reset.
 
 | Refusal | When |
 | --- | --- |
@@ -1211,6 +1219,8 @@ code, so the reply does not say which kind was tried.
 | Skipping the step with a request flag | A flag can only ask for more, never less |
 | Using first set-up to get round the rule | Needs nothing enrolled and an open window. A reset by code opens no window, and leaves a second factor on |
 | Finishing an old invitation or set-up | The window closes. Only support opens it again, after an identity check |
+| Guessing the first code of a set-up | 5 tries per challenge. A right guess gives nothing that starting it did not |
+| Reading stored secrets | Encrypted with a key kept outside the database. Plain text is refused |
 | Finishing set-up from another session | The challenge belongs to one session or sign-in |
 | Taking over the mailbox | `email_as_second_factor` is `Never` by default, so codes alone cannot stand in for the second factor |
 
@@ -1487,7 +1497,7 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
   satisfy the policy, including any second factor it asks for. Turning off an
   authenticator is exempt, because it is not a way in by itself.
 - **Last second factor:** cannot be removed if the policy needs one that email
-  cannot replace. Add another first.
+  cannot replace. Add another first. An emailed code replaces one only beside a password.
 - **Change address:** a fresh sign-in, an `email_change` action proof from a method
   already on the account, a code to the new address, and `If-Match` on the account.
   The old address gets a notice. (Tom, 2026-12-22.)
@@ -2215,30 +2225,34 @@ pub enum FlowError {
 `Accounts<P>` is built once from pool, keys, settings and product. `with_mailer` adds the
 mailer and the secret that hides addresses in the limit keys; without it, every code
 method is `Unavailable`. `with_authenticator` adds the key and settings that authenticators
-were set up with; without it, a sign-in that must check one is `Unavailable`. Each method takes a `Caller`:
+use; without it, whatever must set one up or check one is `Unavailable`.
+`encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
+and fails if the key does not open the rest. Each flow method takes a `Caller`:
 
 - `email_entry_start`, `email_entry_finish`; `verify_email_start`,
   `verify_email_finish`
 - `password_sign_in`, `second_factor`, `second_factor_by_email`
 - `passkey_start`, `passkey_finish`, `google_start`, `google_finish`,
   `google_confirm`
-- `raise_start`, `raise_finish`, and `require_second_factor` for guards
+- `raise_by_authenticator`; `raise_by_email_start`, `raise_by_email_finish`; for passkeys,
+  `raise_start`, `raise_finish`; and `require_second_factor` for guards
 - `refresh`, `sign_out`, `sign_out_everywhere`, `sessions`, `end_session`
 - `request_code`, `request_new_address_code`, `resend_login_code`, `send_reset_code`,
   `check_code`, `contact_confirm_start`, `contact_confirm_check`
-- `prove` (gives an action proof), in parts until steps 5 to 7: `prove_by_code`, and
-  `give_proof` for a password, authenticator or passkey the product checked
+- `prove` (gives an action proof), in parts: `prove_by_code`, `prove_by_authenticator`, and
+  `give_proof` for a password or passkey the product checked
 - `set_password`, `reset_start`, `reset_verify`, `reset_finish`. Until step 8 the product
   finishes with `claim_reset_proof`
-- `add_*` and `remove_*` for passkey, authenticator and Google; `change_email_*`
+- `start_authenticator`, `finish_authenticator`; `start_authenticator_at_sign_in`,
+  `finish_authenticator_at_sign_in`; `remove_authenticator`
+- `add_*` and `remove_*` for passkey and Google; `change_email_*`
 - `google_status`: linked or not, address and date; never tokens
 - `in_tx` forms for the product's admin work: `create_account`, `suspend`,
   `roles_changed`, `open_factor_setup`, `change_email`, `unlock`,
   `reset_two_factor`, `end_sessions`, `address_proved`
 - `open_factor_setup_for_existing`, once at [adoption](#flow-first-enrolment-from-an-emailed-code)
-- until steps 6 and 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
-  `second_factor_added`, around the product's own code that stores an authenticator or
-  passkey. `factor_setup_account` says whose set-up challenge it is
+- until step 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
+  `second_factor_added`, around the product's own code that stores a passkey. `factor_setup_account` says whose set-up challenge it is
 
 The `in_tx` forms return what they changed, so the product can audit it: whether
 the account was locked, which factors were removed or found, how many passkeys, the
@@ -2296,8 +2310,8 @@ see.
 
 `underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends every
 kind through `send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages):
-a code for as long as it works, and the address-verified and method-added notices, which
-have no code and no expiry of their own, for ten minutes. All get the same stops, restore
+a code for as long as it works, and the address-verified, method-added, method-removed and
+recovery-code-used notices, which have no code and no expiry of their own, for ten minutes. All get the same stops, restore
 hold, pause and outcomes as other service mail. A notice is not queued, so a crash after
 the change is committed and before the provider takes it loses the notice and nothing sends
 it again. That is acceptable because a notice reports a change that has already happened
@@ -2530,8 +2544,6 @@ New tests, in Underlay, on real Postgres:
 - schema check: missing column, missing index, plural names, a leftover uniqueness rule
   on the address
 - a session ended by writing only `is_active` or only `status` is not live
-- each product's previous build against the new schema, for each migration except a
-  rename
 - a browser test of each flow with a virtual passkey device
 
 ### Security Review
@@ -2593,14 +2605,11 @@ steps in order. A step for a method its policy turns off needs nothing from it. 
 product with no live users goes first where there is one.
 
 **The gate for each step** is the adopting product's local stack with replayed
-data: its own auth tests pass, a person signs in by each method, and the way back
-is tried. If a hosted environment exists by then, use it as well.
+data: its own auth tests pass, and a person signs in by each method. If a hosted environment exists by then, use it as well.
 
-**The way back** is the same each time: redeploy the product's previous build. It
-works because a step only adds to the schema or loosens it, keeps paths, replies,
-tokens and cookies the same, and drops no table until step 11. Sessions survive in
-both directions. No second code path or switch is kept in the product. The rename
-in step 1 is [the exception](#stored-shapes).
+**No previous build to live beside.** No planned adopter has live users, so from step 6
+on nothing is built or proved to run beside the build before it, or to go back to it. No
+second code path or switch is kept in the product. (Tom, 2026-12-23.)
 
 **Compare before and after each step:** sign-ins and refusals by method, server
 errors on auth routes, sessions ended by reason, codes sent against codes used.
@@ -2614,7 +2623,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 3. Codes (built) | One code store, `contact_confirm`, reset request and code check, action proofs, mailer, code clean-up | Web apps learn attempt IDs first. Moves every code except email entry, including its own `product.*` purposes |
 | 4. Email entry (built) | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in (built) | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
-| 6. Authenticator | Set-up, recovery codes, secret encryption, raise by code | Set-up and turning off |
+| 6. Authenticator (built) | Set-up, recovery codes, turning off, secret encryption, raise and `prove` by code | Set-up and turning off. Encrypts stored secrets at start-up |
 | 7. Passkeys | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google | Link, create, sign in, status, disconnect | Google routes |
@@ -2654,34 +2663,31 @@ Notes:
 - **Step 4** adds the unproved-address rule and applies it to email entry. Reset
   moves in step 8 and Google in step 9. Until then the product's own code for both
   calls [`address_proved`](#unproved-addresses).
-- **Step 5** is the first to enforce the set-up window. From then until steps 6 and 7,
-  a product's own authenticator and passkey code calls the same check, through
-  `add_factor_in_session` or `add_factor_at_sign_in`. The previous build does not look at
-  the window, so going back locks nobody out.
+- **Step 5** is the first to enforce the set-up window. From then until step 7, a
+  product's own passkey code calls the same check, through `add_factor_in_session` or
+  `add_factor_at_sign_in`.
 - **Step 4, one release.** Email entry moves together with the product's reset and Google
   code, so every first proof follows the same rule from then on.
-- **Step 4, adding methods.** Until steps 6 to 9, the product's own code that adds a method
-  calls `may_add_method` first in the transaction that stores it. From step 5, an
-  authenticator or passkey goes through `add_factor_in_session` instead. Either locks the
+- **Step 4, adding methods.** Until steps 7 to 9, the product's own code that adds a method
+  calls `may_add_method` first in the transaction that stores it. From step 5, a
+  passkey goes through `add_factor_in_session` instead. Either locks the
   account, then refuses a session that is no longer live and an address that is not
   verified. Checking the session only before the lock lets a request that was waiting
   add a method just after the owner's first proof.
-- **Step 4, removed methods.** A first proof deletes them until step 2 of contract 063
-  brings `auth.removed_credential`.
+- **Steps 4 and 6, removed methods.** A first proof, and turning off an authenticator,
+  delete them until step 2 of contract 063 brings `auth.removed_credential`.
 - **Step 4, other registration routes.** Everything that calls one, including tests
   and scripts, moves first in a change of its own. A product may have closed the
   route before this step; either order works.
-- **Step 6, way back:** the previous build needs the encryption key, which step 1
-  confirms. State helpers that passkeys and Google share stay in the product until
-  step 9.
+- **Step 6** encrypts authenticator secrets only. State helpers that passkeys and Google
+  share stay in the product until step 9.
 - **Step 8** needs web apps able to ask for a proof, by its own purpose, before the
   server moves. The same goes for adding and removing methods in steps 6, 7 and 9.
 - **Step 9** reads the hosted domain, and sets the browser cookie at start.
 - **Step 10.** A browser app that keeps its refresh token in the page moves to the
   cookie when it adopts the shared handlers.
 - **Step 11** starts once step 10 has passed its gate and Review B has no open
-  serious finding. The dropped tables hold only expired codes and counts, so the
-  way back is to create them empty.
+  serious finding. The dropped tables hold only expired codes and counts.
 
 Steps 3 and 5 carry the most risk: they touch every sign-in with a code or
 password. Ship each alone.

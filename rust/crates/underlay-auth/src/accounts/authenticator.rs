@@ -1,4 +1,5 @@
-//! Checking a code from an authenticator, or a recovery code in its place.
+//! Checking a code from an authenticator, or a recovery code in its place, and keeping
+//! its secret encrypted.
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -6,18 +7,39 @@ use std::time::SystemTime;
 use sqlx::{types::Json, PgConnection};
 use underlay_core::{RawUuid, Uuid};
 
+use super::live::Enrolled;
+use super::mailer::{AccountMessage, MessageContent};
 use super::product::AccountProduct;
 use super::proofs::AuthenticatorProof;
 use super::refusal::{refused, Stop};
-use super::service::Accounts;
-use super::types::FlowError;
+use super::service::{Accounts, LockedAccount};
+use super::types::{Caller, FlowError};
 use crate::totp::{TotpError, TotpService};
 use crate::{AuthError, SecretCipher};
 
+/// Some older code marks a secret in plain text with this.
+const PLAIN: &str = "plain:";
+
 /// What [`Accounts::with_authenticator`] adds.
 pub(super) struct AuthenticatorParts {
-    totp: TotpService,
-    cipher: SecretCipher,
+    pub totp: TotpService,
+    pub cipher: SecretCipher,
+}
+
+/// What was typed, once it is used up.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Used {
+    Code,
+    RecoveryCode { left: usize },
+}
+
+impl Used {
+    pub(super) fn proof(self) -> AuthenticatorProof {
+        match self {
+            Self::Code => AuthenticatorProof::Code,
+            Self::RecoveryCode { .. } => AuthenticatorProof::RecoveryCode,
+        }
+    }
 }
 
 /// An authenticator that is on. The last two are null if its replay record is gone.
@@ -30,14 +52,127 @@ struct Stored {
 }
 
 impl<P: AccountProduct> Accounts<P> {
-    /// Let sign-in check authenticator codes. Pass the service and key the product
-    /// already sets authenticators up with.
+    /// Let authenticators be set up and checked. If the product has some already, pass
+    /// the settings and key they were set up with.
     ///
-    /// Without it, a sign-in that has to check one is [`FlowError::Unavailable`].
+    /// Stop start-up if the key is not set. Without this, whatever has to set one up or
+    /// check one is [`FlowError::Unavailable`]. A secret stored in plain text is refused
+    /// too, whatever `cipher` allows: see
+    /// [`encrypt_authenticator_secrets`](Self::encrypt_authenticator_secrets).
     #[must_use]
     pub fn with_authenticator(mut self, totp: TotpService, cipher: SecretCipher) -> Self {
+        let cipher = cipher.with_plain_migration(false);
         self.authenticator = Some(Arc::new(AuthenticatorParts { totp, cipher }));
         self
+    }
+
+    pub(super) fn authenticator(&self) -> Result<&AuthenticatorParts, AuthError> {
+        self.authenticator.as_deref().ok_or_else(|| {
+            AuthError::Internal("authenticators need `Accounts::with_authenticator`".into())
+        })
+    }
+
+    /// Check that the key opens every authenticator secret stored, then encrypt those
+    /// stored in plain text. Returns how many it encrypted.
+    ///
+    /// Call it at start-up, before anyone is served, and stop if it fails. It changes one
+    /// row at a time, so after an interruption run it again. Once nothing is left it only
+    /// checks the key.
+    ///
+    /// It takes Base32 text, with or without `plain:` before it. It also deletes
+    /// authenticators that were never finished.
+    ///
+    /// # Errors
+    ///
+    /// [`FlowError::Unavailable`] if there is no key, the key does not open a stored
+    /// secret, or something else is stored where a secret should be. Nothing is
+    /// encrypted unless every row passes. Print it with `{:?}` to see why: that names the
+    /// row in `auth.credential`, never what is in it.
+    pub async fn encrypt_authenticator_secrets(&self) -> Result<u64, FlowError> {
+        let parts = self.authenticator().map_err(FlowError::Unavailable)?;
+        sqlx::query("DELETE FROM auth.credential WHERE type = 'totp' AND NOT verified")
+            .execute(&self.pool)
+            .await
+            .map_err(Stop::from)?;
+        let mut plain = Vec::new();
+        let mut after = None;
+        loop {
+            let page: Vec<(RawUuid, String)> = sqlx::query_as(
+                "SELECT id, secret_encrypted FROM auth.credential \
+                 WHERE type = 'totp' AND ($1::uuid IS NULL OR id > $1) ORDER BY id LIMIT 500",
+            )
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(Stop::from)?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = Some(*last);
+            for (id, stored) in page {
+                if parts.is_plain(id, &stored)? {
+                    plain.push(id);
+                }
+            }
+        }
+        let mut encrypted = 0;
+        for id in plain {
+            encrypted += self.encrypt_secret(parts, id).await?;
+        }
+        Ok(encrypted)
+    }
+
+    /// Only if it is still what was read, because it may have been encrypted or replaced.
+    async fn encrypt_secret(
+        &self,
+        parts: &AuthenticatorParts,
+        id: RawUuid,
+    ) -> Result<u64, FlowError> {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT secret_encrypted FROM auth.credential WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(Stop::from)?;
+        let Some(stored) = stored else {
+            return Ok(0);
+        };
+        if !parts.is_plain(id, &stored)? {
+            return Ok(0);
+        }
+        let secret = stored.strip_prefix(PLAIN).unwrap_or(&stored);
+        let encrypted = parts
+            .cipher
+            .encrypt(secret)
+            .map_err(FlowError::Unavailable)?;
+        let changed = sqlx::query(
+            "UPDATE auth.credential SET secret_encrypted = $3, updated_at = now() \
+             WHERE id = $1 AND secret_encrypted = $2",
+        )
+        .bind(id)
+        .bind(&stored)
+        .bind(encrypted)
+        .execute(&self.pool)
+        .await
+        .map_err(Stop::from)?;
+        Ok(changed.rows_affected())
+    }
+
+    /// Tell the person that a recovery code was used, if that is what it was. Call it
+    /// after the commit.
+    pub(super) fn tell_of_recovery_code(
+        &self,
+        locked: &LockedAccount,
+        used: Used,
+    ) -> Result<(), FlowError> {
+        match used {
+            Used::Code => Ok(()),
+            Used::RecoveryCode { left } => self.send_behind_the_reply(AccountMessage {
+                account: Some(locked.id),
+                address: locked.address.clone(),
+                content: MessageContent::RecoveryCodeUsed { left },
+            }),
+        }
     }
 
     /// Count a guess at an account's authenticator or recovery codes, and commit it.
@@ -58,7 +193,7 @@ impl<P: AccountProduct> Accounts<P> {
         conn: &mut PgConnection,
         account: Uuid,
         typed: &str,
-    ) -> Result<AuthenticatorProof, Stop> {
+    ) -> Result<Used, Stop> {
         let invalid = |reason| Stop::from(refused("auth.2fa_invalid", reason));
         let stored: Option<Stored> = sqlx::query_as(
             r#"
@@ -72,9 +207,7 @@ impl<P: AccountProduct> Accounts<P> {
         .fetch_optional(&mut *conn)
         .await?;
         let stored = stored.ok_or_else(|| invalid("no_authenticator"))?;
-        let parts = self.authenticator.as_ref().ok_or_else(|| {
-            AuthError::Internal("authenticator codes need `Accounts::with_authenticator`".into())
-        })?;
+        let parts = self.authenticator()?;
         let (Some(last), Some(Json(recovery))) = (stored.last_counter, stored.backup_code_hashes)
         else {
             return Err(AuthError::Internal("an authenticator has no replay record".into()).into());
@@ -89,9 +222,9 @@ impl<P: AccountProduct> Accounts<P> {
         );
         // Both updates are conditional, because the product's own code may use a code up
         // without the account's lock.
-        let (proof, used) = match verified {
+        let used = match verified {
             Ok(step) => {
-                let used = sqlx::query(
+                let moved = sqlx::query(
                     "UPDATE auth.totp_credential SET last_counter = $2 \
                      WHERE credential_id = $1 AND last_counter < $2",
                 )
@@ -99,7 +232,7 @@ impl<P: AccountProduct> Accounts<P> {
                 .bind(i64::try_from(step.counter).unwrap_or(i64::MAX))
                 .execute(&mut *conn)
                 .await?;
-                (AuthenticatorProof::Code, used)
+                (moved.rows_affected() == 1).then_some(Used::Code)
             }
             Err(TotpError::InvalidSecret) => {
                 let error = AuthError::Internal("an authenticator's secret is not valid".into());
@@ -110,25 +243,72 @@ impl<P: AccountProduct> Accounts<P> {
                     .totp
                     .verify_backup_code(typed, &recovery)
                     .map_err(|_| invalid("authenticator_code_wrong"))?;
-                let used = sqlx::query(
+                let left: Option<i32> = sqlx::query_scalar(
                     "UPDATE auth.totp_credential \
                      SET backup_code_hashes = backup_code_hashes - $2 \
-                     WHERE credential_id = $1 AND backup_code_hashes ? $2",
+                     WHERE credential_id = $1 AND backup_code_hashes ? $2 \
+                     RETURNING jsonb_array_length(backup_code_hashes)",
                 )
                 .bind(stored.id)
                 .bind(&recovery[place])
-                .execute(&mut *conn)
+                .fetch_optional(&mut *conn)
                 .await?;
-                (AuthenticatorProof::RecoveryCode, used)
+                left.map(|left| Used::RecoveryCode {
+                    left: usize::try_from(left).unwrap_or_default(),
+                })
             }
         };
-        if used.rows_affected() == 0 {
-            return Err(invalid("authenticator_code_used"));
-        }
+        let used = used.ok_or_else(|| invalid("authenticator_code_used"))?;
         sqlx::query("UPDATE auth.credential SET last_used_at = now() WHERE id = $1")
             .bind(stored.id)
             .execute(conn)
             .await?;
-        Ok(proof)
+        Ok(used)
+    }
+}
+
+impl AuthenticatorParts {
+    /// Whether a stored secret is in plain text. An error if it is neither that nor
+    /// encrypted with this key.
+    fn is_plain(&self, id: RawUuid, stored: &str) -> Result<bool, FlowError> {
+        let failed = |what: &str| {
+            let message = format!("authenticator {id}: {what}");
+            FlowError::Unavailable(AuthError::Internal(message))
+        };
+        if SecretCipher::is_encrypted(stored) {
+            return match self.cipher.decrypt(stored) {
+                Ok(_) => Ok(false),
+                Err(_) => Err(failed("this key does not open its secret")),
+            };
+        }
+        let secret = stored.strip_prefix(PLAIN).unwrap_or(stored);
+        match self.totp.decode_secret(secret) {
+            Ok(bytes) if !bytes.is_empty() => Ok(true),
+            _ => Err(failed("what is stored is not a secret")),
+        }
+    }
+}
+
+/// `auth.2fa_not_set_up` unless an authenticator is on.
+pub(super) async fn needs_authenticator(
+    conn: &mut PgConnection,
+    account: Uuid,
+) -> Result<(), Stop> {
+    if Enrolled::read(conn, account).await?.authenticator {
+        Ok(())
+    } else {
+        Err(refused("auth.2fa_not_set_up", "no_authenticator").into())
+    }
+}
+
+/// Inside a session, a refused code is worth a line in the log.
+pub(super) fn log_refused<T>(caller: &Caller, account: Uuid, result: &Result<T, FlowError>) {
+    if let Err(error @ FlowError::Refused(_)) = result {
+        tracing::warn!(
+            request_id = %caller.request_id,
+            user_id = %account,
+            refusal = %error,
+            "an authenticator or recovery code was refused"
+        );
     }
 }
