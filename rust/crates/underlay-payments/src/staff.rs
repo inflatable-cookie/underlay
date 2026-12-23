@@ -5,9 +5,12 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::error::PaymentResult;
+use crate::read::UNREAD;
 use crate::receive::EventId;
+use crate::rows::{self, Lock};
 use crate::settings::AccountName;
-use crate::words::EventStatus;
+use crate::view::{PaymentView, RecordRef};
+use crate::words::{Attention, EventStatus, PaymentStatus};
 use crate::Payments;
 
 /// Who asked for a change.
@@ -37,6 +40,9 @@ pub struct EventFilter {
     pub kind: Option<String>,
     /// Exactly this event, by Stripe's ID.
     pub event_id: Option<String>,
+    /// Only those that old code finished and we have not read. They keep the
+    /// hook off: see [`Payments::moving`].
+    pub unread: bool,
 }
 
 /// One stored event. It holds no personal data and no event body.
@@ -59,7 +65,7 @@ pub struct EventRow {
     pub reason: Option<String>,
     pub attempts: i32,
     pub next_attempt_at: Option<DateTime<Utc>>,
-    /// When our own payment rows came to include it. Empty in step 1.
+    /// When our own payment rows came to include it.
     pub settled_at: Option<DateTime<Utc>>,
     pub payment_id: Option<Uuid>,
     /// When Stripe says it happened. Nothing is ordered by it.
@@ -90,19 +96,27 @@ impl Payments {
         limit: u32,
         offset: u64,
     ) -> PaymentResult<EventPage> {
-        const MATCHES: &str = "FROM payment.provider_event e
+        let matches = format!(
+            "FROM payment.provider_event e
              JOIN payment.account a ON a.id = e.account_id
              WHERE ($1::text IS NULL OR a.name = $1)
                  AND ($2::text IS NULL OR e.status = $2)
                  AND ($3::text IS NULL OR e.kind = $3)
-                 AND ($4::text IS NULL OR e.event_id = $4)";
+                 AND ($4::text IS NULL OR e.event_id = $4)
+                 {}",
+            if filter.unread {
+                format!("AND {UNREAD}")
+            } else {
+                String::new()
+            }
+        );
         let account = filter.account.as_ref().map(AccountName::as_str);
         let status = filter.status.map(EventStatus::as_str);
         let rows = format!(
             "SELECT e.id, a.name AS account, e.event_id, e.kind, e.object_id, e.source, e.status,
                     e.reason, e.attempts, e.next_attempt_at, e.settled_at, e.payment_id,
                     e.occurred_at, e.received_at
-             {MATCHES} ORDER BY e.received_at DESC, e.id DESC LIMIT $5 OFFSET $6"
+             {matches} ORDER BY e.received_at DESC, e.id DESC LIMIT $5 OFFSET $6"
         );
         let events = sqlx::query_as(sqlx::AssertSqlSafe(rows))
             .bind(account)
@@ -114,7 +128,7 @@ impl Payments {
             .fetch_all(&self.inner.pool)
             .await?;
         let total: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {MATCHES}")))
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {matches}")))
                 .bind(account)
                 .bind(status)
                 .bind(&filter.kind)
@@ -126,4 +140,77 @@ impl Payments {
             total: total.unsigned_abs(),
         })
     }
+
+    /// List payments for staff, newest first. A page holds at most 200. The
+    /// product decides who may see it, and can compare it with its own rows
+    /// before it switches over.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer.
+    pub async fn list_payments(
+        &self,
+        filter: &PaymentFilter,
+        limit: u32,
+        offset: u64,
+    ) -> PaymentResult<PaymentPage> {
+        const MATCHES: &str = "FROM payment.payment p
+             JOIN payment.account a ON a.id = p.account_id
+             WHERE ($1::text IS NULL OR a.name = $1)
+                 AND ($2::text IS NULL OR p.status = $2)
+                 AND ($3::text IS NULL OR $3 = ANY (p.attention))
+                 AND ($4::text IS NULL OR (p.record_kind = $4 AND p.record_id = $5))";
+        let account = filter.account.as_ref().map(AccountName::as_str);
+        let status = filter.status.map(PaymentStatus::as_str);
+        let flag = filter.flag.as_ref().map(ToString::to_string);
+        let record = filter.record.as_ref();
+        let mut conn = self.inner.pool.acquire().await?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT p.id {MATCHES} ORDER BY p.created_at DESC, p.id DESC LIMIT $6 OFFSET $7"
+        )))
+        .bind(account)
+        .bind(status)
+        .bind(&flag)
+        .bind(record.map(RecordRef::kind))
+        .bind(record.map(RecordRef::id))
+        .bind(i64::from(limit.min(MAX_PAGE)))
+        .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+        .fetch_all(&mut *conn)
+        .await?;
+        let total: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {MATCHES}")))
+                .bind(account)
+                .bind(status)
+                .bind(&flag)
+                .bind(record.map(RecordRef::kind))
+                .bind(record.map(RecordRef::id))
+                .fetch_one(&mut *conn)
+                .await?;
+        let mut rows = rows::load(&mut conn, ids.iter().copied(), Lock::No).await?;
+        Ok(PaymentPage {
+            payments: (ids.iter())
+                .filter_map(|id| rows.remove(id))
+                .map(|row| row.view)
+                .collect(),
+            total: total.unsigned_abs(),
+        })
+    }
+}
+
+/// Which payments to list. The default is all of them.
+#[derive(Debug, Clone, Default)]
+pub struct PaymentFilter {
+    pub account: Option<AccountName>,
+    pub status: Option<PaymentStatus>,
+    pub flag: Option<Attention>,
+    /// Every payment for this record, whatever its purpose.
+    pub record: Option<RecordRef>,
+}
+
+/// A page of payments, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentPage {
+    pub payments: Vec<PaymentView>,
+    /// How many match the filter in all.
+    pub total: u64,
 }

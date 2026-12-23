@@ -1,0 +1,519 @@
+//! What is paid, settled and kept.
+
+use serde_json::json;
+
+use super::objects::{
+    applied, credit_note, dispute, intent, invoice, refund, session, with, MADE_AT,
+};
+use super::shop::{expected, flags, gbp, has_access, kept, paid_session, Shop};
+use crate::{AmountRule, DisputeStage, DisputeStatus, PaymentStatus, RefundStatus};
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_checkout_is_paid_once_and_told_once() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    assert_eq!(shop.order("o1").await, (false, 0));
+    shop.pay(id, "cs_1", "pi_1").await;
+
+    let view = shop.view(id).await;
+    assert_eq!(view.status, PaymentStatus::Paid);
+    assert!(view.is_settled() && view.flags.is_empty(), "{view:?}");
+    assert_eq!(kept(&view), 5000);
+    assert_eq!(view.paid_at.unwrap().timestamp(), MADE_AT + 60);
+    assert_eq!(shop.order("o1").await, (true, 1));
+    let told = shop.told().await.len();
+
+    // More events about the same thing change nothing.
+    for kind in ["payment_intent.succeeded", "payment_intent.created"] {
+        shop.send(kind, json!({ "id": "pi_1" })).await;
+    }
+    shop.send("charge.succeeded", json!({ "id": "ch_pi_1" }))
+        .await;
+    shop.run_jobs().await;
+    assert_eq!(shop.told().await.len(), told);
+    assert_eq!(shop.order("o1").await, (true, 1));
+    shop.assert_settled().await;
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn refunds_lower_what_is_kept_until_they_fail() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.pay(id, "cs_1", "pi_1").await;
+    for (name, amount, status, left) in [
+        ("re_1", 1000, "pending", 4000),
+        ("re_1", 1000, "succeeded", 4000),
+        ("re_2", 4000, "requires_action", 0),
+        ("re_2", 4000, "canceled", 4000),
+        ("re_1", 1000, "failed", 5000),
+        ("re_3", 5000, "succeeded", 0),
+        ("re_3", 5000, "failed", 5000),
+    ] {
+        let kind = "refund.updated";
+        shop.happen(kind, refund(name, "pi_1", amount, status))
+            .await;
+        shop.run_jobs().await;
+        let view = shop.view(id).await;
+        assert_eq!(kept(&view), left, "{name} {status}");
+        assert_eq!(shop.order("o1").await.0, left == 5000, "{name} {status}");
+        // It was still paid as asked.
+        assert!(view.is_settled());
+    }
+    assert_eq!(shop.view(id).await.refunds.len(), 3);
+
+    // One we do not understand counts, and is flagged.
+    shop.happen("refund.updated", refund("re_3", "pi_1", 5000, "parked"))
+        .await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (kept(&view), flags(&view)),
+        (0, vec!["unknown_status".into()])
+    );
+    assert_eq!(view.refunds[2].status, RefundStatus::Pending);
+    assert_eq!(shop.alerts.take(), ["payments.unknown_status"]);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_payment_refunded_in_the_same_read_gives_no_access() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.stripe.put(refund("re_1", "pi_1", 5000, "succeeded"));
+    shop.pay(id, "cs_1", "pi_1").await;
+    let view = shop.view(id).await;
+    assert!(view.is_settled());
+    assert_eq!(kept(&view), 0);
+    assert_eq!(shop.order("o1").await, (false, 0));
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn disputes_hold_money_until_they_are_won() {
+    use {DisputeStage as Stage, DisputeStatus as Status};
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.pay(id, "cs_1", "pi_1").await;
+    for (status, stage, ours, left) in [
+        ("warning_needs_response", Stage::Inquiry, Status::Open, 5000),
+        ("warning_under_review", Stage::Inquiry, Status::Open, 5000),
+        ("warning_closed", Stage::Inquiry, Status::Closed, 5000),
+        ("needs_response", Stage::Dispute, Status::Open, 0),
+        ("under_review", Stage::Dispute, Status::Open, 0),
+        ("lost", Stage::Dispute, Status::Lost, 0),
+        ("appeal_under_review", Stage::Dispute, Status::Open, 0),
+        ("won", Stage::Dispute, Status::Won, 5000),
+        ("prevented", Stage::Dispute, Status::Closed, 5000),
+        ("invented", Stage::Dispute, Status::Open, 0),
+    ] {
+        shop.happen(
+            "charge.dispute.updated",
+            dispute("dp_1", "pi_1", 5000, status),
+        )
+        .await;
+        shop.run_jobs().await;
+        let view = shop.view(id).await;
+        let found = (view.disputes[0].stage, view.disputes[0].status);
+        assert_eq!((found, kept(&view)), ((stage, ours), left), "{status}");
+        assert_eq!(view.disputes[0].provider_status, status);
+        assert_eq!(shop.order("o1").await.0, left == 5000, "{status}");
+    }
+    // Two at once: one lost for part of it, and one in another currency, which
+    // cannot be compared.
+    shop.stripe.put(dispute("dp_1", "pi_1", 2000, "lost"));
+    shop.happen(
+        "charge.dispute.created",
+        dispute("dp_2", "pi_1", 100, "won"),
+    )
+    .await;
+    shop.run_jobs().await;
+    assert_eq!(kept(&shop.view(id).await), 3000);
+    let other = with(
+        dispute("dp_2", "pi_1", 100, "needs_response"),
+        json!({ "currency": "eur" }),
+    );
+    shop.happen("charge.dispute.updated", other).await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (kept(&view), flags(&view)),
+        (0, vec!["currency_differs".into()])
+    );
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn less_than_asked_or_another_currency_is_never_settled() {
+    let shop = Shop::open().await;
+    for (order, change, currency, flag) in [
+        (
+            "o1",
+            json!({ "amount_received": 4999 }),
+            "gbp",
+            "amount_differs",
+        ),
+        (
+            "o2",
+            json!({ "currency": "jpy" }),
+            "jpy",
+            "currency_differs",
+        ),
+        (
+            "o3",
+            json!({ "amount_received": 5001 }),
+            "gbp",
+            "paid_twice",
+        ),
+    ] {
+        let (cs, pi) = (format!("cs_{order}"), format!("pi_{order}"));
+        let id = shop.checkout(order, &cs).await;
+        shop.stripe
+            .put(with(intent(&pi, "succeeded", 5000), change));
+        let paid = with(paid_session(&cs, &id, &pi), json!({ "currency": currency }));
+        shop.happen("checkout.session.completed", paid).await;
+        shop.run_jobs().await;
+        let view = shop.view(id).await;
+        assert_eq!(view.status, PaymentStatus::Paid);
+        assert_eq!(view.paid.as_ref().unwrap().currency, currency);
+        assert_eq!(flags(&view), [flag]);
+        // More than was asked is still paid as asked.
+        assert_eq!(view.is_settled(), order == "o3");
+        assert_eq!(has_access(&view), order == "o3");
+    }
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn up_to_needs_a_discount_to_explain_a_lower_price() {
+    let shop = Shop::open().await;
+    let ask = |order: &str| {
+        let mut new = expected(order, 5000);
+        new.amount = gbp(5000, AmountRule::UpTo);
+        new
+    };
+    for (order, received, discount, settled) in [
+        ("o1", 4000, 0, false),
+        ("o2", 4000, 1000, true),
+        ("o3", 0, 5000, true),
+    ] {
+        let id = shop.try_expect(ask(order)).await.unwrap();
+        shop.payments.may_ask(id).await.unwrap();
+        let (cs, pi) = (format!("cs_{order}"), format!("pi_{order}"));
+        // An abandoned checkout with a bigger discount explains nothing.
+        let old = with(
+            session(&format!("cs_old_{order}"), Some(&id.to_string())),
+            json!({ "status": "expired", "total_details": { "amount_discount": 5000 } }),
+        );
+        shop.happen("checkout.session.expired", old).await;
+        let paid = with(
+            paid_session(&cs, &id, &pi),
+            json!({ "total_details": { "amount_discount": discount } }),
+        );
+        let paid = if received == 0 {
+            // Stripe takes no payment at all.
+            with(
+                paid,
+                json!({ "payment_intent": null, "payment_status": "no_payment_required" }),
+            )
+        } else {
+            shop.stripe.put(intent(&pi, "succeeded", received));
+            paid
+        };
+        shop.happen("checkout.session.completed", paid).await;
+        shop.run_jobs().await;
+        let view = shop.view(id).await;
+        assert_eq!(
+            (view.is_settled(), has_access(&view)),
+            (settled, settled),
+            "{order}: {view:?}"
+        );
+        assert!(view.paid_at.is_some());
+    }
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_invoice_is_paid_in_parts_outside_stripe_and_by_credit() {
+    let shop = Shop::open().await;
+    let id = shop.expect("o1").await;
+    shop.payments.may_ask(id).await.unwrap();
+    let named = id.to_string();
+    let open = invoice("in_1", "open", Some(&named));
+    shop.happen("invoice.finalized", open.clone()).await;
+
+    // Part by card, and it is still open.
+    shop.stripe.put(intent("pi_1", "succeeded", 2000));
+    shop.happen("invoice_payment.paid", applied("in_1", "pi_1", "paid"))
+        .await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!((view.status, kept(&view)), (PaymentStatus::Open, 2000));
+
+    // A bank payment is on its way for the rest.
+    shop.stripe.put(intent("pi_2", "processing", 0));
+    shop.stripe.put(applied("in_1", "pi_2", "open"));
+    shop.send("payment_intent.processing", json!({ "id": "pi_2" }))
+        .await;
+    shop.run_jobs().await;
+    assert_eq!(shop.view(id).await.status, PaymentStatus::Processing);
+
+    // It arrives in part. The rest is marked paid outside Stripe, and by credit.
+    shop.stripe.put(intent("pi_2", "succeeded", 1000));
+    let paid = with(
+        invoice("in_1", "paid", Some(&named)),
+        json!({ "amount_paid_off_stripe": 1500, "starting_balance": -700, "ending_balance": -200 }),
+    );
+    shop.happen("invoice.paid", paid).await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(view.paid.as_ref().unwrap().amount, 4500);
+    assert_eq!((view.credit, view.paid_outside), (500, true));
+    assert!(view.is_settled() && view.flags.is_empty(), "{view:?}");
+    assert_eq!(view.paid_at.unwrap().timestamp(), MADE_AT + 90);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn credit_notes_never_count_as_money() {
+    let shop = Shop::open().await;
+    // Before payment: the invoice says paid, and nothing was taken.
+    let before = shop.expect("before").await;
+    shop.payments.may_ask(before).await.unwrap();
+    let paid = with(
+        invoice("in_1", "paid", Some(&before.to_string())),
+        json!({ "pre_payment_credit_notes_amount": 5000 }),
+    );
+    shop.stripe.put(with(
+        credit_note("cn_1", "in_1", 0, json!([])),
+        json!({ "pre_payment_amount": 5000 }),
+    ));
+    shop.happen("invoice.paid", paid).await;
+    // After payment: part refunded to the card, part given as credit.
+    let after = shop.expect("after").await;
+    shop.payments.may_ask(after).await.unwrap();
+    shop.stripe.put(intent("pi_2", "succeeded", 5000));
+    shop.stripe.put(applied("in_2", "pi_2", "paid"));
+    let paid = invoice("in_2", "paid", Some(&after.to_string()));
+    shop.happen("invoice.paid", paid.clone()).await;
+    shop.run_jobs().await;
+    let view = shop.view(before).await;
+    assert_eq!(
+        (view.status, view.is_settled()),
+        (PaymentStatus::Paid, false)
+    );
+    assert_eq!(flags(&view), ["amount_differs", "credit_note"]);
+    assert_eq!(shop.order("after").await, (true, 1));
+
+    shop.stripe.put(refund("re_2", "pi_2", 1000, "succeeded"));
+    shop.stripe.put(with(
+        paid,
+        json!({ "post_payment_credit_notes_amount": 3000 }),
+    ));
+    let refunds = json!([{ "amount_refunded": 1000, "refund": "re_2", "type": "refund" }]);
+    let note = credit_note("cn_2", "in_2", 3000, refunds);
+    shop.happen("credit_note.created", note.clone()).await;
+    shop.run_jobs().await;
+    let view = shop.view(after).await;
+    assert_eq!((view.credited_back, kept(&view)), (2000, 2000));
+    assert_eq!(flags(&view), ["credit_note"]);
+    assert_eq!(shop.order("after").await, (false, 1));
+
+    // A void note gave nothing back.
+    shop.happen(
+        "credit_note.voided",
+        with(note, json!({ "status": "void" })),
+    )
+    .await;
+    shop.run_jobs().await;
+    assert_eq!(kept(&shop.view(after).await), 4000);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn money_is_recorded_after_a_payment_ended_and_when_paid_twice() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    let named = id.to_string();
+    let expired = with(
+        session("cs_1", Some(&named)),
+        json!({ "status": "expired" }),
+    );
+    shop.happen("checkout.session.expired", expired).await;
+    shop.run_jobs().await;
+    assert_eq!(shop.view(id).await.status, PaymentStatus::Ended);
+
+    // The money comes anyway, from a checkout nobody told us of.
+    shop.stripe.put(intent("pi_2", "succeeded", 5000));
+    shop.happen(
+        "checkout.session.completed",
+        paid_session("cs_2", &id, "pi_2"),
+    )
+    .await;
+    shop.run_jobs().await;
+    assert_eq!(shop.view(id).await.status, PaymentStatus::Paid);
+    assert_eq!(shop.order("o1").await, (true, 1));
+
+    // And from another.
+    shop.stripe.put(intent("pi_3", "succeeded", 5000));
+    shop.happen(
+        "checkout.session.completed",
+        paid_session("cs_3", &id, "pi_3"),
+    )
+    .await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (kept(&view), flags(&view)),
+        (10_000, vec!["paid_twice".into()])
+    );
+    assert_eq!(shop.alerts.take(), ["payments.paid_twice"]);
+
+    // Giving one back puts it right, and access stays.
+    shop.happen("refund.created", refund("re_1", "pi_3", 5000, "pending"))
+        .await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert!(view.flags.is_empty() && has_access(&view), "{view:?}");
+    assert_eq!(shop.order("o1").await, (true, 1));
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_final_state_never_goes_back_and_a_lost_refund_is_kept() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.stripe.put(refund("re_1", "pi_1", 1000, "succeeded"));
+    shop.pay(id, "cs_1", "pi_1").await;
+    let paid_at = shop.view(id).await.paid_at;
+
+    let open = session("cs_1", Some(&id.to_string()));
+    shop.stripe
+        .put(intent("pi_1", "requires_payment_method", 0));
+    shop.happen("checkout.session.completed", open).await;
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!((view.status, view.paid_at), (PaymentStatus::Paid, paid_at));
+    assert!(!view.is_settled());
+    assert_eq!((view.refunds.len(), kept(&view)), (1, 0));
+    assert_eq!(
+        flags(&view),
+        ["amount_differs", "goes_backwards", "refund_missing"]
+    );
+    assert!(!shop.order("o1").await.0);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn each_checkout_status_means_what_the_contract_says() {
+    let shop = Shop::open().await;
+    let recovery = |days: i64| {
+        let expires = chrono::Utc::now().timestamp() + days * 86_400;
+        json!({ "recovery": { "enabled": true, "expires_at": expires, "url": "https://example.com" } })
+    };
+    for (number, (status, paid, pi, extra, ours)) in [
+        (
+            "open",
+            "unpaid",
+            "requires_payment_method",
+            json!(null),
+            PaymentStatus::Open,
+        ),
+        (
+            "complete",
+            "unpaid",
+            "processing",
+            json!(null),
+            PaymentStatus::Processing,
+        ),
+        (
+            "complete",
+            "unpaid",
+            "requires_capture",
+            json!(null),
+            PaymentStatus::Processing,
+        ),
+        (
+            "complete",
+            "unpaid",
+            "requires_payment_method",
+            json!(null),
+            PaymentStatus::Ended,
+        ),
+        (
+            "complete",
+            "unpaid",
+            "canceled",
+            json!(null),
+            PaymentStatus::Ended,
+        ),
+        (
+            "complete",
+            "unpaid",
+            "invented",
+            json!(null),
+            PaymentStatus::Unknown,
+        ),
+        (
+            "invented",
+            "unpaid",
+            "processing",
+            json!(null),
+            PaymentStatus::Unknown,
+        ),
+        (
+            "expired",
+            "unpaid",
+            "canceled",
+            json!(null),
+            PaymentStatus::Ended,
+        ),
+        (
+            "expired",
+            "unpaid",
+            "canceled",
+            recovery(3),
+            PaymentStatus::Open,
+        ),
+        (
+            "expired",
+            "unpaid",
+            "canceled",
+            recovery(-2),
+            PaymentStatus::Ended,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (order, cs, pi_id) = (
+            format!("o{number}"),
+            format!("cs_{number}"),
+            format!("pi_{number}"),
+        );
+        let id = shop.checkout(&order, &cs).await;
+        shop.stripe.put(intent(&pi_id, pi, 0));
+        let changed = with(
+            session(&cs, Some(&id.to_string())),
+            json!({ "status": status, "payment_status": paid, "payment_intent": pi_id,
+                "after_expiration": extra }),
+        );
+        shop.happen("checkout.session.completed", changed).await;
+        shop.run_jobs().await;
+        assert_eq!(shop.view(id).await.status, ours, "{status} {paid} {pi}");
+        assert!(!shop.order(&order).await.0);
+    }
+    shop.close().await;
+}

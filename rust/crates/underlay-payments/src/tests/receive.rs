@@ -423,9 +423,10 @@ async fn an_event_is_finished_only_by_the_transaction_that_claimed_it() {
     assert_eq!(wait, "0");
     tx.rollback().await.unwrap();
 
-    // The claim ends with its transaction, on the same connection too.
+    // Outside a transaction a claim would hold nothing.
     let mut conn = pool.acquire().await.unwrap();
-    assert!(payments.claim_event(&mut conn, event).await.unwrap());
+    let loose = payments.claim_event(&mut conn, event).await;
+    assert!(matches!(loose, Err(PaymentError::WrongIsolation)));
     refused(payments.finish_event(&mut conn, event).await);
 
     let mut tx = pool.begin().await.unwrap();
@@ -450,9 +451,11 @@ async fn an_event_is_finished_only_by_the_transaction_that_claimed_it() {
         assert!(matches!(refused, Err(PaymentError::WrongIsolation)));
     }
     let nowhere = EventId(Uuid::from_u128(1));
-    let unknown = payments.claim_event(&mut conn, nowhere).await;
-    assert!(matches!(unknown, Err(PaymentError::EventUnknown)));
     drop(conn);
+    let mut tx = pool.begin().await.unwrap();
+    let unknown = payments.claim_event(&mut tx, nowhere).await;
+    assert!(matches!(unknown, Err(PaymentError::EventUnknown)));
+    drop(tx);
     bench.db.cleanup().await.unwrap();
 }
 

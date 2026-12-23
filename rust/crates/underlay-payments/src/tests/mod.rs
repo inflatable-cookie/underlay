@@ -4,13 +4,22 @@
 //! effigy rust:test:db -- -p underlay-payments
 //! ```
 
+mod asking;
 mod checks;
 mod crashes;
 mod database;
 mod event;
+mod money;
+mod moves;
+mod moving;
+mod objects;
+mod people;
 mod privacy;
+mod races;
 mod receive;
 mod refusals;
+mod replay;
+mod shop;
 mod start;
 #[cfg(feature = "axum")]
 mod web;
@@ -27,7 +36,8 @@ use underlay_testing::{TestDatabase, TestDbServer};
 use crate::testing::ScriptedStripe;
 use crate::{
     AccountName, AccountSettings, AlertSink, EventHandler, HookError, PaymentAlert,
-    PaymentSettings, PaymentSetupError, Payments, RestoreNumber, StoredEvent, PAYMENT_TABLES_SQL,
+    PaymentSettings, PaymentSetupError, Payments, RestoreNumber, Stage, StoredEvent,
+    PAYMENT_TABLES_SQL,
 };
 
 /// What a product already has: an audit table, and somewhere to note its work.
@@ -69,6 +79,7 @@ fn main_account() -> AccountName {
 fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
     PaymentSettings {
         accounts,
+        stage: Stage::Receive,
         restore_number: RestoreNumber::default(),
         product_kinds: vec!["payout.paid".into()],
         audit: AuditTable::parse("product.audit_log").unwrap(),
