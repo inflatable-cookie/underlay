@@ -276,8 +276,8 @@ impl LineParent {
 
 impl Lines {
     fn has_plan(&self) -> bool {
-        let parents = self.data.iter().filter_map(|line| line.parent.as_ref());
-        parents.into_iter().any(LineParent::is_plan)
+        let mut parents = self.data.iter().filter_map(|line| line.parent.as_ref());
+        parents.any(LineParent::is_plan)
     }
 
     /// What these pay for, in time. A line for the plan says it best, and one
@@ -565,36 +565,40 @@ impl Subscription {
     /// since then began, or ends when that does.
     ///
     /// Money back for a plan they have left is not about now. An invoice for one
-    /// that they still owe is: Stripe gives credit for it even so. A small change
-    /// that was paid says nothing, and a busy plan has many.
+    /// that they still owe is: Stripe gives credit for it even so.
     pub(crate) fn is_for_now(&self, status: &str, made: Time, lines: &Lines) -> bool {
+        let Some(ends) = lines.period().map(|(_, end)| end) else {
+            return true;
+        };
         let is_owed = !matches!(status, "paid" | "void");
-        if status == "paid" && !lines.has_plan() {
-            return false;
-        }
-        let items = &self.items.data;
-        let starts = || items.iter().map(|item| item.current_period_start.0);
-        let ends = lines.period().map(|(_, end)| end);
-        starts().max().is_some_and(|began| made.0 >= began)
-            || (items.iter()).any(|item| Some(item.current_period_end.0) == ends)
-            || (is_owed
-                && ends
-                    .zip(starts().min())
-                    .is_some_and(|(end, start)| end > start))
+        let began = (self.items.data.iter()).map(|item| item.current_period_start.0);
+        let is_since = |began| made.0 >= began || (is_owed && ends > began);
+        self.ends(ends) || began.max().is_some_and(is_since)
     }
 
-    /// The same, for one that was read whole.
+    fn ends(&self, at: DateTime<Utc>) -> bool {
+        let mut items = self.items.data.iter();
+        items.any(|item| item.current_period_end.0 == at)
+    }
+
+    /// The same, for one that was read whole. Not one for a change that Stripe
+    /// has not made, and may never: it waits to be paid, or is void and the plan
+    /// is not in the period it was for.
     pub(crate) fn counts(&self, bill: &Invoice) -> bool {
-        let lines = bill.lines.as_ref();
-        self.latest_invoice.as_ref() == Some(&bill.id)
-            || lines.is_some_and(|lines| self.is_for_now(&bill.status, bill.created, lines))
-    }
-
-    /// Is this invoice for a change that Stripe has not made, and may never?
-    pub(crate) fn has_not_made(&self, change: &Invoice) -> bool {
-        let is_latest = self.latest_invoice.as_ref() == Some(&change.id);
-        let waits = is_latest && self.pending_update.is_some();
-        change.reason() == BillingReason::Change && (change.status == "void" || waits)
+        let is_latest = self.latest_invoice.as_ref() == Some(&bill.id);
+        if bill.reason() == BillingReason::Change {
+            let waits = is_latest && self.pending_update.is_some();
+            let was_made = || {
+                let lines = bill.lines.as_ref().filter(|lines| lines.has_plan());
+                let period = lines.and_then(Lines::period);
+                period.is_some_and(|(_, end)| self.ends(end))
+            };
+            if waits || (bill.status == "void" && !was_made()) {
+                return false;
+            }
+        }
+        let is_for_now = |lines| self.is_for_now(&bill.status, bill.created, lines);
+        is_latest || bill.lines.as_ref().is_some_and(is_for_now)
     }
 
     pub(crate) fn items(&self) -> Vec<SubscriptionItem> {

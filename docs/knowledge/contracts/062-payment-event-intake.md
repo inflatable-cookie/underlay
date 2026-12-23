@@ -343,13 +343,14 @@ and `attention` holds `earlier_unpaid` if one of the others is not kept in full.
 | Made since the current period began, or ends when that does | Yes |
 | Older, and still owed for time past the period's start | Yes. Stripe [credits unused time even if nobody paid for it](https://docs.stripe.com/billing/subscriptions/prorations), so leaving a plan is not paying for it |
 | Older, and paid or refunded, for a plan they have left | No |
-| A small change that was paid, once a later invoice exists | No. The product hears of its refund through `payment_changed` |
-| A plan change, now void or [waiting to be paid](https://docs.stripe.com/billing/subscriptions/pending-updates) | No, not even as the latest. `latest_payment` is the one before it |
-| A void renewal | As unpaid, unless a later paid invoice for the plan ends when it did |
+| A plan change that Stripe has not made: it [waits to be paid](https://docs.stripe.com/billing/subscriptions/pending-updates), or is void and the plan is not in the period it was for | No, not even as the latest. `latest_payment` is the one before it |
+| A void renewal, or a void change that was made | As unpaid, unless a later paid invoice that is not for a change ends when it did |
 
 `is_paid_up()` is true when the latest payment is kept in full, `earlier_unpaid` is not set, and the
 status is not `paused` or unknown. An `active` or `trialing` one that Stripe has made no invoice for
-yet owes nothing, so it is true for that too. It does not say whether the subscription is over. Stripe leaves a
+yet owes nothing, so it is true for that too. Each read costs about 14 calls to Stripe for each of
+these invoices, so a plan with some 200 in one period may not finish in time. Its events then get
+stuck, and alert. It does not say whether the subscription is over. Stripe leaves a
 renewal's invoice a draft for [about an
 hour](https://docs.stripe.com/billing/subscriptions/webhooks), and it is false until the money is
 taken, so a product allows for that. One paid by invoice takes as long as the customer does.

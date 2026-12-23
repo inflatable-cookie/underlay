@@ -394,9 +394,11 @@ async fn billed(
     (from, until): (i64, i64),
     plan: Value,
 ) {
+    // Within the month they joined, a change is for part of it.
+    let is_part = from == starts(0);
     let line = json!({ "id": format!("il_{id}"), "period": { "start": from, "end": until },
         "parent": { "type": "subscription_item_details",
-            "subscription_item_details": { "proration": false } } });
+            "subscription_item_details": { "proration": is_part } } });
     let bill = with(
         member.bill(status, 0),
         json!({ "id": id, "created": from, "billing_reason": reason,
@@ -483,6 +485,50 @@ async fn money_back_for_a_plan_they_left_is_not_about_the_new_one() {
         }
     }
     shop.assert_settled().await;
+    shop.close().await;
+}
+
+/// The first payment may be for part of a month, and a paid change can be taken
+/// back. Neither is forgotten once a later change fails.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_change_that_fails_hides_nothing_that_was_paid_before() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.invite("ann", None).await;
+    let month = (starts(0), starts(1));
+    let waits = json!({ "pending_update": { "expires_at": starts(1) } });
+    let first = ("in_first", "paid", "subscription_create");
+    let dearer = ("in_dearer", "paid", "subscription_update");
+    let failed = ("in_failed", "open", "subscription_update");
+    billed(&shop, &ann, first, month, json!({})).await;
+    billed(&shop, &ann, failed, month, waits.clone()).await;
+    assert!(shop.plan("ann").await.0);
+
+    billed(&shop, &ann, dearer, month, json!({})).await;
+    let taken = dispute("dp_1", "pi_in_dearer", PRICE, "needs_response");
+    shop.happen("charge.dispute.created", taken).await;
+    shop.run_jobs().await;
+    assert!(!shop.plan("ann").await.0);
+    billed(&shop, &ann, failed, month, waits).await;
+    assert!(!shop.plan("ann").await.0);
+    shop.close().await;
+}
+
+/// Stripe made the change at once, and nobody paid for it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_void_move_to_a_year_is_not_forgotten() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.join("ann").await;
+    let year = (starts(1), starts(13));
+    for (bill, access) in [
+        (("in_year", "void", "subscription_update"), false),
+        (("in_small", "paid", "subscription_update"), false),
+        (("in_again", "paid", "manual"), true),
+    ] {
+        billed(&shop, &ann, bill, year, json!({})).await;
+        assert_eq!(shop.plan("ann").await.0, access, "{}", bill.0);
+    }
     shop.close().await;
 }
 

@@ -537,7 +537,7 @@ impl Picture {
         let all = self.invoices.values().map(|read| &read.invoice);
         let mut bills: Vec<_> = all
             .filter(|bill| bill.subscription().is_some_and(|of| of.0 == id))
-            .filter(|bill| subscription.counts(bill) && !subscription.has_not_made(bill))
+            .filter(|bill| subscription.counts(bill))
             .collect();
         bills.sort_by_key(|bill| std::cmp::Reverse((is_latest(bill), bill.created.0)));
         bills

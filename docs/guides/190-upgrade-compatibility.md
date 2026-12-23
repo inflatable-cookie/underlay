@@ -242,6 +242,8 @@ subscriptions. Stop every Ready process first, and ship nothing else with it.
   collection. If you want to keep access then, decide from `latest_payment`.
 - It says nothing of whether the subscription is over. Check `status` and `ended_at` too.
 - One record can have had several. News of one that is over must not take away what another gives.
+- `payment_changed` is also called for each of its payments. A refund on an earlier renewal arrives
+  only there.
 
 **When you change a plan at Stripe:**
 
@@ -252,8 +254,6 @@ subscriptions. Stop every Ready process first, and ship nothing else with it.
   Stripe credits time nobody paid for.
 - If you void a renewal and collect the money outside the subscription, access stays off until the
   next renewal. Give it yourself.
-- `payment_changed` is also called for each of its payments. A refund on an earlier renewal arrives
-  only there.
 
 **Way back:** from Switch, set `old_subscriptions: true` again. From Ready, turn the feature off in
 this build or a later one once `moving()` says `unfinished` is 0. Do not go back to your older pin.

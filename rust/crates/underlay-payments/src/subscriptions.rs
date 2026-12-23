@@ -507,7 +507,7 @@ fn is_earlier_unpaid(payments: &[&Row]) -> bool {
     let facts = |row: &Row| (row.link.as_ref()).map(|link| (link.reason, link.period_end));
     (1..payments.len()).any(|at| {
         let (later, other) = (&payments[..at], payments[at]);
-        let Some((reason, end)) = facts(other) else {
+        let Some((_, end)) = facts(other) else {
             return false;
         };
         let is_replaced = || {
@@ -517,7 +517,7 @@ fn is_earlier_unpaid(payments: &[&Row]) -> bool {
             })
         };
         match other.view.status {
-            PaymentStatus::Ended => reason != BillingReason::Change && !is_replaced(),
+            PaymentStatus::Ended => !is_replaced(),
             _ => !other.view.is_kept_in_full(),
         }
     })

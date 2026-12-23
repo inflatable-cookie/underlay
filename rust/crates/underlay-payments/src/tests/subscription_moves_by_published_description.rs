@@ -355,6 +355,29 @@ async fn old_code_hears_of_what_we_cannot_read() {
     shop.close().await;
 }
 
+/// The build before this one. We had given up on reading it, and then could.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_stuck_event_that_old_code_fails_on_is_tried_again() {
+    let mut shop = Shop::open_at(At::Step2).await;
+    let ann = Member::stranger("ann");
+    ann.pays(&shop, 0);
+    shop.happen("invoice.paid", ann.bill("paid", 0)).await;
+    shop.sql(
+        "UPDATE payment.provider_event SET status = 'stuck', reason = 'stripe_unreadable',
+             next_attempt_at = NULL",
+    )
+    .await;
+    shop.old.fails.store(FAILS, Ordering::Relaxed);
+    shop.restart(At::Step2).await;
+    shop.run_jobs().await;
+    assert_eq!((handled(&shop).await, moving(&shop).await.1), (0, 1));
+    shop.old.fails.store(WORKS, Ordering::Relaxed);
+    shop.run_later().await;
+    assert_eq!((handled(&shop).await, moving(&shop).await.1), (1, 0));
+    shop.close().await;
+}
+
 /// Old code gave up on an event that our rows include. Once we decide, it is
 /// done, so going back does not give old code old news.
 #[tokio::test]

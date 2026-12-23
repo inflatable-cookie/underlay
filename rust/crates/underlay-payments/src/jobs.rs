@@ -415,7 +415,7 @@ impl Payments {
             "UPDATE payment.provider_event
              SET reason = CASE WHEN $4 THEN 'old_code' ELSE 'old_code:unread' END,
                  settled_at = CASE WHEN $3 THEN coalesce(settled_at, now()) ELSE settled_at END,
-                 next_attempt_at = CASE WHEN NOT $4 OR ($2 AND status = 'received')
+                 next_attempt_at = CASE WHEN NOT $4 OR ($2 AND status IN ('received', 'stuck'))
                      THEN next_attempt_at END,
                  updated_at = now()
              WHERE id = $1 RETURNING status",
