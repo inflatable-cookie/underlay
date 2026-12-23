@@ -93,8 +93,9 @@ product without subscriptions has neither.
 | --- | --- |
 | `name` | The product's name for it, such as `main`. Unique |
 | `provider_account_id`, `mode` | `acct_…` and `test` or `live`, as Stripe reports them. Unique together. Never updated |
-| `api_key_fingerprint`, `signing_fingerprints` | SHA-256 of each secret in use, so a change is noticed |
-| `checked_at` | Last time Stripe confirmed the key's account and mode |
+| `api_key_fingerprint` | SHA-256 of the last key Stripe confirmed. Written only with `checked_at` |
+| `signing_fingerprints` | SHA-256 of each signing secret in use, so a change is noticed |
+| `checked_at` | When Stripe last confirmed that key's account and mode |
 | `caught_up_to` | Everything before this has been [caught up](#catch-up) |
 | `held_since`, `held_reason` | Set while the product must not ask for money |
 | `retired_at` | Set on purpose when an account is no longer used |
@@ -155,6 +156,9 @@ A refund is its own row because Stripe can fail one later, which lowers the tota
 again. `requires_action` is stored as `pending`. A refund missing from a later read is
 kept and flagged, never deleted.
 
+Grows by: a new status or reason is text. An unknown status counts as `pending` and is
+flagged.
+
 ### Dispute: `payment.dispute`
 
 `payment_id`, `provider_dispute_id` (unique per account), `amount`, `currency`,
@@ -164,6 +168,9 @@ kept and flagged, never deleted.
 
 A payment can have more than one. `lost` is not final, since an appeal can follow. The
 latest read wins.
+
+Grows by: a new Stripe status is kept in `provider_status`. Until we map it, `status`
+stays `open` and the payment is flagged.
 
 ### Subscription: `payment.subscription`
 
@@ -180,13 +187,20 @@ Only with the `subscriptions` feature.
 
 `canceled` and `incomplete_expired` are final. Coming back is a new subscription.
 
+Grows by: a new Stripe status is text, stored as sent, and gives nothing until we know
+it. `items` can gain optional fields.
+
 `payment.subscription_payment` links a payment to a subscription with the period it
 covers and why it was charged: `first`, `renewal`, `change` or `manual`.
+
+Grows by: a new reason is text.
 
 ### Erasure: `payment.erasure`
 
 The erasure ID chosen by the product, the time, and the IDs of the rows changed. It
 holds no person.
+
+Grows by: a new table adds its row IDs to the same list.
 
 ### What is not stored
 
@@ -265,7 +279,7 @@ Refusal codes start with `payments.`. Every flow can be repeated safely.
 ### Start-up
 
 Checked before any worker runs or request is served, and again before a changed
-credential is used.
+credential is used. Every row that applies must pass; a failure always wins.
 
 | Found | Result |
 | --- | --- |
@@ -275,16 +289,27 @@ credential is used.
 | A new key for the same account and mode | Starts. The change is audited and alerted |
 | A new signing secret | Starts, audited and alerted. Stripe cannot tell us whose it is, so [reading back](#apply) proves it |
 | A test account in production | Fails: `payments.test_account`, unless the product allows it |
-| Stripe unreachable, with a key never confirmed | Fails: `payments.account_unchecked` |
-| Stripe unreachable, with a key already confirmed | Starts. Events are stored, but nothing is applied until the check passes |
+| A live account where a test account is required | Fails: `payments.account_live` |
+| Stripe rejects the key | Fails: `payments.account_unchecked` |
+| No clear answer from Stripe | See the next table |
+
+"No clear answer" means an error, a timeout, or a reply we cannot read.
+
+| Test account required? | Key's fingerprint matches the last confirmed key? | With no clear answer |
+| --- | --- | --- |
+| Yes | Either | Fails: `payments.account_unchecked`. An earlier check does not count |
+| No | No: new, changed or never confirmed | Fails: `payments.account_unchecked` |
+| No | Yes | Starts. Events are stored, but nothing is applied until Stripe confirms the key |
+
+So a Stripe outage cannot stop production restarting with the key it already had, and
+an unproven key never starts anywhere. If a key changes while the process is running,
+the process keeps the old one until the new one is confirmed.
 
 **Live-account guard.** It has the same shape as the
 [test-mail guard](061-message-delivery-and-consent.md#test-mail-guard). The product must
 say whether a test account is required, and should say yes everywhere outside
-production. Then `live` fails with `payments.account_live`. An unknown answer, an error
-or a timeout fails with `payments.account_unchecked`, even for a key confirmed before.
-Proof is Stripe's own reply to a read with that key, not the key's prefix. The error
-never holds the credential.
+production. Proof is Stripe's own reply to a read with that key, not the key's prefix.
+The error never holds the credential.
 
 ### Ask
 
@@ -462,12 +487,32 @@ pub trait PaymentProduct: Send + Sync + 'static {
 }
 
 pub struct PaymentChange {
-    pub before: Option<PaymentView>, // status, totals, refunds, disputes
+    pub before: Option<PaymentView>, // what the product was last told
     pub now: PaymentView,
     pub why: Why, // Event | CatchUp | Support | Takeover
 }
 
 pub enum Told { Done, Flag(&'static str) }
+
+pub struct PaymentView {
+    pub id: PaymentId,
+    pub account: AccountName,
+    pub record: Option<RecordRef>, // kind and ID; None when unmatched
+    pub person: Option<Uuid>,      // None for a guest, or once cleared
+    pub status: PaymentStatus,
+    pub expected: Option<ExpectedAmount>, // amount and rule; None if not asked for
+    pub paid: Money,
+    pub refunded: Money,
+    pub refund_pending: Money,
+    pub disputed: Money,
+    pub paid_at: Option<DateTime<Utc>>,
+    pub paid_outside: bool,
+    pub refunds: Vec<RefundView>,   // the columns of each row
+    pub disputes: Vec<DisputeView>,
+    pub flags: Vec<Attention>,
+    #[cfg(feature = "subscriptions")]
+    pub subscription: Option<SubscriptionLink>, // ID, record, period, reason
+}
 
 impl PaymentView {
     /// Paid in full, matched, and the amount and currency agree.
@@ -491,7 +536,21 @@ impl Payments {
 
     pub async fn replay(&self, event: EventId, by: Actor, reason: &str)
         -> PaymentResult<()>;
-    // refresh, tell_again and match_record take the same `by` and `reason`
+    pub async fn refresh(&self, id: PaymentId, by: Actor, reason: &str)
+        -> PaymentResult<PaymentView>;
+    pub async fn tell_again(&self, id: PaymentId, by: Actor, reason: &str)
+        -> PaymentResult<()>;
+    pub async fn match_record(&self, id: PaymentId, record: RecordRef,
+        person: Option<Uuid>, by: Actor, reason: &str) -> PaymentResult<()>;
+
+    /// Run once after a restore, before any worker starts.
+    pub async fn restored(&self, by: Actor, reason: &str) -> PaymentResult<()>;
+    /// Lifts the hold early, over a stuck event.
+    pub async fn lift_hold(&self, account: &AccountName, by: Actor, reason: &str)
+        -> PaymentResult<()>;
+    pub async fn catch_up(&self, account: &AccountName) -> PaymentResult<CaughtUp>;
+    /// Uses the keep period in settings. Works in batches; run it on a schedule.
+    pub async fn remove_old_payments(&self) -> PaymentResult<Removed>;
 
     pub async fn import(&self, conn: &mut PgConnection, row: ImportedPayment)
         -> PaymentResult<Imported>;
@@ -503,8 +562,10 @@ impl Payments {
 ```
 
 `expect_subscription`, `attach_subscription` and `import_subscription` come with the
-feature. Job handlers, the HTTP handler and read functions for staff lists come with
-the crate. A `testing` feature gives a scripted Stripe and a signer. The scripted Stripe
+feature. `SubscriptionView` holds the ID, account, record, person, status, items,
+`cancel_at`, `ended_at` and flags. Job handlers, the HTTP handler and read functions for
+staff lists come with the crate. The product's own command line calls `restored`, and its
+scheduler runs the jobs for `catch_up` and `remove_old_payments`. A `testing` feature gives a scripted Stripe and a signer. The scripted Stripe
 always answers `test`.
 
 The adapter names its Stripe API version on every request and is tested against
@@ -675,7 +736,8 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - wrong, old, missing and several signatures; one changed byte; a body over the limit
 - live event on a test account and the reverse; an event naming another account; a valid
   signature for an object our key cannot read
-- every row of the [start-up](#start-up) table, and no credential in any error
+- every row of both [start-up](#start-up) tables, including a swapped key while Stripe is
+  down, and no credential in any error
 - the same event ID with different fields
 - a customer-set `client_reference_id` that names someone else's record
 - no card field, name, email or event body in any table, job row, log or error, using
