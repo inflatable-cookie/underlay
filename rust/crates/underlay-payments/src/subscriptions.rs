@@ -490,37 +490,33 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &
     view.items = read.items();
     view.collection_method = (read.collection_method.as_deref()).and_then(CollectionMethod::parse);
     view.cancel_at = read.cancel_at();
-    view.earlier_unpaid = if payments.is_empty() {
-        // Nothing is owed before Stripe has billed for anything.
-        read.latest_invoice.is_some()
+    let mut counted = (payments.iter()).filter(|payment| !is_replaced(payment, payments));
+    let latest = counted.next();
+    // The latest may be for a small change, made after a renewal that failed or
+    // was given back. With none, nothing is owed: Stripe has yet to bill, or did
+    // so only for a change that it never made.
+    view.earlier_unpaid = if latest.is_some() {
+        counted.any(|payment| !payment.view.is_kept_in_full())
     } else {
-        is_earlier_unpaid(payments)
+        let bill = read.latest_invoice.as_ref();
+        bill.is_some_and(|bill| !picture.invoices.contains_key(&bill.0))
     };
-    row.latest = payments.first().map(|payment| payment.view.id.0);
+    row.latest = latest.map(|payment| payment.view.id.0);
     row.set_flag(Attention::GoesBackwards, undoes);
     row.set_flag(Attention::UnknownStatus, status.is_none());
 }
 
-/// The latest may be for a small change, made after a renewal that failed, was
-/// given back, or was made void and not replaced.
-fn is_earlier_unpaid(payments: &[&Row]) -> bool {
-    let facts = |row: &Row| (row.link.as_ref()).map(|link| (link.reason, link.period_end));
-    (1..payments.len()).any(|at| {
-        let (later, other) = (&payments[..at], payments[at]);
-        let Some((_, end)) = facts(other) else {
-            return false;
-        };
-        let is_replaced = || {
-            later.iter().any(|row| {
-                let same = |(reason, until)| reason != BillingReason::Change && until == end;
-                row.view.is_kept_in_full() && facts(row).is_some_and(same)
-            })
-        };
-        match other.view.status {
-            PaymentStatus::Ended => !is_replaced(),
-            _ => !other.view.is_kept_in_full(),
-        }
-    })
+/// Is this one void, and the same time paid for in another way?
+fn is_replaced(void: &Row, payments: &[&Row]) -> bool {
+    let end = |row: &Row| row.link.as_ref().and_then(|link| link.period_end);
+    let is_change = |row: &Row| {
+        let link = row.link.as_ref();
+        link.is_some_and(|link| link.reason == BillingReason::Change)
+    };
+    let replaces = |row: &&Row| {
+        row.view.is_kept_in_full() && !is_change(row) && end(row).is_some() && end(row) == end(void)
+    };
+    void.view.status == PaymentStatus::Ended && payments.iter().any(replaces)
 }
 
 /// Stripe's word, unless it is free text or one of ours.

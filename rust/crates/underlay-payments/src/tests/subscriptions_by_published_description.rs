@@ -592,6 +592,17 @@ async fn a_void_renewal_is_unpaid_until_another_replaces_it() {
         assert_eq!(shop.member(&ann).await.is_paid_up(), access, "{id}");
         assert_eq!(shop.plan("ann").await.0, access, "{id}");
     }
+    // Stripe may still call the void one the latest. A draft with nothing on it,
+    // from long ago, is about no time at all.
+    let draft = with(
+        ann.bill("draft", 0),
+        json!({ "id": "in_draft", "billing_reason": "manual", "lines": { "data": [] } }),
+    );
+    shop.happen("invoice.created", draft).await;
+    shop.happen("customer.subscription.updated", ann.plan("active", 1))
+        .await;
+    shop.run_jobs().await;
+    assert!(shop.plan("ann").await.0);
     shop.assert_settled().await;
     shop.close().await;
 }
@@ -611,6 +622,10 @@ async fn one_not_billed_yet_owes_nothing() {
         assert_eq!(shop.member(&ann).await.is_paid_up(), access);
         assert_eq!(shop.plan("ann").await.0, access);
     }
+    let waits = json!({ "pending_update": { "expires_at": starts(1) } });
+    let failed = ("in_up", "open", "subscription_update");
+    billed(&shop, &ann, failed, (starts(0), starts(1)), waits).await;
+    assert!(shop.plan("ann").await.0);
     shop.happen("invoice.finalized", ann.bill("open", 1)).await;
     shop.happen("customer.subscription.updated", ann.plan("active", 1))
         .await;

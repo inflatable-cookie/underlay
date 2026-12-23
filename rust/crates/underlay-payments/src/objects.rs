@@ -567,13 +567,11 @@ impl Subscription {
     /// Money back for a plan they have left is not about now. An invoice for one
     /// that they still owe is: Stripe gives credit for it even so.
     pub(crate) fn is_for_now(&self, status: &str, made: Time, lines: &Lines) -> bool {
-        let Some(ends) = lines.period().map(|(_, end)| end) else {
-            return true;
-        };
+        let ends = lines.period().map(|(_, end)| end);
         let is_owed = !matches!(status, "paid" | "void");
         let began = (self.items.data.iter()).map(|item| item.current_period_start.0);
-        let is_since = |began| made.0 >= began || (is_owed && ends > began);
-        self.ends(ends) || began.max().is_some_and(is_since)
+        let is_since = |began| made.0 >= began || (is_owed && ends > Some(began));
+        ends.is_some_and(|end| self.ends(end)) || began.max().is_some_and(is_since)
     }
 
     fn ends(&self, at: DateTime<Utc>) -> bool {

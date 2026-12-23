@@ -344,7 +344,7 @@ and `attention` holds `earlier_unpaid` if one of the others is not kept in full.
 | Older, and still owed for time past the period's start | Yes. Stripe [credits unused time even if nobody paid for it](https://docs.stripe.com/billing/subscriptions/prorations), so leaving a plan is not paying for it |
 | Older, and paid or refunded, for a plan they have left | No |
 | A plan change that Stripe has not made: it [waits to be paid](https://docs.stripe.com/billing/subscriptions/pending-updates), or is void and the plan is not in the period it was for | No, not even as the latest. `latest_payment` is the one before it |
-| A void renewal, or a void change that was made | As unpaid, unless a later paid invoice that is not for a change ends when it did |
+| A void renewal, or a void change that was made | As unpaid, unless a paid invoice that is not for a change ends when it did. A void change for part of a period looks the same as one never made |
 
 `is_paid_up()` is true when the latest payment is kept in full, `earlier_unpaid` is not set, and the
 status is not `paused` or unknown. An `active` or `trialing` one that Stripe has made no invoice for

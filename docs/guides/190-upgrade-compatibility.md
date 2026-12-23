@@ -248,7 +248,8 @@ subscriptions. Stop every Ready process first, and ship nothing else with it.
 **When you change a plan at Stripe:**
 
 - Use `payment_behavior: pending_if_incomplete`, so a declined upgrade leaves the old plan paid up.
-  With Stripe's default the change is made and owed, and access stops.
+  With Stripe's default the change is made and owed, and access stops. Put the old plan back before
+  you void that invoice, or they keep the new one.
 - Use `proration_behavior: always_invoice` for an upgrade, or it is used before it is billed.
 - If the current invoice is unpaid, use `proration_behavior: none` and void that invoice. Otherwise
   Stripe credits time nobody paid for.
