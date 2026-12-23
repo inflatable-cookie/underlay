@@ -77,6 +77,7 @@ impl Post {
         let settings = SendSettings {
             restore: RestoreNumber::default(),
             build: Build::Switch,
+            unsubscribe: None,
             shutdown: ShutdownController::new().receiver(),
         };
         // What `finish_copy` leaves, a minute later, for a product with no old mail.
@@ -176,9 +177,9 @@ async fn delete(shop: &Shop, person: Uuid) -> Result<(), Undone> {
     // Another ID, because 061 keeps this one beside the person for a while.
     let subject = Subject::person(person).with_address(address(person));
     let receipts = post
-        .forget_person(&mut tx, Uuid::now_v7(), &subject)
+        .forget_person(&mut tx, Uuid::now_v7(), &subject, None)
         .await?;
-    assert_eq!(receipts.len(), 3);
+    assert_eq!(receipts.len(), 5);
     tx.commit().await.unwrap();
     Ok(())
 }

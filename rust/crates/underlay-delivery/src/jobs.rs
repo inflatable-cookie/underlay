@@ -129,7 +129,8 @@ impl Delivery {
             }
         }
         self.close_late().await?;
-        self.enqueue_lost().await
+        self.enqueue_lost().await?;
+        self.delete_kept_consent().await
     }
 
     /// A code whose process is gone, a message nobody took over, and one that no

@@ -58,9 +58,9 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// A provider told us about a message, or a message came to an end.
     ///
     /// Called once for each new event, even if the status stays the same. Not
-    /// called when a message is queued, tried or put back for another try. Until
-    /// consent lives here, record a complaint's or an unsubscribe's withdrawal in
-    /// the product's own tables.
+    /// called when a message is queued, tried or put back for another try. A
+    /// complaint about an optional message, or an unsubscribe from one, is recorded as
+    /// a withdrawal here first.
     async fn changed(
         &self,
         _conn: &mut PgConnection,

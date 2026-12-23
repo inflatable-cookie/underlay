@@ -16,6 +16,7 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{
     any_stored, check_keys, make_current, store_first_keys, HashKeys, KeyCheckError, LiveKeys,
 };
+use crate::links::{UnsubscribeSettings, UnsubscribeSettingsError};
 use crate::locks::{enter, lock_addresses, lock_keys_exclusive, lock_people, Isolation};
 use crate::moving::is_copied;
 use crate::product::{DeliveryAlert, DeliveryProduct};
@@ -45,7 +46,7 @@ macro_rules! once_more {
 }
 pub(crate) use once_more;
 
-/// Sending, stops, provider events, erasure and export. Cheap to clone.
+/// Sending, stops, consent, unsubscribe links, provider events, erasure and export. Cheap to clone.
 ///
 /// A call that takes `conn` works inside the product's transaction, which must
 /// be read committed ([`export_subject`](Self::export_subject) needs repeatable
@@ -70,6 +71,8 @@ pub struct SendSettings {
     /// Raised by whoever restores a database, before any process starts on it.
     pub restore: RestoreNumber,
     pub build: Build,
+    /// Needed only for optional mail.
+    pub unsubscribe: Option<UnsubscribeSettings>,
     /// Once signalled, no new attempt starts.
     pub shutdown: ShutdownReceiver,
 }
@@ -140,6 +143,9 @@ impl Delivery {
         product: Arc<dyn DeliveryProduct>,
         settings: SendSettings,
     ) -> Result<Self, StartError> {
+        if let Some(links) = &settings.unsubscribe {
+            links.check(&keys)?;
+        }
         let purposes = product.purposes();
         let mut conn = pool.acquire().await.map_err(DeliveryError::from)?;
         check_schema(&mut conn).await?;
@@ -301,6 +307,8 @@ pub enum StartError {
     Keys(KeyCheckError),
     #[error(transparent)]
     Purposes(#[from] PurposeListError),
+    #[error(transparent)]
+    Unsubscribe(#[from] UnsubscribeSettingsError),
     #[error(
         "the old tables are not copied: run `finish_copy` once the previous build has stopped"
     )]

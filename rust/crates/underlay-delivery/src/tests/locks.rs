@@ -1,18 +1,20 @@
 //! Keys, purposes and calls that meet, on real Postgres.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sqlx::Connection;
 use underlay_email::{EmailContent, ProviderStops};
 use uuid::Uuid;
 
+use super::choices::{choice, import};
+use super::consent::{agree, agreeing, withdraw, FORGET_CONSENT};
 use super::product::{address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO};
 use super::send::receipt;
 use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
-    Agreeing, Channel, CodeMessage, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
+    Channel, CodeMessage, Decision, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
     HashKey, HashKeys, KeyUse, OldSend, OldState, Purpose, PurposeList, PurposeRule, PurposeShape,
     Recipient, StartError, Stop, StopCheck, StopOwner, Subject,
 };
@@ -214,7 +216,10 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
-const CALLS: usize = 12;
+const CALLS: usize = 16;
+
+/// The link in an email Ann got. The same email always has the same one.
+static ANNS_LINK: OnceLock<String> = OnceLock::new();
 
 /// Each call the crate has, for Ann and a contact at one inbox.
 async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryError> {
@@ -224,13 +229,10 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
     match which {
         0 => suppress(bench, off(StopOwner::Person(ANN), "offers")).await,
         1 => suppress(bench, Stop::hard_bounce(address(INBOX))).await,
-        2 => {
-            let agreed = Agreeing::Person(ANN);
-            match committed!(bench, |conn| delivery.agreed_again(conn, &agreed, "offers")) {
-                Err(DeliveryError::PersonErased) => Ok(()),
-                result => result.map(drop),
-            }
-        }
+        2 => match agree(bench, Some(ANN), INBOX, "offers", None).await {
+            Err(DeliveryError::PersonErased) => Ok(()),
+            result => result.map(drop),
+        },
         3 => {
             let message = sqlx::query_scalar("SELECT id FROM delivery.message ORDER BY id LIMIT 1")
                 .fetch_one(bench.pool())
@@ -244,7 +246,7 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
         }
         5 => {
             let id = Uuid::from_u128(1);
-            committed!(bench, |conn| delivery.forget_person(conn, id, &who)).map(drop)
+            committed!(bench, |conn| delivery.forget_person(conn, id, &who, None)).map(drop)
         }
         6 => {
             let old =
@@ -273,6 +275,25 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             }
         }
         10 => delivery.sweep().await,
+        12 => withdraw(bench, Some(ANN), INBOX, "offers").await,
+        13 => delivery
+            .unsubscribe(ANNS_LINK.get().unwrap())
+            .await
+            .map(drop),
+        14 => {
+            let who = Recipient::person(ANN, Some(address(INBOX)));
+            let id = Uuid::now_v7();
+            match committed!(bench, |conn| delivery
+                .unsubscribe_link(conn, id, &who, "offers"))
+            {
+                Err(DeliveryError::PersonErased) => Ok(()),
+                result => result.map(drop),
+            }
+        }
+        15 => {
+            let old = choice(&key, Some(ANN), "offers", Decision::Withdrawn, 5);
+            import(bench, &old).await.map(drop)
+        }
         _ => {
             let who = Recipient::person(ANN, Some(address(INBOX)));
             let (at, state) = (chrono::Utc::now(), OldState::Refused);
@@ -288,6 +309,7 @@ async fn every_pair_of_calls_can_meet() {
     let bench = bench().await;
     for first in 0..CALLS {
         for second in first..CALLS {
+            bench.run(FORGET_CONSENT).await;
             bench
                 .run(
                     "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
@@ -301,6 +323,15 @@ async fn every_pair_of_calls_can_meet() {
             suppress(&bench, off(StopOwner::Contact, "offers"))
                 .await
                 .unwrap();
+            let who = Recipient::person(ANN, Some(address(INBOX)));
+            let link = committed!(bench, |conn| bench.delivery.unsubscribe_link(
+                conn,
+                Uuid::from_u128(9),
+                &who,
+                "offers"
+            ))
+            .unwrap();
+            ANNS_LINK.get_or_init(|| link.token());
             for round in 0..2 {
                 let results = tokio::join!(
                     call(&bench, first, round),
@@ -317,6 +348,15 @@ async fn every_pair_of_calls_can_meet() {
                 StopCheck::Stopped,
                 "{first} and {second} lost a stop"
             );
+            // A no of hers has its stop, or came with a complaint that has one.
+            let alone = "delivery.consent_record c WHERE c.erasure_id IS NULL
+                AND c.decision = 'withdrawn' AND NOT EXISTS (
+                    SELECT FROM delivery.consent_record n WHERE n.erasure_id IS NULL
+                        AND (n.decided_at, n.sequence) > (c.decided_at, c.sequence))
+                AND NOT EXISTS (
+                    SELECT FROM delivery.suppression s WHERE s.released_at IS NULL
+                        AND (s.person_id = c.person_id OR s.reason = 'complaint'))";
+            assert_eq!(bench.count(alone).await, 0, "{first} and {second}");
         }
     }
     bench.done().await;
@@ -467,8 +507,12 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
         .replacing("newsletter")
         .loosened_from(was());
     start(&bench, held(None), with(3, loosened)).await.unwrap();
-    let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| new.agreed_again(conn, &agreed, "news")).unwrap();
+    let asks = Purpose::new("news", was())
+        .replacing("newsletter")
+        .asking_with("news");
+    let new = start(&bench, held(None), with(2, asks)).await.unwrap();
+    let again = agreeing(Some(ANN), INBOX, "news", None);
+    let lifted = committed!(bench, |conn| new.record_consent(conn, &again)).unwrap();
     assert_eq!(
         lifted.stops.len(),
         1,

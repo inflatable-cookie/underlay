@@ -17,7 +17,7 @@ use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::stops::{
     any_cleared, attach_key, detach_key, erasure_of, insert, keep, lifted_since, lock_erasures,
-    move_forward, optional_purpose, Erasures, LiftOf, NewStop, Stop, StopOwner, MERGED,
+    move_forward, optional_purpose, At, Erasures, LiftOf, NewStop, Stop, StopOwner, MERGED,
 };
 use crate::words::{ErasureKind, SuppressionReason, SuppressionSource};
 
@@ -518,7 +518,7 @@ impl Copying<'_> {
     fn new_stop(&self) -> NewStop<'_> {
         let stop = &self.old.stop;
         NewStop {
-            canonical: self.canonical,
+            at: At::Address(self.canonical),
             address: (!self.hash_only).then_some(&stop.address),
             scope: stop.scope.clone(),
             reason: stop.reason,

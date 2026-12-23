@@ -4,10 +4,11 @@ use chrono::{TimeDelta, Utc};
 use underlay_email::MessageKind;
 use uuid::Uuid;
 
+use super::consent::agree;
 use super::product::{address, bench, committed, event, Bench, ANN, BO};
 use crate::stops::blocks;
 use crate::{
-    AddressProof, Agreeing, DeliveryError, EventKind, ReleaseReason, Stop, StopCheck, StopOwner,
+    AddressProof, DeliveryError, EventKind, ReleaseReason, Stop, StopCheck, StopOwner,
     SuppressionSource,
 };
 
@@ -74,7 +75,7 @@ async fn a_bounce_stops_codes_and_a_complaint_or_unsubscribe_does_not() {
     );
     assert_eq!(
         bench.check(None, "else@example.com", "offers").await,
-        StopCheck::Clear
+        StopCheck::NoConsent
     );
 
     // Both spellings of a domain are one address.
@@ -127,12 +128,7 @@ async fn asking_again_moves_one_stop_and_each_owner_keeps_their_own() {
     assert!(rows[0]["stopped_at"].as_str() > rows[2]["stopped_at"].as_str());
 
     // One agreeing leaves the others.
-    let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &agreed,
-        "newsletter"
-    ));
+    let lifted = agree(&bench, Some(ANN), INBOX, "newsletter", None).await;
     assert_eq!(lifted.unwrap().stops.len(), 1);
     assert_eq!(
         bench.check(Some(ANN), INBOX, "newsletter").await,
@@ -148,12 +144,7 @@ async fn asking_again_moves_one_stop_and_each_owner_keeps_their_own() {
         .await;
     // A contact needs a proof from after the stop, for this address.
     for (proof, lifts) in [(proof(-5), false), (proof(5), false), (proof(0), true)] {
-        let agreed = Agreeing::Contact(proof);
-        let result = committed!(bench, |conn| bench.delivery.agreed_again(
-            conn,
-            &agreed,
-            "newsletter"
-        ));
+        let result = agree(&bench, None, INBOX, "newsletter", Some(proof.proved_at)).await;
         assert_eq!(result.is_ok(), lifts);
     }
     bench.done().await;
@@ -175,12 +166,7 @@ async fn agreeing_never_lifts_a_wider_stop() {
     suppress(&bench, Stop::operator_block(address(INBOX), false))
         .await
         .unwrap();
-    let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &agreed,
-        "newsletter"
-    ));
+    let lifted = agree(&bench, Some(ANN), INBOX, "newsletter", None).await;
     assert!(lifted.unwrap().stops.is_empty());
     assert_eq!(
         bench

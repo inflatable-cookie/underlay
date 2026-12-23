@@ -124,6 +124,11 @@ impl UnsubscribeUrl {
         }
         Ok(Self(url))
     }
+
+    /// For the visible link in the message. It holds a token, so never log it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 impl fmt::Debug for UnsubscribeUrl {

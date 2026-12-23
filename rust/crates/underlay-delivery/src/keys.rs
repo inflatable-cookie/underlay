@@ -152,6 +152,11 @@ impl HashKeys {
             .collect()
     }
 
+    /// Whether this secret is one of ours, so that nothing else uses it too.
+    pub(crate) fn hold_secret(&self, secret: &HmacSecret) -> bool {
+        self.0.iter().any(|key| key.secret.is_same_key(secret))
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<&HashKey> {
         self.0.iter().find(|key| key.id == id)
     }

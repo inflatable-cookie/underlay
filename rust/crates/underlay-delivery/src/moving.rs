@@ -210,7 +210,7 @@ impl Delivery {
             Some((MessageStatus::Cancelled, Some(ERASED)))
         } else if message.left <= 0.0 {
             Some((MessageStatus::Expired, None))
-        } else if stopped(conn, &keys, &canonical, kind, &chain).await? {
+        } else if stopped(conn, &keys, &canonical, kind, &chain, None).await? {
             Some((MessageStatus::Skipped, Some(SUPPRESSED)))
         } else {
             None
@@ -353,7 +353,8 @@ impl Delivery {
         .execute(&mut *conn)
         .await?;
         // The old code already told staff of anything the provider held back.
-        self.apply_waiting(conn, provider, theirs, message).await?;
+        self.apply_waiting(conn, keys, provider, theirs, message)
+            .await?;
         Ok(())
     }
 

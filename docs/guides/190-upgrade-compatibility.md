@@ -59,8 +59,9 @@ it in one build, so that no stop lives in one place only.
 5. In every sender, call `check_stops` in the transaction that claims the message, and
    check your own table too. A stop in either place counts. Do not send after an error.
 6. Replace every write to your stop table: `suppress` to add, `release` for support, and
-   `agreed_again` when someone turns mail on again. In the same transaction, lift the
-   `old_keys` they return in your own table.
+   `record_consent` from [step 3](#adopting-message-delivery-step-3-consent-and-unsubscribe)
+   when someone turns mail on again. In the same transaction, lift the `old_keys` they
+   return in your own table.
 7. Check webhooks with `PostmarkEvents`, `ResendEvents` or `SesEvents`. SNS topics must
    use `SignatureVersion` 2. Keep your own matching and your own record of events seen, and
    call `suppress` for a new hard bounce, complaint or unsubscribe. Do not call
@@ -132,6 +133,51 @@ kept only as a hash.
 **Resend over SMTP:** leave `with_resend_refusing_duplicates` off until a test account has
 shown that it refuses a duplicate. Before changing to another provider account with it on,
 stop the workers and let open attempts finish.
+
+Check with `effigy rust:test:db -- -p underlay-delivery`.
+
+## Adopting message delivery, step 3: consent and unsubscribe
+
+Not yet in a release. No new migration. It changes the API of 2a and 2b:
+
+- `agreed_again` is gone. Use `record_consent`.
+- `SendSettings` needs `unsubscribe`, and `forget_person` a keep date for consent. `None`
+  deletes consent records with the person.
+- `EraseKind::ALL` is gone, because `Consent` carries that date.
+- `check_stops` answers `NoConsent` for a `NeedsConsent` purpose until there is a yes here.
+  **If an older system holds choices, import them before you send any optional mail.**
+
+1. Make one more secret of at least 32 random bytes, for links. Pass it with the address of
+   your unsubscribe page in `UnsubscribeSettings`. Changing it later breaks no link.
+2. Name the wording of each optional purpose with `asking_with`. The list keeps its version.
+   At start-up call `publish_wording` for every version.
+3. Show `current_wording` and send its version and locale back with the form, never the text.
+   Record every answer with `record_consent`. On `WordingOutOfDate` show the new words and
+   ask again.
+4. A contact must first prove the address with a code. Pass the time in `proved`. For someone
+   signed in, pass the latest time you know, and send optional mail only to an address they
+   have proved. Otherwise anyone could sign up someone else's. Public forms give one reply
+   whatever happened, except for `WordingOutOfDate`.
+5. For provider events you match yourself, keep calling `suppress` for a complaint. Call
+   `record_consent` with `WithdrawnBy::ProviderEvent` for an unsubscribe, and for a complaint
+   about optional mail as well. If the unsubscribe is about service mail, or you cannot tell
+   which message it was, call `suppress` with `Stop::unsubscribed_from_all` instead.
+6. In every sender of optional mail, call `check_stops`, then `unsubscribe_link` in the same
+   transaction, and send with `OutgoingEmail::optional`.
+7. Serve the link's address without sign-in, cookies, CSRF check or redirect. `GET` calls
+   `read_unsubscribe_link` and shows a button. The button and mail providers `POST`
+   `List-Unsubscribe=One-Click`, which `one_click` (feature `axum`) checks. The page must not
+   submit itself. Send `Referrer-Policy: no-referrer`, keep tokens out of logs, and limit by
+   IP only requests that get a 404. You may also limit repeats of one link, generously.
+8. On deletion, `start_erasure` turns withdrawals here into stops, so stop doing that
+   yourself. A contact's own yes is deleted only if the address is given with its time.
+   Without one it stays and still allows mail. The export's `others` flag shows staff that
+   such rows exist.
+
+**Choices from an older system.** Call `import_choice` for each, newest first for each person,
+with its own date and a key that never changes. Use a different key for each purpose. Leave out what is not known. A withdrawal
+becomes a stop too. For an old unsubscribe from everything, call `suppress` with
+`Stop::unsubscribed_from_all`. A yes for someone who was deleted is refused.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 

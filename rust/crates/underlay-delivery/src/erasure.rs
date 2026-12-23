@@ -12,14 +12,18 @@ use underlay_email::EmailAddress;
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
-use crate::delivery::{canonical_all, Delivery};
+use crate::consent::newest_first;
+use crate::delivery::{begin, canonical_all, Delivery};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::message_kind;
 use crate::keys::LiveKeys;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::MessageChange;
-use crate::stops::MERGED;
-use crate::words::{ErasureKind, MessageStatus};
+use crate::purposes::StoredPurposes;
+use crate::stops::{At, NewStop, MERGED};
+use crate::words::{
+    Decision, ErasureKind, MessageStatus, SuppressionReason, SuppressionScope, SuppressionSource,
+};
 
 const ERASED: &str = "erased";
 
@@ -137,16 +141,25 @@ pub enum EraseKind {
     Messages,
     /// Stops. A live one stays as a hash, or we would mail someone who said stop.
     Stops,
+    /// What they agreed to and turned off. Every withdrawal became a stop when the
+    /// erasure started.
+    Consent {
+        /// `None` deletes the records now. With a time, they stay until then as
+        /// evidence without the person or the address, whose hash stays. Only for a product whose lawyer
+        /// says it needs them.
+        keep_until: Option<DateTime<Utc>>,
+    },
+    /// Unsubscribe links. One in an old email still works, by its hash.
+    Tokens,
 }
 
 impl EraseKind {
-    /// Every kind that can be cleared now.
-    pub const ALL: &'static [Self] = &[Self::Messages, Self::Stops];
-
     fn stored(self) -> ErasureKind {
         match self {
             Self::Messages => ErasureKind::Messages,
             Self::Stops => ErasureKind::Stops,
+            Self::Consent { .. } => ErasureKind::Consent,
+            Self::Tokens => ErasureKind::Tokens,
         }
     }
 }
@@ -210,6 +223,12 @@ impl Delivery {
              SELECT s.address FROM delivery.suppression s
              JOIN delivery.message m ON m.id = s.message_id
              WHERE m.person_id = $1 AND s.person_id IS NULL AND s.address IS NOT NULL
+             UNION
+             SELECT address FROM delivery.consent_record
+             WHERE person_id = $1 AND address IS NOT NULL
+             UNION
+             SELECT address FROM delivery.unsubscribe_token
+             WHERE person_id = $1 AND address IS NOT NULL
              ORDER BY 1",
         )
         .bind(person)
@@ -232,10 +251,7 @@ impl Delivery {
     /// `id` is a new random ID. The same one again changes nothing, whatever times
     /// it gives: the rows were marked the first time.
     ///
-    /// Until consent lives here, also turn each withdrawal in the product's own
-    /// tables into a stop with [`suppress`](Self::suppress), naming the erasure.
-    /// Call [`lock_recipients`](Self::lock_recipients) before this one, with the
-    /// person and every one of those addresses.
+    /// Everything they had turned off becomes a stop, kept as a hash.
     pub async fn start_erasure(
         &self,
         conn: &mut PgConnection,
@@ -261,17 +277,27 @@ impl Delivery {
 
     /// [`start_erasure`](Self::start_erasure), then [`erase`](Self::erase) for
     /// every kind built so far. The product still deletes the rest itself.
+    /// `keep_consent_until` is normally `None`: see [`EraseKind::Consent`].
     pub async fn forget_person(
         &self,
         conn: &mut PgConnection,
         id: Uuid,
         subject: &Subject,
+        keep_consent_until: Option<DateTime<Utc>>,
     ) -> DeliveryResult<Vec<ErasureReceipt>> {
+        let kinds = [
+            EraseKind::Messages,
+            EraseKind::Stops,
+            EraseKind::Consent {
+                keep_until: keep_consent_until,
+            },
+            EraseKind::Tokens,
+        ];
         let entered = enter(conn, Isolation::ReadCommitted).await?;
         let result = async {
             let mut receipts = vec![self.start_erasure_in(conn, id, subject).await?];
-            for kind in EraseKind::ALL {
-                receipts.push(self.erase_in(conn, id, *kind).await?);
+            for kind in kinds {
+                receipts.push(self.erase_in(conn, id, kind).await?);
             }
             Ok(receipts)
         }
@@ -288,7 +314,10 @@ impl Delivery {
         let addresses = subject.canonical()?;
         let keys = self.live_keys(conn).await?;
         lock_people(conn, subject.person).await?;
-        lock_addresses(conn, &addresses).await?;
+        // Their lock keeps the addresses on their consent records as they are.
+        let mut every = consent_addresses(conn, subject.person).await?;
+        every.extend(addresses.iter().cloned());
+        lock_addresses(conn, &every).await?;
 
         let receipt = |at, repeated, tables| ErasureReceipt {
             erasure_id: id,
@@ -333,8 +362,46 @@ impl Delivery {
         let given = subject.given(&keys)?;
         let messages = self.mark_messages(conn, id, subject.person, &given).await?;
         let events = mark_events(conn, id, &messages.marked, &given).await?;
-        let stops = mark_stops(conn, id, subject.person, &messages.marked, &given).await?;
-        Ok(receipt(at, false, vec![messages, events, stops]))
+        let mut stops = mark_stops(conn, id, subject.person, &messages.marked, &given).await?;
+        let (consent, turned_off) = mark_consent(conn, id, subject.person, &given).await?;
+        for (address, purpose, since) in turned_off {
+            let own = [address];
+            for canonical in own.iter().chain(&addresses) {
+                let stop = NewStop {
+                    at: At::Address(canonical),
+                    address: None,
+                    scope: SuppressionScope::Purpose(purpose.clone()),
+                    reason: SuppressionReason::Unsubscribed,
+                    source: SuppressionSource::Erasure,
+                    person: None,
+                    erasure: Some(id),
+                    message: None,
+                    stopped_at: Some(since),
+                    import_key: None,
+                };
+                let kept = self.add_stop(conn, &keys, &stop).await?;
+                if !kept.repeated {
+                    stops.added.push(kept.id);
+                }
+            }
+        }
+        let tokens = mark_tokens(conn, id, subject.person, &given).await?;
+        let tables = vec![messages, events, stops, consent, tokens];
+        Ok(receipt(at, false, tables))
+    }
+
+    /// Delete what was kept as evidence, once its time is over.
+    pub(crate) async fn delete_kept_consent(&self) -> DeliveryResult<()> {
+        let mut tx = begin(&self.pool).await?;
+        change_consent(&mut tx, "clean_up").await?;
+        sqlx::query(
+            "DELETE FROM delivery.consent_record
+             WHERE forgotten_at IS NOT NULL AND keep_until <= now()",
+        )
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn mark_messages(
@@ -429,6 +496,10 @@ impl Delivery {
         let (at, tables) = match (first, kind) {
             (Some(at), EraseKind::Messages) => (at, clear_messages(conn, id).await?),
             (Some(at), EraseKind::Stops) => (at, vec![clear_stops(conn, id).await?]),
+            (Some(at), EraseKind::Consent { keep_until }) => {
+                (at, vec![clear_consent(conn, id, keep_until).await?])
+            }
+            (Some(at), EraseKind::Tokens) => (at, vec![clear_tokens(conn, id).await?]),
             (None, _) => {
                 let at = sqlx::query_scalar(
                     "SELECT cleared_at FROM delivery.erasure_kind
@@ -596,6 +667,188 @@ async fn mark_stops(
     Ok(TableReceipt {
         marked,
         ..TableReceipt::of("suppression")
+    })
+}
+
+/// The addresses on a person's own consent records.
+async fn consent_addresses(
+    conn: &mut PgConnection,
+    person: Option<Uuid>,
+) -> DeliveryResult<Vec<CanonicalAddress>> {
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT address FROM delivery.consent_record
+         WHERE person_id = $1 AND address IS NOT NULL",
+    )
+    .bind(person)
+    .fetch_all(conn)
+    .await?;
+    let addresses = stored.into_iter().map(|address| {
+        let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
+        Ok(CanonicalAddress::new(&address)?)
+    });
+    addresses.collect()
+}
+
+/// Say what the next statements may change in consent records. The trigger refuses
+/// anything else. Empty means nothing.
+async fn change_consent(conn: &mut PgConnection, doing: &'static str) -> DeliveryResult<()> {
+    sqlx::query("SELECT set_config('delivery.consent_change', $1, TRUE)")
+        .bind(doing)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// A purpose that was turned off, the address it was for and when.
+type TurnedOff = (CanonicalAddress, String, DateTime<Utc>);
+
+/// Mark their consent records, and list every purpose whose answer was no.
+async fn mark_consent(
+    conn: &mut PgConnection,
+    id: Uuid,
+    person: Option<Uuid>,
+    given: &Given,
+) -> DeliveryResult<(TableReceipt, Vec<TurnedOff>)> {
+    type Row = (
+        Uuid,
+        Option<Uuid>,
+        Option<String>,
+        String,
+        String,
+        DateTime<Utc>,
+    );
+    // An imported choice was theirs if they made it while the address was theirs,
+    // whenever it was imported.
+    let rows: Vec<Row> = sqlx::query_as(concat!(
+        "SELECT id, person_id, address, purpose, decision, decided_at
+         FROM delivery.consent_record c
+         WHERE erasure_id IS NULL AND (person_id = $1 OR (person_id IS NULL AND EXISTS (
+             SELECT FROM unnest($2::text[], $3::bytea[], $4::timestamptz[],
+                 $5::timestamptz[]) AS g (key, hash, since, until)
+             WHERE g.key = c.address_key_id AND g.hash = c.address_hash
+                 AND c.decided_at >= g.since AND c.decided_at < g.until)))",
+        newest_first!()
+    ))
+    .bind(person)
+    .bind(&given.keys)
+    .bind(&given.hashes)
+    .bind(&given.from)
+    .bind(&given.to)
+    .fetch_all(&mut *conn)
+    .await?;
+    let purposes = StoredPurposes::read(conn).await?;
+    let mut marked = Vec::with_capacity(rows.len());
+    let mut answered = BTreeSet::new();
+    let mut turned_off = Vec::new();
+    for (row, owner, address, purpose, decision, decided_at) in rows {
+        marked.push(row);
+        let canonical = match address {
+            Some(address) => {
+                let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
+                Some(CanonicalAddress::new(&address)?)
+            }
+            None => None,
+        };
+        // A person has one answer, and a contact one at each address.
+        let whose = owner.is_none().then(|| canonical.clone()).flatten();
+        let mut newest = false;
+        for name in purposes.chain(&purpose) {
+            newest |= answered.insert((owner, whose.clone(), name.to_owned()));
+        }
+        if newest && decision != Decision::Granted.as_str() {
+            turned_off.extend(canonical.map(|canonical| (canonical, purpose, decided_at)));
+        }
+    }
+    marked.sort_unstable();
+    change_consent(conn, "erasure").await?;
+    sqlx::query("UPDATE delivery.consent_record SET erasure_id = $1 WHERE id = ANY($2)")
+        .bind(id)
+        .bind(&marked)
+        .execute(&mut *conn)
+        .await?;
+    change_consent(conn, "").await?;
+    let receipt = TableReceipt {
+        marked,
+        ..TableReceipt::of("consent_record")
+    };
+    Ok((receipt, turned_off))
+}
+
+async fn mark_tokens(
+    conn: &mut PgConnection,
+    id: Uuid,
+    person: Option<Uuid>,
+    given: &Given,
+) -> DeliveryResult<TableReceipt> {
+    let mut marked: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.unsubscribe_token t SET erasure_id = $1
+         WHERE erasure_id IS NULL AND (person_id = $2 OR (person_id IS NULL AND EXISTS (
+             SELECT FROM unnest($3::text[], $4::bytea[], $5::timestamptz[],
+                 $6::timestamptz[]) AS g (key, hash, since, until)
+             WHERE g.key = t.address_key_id AND g.hash = t.address_hash
+                 AND t.created_at >= g.since AND t.created_at < g.until)))
+         RETURNING id",
+    )
+    .bind(id)
+    .bind(person)
+    .bind(&given.keys)
+    .bind(&given.hashes)
+    .bind(&given.from)
+    .bind(&given.to)
+    .fetch_all(conn)
+    .await?;
+    marked.sort_unstable();
+    Ok(TableReceipt {
+        marked,
+        ..TableReceipt::of("unsubscribe_token")
+    })
+}
+
+async fn clear_consent(
+    conn: &mut PgConnection,
+    id: Uuid,
+    keep_until: Option<DateTime<Utc>>,
+) -> DeliveryResult<TableReceipt> {
+    let mut receipt = TableReceipt::of("consent_record");
+    change_consent(conn, "erasure").await?;
+    if keep_until.is_some() {
+        receipt.cleared = sqlx::query_scalar(
+            "UPDATE delivery.consent_record
+             SET forgotten_at = clock_timestamp(), keep_until = $2, person_id = NULL,
+                 address = NULL, actor = NULL, evidence = NULL, import_key = NULL
+             WHERE erasure_id = $1 RETURNING id",
+        )
+        .bind(id)
+        .bind(keep_until)
+        .fetch_all(&mut *conn)
+        .await?;
+        receipt.cleared.sort_unstable();
+    } else {
+        receipt.deleted = sqlx::query_scalar(
+            "DELETE FROM delivery.consent_record WHERE erasure_id = $1 RETURNING id",
+        )
+        .bind(id)
+        .fetch_all(&mut *conn)
+        .await?;
+        receipt.deleted.sort_unstable();
+    }
+    change_consent(conn, "").await?;
+    Ok(receipt)
+}
+
+/// The hashes stay, so that a link in an old email still stops mail.
+async fn clear_tokens(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {
+    let mut cleared: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.unsubscribe_token SET person_id = NULL, address = NULL
+         WHERE erasure_id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    cleared.sort_unstable();
+    Ok(TableReceipt {
+        cleared,
+        ..TableReceipt::of("unsubscribe_token")
     })
 }
 

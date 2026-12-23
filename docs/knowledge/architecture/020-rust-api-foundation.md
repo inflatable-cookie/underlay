@@ -26,7 +26,7 @@ Underlay’s Rust layer is intended to support a modular API codebase (multiple 
 - `underlay-http` provides Axum response helpers (envelopes, `error_response`, and CORS).
 - `underlay-auth` provides an auth boundary and an Axum extractor that calls an app-supplied provider.
 - `underlay-db` provides SQLx pool + migrator helpers and opt-in `audit`, `soft_delete`, and `security_alerts` modules.
-- `underlay-delivery` provides stops, provider events, erasure and export for messages, on the
+- `underlay-delivery` provides stops, consent, provider events, erasure and export for messages, on the
   message delivery and consent tables.
 - `underlay-payments` checks and stores payment provider events, keeps payments, refunds, disputes and optionally subscriptions as the provider reports them, and tells the product what changed.
 - `underlay-privacy` lists which tables and columns hold personal data, and checks the list against the database.

@@ -1,11 +1,14 @@
 #[cfg(feature = "accounts")]
 mod accounts;
 mod address;
+mod choices;
+mod consent;
 mod copy;
 mod database;
 mod erasure;
 mod events;
 mod keys;
+mod links;
 mod locks;
 mod moving;
 mod product;
