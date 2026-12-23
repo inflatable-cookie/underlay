@@ -1,6 +1,9 @@
 //! Deleting a stored file once no row names it, and never before. See
 //! [contract 063](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md#files-privacyexport_file-and-privacyfile_removal).
 
+use std::collections::BTreeSet;
+
+use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgConnection};
 use underlay_db::{lock_named, LockSide};
 
@@ -15,8 +18,13 @@ use crate::Privacy;
 const FILES: i64 = 200;
 const TRIES: i32 = 5;
 
+/// Files share this many locks, so that a big delete cannot use up the database's.
+const LOCKS: u16 = 256;
+
 fn lock_name(store: &str, key: &str) -> String {
-    format!("privacy.file:{store}:{key}")
+    let hash = Sha256::digest(format!("{store}:{key}"));
+    let number = u16::from_be_bytes([hash[0], hash[1]]) % LOCKS;
+    format!("privacy.file:{number}")
 }
 
 /// Call it in the transaction that saves a row naming a file, before the row. `store`
@@ -51,43 +59,29 @@ pub async fn name_file(conn: &mut PgConnection, store: &str, key: &str) -> Priva
 ///
 /// The database refused, or the call is outside a transaction.
 pub async fn drop_file(conn: &mut PgConnection, store: &str, key: &str) -> PrivacyResult<()> {
-    let name = lock_name(store, key);
-    lock_named(conn, &[&name], LockSide::Shared).await?;
-    Ok(save_removals(conn, &[store], &[key]).await?)
+    drop_files(conn, vec![(store.to_owned(), key.to_owned())]).await
 }
 
-/// [`drop_file`] for many.
+/// [`drop_file`] for many. The settling time starts again, unless storage may already
+/// have been called.
 pub(crate) async fn drop_files(
     conn: &mut PgConnection,
-    mut files: Vec<(String, String)>,
+    files: Vec<(String, String)>,
 ) -> PrivacyResult<()> {
     if files.is_empty() {
         return Ok(());
     }
-    files.sort_unstable();
-    files.dedup();
-    let names: Vec<_> = files
-        .iter()
+    let names: BTreeSet<_> = { files.iter() }
         .map(|(store, key)| lock_name(store, key))
         .collect();
     let names: Vec<_> = names.iter().map(String::as_str).collect();
     lock_named(conn, &names, LockSide::Shared).await?;
-    let (stores, keys): (Vec<_>, Vec<_>) = { files.iter() }
-        .map(|(store, key)| (store.as_str(), key.as_str()))
-        .unzip();
-    Ok(save_removals(conn, &stores, &keys).await?)
-}
-
-/// The settling time starts again, unless storage may already have been called.
-async fn save_removals(
-    conn: &mut PgConnection,
-    stores: &[&str],
-    keys: &[&str],
-) -> Result<(), sqlx::Error> {
+    let (stores, keys): (Vec<_>, Vec<_>) = files.into_iter().unzip();
     sqlx::query(
         "INSERT INTO privacy.file_removal (store, storage_key, created_at)
          SELECT store, key, clock_timestamp()
-         FROM unnest($1::text[], $2::text[]) AS gone (store, key) ORDER BY store, key
+         FROM (SELECT DISTINCT * FROM unnest($1::text[], $2::text[]) AS all_gone (store, key)
+             ) AS gone ORDER BY store, key
          ON CONFLICT (store, storage_key) DO UPDATE SET created_at = excluded.created_at
          WHERE file_removal.removing_at IS NULL",
     )

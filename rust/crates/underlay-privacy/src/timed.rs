@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{AssertSqlSafe, FromRow, PgConnection};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection, Postgres, Transaction};
 use underlay_db::{lock_named, LockSide};
 use uuid::Uuid;
 
@@ -21,9 +21,14 @@ const BATCH: i64 = 500;
 /// A run may always delete this many, however small the class.
 const FEW: i64 = 20;
 
-/// Each is deleted by other code of Underlay's own: sign-in codes and limits by their
-/// hourly jobs, messages by contract 061 once built, and proof by step 5.
-const NOT_FROM_HERE: [&str; 4] = ["auth.challenges", "auth.limits", "delivery.", "privacy."];
+/// Tables that other code of Underlay's own deletes from: sign-in codes and limits by
+/// their hourly jobs, messages by contract 061 once built, and proof by step 5.
+const NOT_FROM_HERE: [&str; 4] = [
+    "auth.email_code",
+    "auth.rate_limit_counters",
+    "delivery.",
+    "privacy.",
+];
 
 /// Your own code for a class whose old rows must go in an order, or in two places at
 /// once. Both calls are in the schedule's transaction, with the hold lock taken.
@@ -100,16 +105,33 @@ const LAST_RULE: &str = "SELECT rule FROM privacy.schedule_run
     WHERE class = $1 AND NOT dry_run AND result = 'done' ORDER BY started_at DESC LIMIT 1";
 
 impl Privacy {
-    /// Classes whose old rows this schedule deletes, in the register's order.
-    fn timed_classes(&self) -> impl Iterator<Item = &Class> {
+    /// Classes whose old rows this schedule deletes, each after those it says go first.
+    fn timed_classes(&self) -> Vec<&Class> {
         let elsewhere = &self.settings().deleted_elsewhere;
-        self.register().classes().filter(move |class| {
-            matches!(class.limit, Limit::After(_))
-                && !NOT_FROM_HERE
+        let is_other = |class: &Class| {
+            let mut tables = class.tables.iter().filter(|table| table.owns_rows);
+            tables.any(|table| {
+                NOT_FROM_HERE
                     .iter()
-                    .any(|name| class.name.starts_with(name))
-                && !elsewhere.contains(&class.name)
-        })
+                    .any(|name| table.name.starts_with(name))
+            })
+        };
+        let mut classes: Vec<&Class> = { self.register().classes() }
+            .filter(|class| matches!(class.limit, Limit::After(_)))
+            .filter(|class| !is_other(class) && !elsewhere.contains(&class.name))
+            .collect();
+        // Whatever goes before one class goes before those after it too, so the later
+        // one always has more.
+        classes.sort_by_cached_key(|class| {
+            let all = self.register().classes();
+            all.filter(|other| self.register().is_before(other.name, class.name))
+                .count()
+        });
+        classes
+    }
+
+    fn rule(&self, class: &Class, rows: &Rows<'_>) -> String {
+        rows.rule(self.settings().own_code.contains_key(class.name))
     }
 
     /// Delete what is older than its class allows. Run it once a day.
@@ -150,10 +172,20 @@ impl Privacy {
         Ok(())
     }
 
+    /// A new hold waits for these transactions, so none waits long for a locked row, or
+    /// spends seconds on compiling a query for a few rows.
+    async fn begin_quick(&self) -> PrivacyResult<Transaction<'static, Postgres>> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::raw_sql("SET LOCAL lock_timeout = '5s'; SET LOCAL jit = off")
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
     /// Carry on with an unfinished run or make one. False if it may delete nothing.
     async fn plan_run(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
-        let rule = rows.rule();
-        let mut tx = self.pool().begin().await?;
+        let rule = self.rule(class, rows);
+        let mut tx = self.begin_quick().await?;
         let held = self.held(&mut tx, class).await?;
         // Two workers at once share one run.
         let planning = format!("privacy.run:{}", class.name);
@@ -225,8 +257,8 @@ impl Privacy {
     }
 
     /// Delete one batch and count it, in one transaction. False once the run is over.
-    async fn delete_batch(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
-        let mut tx = self.pool().begin().await?;
+    pub(crate) async fn delete_batch(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
+        let mut tx = self.begin_quick().await?;
         // Read again for every batch, so a hold placed between two is seen.
         let held = self.held(&mut tx, class).await?;
         let run: Option<Run> = sqlx::query_as(UNFINISHED)
@@ -235,6 +267,10 @@ impl Privacy {
             .await?;
         // Another worker finished it.
         let Some(run) = run else { return Ok(false) };
+        // Or a newer build, with another rule, began its own.
+        if run.rule != self.rule(class, rows) {
+            return Ok(false);
+        }
         let at_most = BATCH.min(run.planned - run.deleted);
         let deleted = if at_most <= 0 {
             0

@@ -125,6 +125,8 @@ async fn it_does_not_start_without_the_migrations_or_with_a_bad_setting() {
         // Proof is kept for 72 months, and must outlive the log.
         |s| s.oldest_backup_days = 72 * 28 - 7,
         |s| s.deleted_elsewhere = vec!["acme.unknown"],
+        // It has no period, so no schedule would ever delete it.
+        |s| s.deleted_elsewhere = vec!["answers"],
     ] {
         let error = starts(change).await.unwrap_err();
         assert!(matches!(error, StartError::Settings(_)), "{error}");
@@ -142,6 +144,18 @@ async fn it_does_not_start_without_the_migrations_or_with_a_bad_setting() {
         matches!(error, StartError::Schema(SchemaCheckError::Missing(_))),
         "{error}"
     );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn it_does_not_start_without_a_store_that_a_column_names() {
+    let mut bench = Bench::new().await;
+    let mut settings = bench.settings(0);
+    settings.stores.clear();
+    let register = bench.privacy.register().clone();
+    let error = bench.restart(register, settings).await.unwrap_err();
+    assert!(matches!(error, StartError::Settings(_)), "{error}");
     bench.done().await;
 }
 

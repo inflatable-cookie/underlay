@@ -10,7 +10,7 @@ use underlay_db::{lock_named, DeleteGuard, DeleteRefused, LockSide, HOLD_LOCK};
 use uuid::Uuid;
 
 use crate::catalog::Catalog;
-use crate::class::{CanHold, Class, Limit, OnDelete};
+use crate::class::{CanHold, Class, Limit, OnDelete, Table};
 use crate::error::{PrivacyError, PrivacyResult};
 use crate::register::Register;
 use crate::rows::Rows;
@@ -64,7 +64,7 @@ pub struct LiveHold {
 }
 
 /// Whose rows of one class are kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Held {
     Everyone,
     /// These people's, and every row that names nobody. Nothing is held if empty.
@@ -105,7 +105,8 @@ impl Register {
             })
     }
 
-    /// Is it the class itself, or one whose rows point at these?
+    /// Is it the class itself, one whose rows point at these, or the owner of a row that
+    /// these are columns on?
     fn reaches(&self, held: &str, class: &Class, seen: &mut BTreeSet<&'static str>) -> bool {
         if self.names_of(class.name).contains(held) {
             return true;
@@ -117,8 +118,13 @@ impl Register {
         if !rows_go || !seen.insert(class.name) {
             return false;
         }
+        let is_on_ours = |column: &Table| {
+            let mut ours = class.tables.iter();
+            !column.owns_rows && ours.any(|row| row.owns_rows && row.name == column.name)
+        };
         let goes_with = |other: &Class| {
-            class.after.contains(&other.name)
+            other.tables.iter().any(is_on_ours)
+                || class.after.contains(&other.name)
                 || matches!(other.limit, Limit::WithRow(name) if name == class.name)
         };
         self.classes()
@@ -200,7 +206,9 @@ impl Privacy {
                 Some(person) => has_live_account(&mut tx, person).await?,
                 None => true,
             };
-        if covered == 0 && !for_later {
+        // Rows that name nobody might be theirs, so they are kept, and count.
+        let maybe_theirs = new.person.is_some() && nameless > 0;
+        if covered == 0 && !maybe_theirs && !for_later {
             return Err(PrivacyError::CoversNothing);
         }
 

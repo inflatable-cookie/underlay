@@ -74,6 +74,7 @@ pub enum PrivacyAlert {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ShutBecause {
     /// Someone raised the restore number. Run [`Privacy::restore`].
     NumberDiffers,
@@ -85,6 +86,7 @@ pub enum ShutBecause {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LogProblem {
     /// Changed, planted, or sealed with a secret that settings no longer have.
     CannotBeOpened,
@@ -337,7 +339,7 @@ impl Privacy {
     /// a hold this database lacks. A planted entry must be removed first.
     pub async fn not_restored(&self, by: Uuid) -> PrivacyResult<()> {
         let found = self.compare_log().await?;
-        if !found.missing.is_empty() || found.hides_missing {
+        if !found.lacking.is_empty() {
             return Err(PrivacyError::HoldsMissing);
         }
         let mut tx = self.pool().begin().await?;

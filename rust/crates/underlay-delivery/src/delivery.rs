@@ -76,7 +76,7 @@ pub struct SendSettings {
     /// Once signalled, no new attempt starts.
     pub shutdown: ShutdownReceiver,
     /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
-    /// `None` works only while the app has never placed holds.
+    /// `None` works only until `Privacy::start` has run in this database.
     pub delete_guard: Option<Arc<dyn DeleteGuard>>,
 }
 

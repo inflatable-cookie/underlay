@@ -221,6 +221,42 @@ async fn a_restore_nobody_announced_shuts_the_door_until_its_holds_are_back() {
     }
 }
 
+/// The check read the log before the restore put the hold back.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_check_that_overlaps_a_restore_does_not_shut_the_door_again() {
+    let (bench, _) = held().await;
+    let hold: sqlx::types::JsonValue = sqlx::query_scalar("SELECT to_jsonb(h) FROM privacy.hold h")
+        .fetch_one(bench.pool())
+        .await
+        .unwrap();
+    bench.run("DELETE FROM privacy.hold").await;
+    let mut restoring = bench.pool().begin().await.unwrap();
+    let lock = underlay_db::LockSide::Alone;
+    underlay_db::lock_named(&mut restoring, &[underlay_db::HOLD_LOCK], lock)
+        .await
+        .unwrap();
+    let check = {
+        let privacy = bench.privacy.clone();
+        tokio::spawn(async move { privacy.check_log().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!check.is_finished());
+    sqlx::query(
+        "INSERT INTO privacy.hold SELECT * FROM jsonb_populate_record(NULL::privacy.hold, $1)",
+    )
+    .bind(hold)
+    .execute(&mut *restoring)
+    .await
+    .unwrap();
+    restoring.commit().await.unwrap();
+    check.await.unwrap().unwrap();
+    assert_eq!(bench.alerts(), []);
+    let shut = "privacy.restore_mark WHERE shut_at IS NOT NULL";
+    assert_eq!(bench.count(shut).await, 0);
+    bench.done().await;
+}
+
 /// The restore saves everything at once, so every crash is one before the end.
 #[tokio::test]
 #[ignore = "requires Postgres"]

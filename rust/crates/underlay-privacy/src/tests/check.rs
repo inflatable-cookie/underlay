@@ -177,6 +177,11 @@ async fn every_rule_left_out_is_named() {
     for register in &column {
         bench.expect(A, register, &[("acme.a.id", Undecided)]).await;
     }
+    let hidden = class(|c| {
+        let file = Kind::File { store: "files" };
+        c.tables[0].columns[0].kind = Kind::Json(vec![("photo", file)]);
+    });
+    bench.expect(A, &hidden, &[("acme.a.id", FileInJson)]).await;
     let nobody = class(|c| c.tables[0].leads_to = LeadsTo::Nobody);
     bench.expect(A, &nobody, &[("acme.a", LeadsToNobody)]).await;
     for kind in [Kind::Secret, Kind::OthersText] {
@@ -459,6 +464,20 @@ async fn two_owners_of_a_table_column_or_name_are_named() {
     let mut expected = wrong_place.to_vec();
     expected.push(("acme.a.theme", Undecided));
     bench.expect(sql, &joined, &expected).await;
+    // If the row goes by time, a hold on our column is only seen if its class asks.
+    let by_time = |hold| {
+        let mut owner = kept.clone();
+        owner.limit = Limit::After(Period::Days(9));
+        owner.tables[0].counts_from = Some("id");
+        owner.hold = hold;
+        let mut held = ours(mark.clone());
+        held.hold = CanHold::Yes;
+        parts(vec![("owner", vec![owner]), ("acme", vec![held])])
+    };
+    let not_shared = [("acme.a", KeyHoldNotShared)];
+    let never_asks = by_time(CanHold::No { why: "a test" });
+    bench.expect(sql, &never_asks, &not_shared).await;
+    bench.expect(sql, &by_time(CanHold::Yes), &[]).await;
     // A kept row stays too, so a column of ours cannot go with it.
     let mut by_law = base();
     by_law.on_delete = OnDelete::Keep { reason: "law" };

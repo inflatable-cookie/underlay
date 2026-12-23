@@ -18,6 +18,7 @@ mod refusals;
 mod sign_in;
 mod start;
 mod timed;
+mod together;
 
 use sqlx::migrate::Migrator;
 use sqlx::{PgConnection, PgPool};

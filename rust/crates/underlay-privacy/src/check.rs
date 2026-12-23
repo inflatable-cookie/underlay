@@ -121,7 +121,7 @@ impl Register {
     }
 
     /// Must `earlier` be cleared before `later`, directly or through others?
-    fn is_before(&self, earlier: &str, later: &str) -> bool {
+    pub(crate) fn is_before(&self, earlier: &str, later: &str) -> bool {
         let mut seen = BTreeSet::new();
         let mut next = vec![later];
         while let Some(class) = next.pop().and_then(|name| self.class(name)) {
@@ -421,6 +421,14 @@ fn check_owners(register: &Register, entries: &[Entry<'_>], found: &mut Findings
                 .iter()
                 .any(|o| o.on_delete() == Some(OnDelete::Delete));
             found.add_if(!kept || !row_stays, Problem::WrongPlace, table);
+            // A row that goes by time takes these columns along, so it must ask too.
+            let can_hold = |class: Option<&Class>| class.is_some_and(|c| c.hold == CanHold::Yes);
+            let goes = |owner: &Entry<'_>| {
+                { owner.class }.is_some_and(|class| !matches!(class.limit, Limit::None { .. }))
+            };
+            let never_asks = { owners.iter() }.any(|o| goes(o) && !can_hold(o.class));
+            let unshared = can_hold(one.class) && never_asks;
+            found.add_if(unshared, Problem::KeyHoldNotShared, table);
         }
     }
     for joined in register.parts.iter().flat_map(|part| &part.joined) {

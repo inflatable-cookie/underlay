@@ -157,7 +157,7 @@ One row per class or whole-people rule per run. It names no person or row.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `class`, `rule` | `TEXT` | No | The class or whole-people rule, and its exact period and date column |
+| `class`, `rule` | `TEXT` | No | The class or whole-people rule, and its exact period, date columns, conditions, what goes along, and whether its own code deletes |
 | `cutoff`, `dry_run` | time, `BOOLEAN` | No | |
 | `started_at`, `finished_at` | time | No; yes | |
 | `result` | `TEXT` | Yes | `CHECK`: `done`, `too_many`, `failed` |
@@ -199,7 +199,8 @@ every registered `File` column.** If another row names the file, only the remova
 step's saved storage keys join `file_removal` when its class is cleared, never while it is held.
 
 **The file lock** stops a new row from naming a file that is being removed. It is an advisory
-lock on the store and key, held to the end of the transaction:
+lock held to the end of the transaction. Files share 256 of them by a hash of store and key, so
+a big delete cannot use up the database's locks:
 
 - **Every transaction that adds or removes a row naming a file takes it, shared,** through one
   helper. With it held, a copy checks that its source row still names the file. An upload saves
@@ -287,7 +288,9 @@ erasure ID at the start and counted by it, never by address.
 product lists the columns it adds:
 
 - **On a row that stays,** kept whole or blanked, such as `auth.users`, they are a class of the
-  product's own, blanked before the owner's class. It can be held or kept by itself.
+  product's own, blanked before the owner's class. It can be held or kept by itself. If the row
+  goes by time, a hold on the columns keeps it, so the owner's class must be able to be held
+  too. The columns' files go with the row.
 - **On a row that is deleted,** such as `auth.session`, they join the owner's class, and go or
   are held with the row. The product gives their type and whether they are exported.
 
@@ -324,6 +327,10 @@ It compares the register with the real database. In a product's tests it fails i
 - a personal column on a `Blank` row is neither cleared nor said to stay
 - a class that is cleared has a table that leads to nobody, a table in no class has a personal
   column or points at a class, or a type that is never exported is marked for export
+- JSON has a file's key inside, where the job that deletes files could not see it
+- a class with a period has a table with no date column that neither hangs on another of its
+  rows nor is marked `untimed`. That mark is for rows with no age, such as work still to do,
+  which count in the class and never go
 - the order has a loop or names a class nobody has, or two parts claim one column or one
   table's rows
 - a foreign key from a class to another class, or to a table in none, breaks this table. A
@@ -422,7 +429,8 @@ database. After that it is refused with `privacy.not_asked`.
 - **No hold before that is true.** Until the register says a class can be held, `place_hold`
   refuses with `privacy.cannot_hold`.
 - **A row that names nobody** might be the held person's, so while a person hold is live on a
-  class, all such rows count as held.
+  class, all such rows count as held. A row does not name nobody if a record that names someone
+  points at it, such as the message a stop came from: it is that person's.
 - It comes before the caller locks its own rows. Code that holds a later lock, such as a
   payment hook, leaves the delete to a job.
 - **So clearing one person's messages or stops by an address waits for anyone's hold** on that
@@ -435,6 +443,7 @@ database. After that it is refused with `privacy.not_asked`.
 
 - **`place_hold`** returns how many rows it covers now. If none, it refuses with
   `privacy.covers_nothing`, unless told to hold future rows for everyone or a live account.
+  For a person, rows that name nobody count, because any could be theirs.
 - **It reports success only once the outside log has it.** Otherwise it returns
   `privacy.hold_not_logged`, the hold stands, and a job keeps trying.
 - It lists every class it covers: the class, and those whose rows must go before or with it.
@@ -659,7 +668,7 @@ open request names the person and no class has a row for them, kept ones include
 
 ### Timed deletion
 
-Runs daily, one class at a time in the register's order. It reads the database time once, works
+Runs daily, one class at a time, each after those it lists as going first. It reads the database time once, works
 out the cutoff in calendar months or days, and deletes only what is strictly older. Each batch
 of 500 is one transaction: hold lock, holds, delete, counts.
 
@@ -667,7 +676,7 @@ of 500 is one transaction: hold lock, holds, delete, counts.
 | --- | --- |
 | Dry run first | A new or changed rule deletes nothing until a dry run of that exact rule is confirmed |
 | Too many | A run that would delete over 20 rows and over 10% of the class stops before deleting. Held and blocked rows do not count as deleted, and the class includes rows with no date. From step 4 the same goes for whole people. Confirming it, or the dry run, allows one run at that cutoff for at most that many rows |
-| Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted. A row with no date column of its own, or in a `WithRow` class, goes with the row it hangs on |
+| Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted. A row with no date column of its own, or in a `WithRow` class, goes with the row it hangs on, through any number of tables. If any row that would go along is held, or someone else needs it, they all stay |
 | Held | Those rows are skipped. A part that can only delete for everyone at once pauses the whole class |
 | Order that matters | A class may bring its own code. Marks go before the answers they grade, and answers before the attempt |
 | Text stored twice | The product's own code. Both copies are blanked in one transaction. If they do not match, neither is touched and it alerts |

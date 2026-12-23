@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::types::Json;
 use sqlx::PgConnection;
-use underlay_db::DeleteRefused;
+use underlay_db::{lock_named, DeleteRefused, LockSide, HOLD_LOCK};
 use underlay_storage::blob::{BlobAdapter, BlobError, BlobResult};
 use uuid::Uuid;
 
@@ -164,8 +164,8 @@ pub(crate) struct Compared {
     pub missing: Vec<Value>,
     /// Some entry cannot be opened, or has a name we never give.
     pub has_bad: bool,
-    /// One that cannot be opened is for a hold that is not here.
-    pub hides_missing: bool,
+    /// Every hold in the log that is not in the database, opened or not.
+    pub lacking: Vec<Uuid>,
     /// Names of entries old enough to go.
     expired: Vec<String>,
 }
@@ -241,7 +241,9 @@ impl Privacy {
         let mut found = Compared {
             missing: Vec::new(),
             has_bad: false,
-            hides_missing: closed.iter().any(|hold| !closed_here.contains(hold)),
+            lacking: { closed.into_iter() }
+                .filter(|hold| !closed_here.contains(hold))
+                .collect(),
             expired: Vec::new(),
         };
         for entry in &entries {
@@ -257,7 +259,10 @@ impl Privacy {
                 continue;
             };
             match compared.iter().find(|(id, ..)| *id == hold) {
-                Some((_, false, _)) => found.missing.push(body["row"].clone()),
+                Some((_, false, _)) => {
+                    found.missing.push(body["row"].clone());
+                    found.lacking.push(hold);
+                }
                 Some((_, _, true)) => wrong(LogProblem::Differs),
                 Some(_) => {
                     let written = body["written_at"].as_str();
@@ -298,15 +303,20 @@ impl Privacy {
     /// and clear entries no backup needs.
     pub(crate) async fn check_log(&self) -> PrivacyResult<()> {
         let found = self.compare_log().await?;
-        let forgotten = !found.missing.is_empty() || found.hides_missing;
+        let mut tx = self.pool().begin().await?;
+        // `restore` takes this lock alone, and may have put them back since.
+        lock_named(&mut tx, &[HOLD_LOCK], LockSide::Shared).await?;
+        let here = here(&mut tx, &found.lacking).await?;
+        let forgotten = found.lacking.iter().any(|hold| !here.contains(hold));
         let (number, shut): (i32, bool) = sqlx::query_as(
             "UPDATE privacy.restore_mark SET log_read_at = now(),
                  shut_at = CASE WHEN $1 THEN coalesce(shut_at, now()) ELSE shut_at END
              RETURNING number, shut_at IS NOT NULL",
         )
         .bind(forgotten)
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         if forgotten {
             self.alert(PrivacyAlert::DoorShut(ShutBecause::HoldsMissing));
         }

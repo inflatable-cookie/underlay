@@ -405,11 +405,7 @@ impl RemoveOld for Own {
         held: &Held,
         at_most: i64,
     ) -> Result<i64, sqlx::Error> {
-        assert_eq!(
-            *held,
-            Held::People(Vec::new()),
-            "nothing was left to delete"
-        );
+        assert!(*held == Held::People(Vec::new()), "nothing was left");
         let done =
             sqlx::query("DELETE FROM acme.note WHERE id IN (SELECT id FROM acme.note LIMIT $1)")
                 .bind(at_most)

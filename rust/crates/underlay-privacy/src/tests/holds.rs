@@ -372,3 +372,49 @@ async fn a_delete_with_no_guard_is_refused_once_the_app_uses_holds() {
     assert_eq!(ask(bench.pool()).await, Err("privacy.not_asked"));
     bench.done().await;
 }
+
+/// None of them is known to be theirs, and any could be.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hold_can_cover_only_rows_that_name_nobody() {
+    let bench = Bench::new().await;
+    bench.answers(None, 3, 1).await;
+    let placed = bench.hold("acme.answers", Some(ANN)).await.unwrap();
+    assert_eq!((placed.rows, placed.nameless), (0, 3));
+    assert_eq!(bench.may_delete("acme.answers", None).await, HELD);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hold_still_stops_deletes_after_its_class_is_renamed_or_split() {
+    let mut bench = Bench::new().await;
+    bench.answers(Some(ANN), 1, 1).await;
+    bench.hold("acme.answers", Some(ANN)).await.unwrap();
+    let class = |name, table| {
+        let mut class = answers(30);
+        class.name = name;
+        class.tables = vec![table];
+        class
+    };
+    let mut both = answers(30);
+    both.name = "acme.replies";
+    let renamed = acme(vec![both]).renamed("acme.replies", "acme.answers");
+    let mut marks = class("acme.marks", mark());
+    marks.limit = Limit::WithRow("acme.replies");
+    let split = acme(vec![class("acme.replies", answer()), marks])
+        .renamed("acme.replies", "acme.answers")
+        .renamed("acme.marks", "acme.answers");
+    for (register, names) in [
+        (renamed, &["acme.replies"][..]),
+        (split, &["acme.replies", "acme.marks"]),
+    ] {
+        let settings = bench.settings(0);
+        bench.restart(register, settings).await.unwrap();
+        for name in names {
+            assert_eq!(bench.may_delete(name, Some(ANN)).await, HELD, "{name}");
+            assert_eq!(bench.may_delete(name, Some(BOB)).await, Ok(()), "{name}");
+        }
+    }
+    bench.done().await;
+}

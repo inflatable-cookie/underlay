@@ -17,7 +17,7 @@ pub enum RemovedBecause {
 }
 
 impl RemovedBecause {
-    pub const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Removed => "removed",
             Self::Replaced => "replaced",

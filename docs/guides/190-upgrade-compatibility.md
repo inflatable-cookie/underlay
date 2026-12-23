@@ -424,7 +424,13 @@ step 4 of [contract 063](../knowledge/contracts/063-privacy-requests-retention-a
 
 **Compile changes, even if you do not adopt it:** `SendSettings` and `PaymentSettings` have a
 `delete_guard`. `None` keeps today's behaviour until the app first calls `Privacy::start`.
-Using `underlay_auth::accounts::check_schema` also needs auth migration `0005` first.
+Using `underlay_auth::accounts::check_schema` also needs auth migration `0005` first, and so
+does proving an address for the first time, which now sets older methods aside. **If you do not
+use `Privacy`,** delete `auth.removed_credential` rows over a day old in a daily job of your own.
+
+**If you already adopted step 1,** `Privacy::start` now takes the pool, the register, settings
+and an alert sink. It needs both migrations and the outside log, so do steps 1 to 3 before you
+take this version.
 
 1. Copy
    [`0002_add_door_times.sql`](../../rust/crates/underlay-privacy/migrations/0002_add_door_times.sql)
@@ -436,7 +442,8 @@ Using `underlay_auth::accounts::check_schema` also needs auth migration `0005` f
    backups, and a secret of at least 32 random bytes. The app needs to list, read, create and
    delete there. A bucket that keeps versions needs a rule that expires old ones.
 3. Give `Privacy::start` the pool and `PrivacySettings`. The restore number is the one messages
-   and payments use. List every class your own jobs still delete in `deleted_elsewhere`.
+   and payments use. If that number is already above 0, the door starts shut: run `restore`
+   once. Every store a `File` column names must be in `stores`. List every class your own jobs still delete in `deleted_elsewhere`.
 4. Pass the `Privacy` as the guard to `SendSettings`, `PaymentSettings`, `PurgeSessionsJob` and
    `PurgeLoginAttemptsJob`. Once `Privacy::start` has run, those without it are refused.
 5. **Call `may_delete` in every other delete of a class that says it can be held,** in the same
@@ -445,20 +452,25 @@ Using `underlay_auth::accounts::check_schema` also needs auth migration `0005` f
    not ask yet, set that class to `CanHold::No` in your register, Underlay's classes included.
 6. Call `move_to_removed` wherever a sign-in method is removed or its secret changes.
 7. Call `name_file` before saving a row that names a stored file, and `drop_file` when such a
-   row or name goes. Never use a storage key twice. An upload commits its row before it sends
+   row or name goes. Index each such column, because the job looks in all of them before it
+   deletes a file. Never use a storage key twice. An upload commits its row before it sends
    the file.
 8. Call `register_jobs`, and schedule `Privacy::watch_task()` and `Privacy::schedule_task()`.
-   Put the `door` in front of ordinary routes, and merge in unsubscribes, provider events,
+   Run the schedule once straight away, or it may alert that it has not run. Put the `door`,
+   which needs the `axum` feature, in front of ordinary routes, and merge in unsubscribes, provider events,
    health checks and your restore command outside it. Workers check `is_open` before other jobs.
-9. Move one class at a time: take it off `deleted_elsewhere` as you turn its old job off. Its
-   first run only counts. Compare the count with the old job's, then call `confirm_run`.
+9. Move one class at a time: take it off `deleted_elsewhere`. Its first run only counts.
+   Compare the count with what the old job deletes, turn the old job off, then call
+   `confirm_run`.
+10. **Place no hold until every machine runs the new build.** The old one does not ask.
 
 **Watch for:**
 
 - One person's hold on sign-in records pauses the two old purge jobs for everyone. The schedule
   skips only the held rows, so move that class early.
 - A small class with a short period often has more than 10% due, and waits for someone.
-- `forget_person` in messages is refused whole while a hold keeps either kind.
+- `forget_person` in messages is refused whole while a hold keeps either kind. If it clears by
+  address, anyone's hold on that kind stops it.
 - A machine that was off for over 6 hours starts with the door shut. Call `not_restored`.
 - After a real restore, raise the number, start, and call `restore`. Practise it once.
 

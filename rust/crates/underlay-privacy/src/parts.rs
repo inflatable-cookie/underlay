@@ -697,16 +697,22 @@ pub fn jobs(kept: Period) -> Tables {
 
 /// The event outbox, kept for days.
 pub fn events(kept: Period) -> Tables {
+    let event = || {
+        Table::new("platform.domain_events", LeadsTo::Nobody)
+            .columns("id event_type occurred_at processed_at", Plain)
+            .columns("payload", OthersText)
+    };
     Tables {
         part: "events",
         classes: vec![technical(
             "platform.events",
             kept,
             vec![
-                Table::new("platform.domain_events", LeadsTo::Nobody)
-                    .columns("id event_type occurred_at processed_at", Plain)
-                    .columns("payload", OthersText)
+                event()
+                    .condition("processed_at IS NOT NULL")
                     .counts_from("occurred_at"),
+                // One still to be handled is work, whatever its age.
+                event().condition("processed_at IS NULL").untimed(),
                 Table::new("platform.domain_event_completion", LeadsTo::Nobody)
                     .columns("event_id completed_at", Plain)
                     .counts_from("completed_at"),
@@ -869,6 +875,6 @@ pub fn privacy(proof: Period) -> Tables {
     }
 }
 
-const EXPORT_FILE: Kind = Kind::File {
-    store: "privacy-exports",
-};
+/// Step 3 builds exports, so until then nothing needs this store.
+pub(crate) const EXPORTS: &str = "privacy-exports";
+const EXPORT_FILE: Kind = Kind::File { store: EXPORTS };

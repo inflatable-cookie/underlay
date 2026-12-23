@@ -51,14 +51,14 @@ impl Register {
     }
 
     /// Say what a class was called before, or which class its rows came from.
-    /// Do this before any row is copied. Holds, locks and steps under an old name
-    /// then count for this class too.
+    /// Do this before any row is copied. Holds and steps under an old name then
+    /// count for this class too.
     pub fn renamed(mut self, class: &'static str, old_name: &'static str) -> Self {
         self.old_names.push((class, old_name));
         self
     }
 
-    /// Every name a class's holds, locks and steps may be under, in order.
+    /// Every name a class's holds and steps may be under, in order.
     ///
     /// If an old name was itself renamed, the names before it count too, so
     /// splitting a class that was once renamed cannot drop a hold.

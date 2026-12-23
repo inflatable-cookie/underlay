@@ -9,8 +9,9 @@ use underlay_db::audit::AuditTable;
 use underlay_db::RestoreNumber;
 use underlay_storage::blob::BlobAdapter;
 
-use crate::class::{Limit, Period};
+use crate::class::{Kind, Limit, Period};
 use crate::log::{OutsideLog, EXTRA_DAYS};
+use crate::parts::EXPORTS;
 use crate::register::Register;
 use crate::schema::SchemaCheckError;
 use crate::timed::RemoveOld;
@@ -29,8 +30,8 @@ pub struct PrivacySettings {
     pub settling: Duration,
     /// Each store a [`Kind::File`](crate::Kind::File) column names.
     pub stores: BTreeMap<&'static str, Arc<dyn BlobAdapter>>,
-    /// Classes with a time limit that your own job still deletes. Take one off as
-    /// you turn its job off, never before.
+    /// Classes with a time limit that your own job still deletes. Once you take one off,
+    /// its first run only counts. Turn your job off before you confirm that run.
     pub deleted_elsewhere: Vec<&'static str>,
     /// Classes whose old rows only your own code can delete.
     pub own_code: BTreeMap<&'static str, Arc<dyn RemoveOld>>,
@@ -43,8 +44,19 @@ impl PrivacySettings {
             return wrong("the settling time and the oldest backup must be more than nothing");
         }
         let named = self.deleted_elsewhere.iter().chain(self.own_code.keys());
-        if { named }.any(|name| register.class(name).is_none()) {
-            return wrong("deleted_elsewhere or own_code names a class nobody has");
+        let is_timed = |name| {
+            { register.class(name) }.is_some_and(|class| matches!(class.limit, Limit::After(_)))
+        };
+        if !{ named }.all(|name| is_timed(name)) {
+            return wrong("deleted_elsewhere or own_code names no class with a period");
+        }
+        let entries = register.entries();
+        let no_store = |kind: &Kind| {
+            matches!(kind, Kind::File { store }
+                if *store != EXPORTS && !self.stores.contains_key(store))
+        };
+        if { entries.iter().flat_map(|e| &e.columns) }.any(|(_, column)| no_store(&column.kind)) {
+            return wrong("the register names a file store that settings do not have");
         }
         // Or a logged hold whose row was cleaned up would look like a restore.
         let proof = register.class("privacy.holds").map(|class| class.limit);

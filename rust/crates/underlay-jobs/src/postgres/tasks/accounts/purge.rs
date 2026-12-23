@@ -90,7 +90,7 @@ impl PurgeSessionsJob {
     }
 
     /// The app's `underlay_privacy::Privacy`, which says if a hold keeps these rows.
-    /// Without it the job works only while the app has never placed holds.
+    /// Without it the job works only until `Privacy::start` has run in this database.
     pub fn with_delete_guard(mut self, guard: Arc<dyn DeleteGuard>) -> Self {
         self.guard = Some(guard);
         self
@@ -343,7 +343,7 @@ impl PurgeLoginAttemptsJob {
     }
 
     /// The app's `underlay_privacy::Privacy`, which says if a hold keeps these rows.
-    /// Without it the job works only while the app has never placed holds.
+    /// Without it the job works only until `Privacy::start` has run in this database.
     pub fn with_delete_guard(mut self, guard: Arc<dyn DeleteGuard>) -> Self {
         self.guard = Some(guard);
         self
