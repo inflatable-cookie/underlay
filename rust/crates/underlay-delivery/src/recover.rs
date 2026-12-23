@@ -94,7 +94,7 @@ impl Delivery {
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         let keys = self.live_keys(&mut tx).await?;
-        lock_addresses(&mut *tx, [address]).await?;
+        lock_addresses(&mut tx, [address]).await?;
         let lookup = keys.address_lookup([address]);
         let scopes = [scope.to_string()];
         if lifted_since(&mut tx, &lookup, &scopes, reason, None, stop.at).await? {
