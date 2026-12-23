@@ -1850,8 +1850,8 @@ long as one lasts.
   same passkey or Google account can be added to another account at once.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
-  changing a password, new recovery codes, a two-factor reset and closing the account.
-  Until those flows are built here, a product's own code calls `move_to_removed`.
+  the first proof of an address, changing a password, new recovery codes, a two-factor reset and closing the account.
+  The first proof is built. For the rest, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working

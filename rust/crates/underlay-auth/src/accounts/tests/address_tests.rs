@@ -112,6 +112,10 @@ async fn a_reset_or_google_first_proof_follows_the_table() {
                     let first = result.first_proof.unwrap();
                     assert_eq!(first.kept.len(), usize::from(is_factor), "{case}");
                     assert_eq!(first.removed.len(), before.len() - stays.len(), "{case}");
+                    // Kept as evidence, where nothing signs in with them.
+                    let moved = format!("auth.removed_credential WHERE user_id = '{}'", who.id);
+                    let gone = i64::try_from(first.removed.len()).unwrap();
+                    assert_eq!(count(pool, &moved).await, gone, "{case}");
                     let shown = format!(
                         "auth.users WHERE id = '{}' AND provider_verified_email IS NOT NULL",
                         who.id

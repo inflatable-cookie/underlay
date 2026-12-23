@@ -61,6 +61,18 @@ pub async fn move_to_removed(
     if locked.rows_affected() == 0 {
         return Ok(false);
     }
+    move_locked(conn, credential, because)
+        .await
+        .map_err(failed)?;
+    Ok(true)
+}
+
+/// The same, for a method the caller has locked with its account.
+pub(super) async fn move_locked(
+    conn: &mut PgConnection,
+    credential: Uuid,
+    because: RemovedBecause,
+) -> Result<(), sqlx::Error> {
     // By name, so that a product's own columns go too.
     sqlx::query(
         "INSERT INTO auth.removed_credential
@@ -78,15 +90,13 @@ pub async fn move_to_removed(
     .bind(credential.into_inner())
     .bind(because.as_str())
     .execute(&mut *conn)
-    .await
-    .map_err(failed)?;
+    .await?;
     if because != RemovedBecause::Replaced {
         // Its `totp_credential` row goes with it.
         sqlx::query("DELETE FROM auth.credential WHERE id = $1")
             .bind(credential.into_inner())
             .execute(conn)
-            .await
-            .map_err(failed)?;
+            .await?;
     }
-    Ok(true)
+    Ok(())
 }
