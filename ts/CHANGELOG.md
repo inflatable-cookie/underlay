@@ -45,6 +45,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `origin-rewrite` config fixture changed; no config keys, bindings, or loader
   behaviour changed, and consumers need do nothing. Impact class: `additive`.
   See the [combined changelog](../CHANGELOG.md).
+- `ContentCard` is no longer exported from
+  `@inflatable-cookie/underlay/templates`. Import it from
+  `@inflatable-cookie/underlay/nightfire/content-card`; behaviour is unchanged
+  on Nightfire 0.7. The optional Nightfire peer range is now
+  `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`, so an app that uses none of
+  `underlay/nightfire/*` may install Nightfire `1.0.0-rc.1`.
+  `underlay/nightfire/*` still does not work on Nightfire 1.0. Impact class:
+  `breaking` for apps importing `ContentCard` from `templates`, `additive`
+  otherwise. See the
+  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-contentcard-moves-to-nightfirecontent-card).
 
 ## [0.21.5] - 2026-12-21
 

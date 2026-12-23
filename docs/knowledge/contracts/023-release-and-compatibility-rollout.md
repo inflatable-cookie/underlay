@@ -200,7 +200,12 @@ Rules:
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
 - the Poodle range is `>=0.6.2 <0.9` and the Nightfire range is
-  `>=0.7.1 <0.8`; both floors are breaking. Earlier Poodle versions can load
+  `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`; both floors are breaking. Only the
+  `@inflatable-cookie/underlay/nightfire/*` subpaths require Nightfire 0.7:
+  an app that uses none of them may install Nightfire 1.x, including
+  `1.0.0-rc.1`, which drops the `/utils` and `/editor-registry` exports those
+  subpaths use. The 1.x arm of the range lets installers resolve; it does not
+  make `underlay/nightfire/*` work on Nightfire 1.0. Earlier Poodle versions can load
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
   Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
@@ -391,8 +396,9 @@ Rules:
   npm version for TypeScript and Git tag for Rust; they do not depend on
   Underlay merely to reach Nightfire
 - the 14 `@inflatable-cookie/underlay/nightfire/*` shims are retired and are no
-  longer an active `g12` facade; only `@inflatable-cookie/underlay/nightfire/editor`
-  and `@inflatable-cookie/underlay/nightfire/media` remain exported. They resolve to
+  longer an active `g12` facade; only `@inflatable-cookie/underlay/nightfire/editor`,
+  `@inflatable-cookie/underlay/nightfire/media`, and
+  `@inflatable-cookie/underlay/nightfire/content-card` remain exported. They resolve to
   the same released Nightfire implementation and cannot become a fork
 - the historical Rust `underlay-nightfire` facade is retired; consumers import
   `nightfire` directly

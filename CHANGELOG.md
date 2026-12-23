@@ -21,6 +21,18 @@ release notes after 0.13.x.
   changed; no config keys, bindings, or loader behaviour changed. Consumers
   need do nothing and adopt 3.1 with their next train pins on both surfaces.
   Impact class: `additive`.
+- **ContentCard moved out of templates (breaking for its importers).**
+  Import it from `@inflatable-cookie/underlay/nightfire/content-card` instead
+  of `@inflatable-cookie/underlay/templates`; behaviour is unchanged on
+  Nightfire 0.7. Nothing outside `underlay/nightfire/*` imports Nightfire any
+  more (`effigy health` checks this), so an app that uses none of
+  `underlay/nightfire/*` may install Nightfire `1.0.0-rc.1`: the optional
+  Nightfire peer range is now `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`. That range
+  only lets installers resolve; `underlay/nightfire/*` still does not work on
+  Nightfire 1.0. See the
+  [upgrade guide](docs/guides/190-upgrade-compatibility.md#unreleased-contentcard-moves-to-nightfirecontent-card).
+  Impact class: `breaking` for apps importing `ContentCard` from `templates`,
+  `additive` otherwise.
 
 ## [0.21.0] - 2026-12-20
 

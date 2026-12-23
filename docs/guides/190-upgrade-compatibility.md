@@ -19,6 +19,21 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Unreleased: ContentCard moves to nightfire/content-card
+
+Breaking for apps importing `ContentCard` from `templates`; additive otherwise,
+and not yet in a release. Change the one import:
+
+```ts
+import ContentCard from "@inflatable-cookie/underlay/nightfire/content-card";
+```
+
+Behaviour is unchanged on Nightfire 0.7. Afterwards nothing outside
+`underlay/nightfire/*` needs Nightfire, so an app that uses none of
+`underlay/nightfire/*` may install Nightfire `1.0.0-rc.1` (peer range
+`>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`). That does not make `underlay/nightfire/*`
+work on Nightfire 1.0.
+
 ## Adopting message delivery, step 1
 
 Additive, and not yet in a release. To adopt it:

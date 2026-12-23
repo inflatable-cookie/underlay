@@ -21,8 +21,9 @@ consume a released tag.
 Underlay develops against the Nightfire `0.7.8` npm package and the Rust
 `v0.7.2` tag. Apps share the Rust tag's types with Underlay, so the tag stays
 put.
-Underlay declares Nightfire and Poodle as peer ranges (`>=0.7.1 <0.8` and
-`>=0.6.2 <0.9`). Consumers must provide versions within those ranges; see
+Underlay declares Nightfire and Poodle as peer ranges
+(`>=0.7.1 <0.8 || >=1.0.0-rc.1 <2` and `>=0.6.2 <0.9`). Consumers must provide
+versions within those ranges; see
 [contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md).
 Use Nightfire 0.7.1 or later: 0.7.0 can load an unexpected host for YouTube,
 Vimeo and Audioboom embeds, and does not support Poodle 0.6. Underlay develops
@@ -57,8 +58,15 @@ dark-theme overrides. An app's own `--nightfire-*` overrides still win, but
 those values are no longer defined on `:root`, so do not rely on them as
 defaults.
 
+Only the `@inflatable-cookie/underlay/nightfire/*` subpaths require Nightfire
+0.7. An app that uses none of them may install Nightfire 1.x, including
+`1.0.0-rc.1`; the 1.x arm of the peer range exists so installers resolve. It
+does not make `underlay/nightfire/*` work on Nightfire 1.0, which drops the
+`/utils` and `/editor-registry` exports those subpaths use.
+
 Upgrading from Underlay 0.18 requires both new peer floors. Update the
-Nightfire (`>=0.7.1 <0.8`, developing against `0.7.8` / Rust tag `v0.7.2`) and
+Nightfire (`>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`, developing against `0.7.8` / Rust
+tag `v0.7.2`) and
 Poodle (`>=0.6.2 <0.9`) pins together, then reparse stored embed results from
 their original input and apply your allow-list again before rendering them;
 results parsed before Poodle 0.6.2 can carry an incorrect provider label.
@@ -90,8 +98,10 @@ released npm version `0.7.8`. New code imports `nightfire` in Rust and
 
 The historical `underlay-nightfire` Rust facade and the 14 pass-through
 `@inflatable-cookie/underlay/nightfire/*` TypeScript shims are retired. Only
-`@inflatable-cookie/underlay/nightfire/editor` and
-`@inflatable-cookie/underlay/nightfire/media` remain exported by Underlay.
+`@inflatable-cookie/underlay/nightfire/editor`,
+`@inflatable-cookie/underlay/nightfire/media`, and
+`@inflatable-cookie/underlay/nightfire/content-card` (the `ContentCard`
+component, moved out of `templates`) remain exported by Underlay.
 
 ## Underlay Media Picker Context
 
@@ -204,8 +214,9 @@ The legacy `underlay-nightfire` Rust crate and the 14 pass-through
 `@inflatable-cookie/underlay/nightfire/*` TypeScript shims are retired.
 Consumers depend on `nightfire` and `@inflatable-cookie/nightfire/*` directly
 (matching Underlay's pinned release) and use Underlay only for
-`@inflatable-cookie/underlay/nightfire/editor` and
-`@inflatable-cookie/underlay/nightfire/media`. Further surface changes follow
+`@inflatable-cookie/underlay/nightfire/editor`,
+`@inflatable-cookie/underlay/nightfire/media`, and
+`@inflatable-cookie/underlay/nightfire/content-card`. Further surface changes follow
 [`023-release-and-compatibility-rollout.md`](../knowledge/contracts/023-release-and-compatibility-rollout.md).
 
 ## See Also
