@@ -25,6 +25,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "time"] }
 underlay-core = { workspace = true, features = ["secret"] }
 underlay-db = { path = "../underlay-db", features = ["audit"] }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 uuid = { workspace = true }
 
 axum = { workspace = true, optional = true }
@@ -36,7 +37,8 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
+underlay-delivery = { path = "../underlay-delivery" }
+underlay-email = { path = "../underlay-email" }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

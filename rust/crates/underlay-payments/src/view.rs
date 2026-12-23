@@ -1,0 +1,373 @@
+//! What a payment looks like to the product, and what the product supplies.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::error::{HookError, PaymentError, PaymentResult};
+use crate::event::is_plain_id;
+use crate::settings::AccountName;
+use crate::words::{
+    AmountRule, Attention, DisputeStage, DisputeStatus, ObjectKind, PaymentStatus, RefundStatus,
+};
+
+/// The purpose of a subscription's own payments. The product may not use it.
+const SUBSCRIPTION: &str = "subscription";
+
+/// What the product supplies. `conn` is the open transaction: do not commit it
+/// or call the network, and do not lock an account in it.
+#[async_trait]
+pub trait PaymentProduct: Send + Sync + 'static {
+    /// Set your own rows from `change.now`. It may be called again with the
+    /// same facts. Decide access with [`PaymentView::kept`], not
+    /// [`PaymentView::is_settled`] alone: a payment and its refund can arrive
+    /// in one call.
+    async fn payment_changed(
+        &self,
+        conn: &mut PgConnection,
+        change: &PaymentChange,
+    ) -> Result<Told, HookError>;
+
+    /// Does this person still exist? Reads only; takes no lock. Say no once
+    /// their account is closed, at the latest in the transaction that calls
+    /// [`Payments::forget_person`](crate::Payments::forget_person).
+    async fn person_active(&self, conn: &mut PgConnection, person: Uuid)
+        -> Result<bool, HookError>;
+}
+
+/// One call of the product's hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentChange {
+    pub now: PaymentView,
+    pub why: Why,
+}
+
+/// Why the hook was called.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Why {
+    /// Something happened at Stripe.
+    Event,
+    /// The database was restored and is still held, so a receipt may have gone
+    /// out before. Put access right without sending one.
+    Restore,
+    /// Staff asked.
+    Support,
+    /// The first call for a payment recorded while the hook was off. The
+    /// product's rows may already agree.
+    Takeover,
+}
+
+/// What the hook did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Done,
+    /// It could not act. Staff see the payment flagged with this short fixed
+    /// word, until the hook next returns [`Told::Done`].
+    Flag(&'static str),
+}
+
+/// Our ID for a payment. Put it in Stripe's `metadata` under
+/// [`PAYMENT_ID_METADATA`](crate::PAYMENT_ID_METADATA).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, sqlx::Type)]
+#[sqlx(transparent)]
+#[serde(transparent)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PaymentId(pub Uuid);
+
+impl std::fmt::Display for PaymentId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The product's own row that a payment is for. Never a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentRecordRef))]
+pub struct RecordRef {
+    pub(crate) kind: String,
+    pub(crate) id: String,
+    pub(crate) purpose: String,
+}
+
+impl RecordRef {
+    /// `kind` is a word such as `order`, and `id` the row's ID.
+    ///
+    /// # Errors
+    ///
+    /// A kind takes 1 to 64 lowercase letters, digits, hyphens and underscores.
+    /// An ID takes 1 to 200 visible ASCII characters.
+    pub fn new(kind: &str, id: &str) -> PaymentResult<Self> {
+        if AccountName::new(kind).is_err() {
+            return Err(PaymentError::Invalid("a record's kind is not a plain word"));
+        }
+        if id.is_empty() || id.len() > 200 || !id.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(PaymentError::Invalid("a record's ID is not a plain ID"));
+        }
+        Ok(Self {
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            purpose: "main".to_owned(),
+        })
+    }
+
+    /// Say which of the record's payments this is, such as `deposit`. It is
+    /// `main` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Takes the same words as a kind, except `subscription`, which is ours.
+    pub fn with_purpose(mut self, purpose: &str) -> PaymentResult<Self> {
+        if AccountName::new(purpose).is_err() || purpose == SUBSCRIPTION {
+            return Err(PaymentError::Invalid("a payment's purpose cannot be used"));
+        }
+        purpose.clone_into(&mut self.purpose);
+        Ok(self)
+    }
+
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn purpose(&self) -> &str {
+        &self.purpose
+    }
+}
+
+/// An amount in the currency's smallest unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentMoney))]
+pub struct Money {
+    /// Three small letters, such as `gbp`.
+    pub currency: String,
+    pub amount: i64,
+}
+
+/// What was asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentExpectedAmount))]
+pub struct ExpectedAmount {
+    pub(crate) currency: String,
+    pub(crate) amount: i64,
+    pub(crate) rule: AmountRule,
+}
+
+impl ExpectedAmount {
+    /// # Errors
+    ///
+    /// Refuses a currency that is not three small letters, and an amount below 0.
+    pub fn new(currency: &str, amount: i64, rule: AmountRule) -> PaymentResult<Self> {
+        if !is_currency(currency) {
+            return Err(PaymentError::Invalid("a currency is three small letters"));
+        }
+        if amount < 0 {
+            return Err(PaymentError::Invalid("an amount cannot be below 0"));
+        }
+        Ok(Self {
+            currency: currency.to_owned(),
+            amount,
+            rule,
+        })
+    }
+
+    pub fn currency(&self) -> &str {
+        &self.currency
+    }
+
+    pub fn amount(&self) -> i64 {
+        self.amount
+    }
+
+    pub fn rule(&self) -> AmountRule {
+        self.rule
+    }
+}
+
+pub(crate) fn is_currency(word: &str) -> bool {
+    word.len() == 3 && word.bytes().all(|byte| byte.is_ascii_lowercase())
+}
+
+/// A Stripe object that a payment has or should have.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentStripeObject))]
+pub struct StripeObject {
+    pub(crate) kind: ObjectKind,
+    pub(crate) id: String,
+}
+
+impl StripeObject {
+    /// # Errors
+    ///
+    /// Refuses anything that is not shaped like one of Stripe's IDs.
+    pub fn new(kind: ObjectKind, id: &str) -> PaymentResult<Self> {
+        if !is_plain_id(id) {
+            return Err(PaymentError::Invalid("that is not a Stripe ID"));
+        }
+        Ok(Self {
+            kind,
+            id: id.to_owned(),
+        })
+    }
+
+    pub fn kind(&self) -> ObjectKind {
+        self.kind
+    }
+
+    /// Stripe's ID, such as `cs_…`.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Everything known about one payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PaymentView {
+    pub id: PaymentId,
+    /// The product's name for the account.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub account: AccountName,
+    /// Empty when unmatched.
+    pub record: Option<RecordRef>,
+    /// Empty for a guest, or once the person is cleared.
+    pub person: Option<Uuid>,
+    pub status: PaymentStatus,
+    pub expected: Option<ExpectedAmount>,
+    /// All money taken so far, in Stripe's currency. Empty until it reports one.
+    pub paid: Option<Money>,
+    /// The customer's Stripe credit used instead of money. This and the next two
+    /// are in the same currency as `paid`.
+    pub credit: i64,
+    pub discount: i64,
+    /// Given back by a credit note in a way that is not a refund.
+    pub credited_back: i64,
+    pub paid_at: Option<DateTime<Utc>>,
+    /// Marked paid in Stripe with no card payment, such as a bank transfer.
+    pub paid_outside: bool,
+    pub refunds: Vec<RefundView>,
+    pub disputes: Vec<DisputeView>,
+    /// The Stripe objects it is made of. A change in these alone is not told.
+    pub objects: Vec<StripeObject>,
+    pub flags: Vec<Attention>,
+}
+
+/// One refund.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentRefundView))]
+pub struct RefundView {
+    /// Stripe's ID, `re_…`.
+    pub id: String,
+    pub amount: Money,
+    pub status: RefundStatus,
+    pub requested_at: DateTime<Utc>,
+}
+
+/// One dispute, or a bank's question before one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = PaymentDisputeView))]
+pub struct DisputeView {
+    /// Stripe's ID, `dp_…`.
+    pub id: String,
+    pub amount: Money,
+    pub stage: DisputeStage,
+    pub status: DisputeStatus,
+    /// Stripe's own word.
+    pub provider_status: String,
+    pub reason: Option<String>,
+    pub respond_by: Option<DateTime<Utc>>,
+    pub opened_at: DateTime<Utc>,
+}
+
+impl RefundView {
+    fn counts(&self) -> bool {
+        matches!(self.status, RefundStatus::Pending | RefundStatus::Succeeded)
+    }
+}
+
+impl DisputeView {
+    fn holds(&self) -> bool {
+        self.stage == DisputeStage::Dispute
+            && matches!(self.status, DisputeStatus::Open | DisputeStatus::Lost)
+    }
+}
+
+impl PaymentView {
+    /// Was it paid as asked, before any refund or dispute?
+    pub fn is_settled(&self) -> bool {
+        self.status == PaymentStatus::Paid
+            && self.record.is_some()
+            && !self.flags.contains(&Attention::GoesBackwards)
+            && match (self.owed(), self.taken()) {
+                (Some(owed), Some(taken)) => {
+                    owed.currency == taken.currency && taken.amount >= owed.amount
+                }
+                _ => false,
+            }
+    }
+
+    /// What should be paid. For [`AmountRule::UpTo`], less Stripe's discount.
+    pub fn owed(&self) -> Option<Money> {
+        let expected = self.expected.as_ref()?;
+        let same_currency = self
+            .paid
+            .as_ref()
+            .is_some_and(|paid| paid.currency == expected.currency);
+        let discount = match expected.rule {
+            AmountRule::UpTo if same_currency => self.discount,
+            _ => 0,
+        };
+        Some(Money {
+            currency: expected.currency.clone(),
+            amount: expected.amount.saturating_sub(discount).max(0),
+        })
+    }
+
+    /// What is left after refunds and disputes, never below 0. Give full access
+    /// while [`is_settled`](Self::is_settled) is true and this is at least
+    /// [`owed`](Self::owed).
+    pub fn kept(&self) -> Option<Money> {
+        let mut kept = self.taken()?;
+        kept.amount = kept.amount.saturating_sub(self.credited_back);
+        for lost in self.given_back() {
+            // One in another currency cannot be compared, so it counts against
+            // the whole payment.
+            kept.amount = if lost.currency == kept.currency {
+                kept.amount.saturating_sub(lost.amount)
+            } else {
+                0
+            };
+        }
+        kept.amount = kept.amount.max(0);
+        Some(kept)
+    }
+
+    /// Money and credit, before anything was given back.
+    pub(crate) fn taken(&self) -> Option<Money> {
+        let paid = self.paid.as_ref()?;
+        Some(Money {
+            currency: paid.currency.clone(),
+            amount: paid.amount.saturating_add(self.credit),
+        })
+    }
+
+    /// Refunds and disputes that count.
+    pub(crate) fn given_back(&self) -> impl Iterator<Item = &Money> {
+        let refunds = self.refunds.iter().filter(|refund| refund.counts());
+        let disputes = self.disputes.iter().filter(|dispute| dispute.holds());
+        refunds
+            .map(|refund| &refund.amount)
+            .chain(disputes.map(|dispute| &dispute.amount))
+    }
+}

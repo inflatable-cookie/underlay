@@ -5,6 +5,8 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use crate::settings::AccountName;
+use crate::view::PaymentId;
+use crate::words::Attention;
 
 /// Where alerts go. The product decides who sees them.
 pub trait AlertSink: Send + Sync + 'static {
@@ -53,6 +55,13 @@ pub enum PaymentProblem {
     KeyRefused { event_id: String },
     /// An event ID we have came again with a different kind or object.
     EventDiffers { event_id: String },
+    /// We stopped trying to apply an event. `reason` is why it last failed.
+    EventStuck { event_id: String, reason: String },
+    /// Stripe refused our key while a payment was being read. Nothing is applied
+    /// until it is fixed. At most once an hour.
+    ReadRefused,
+    /// A payment now has a flag that staff should see at once.
+    PaymentFlagged { payment: PaymentId, flag: Attention },
 }
 
 impl PaymentProblem {
@@ -72,6 +81,17 @@ impl PaymentProblem {
             Self::EventNotOurs { .. } => "payments.event_not_ours",
             Self::KeyRefused { .. } => "payments.key_refused",
             Self::EventDiffers { .. } => "payments.event_differs",
+            Self::EventStuck { .. } => "payments.event_stuck",
+            Self::ReadRefused => "payments.read_refused",
+            Self::PaymentFlagged { flag, .. } => match flag {
+                Attention::Unmatched => "payments.unmatched",
+                Attention::LostRow => "payments.lost_row",
+                Attention::CurrencyDiffers => "payments.currency_differs",
+                Attention::PaidTwice => "payments.paid_twice",
+                Attention::UnknownStatus => "payments.unknown_status",
+                Attention::NotTold => "payments.not_told",
+                _ => "payments.flagged",
+            },
         }
     }
 
@@ -83,6 +103,7 @@ impl PaymentProblem {
             | Self::EventWrongAccount { event_id }
             | Self::EventNotOurs { event_id }
             | Self::KeyRefused { event_id }
+            | Self::EventStuck { event_id, .. }
             | Self::EventDiffers { event_id } => Some(event_id),
             _ => None,
         }
@@ -94,6 +115,9 @@ impl fmt::Display for PaymentAlert {
         write!(f, "{}: account {}", self.problem.code(), self.account)?;
         if let Some(event) = self.problem.event_id() {
             write!(f, ", event {event}")?;
+        }
+        if let PaymentProblem::PaymentFlagged { payment, .. } = &self.problem {
+            write!(f, ", payment {payment}")?;
         }
         Ok(())
     }
@@ -110,6 +134,7 @@ pub(crate) struct RefusalWatch {
     refused: VecDeque<Instant>,
     refused_alert: Option<Instant>,
     too_large_alert: Option<Instant>,
+    read_alert: Option<Instant>,
 }
 
 impl RefusalWatch {
@@ -122,6 +147,11 @@ impl RefusalWatch {
         self.refused.len() == REFUSALS
             && now.duration_since(self.refused[0]) <= REFUSED_WITHIN
             && not_lately(&mut self.refused_alert, now)
+    }
+
+    /// Note a read that Stripe refused. True if staff should hear about it.
+    pub(crate) fn read_refused(&mut self, now: Instant) -> bool {
+        not_lately(&mut self.read_alert, now)
     }
 
     /// Note an event that was too large. True if staff should hear about it.

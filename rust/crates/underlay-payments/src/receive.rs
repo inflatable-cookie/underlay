@@ -16,7 +16,7 @@ use crate::settings::AccountName;
 use crate::start::BEGIN;
 use crate::stripe::Answer;
 use crate::words::{EventSource, EventStatus};
-use crate::{signature, LiveAccount, Payments};
+use crate::{jobs, locks, signature, LiveAccount, Payments, Stage};
 
 /// Our ID for a stored event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, sqlx::Type)]
@@ -46,7 +46,7 @@ pub enum Received {
     /// Stored but not finished: a resend, or a second delivery at the same
     /// moment. Run the handler.
     Unfinished(StoredEvent),
-    /// Nothing is left to do. Answer 200.
+    /// Nothing is left to do, or a job will do it. Answer 200.
     Done,
 }
 
@@ -92,12 +92,22 @@ impl Payments {
             Received::New(event) | Received::Unfinished(event) => event,
             Received::Done => return Ok(()),
         };
+        self.finish_with(&event, body, handler).await
+    }
+
+    /// Run the product's handler for a stored event, unless it is finished.
+    pub(crate) async fn finish_with(
+        &self,
+        event: &StoredEvent,
+        body: &[u8],
+        handler: &dyn EventHandler,
+    ) -> PaymentResult<()> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         if !self.claim_event(&mut tx, event.id).await? {
             return Ok(());
         }
         handler
-            .handle(&mut tx, &event, body)
+            .handle(&mut tx, event, body)
             .await
             .map_err(PaymentError::Handler)?;
         self.finish_event(&mut tx, event.id).await?;
@@ -209,7 +219,7 @@ impl Payments {
                 self.alert(account, PaymentProblem::KeyRefused { event_id });
                 return Err(PaymentError::SecretUnchecked);
             }
-            Answer::Unclear => return Err(PaymentError::SecretUnchecked),
+            Answer::Unclear | Answer::Unreadable => return Err(PaymentError::SecretUnchecked),
         }
         // Every one of these signed an event that is ours.
         for fingerprint in fingerprints {
@@ -241,10 +251,16 @@ impl Payments {
         } else {
             EventStatus::Ignored
         };
+        // From Ready on, a job reads the payment. It is queued with the event, so
+        // one is never stored without the other.
+        let moved = !matches!(self.inner.stage, Stage::Receive);
+        let has_job = ours && moved && !kind_is_subscription(&facts.kind);
+        let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         let made: Option<EventId> = sqlx::query_scalar(
             "INSERT INTO payment.provider_event
-                 (id, account_id, event_id, kind, object_id, source, status, occurred_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 (id, account_id, event_id, kind, object_id, source, status, occurred_at,
+                  next_attempt_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN now() END)
              ON CONFLICT (account_id, event_id) DO NOTHING
              RETURNING id",
         )
@@ -256,8 +272,15 @@ impl Payments {
         .bind(EventSource::Webhook.as_str())
         .bind(status.as_str())
         .bind(facts.occurred_at)
-        .fetch_optional(&self.inner.pool)
+        .bind(has_job)
+        .fetch_optional(&mut *tx)
         .await?;
+        if let Some(event) = made.filter(|_| has_job) {
+            jobs::queue_event(&mut tx, event, None).await?;
+        }
+        tx.commit().await?;
+        // In Switch the job finishes it, so there is nothing for old code to do.
+        let finished_by_job = has_job && self.switched().is_some();
         let event = |id| StoredEvent {
             id,
             account: account.clone(),
@@ -266,7 +289,7 @@ impl Payments {
             object_id: object_id.clone(),
         };
         if let Some(id) = made {
-            return Ok(if used {
+            return Ok(if used && !finished_by_job {
                 Received::New(event(id))
             } else {
                 Received::Done
@@ -289,7 +312,7 @@ impl Payments {
             self.alert(account, PaymentProblem::EventDiffers { event_id });
             return Ok(Received::Done);
         }
-        Ok(if is_finished(&status)? {
+        Ok(if finished_by_job || is_finished(&status)? {
             Received::Done
         } else {
             Received::Unfinished(event(id))
@@ -312,30 +335,14 @@ impl Payments {
         conn: &mut PgConnection,
         event: EventId,
     ) -> PaymentResult<bool> {
-        let (isolation, wait): (String, String) = sqlx::query_as(
-            "SELECT current_setting('transaction_isolation'), current_setting('lock_timeout')",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if isolation != "read committed" {
-            return Err(PaymentError::WrongIsolation);
-        }
-        set_wait(conn, "5s").await?;
+        let wait = locks::enter(conn).await?;
         let status: Option<String> = sqlx::query_scalar(
             "SELECT status FROM payment.provider_event WHERE id = $1 FOR NO KEY UPDATE",
         )
         .bind(event)
         .fetch_optional(&mut *conn)
-        .await
-        .map_err(|error| {
-            let code = error.as_database_error().and_then(|error| error.code());
-            if code.as_deref() == Some("55P03") {
-                PaymentError::Busy
-            } else {
-                error.into()
-            }
-        })?;
-        set_wait(conn, &wait).await?;
+        .await?;
+        locks::leave(conn, &wait, Ok(())).await?;
         if is_finished(&status.ok_or(PaymentError::EventUnknown)?)? {
             return Ok(false);
         }
@@ -359,10 +366,15 @@ impl Payments {
     ///
     /// [`PaymentError::NotClaimed`] unless this transaction claimed the event.
     pub async fn finish_event(&self, conn: &mut PgConnection, event: EventId) -> PaymentResult<()> {
-        // `settled_at` stays empty: our own rows do not include this event.
+        // `settled_at` is left alone: only our own read may set it. So is the time
+        // of that read, unless it already found that the event is old code's.
         let finished = sqlx::query(
             "UPDATE payment.provider_event
-             SET status = 'applied', reason = NULL, next_attempt_at = NULL, updated_at = now()
+             SET status = 'applied',
+                 reason = CASE WHEN settled_at IS NULL THEN reason END,
+                 next_attempt_at = CASE WHEN reason IS DISTINCT FROM 'old_code'
+                     THEN next_attempt_at END,
+                 updated_at = now()
              WHERE id = $1 AND status IN ('received', 'stuck')
                  AND strpos(coalesce(current_setting('payment.claimed_events', TRUE), ''),
                      $1::text) > 0",
@@ -380,7 +392,7 @@ impl Payments {
 }
 
 impl LiveAccount {
-    fn watch(&self) -> std::sync::MutexGuard<'_, crate::alerts::RefusalWatch> {
+    pub(crate) fn watch(&self) -> std::sync::MutexGuard<'_, crate::alerts::RefusalWatch> {
         self.watch
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -395,10 +407,7 @@ fn is_finished(status: &str) -> PaymentResult<bool> {
     }
 }
 
-async fn set_wait(conn: &mut PgConnection, wait: &str) -> Result<(), sqlx::Error> {
-    sqlx::query("SELECT set_config('lock_timeout', $1, TRUE)")
-        .bind(wait)
-        .execute(conn)
-        .await
-        .map(drop)
+/// A subscription's own events stay with old code.
+pub(crate) fn kind_is_subscription(kind: &str) -> bool {
+    kind.starts_with("customer.subscription.")
 }

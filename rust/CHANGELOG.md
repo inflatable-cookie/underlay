@@ -94,6 +94,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `RestoreNumber`; `underlay-delivery` now uses both, with no change for its callers.
   Impact class: `additive`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-1).
+- **Payments, refunds and disputes (additive once step 1 is adopted).** Step 2 of
+  [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md).
+  `underlay-payments` now reads each payment from Stripe, records it with its refunds and
+  disputes, and tells the product through `PaymentProduct`. It adds the calls that ask for
+  money once, support actions, import, clearing and exporting a person, and the hold after a
+  restore. `PaymentSettings` gains a required `stage`; `Stage::Receive` keeps step 1's
+  behaviour. A signing secret that is not proved is reported once, not at every start. Apps that
+  use invoices, credit notes or customer credit may not start `Stage::Switch` until the
+  [invoice gate](../docs/knowledge/contracts/062-payment-event-intake.md#invoice-gate) opens. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-2).
 - **A register of personal data, checked against the database (additive).** Step 1 of
   [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
   The new `underlay-privacy` crate holds the `privacy` tables, the register for every

@@ -236,3 +236,25 @@ async fn a_product_rule_that_fails_at_commit_is_not_quoted() {
     assert_eq!(bench.events().await[0].2, "received");
     bench.db.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_database_error_never_quotes_the_row_it_refused() {
+    let bench = Bench::start().await;
+    let quoted = sqlx::query("SELECT ('fake_shopper_LEAK'::text)::int")
+        .execute(bench.pool())
+        .await
+        .unwrap_err();
+    assert!(quoted.to_string().contains("LEAK"));
+    let error = crate::PaymentError::from(quoted);
+    let printed = format!("{error} {error:?}");
+    assert!(
+        printed.contains("22P02") && !printed.contains("LEAK"),
+        "{printed}"
+    );
+    let crate::PaymentError::Database(database) = error else {
+        panic!("not the database's error");
+    };
+    assert!(database.into_source().to_string().contains("LEAK"));
+    bench.db.cleanup().await.unwrap();
+}

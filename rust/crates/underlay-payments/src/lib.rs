@@ -5,44 +5,77 @@
 //! the schema, every key and every account, and is the only way to get a
 //! [`Payments`].
 //!
-//! This is step 1 of the build. The product's own handler still decides what
-//! happens to a payment: [`Payments::receive_with`] stores the event, then runs
-//! that handler once, in one transaction. No payment, refund or dispute is read
-//! from Stripe yet. See
+//! [`Stage`] says how far a product has moved its payments over. In
+//! [`Stage::Receive`] its own handler decides what happens to a payment:
+//! [`Payments::receive_with`] stores the event, then runs that handler once, in
+//! one transaction. From [`Stage::Ready`] on, jobs read each payment from Stripe
+//! and record it, and in [`Stage::Switch`] they tell the product through
+//! [`PaymentProduct`].
+//!
+//! An event only says that something changed. What Stripe says now is what is
+//! true, so late, repeated and reordered events end the same way.
+//!
+//! Subscriptions, catching up on missed events, and clean-up are later steps.
+//! See
 //! [contract 062](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/062-payment-event-intake.md).
 
 mod alerts;
+mod ask;
 mod error;
 mod event;
+mod figures;
+mod hold;
+mod jobs;
+mod locks;
+mod moving;
+mod objects;
+mod people;
+mod picture;
+mod read;
 mod receive;
+mod rows;
 mod schema;
 mod settings;
 mod signature;
 mod staff;
 mod start;
 mod stripe;
+mod support;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod view;
 #[cfg(feature = "axum")]
 mod web;
 mod words;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
+use underlay_db::audit::AuditTable;
 use uuid::Uuid;
 
 pub use alerts::{AlertSink, PaymentAlert, PaymentProblem};
-pub use error::{HookError, PaymentError, PaymentResult, PaymentSetupError};
+pub use ask::{AskKey, Asked, ExpectedPayment, PAYMENT_ID_METADATA};
+pub use error::{DatabaseError, HookError, PaymentError, PaymentResult, PaymentSetupError};
 pub use event::MAX_EVENT_BYTES;
+pub use jobs::sweep_task;
+pub use moving::Moving;
+pub use people::{ErasureId, ErasureReceipt, Imported, ImportedPayment, PersonPayments};
 pub use receive::{EventHandler, EventId, Received, StoredEvent};
 pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL};
-pub use settings::{AccountMustBe, AccountName, AccountSettings, PaymentSettings, UnknownMustBe};
-pub use staff::{Actor, EventFilter, EventPage, EventRow};
-pub use start::retire_account;
+pub use settings::{
+    AccountMustBe, AccountName, AccountSettings, PaymentSettings, Product, Stage, UnknownMustBe,
+};
+pub use staff::{Actor, EventFilter, EventPage, EventRow, PaymentFilter, PaymentPage};
+pub use start::{retire_account, retire_closed_account};
 pub use stripe::{STRIPE_API_VERSION, STRIPE_CALL_TIME};
 pub use underlay_db::RestoreNumber;
+pub use view::{
+    DisputeView, ExpectedAmount, Money, PaymentChange, PaymentId, PaymentProduct, PaymentView,
+    RecordRef, RefundView, StripeObject, Told, Why,
+};
 #[cfg(feature = "axum")]
 pub use web::receive_request;
 pub use words::{
@@ -62,7 +95,10 @@ pub struct Payments {
 struct Inner {
     pool: PgPool,
     accounts: HashMap<AccountName, LiveAccount>,
+    stage: Stage,
+    restore_number: RestoreNumber,
     product_kinds: HashSet<String>,
+    audit: AuditTable,
     alerts: Arc<dyn AlertSink>,
 }
 
@@ -73,7 +109,7 @@ struct LiveAccount {
     mode: Mode,
     secrets: Vec<underlay_core::secret::HmacSecret>,
     stripe: stripe::StripeClient,
-    confirmed: bool,
+    confirmed: AtomicBool,
     watch: Mutex<alerts::RefusalWatch>,
 }
 
@@ -85,6 +121,47 @@ impl Payments {
             .ok_or(PaymentError::AccountUnknown)
     }
 
+    fn account_by_id(&self, id: Uuid) -> PaymentResult<(&AccountName, &LiveAccount)> {
+        let mut accounts = self.inner.accounts.iter();
+        accounts
+            .find(|(_, account)| account.id == id)
+            .ok_or(PaymentError::AccountUnknown)
+    }
+
+    /// What the product supplied, once it has moved its payments over.
+    fn product(&self) -> PaymentResult<&Product> {
+        match &self.inner.stage {
+            Stage::Receive => Err(PaymentError::NotReady),
+            Stage::Ready(product) | Stage::Switch(product) => Ok(product),
+        }
+    }
+
+    fn switched(&self) -> Option<&Product> {
+        match &self.inner.stage {
+            Stage::Switch(product) => Some(product),
+            Stage::Receive | Stage::Ready(_) => None,
+        }
+    }
+
+    fn has_old_subscriptions(&self) -> bool {
+        self.product()
+            .is_ok_and(|product| product.old_subscriptions)
+    }
+
+    /// Write down who did something, and why.
+    async fn audit(
+        &self,
+        conn: &mut PgConnection,
+        (resource, id): (&str, Uuid),
+        by: Actor,
+        action: &str,
+        details: serde_json::Value,
+    ) -> PaymentResult<()> {
+        let entry = start::audit_entry(resource, id, by.staff(), action, details);
+        underlay_db::audit::append_audit_log_to_table(conn, &self.inner.audit, entry).await?;
+        Ok(())
+    }
+
     fn alert(&self, account: &AccountName, problem: PaymentProblem) {
         self.inner.alerts.raise(PaymentAlert {
             account: account.clone(),
@@ -92,14 +169,16 @@ impl Payments {
         });
     }
 
-    /// Did Stripe confirm this account's key at start-up? If not, it did not
-    /// answer, and the key is the one it last confirmed. Start again to retry.
+    /// Did Stripe confirm this account's key since start-up? If not, it did not
+    /// answer, and the key is the one it last confirmed. Nothing is read or
+    /// applied until it does; every job asks again.
     ///
     /// # Errors
     ///
     /// [`PaymentError::AccountUnknown`] if settings do not name the account.
     pub fn is_confirmed(&self, account: &AccountName) -> PaymentResult<bool> {
-        self.account(account).map(|account| account.confirmed)
+        self.account(account)
+            .map(|account| account.confirmed.load(Ordering::Acquire))
     }
 }
 

@@ -235,8 +235,9 @@ async fn a_first_start_stores_what_stripe_says_and_a_second_changes_nothing() {
 
     desk.start(vec![account(&stripe, Test, KEY)]).await.unwrap();
     assert_eq!(count(desk.pool(), "payment.account").await, 1);
-    // Still unproved, so still said.
-    assert_eq!(desk.alerts.take(), ["payments.secret_unproved"]);
+    // Still unproved, but said once.
+    assert_eq!(desk.alerts.take(), Vec::<&str>::new());
+    assert_eq!(desk.audited().await.len(), 1);
 
     let printed = format!("{payments:?}");
     assert!(printed.contains("main") && !printed.contains("hidden"));
@@ -378,16 +379,53 @@ async fn a_stored_account_must_be_retired_on_purpose_before_settings_drop_it() {
         .await;
     // Settings that still use it start, and say so.
     desk.start(vec![account(&stripe, Test, KEY)]).await.unwrap();
-    assert_eq!(
-        desk.alerts.take(),
-        ["payments.secret_unproved", "payments.account_retired"]
+    assert_eq!(desk.alerts.take(), ["payments.account_retired"]);
+    desk.db.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_account_closed_at_stripe_is_retired_with_its_live_payments() {
+    let desk = Desk::new().await;
+    let stripe = stripe().await;
+    desk.start(vec![account(&stripe, Test, KEY)]).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO payment.payment (id, account_id, source, status)
+         SELECT gen_random_uuid(), id, 'found', 'processing' FROM payment.account",
+    )
+    .execute(desk.pool())
+    .await
+    .unwrap();
+    let (main, audit) = (
+        main_account(),
+        AuditTable::parse("product.audit_log").unwrap(),
     );
+    let retire = |reason: &'static str| {
+        crate::retire_closed_account(desk.pool(), &audit, &main, Actor::System, reason)
+    };
+    assert!(matches!(
+        retire(" ").await,
+        Err(PaymentError::ReasonMissing)
+    ));
+    retire("closed at Stripe").await.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM payment.payment")
+        .fetch_one(desk.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "ended");
+    desk.start(vec![]).await.unwrap();
     desk.db.cleanup().await.unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_new_key_or_secret_for_the_same_account_starts_audited_and_alerted() {
+    // Named by its fingerprint, and only the new one.
+    let said = |secret: &str| {
+        let secret = underlay_core::secret::fingerprint(secret.as_bytes());
+        let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("payments.secret_unproved {{\"account\": \"main\", \"secrets\": [\"{secret}\"]}}")
+    };
     let desk = Desk::new().await;
     let stripe = stripe().await;
     desk.start(vec![account(&stripe, Test, KEY)]).await.unwrap();
@@ -410,9 +448,9 @@ async fn a_new_key_or_secret_for_the_same_account_starts_audited_and_alerted() {
     assert_eq!(
         desk.audited().await,
         [
-            "payments.secret_unproved {\"account\": \"main\"}",
-            "payments.key_changed {\"account\": \"main\"}",
-            "payments.secret_unproved {\"account\": \"main\"}",
+            said(SECRET),
+            "payments.key_changed {\"account\": \"main\"}".to_owned(),
+            said(NEW_SECRET),
         ]
     );
     desk.db.cleanup().await.unwrap();
@@ -504,11 +542,7 @@ async fn no_clear_answer(path: &'static str) {
             .await
             .expect(&case);
         assert!(!payments.is_confirmed(&main_account()).unwrap(), "{case}");
-        assert_eq!(
-            live.alerts.take(),
-            ["payments.key_unconfirmed", "payments.secret_unproved"],
-            "{case}"
-        );
+        assert_eq!(live.alerts.take(), ["payments.key_unconfirmed"], "{case}");
     }
     test.db.cleanup().await.unwrap();
     live.db.cleanup().await.unwrap();

@@ -55,9 +55,15 @@ struct Script {
     api_keys: Vec<String>,
     live: bool,
     events: HashMap<String, Value>,
+    /// Oldest first.
+    objects: Vec<Value>,
+    page: usize,
     plays: HashMap<String, Play>,
     down: bool,
     seen: Vec<String>,
+    /// Replies to keep back once each, worked out when they were asked for.
+    #[cfg(test)]
+    held: HashMap<String, Arc<tokio::sync::Notify>>,
 }
 
 /// One Stripe account on a local port. It always says it is a test account, so
@@ -89,9 +95,13 @@ impl ScriptedStripe {
             api_keys: vec![format!("scripted_key_{id}")],
             live: false,
             events: HashMap::new(),
+            objects: Vec::new(),
+            page: 100,
             plays: HashMap::new(),
             down: false,
             seen: Vec::new(),
+            #[cfg(test)]
+            held: HashMap::new(),
         }));
         let shared = script.clone();
         let server = tokio::spawn(async move {
@@ -180,6 +190,53 @@ impl ScriptedStripe {
         body
     }
 
+    /// Add an object, such as a checkout session or a refund, or replace the one
+    /// with its ID. Give it whole, as Stripe would return it with
+    /// `latest_charge` and `amount_paid_off_stripe` asked for. A deleted invoice
+    /// is one with `"deleted": true`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if it has no ID, or is of a kind that payments never read.
+    pub fn put(&self, object: Value) {
+        assert!(object["id"].is_string(), "an object needs an ID");
+        let kind = object["object"].as_str().unwrap_or_default();
+        assert!(
+            COLLECTIONS.iter().any(|(_, known)| *known == kind),
+            "{kind:?} is not an object that payments read"
+        );
+        let mut script = locked(&self.script);
+        let mut objects = script.objects.iter_mut();
+        match objects.find(|known| known["id"] == object["id"]) {
+            Some(known) => *known = object,
+            None => script.objects.push(object),
+        }
+    }
+
+    /// Keep back the next answer to a path that starts like this until told to
+    /// let go. It says what was true when it was asked.
+    #[cfg(test)]
+    pub(crate) fn hold(&self, path: &str) -> Arc<tokio::sync::Notify> {
+        let let_go = Arc::new(tokio::sync::Notify::new());
+        let mut script = locked(&self.script);
+        script.held.insert(path.to_owned(), let_go.clone());
+        let_go
+    }
+
+    /// Wait until a held answer has been asked for.
+    #[cfg(test)]
+    pub(crate) async fn until_held(&self) {
+        while !locked(&self.script).held.is_empty() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
+    /// Put at most this many in each page of a list.
+    #[cfg(test)]
+    pub(crate) fn set_page(&self, page: usize) {
+        locked(&self.script).page = page;
+    }
+
     /// Answer everything with a server error, or go back to answering.
     pub fn set_down(&self, down: bool) {
         locked(&self.script).down = down;
@@ -210,7 +267,20 @@ async fn answer(mut socket: TcpStream, script: Arc<Mutex<Script>>) {
             Ok(read) => request.extend_from_slice(&buffer[..read]),
         }
     }
-    let play = locked(&script).play(&String::from_utf8_lossy(&request));
+    let request = String::from_utf8_lossy(&request);
+    let play = locked(&script).play(&request);
+    #[cfg(test)]
+    {
+        let path = request.split(' ').nth(1).unwrap_or_default();
+        let held = {
+            let held = &mut locked(&script).held;
+            let known = held.keys().find(|known| path.starts_with(*known)).cloned();
+            known.and_then(|known| held.remove(&known))
+        };
+        if let Some(let_go) = held {
+            let_go.notified().await;
+        }
+    }
     let (status, body) = match play {
         Play::Reply(status, body) => (status, body),
         Play::Silence => {
@@ -257,13 +327,83 @@ impl Script {
                 let event = path
                     .strip_prefix("/v1/events/")
                     .and_then(|id| self.events.get(id));
-                match event {
-                    Some(event) => event.clone(),
+                match event.cloned().or_else(|| self.read(&path)) {
+                    Some(found) => found,
                     None => return Play::Reply(404, error("No such object")),
                 }
             }
         };
         Play::Reply(200, reply.to_string())
+    }
+}
+
+/// Where each kind of object is.
+const COLLECTIONS: [(&str, &str); 8] = [
+    ("/v1/checkout/sessions", "checkout.session"),
+    ("/v1/payment_intents", "payment_intent"),
+    ("/v1/charges", "charge"),
+    ("/v1/invoices", "invoice"),
+    ("/v1/invoice_payments", "invoice_payment"),
+    ("/v1/credit_notes", "credit_note"),
+    ("/v1/refunds", "refund"),
+    ("/v1/disputes", "dispute"),
+];
+
+impl Script {
+    /// One object, or one page of a list.
+    fn read(&self, path: &str) -> Option<Value> {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let (at, kind) = COLLECTIONS.iter().find(|(at, _)| {
+            path.strip_prefix(at)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        })?;
+        let mut of_kind = self
+            .objects
+            .iter()
+            .filter(|object| object["object"] == *kind);
+        if let Some(id) = path[at.len()..].strip_prefix('/') {
+            let mut object = of_kind.find(|object| object["id"] == id)?.clone();
+            // Stripe sends these two only when asked.
+            if !query.contains("expand[]=latest_charge") && object["latest_charge"].is_object() {
+                object["latest_charge"] = object["latest_charge"]["id"].clone();
+            }
+            if !query.contains("expand[]=amount_paid_off_stripe") {
+                object
+                    .as_object_mut()
+                    .map(|object| object.remove("amount_paid_off_stripe"));
+            }
+            return Some(object);
+        }
+        let filters: Vec<(&str, &str)> = query
+            .split('&')
+            .filter_map(|filter| filter.split_once('='))
+            .collect();
+        let matches = |object: &&Value| {
+            filters.iter().all(|(name, value)| match *name {
+                "created[gte]" => value
+                    .parse()
+                    .is_ok_and(|since: i64| object["created"].as_i64() >= Some(since)),
+                "payment[type]" => object["payment"]["type"] == *value,
+                "payment[payment_intent]" => object["payment"]["payment_intent"] == *value,
+                "limit" | "starting_after" => true,
+                name => object[name] == *value,
+            })
+        };
+        let after = filters.iter().find(|(name, _)| *name == "starting_after");
+        let mut newest_first: Vec<&Value> = of_kind.filter(matches).collect();
+        newest_first.reverse();
+        let from = after.map_or(0, |(_, after)| {
+            let last = newest_first
+                .iter()
+                .position(|object| object["id"] == *after);
+            last.map_or(newest_first.len(), |last| last + 1)
+        });
+        let left = &newest_first[from..];
+        Some(json!({
+            "object": "list",
+            "has_more": left.len() > self.page,
+            "data": left.iter().take(self.page).collect::<Vec<_>>(),
+        }))
     }
 }
 
