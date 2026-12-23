@@ -1857,7 +1857,7 @@ step 11.
 
 #### Forgetting and exporting an account
 
-[Contract 063](063-privacy-requests-retention-and-audit.md) decides when. These three
+[Contract 063](063-privacy-requests-retention-and-audit.md) decides when. These four
 calls do the work for the tables above, in its transaction. They ship with its steps 3
 and 5, not with the build steps below.
 
@@ -1866,10 +1866,11 @@ and 5, not with the build steps below.
 | `close_account` | Locks the account, sets `deleted` and calls `security_changed`. Every session ends and every open code closes. Nothing is deleted |
 | `forget_account` | Deletes and blanks as below, and returns row counts. Refuses an account that is not closed. A repeat finds nothing and succeeds |
 | `export_account` | Returns the rows below, without hashes, secrets, fingerprints or challenge contents |
+| `remove_shell` | Deletes the shell, by itself in a transaction. Locks it `FOR UPDATE`, so no row can start pointing at it, then looks in every table with a foreign key to it. Refuses if any has a row |
 
 | Table | When forgotten | In an export |
 | --- | --- | --- |
-| `users` | Kept as a shell: `id`, `status`, `security_version` and dates. `email` becomes `deleted-<id>@deleted.invalid`, which frees the address. Everything else is cleared | Address, dates, status |
+| `users` | Kept as a shell: `id`, `status`, `security_version` and dates. `email` becomes `deleted-<id>@deleted.invalid`, which frees the address. Every other column [listed above](#accounts-authusers) is cleared | Address, dates, status |
 | `credential`, `totp_credential` | Deleted | Kinds, names and dates |
 | `session` | Deleted | Dates, IP, browser |
 | `state`, `verification_session` | Deleted | Left out: gone in minutes |
@@ -1881,8 +1882,10 @@ and 5, not with the build steps below.
 - **Why a shell.** Records the law makes a product keep still point at the account, and
   deleting the row would cascade through every table that references it. A late job also
   finds `deleted` instead of nothing.
-- A shell cannot sign in or be reactivated. It goes once nothing points at it.
-- A product's own columns on `auth.users` are the product's to register and clear.
+- A shell cannot sign in or be reactivated. It goes once nothing points at it, so the
+  cascades on `user_id` never delete anything.
+- A product's own columns on these tables are the product's to register. See
+  [Columns on another part's table](063-privacy-requests-retention-and-audit.md#columns-on-another-parts-table).
 - `forget_account` runs last, after the other records are cleared, and frees the address.
   Someone who signs up again gets a new account.
 

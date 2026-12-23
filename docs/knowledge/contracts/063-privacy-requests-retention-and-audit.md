@@ -36,7 +36,7 @@ for is planned with that product, not in this public file.
 ## Rules
 
 1. **Registered or refused.** A table or column nobody has classified fails the build.
-2. **Each part clears its own tables.** Nothing here writes SQL against another part's.
+2. **Each part clears its own columns.** Nothing here writes SQL against another part's.
 3. **Stop, then clear.** Nothing is deleted until the person can no longer be sent
    anything, charged or graded.
 4. **Decide under the lock.** Holds, approval and state are read again in the transaction
@@ -135,16 +135,22 @@ One row per class per run: `class TEXT`, `cutoff` time, `period TEXT`, `dry_run 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
 | `request_id` | `UUID` | No | Foreign key, `ON DELETE CASCADE` |
-| `erasure_id` | `UUID` | No | |
+| `erasure_id` | `UUID` | Yes | Null for payments |
 | `class` | `TEXT` | No | |
 | `action` | `TEXT` | No | `deleted`, `blanked`, `kept`, `nothing` |
 | `kept_reason` | `TEXT` | Yes | `CHECK`: set exactly when `kept` |
 | `tables` | `JSONB` | No | Per table: how many, and the IDs of rows that still exist |
 | `register_hash` | `BYTEA` | No | Which version of the rules ran |
 
-Index: `request_id`. A receipt from contract [061](061-message-delivery-and-consent.md#receipt) or
-[062](062-payment-event-intake.md#personal-data-and-deleting-a-person) is stored as given. No
-receipt holds an address, name, person ID, hash or text.
+Index: `request_id`. A receipt from [contract 061](061-message-delivery-and-consent.md#receipt)
+is stored as given. No receipt holds an address, name, person ID, hash or text.
+
+**Payments keep counts only.** The request still names the person while other classes finish,
+so a payment's row ID or erasure ID beside it would keep the link that was just cleared. Each
+call to [`forget_person`](062-payment-event-intake.md#personal-data-and-deleting-a-person)
+therefore gets a new random ID, used for nothing else and not stored in this schema.
+The times of the two records still match, so someone with the whole database could guess. That
+ends when the person is cleared from the request.
 
 ### Files: `privacy.export_file` and `privacy.file_removal`
 
@@ -216,7 +222,17 @@ Each part lists its classes. The product adds them all together at start-up.
 
 **A shared library above Underlay registers the same way.** One that holds learner
 records lists its own classes and brings its own code. The product sets the periods.
-Nobody registers another part's tables.
+
+### Columns on another part's table
+
+A product may add columns to a table Underlay owns, such as a staff number on `auth.users`.
+**Every column belongs to one part. The part whose migration makes the table owns its rows,
+and only that part deletes them.** The product lists the columns it added:
+
+| The owner's rule for the row | The product's columns |
+| --- | --- |
+| Kept and blanked, as `auth.users` is | A class of the product's own. It exports them, and blanks them to null or their default before the account class runs. It can be held or kept by itself |
+| Deleted, as `auth.session` is | Join the owner's class. The product gives only their type and whether they are exported. They go with the row, and a hold on the class holds them too |
 
 ### Column types
 
@@ -240,9 +256,15 @@ It fails if:
 - a listed table or column is gone
 - a class has no rule for deletion, time or export
 - a `Keep` has no time limit. Keeping something for ever needs a stated reason
-- a foreign key would delete across two classes. The database would then delete held rows
-  without asking
-- the order has a loop, or two parts claim one table
+- a class that can delete a row, on request or by time, has a foreign key that would then
+  delete rows of another class. The database would delete held rows without asking
+- the order has a loop, two parts claim one column, or two parts claim a table's rows
+
+**Cascades from `auth.users` pass,** because the account class only ever blanks that row. So
+its child tables keep their `ON DELETE CASCADE` and can be classes of their own. The one call
+that does delete the row, [`remove_shell`](030-auth-and-session-systems.md#forgetting-and-exporting-an-account),
+refuses while anything still points at it, so there is nothing left to cascade to. A cascade
+inside one class, such as `auth.credential` to `auth.totp_credential`, passes too.
 
 A command writes the first draft from the database with everything marked `Unsorted`,
 which fails until someone decides. It guesses nothing. The check can see a column's
@@ -253,7 +275,7 @@ list.
 
 | Part | Classes | Clear and export |
 | --- | --- | --- |
-| Sign-in | Account, sign-in records | [Contract 030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) |
+| Sign-in | Account: `users`. Sign-in methods: `credential`, `totp_credential`. Sign-in records: the other `auth` tables | [Contract 030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) |
 | Profile | `account.user_profile` | This crate |
 | Messages | One per [kind](061-message-delivery-and-consent.md#kinds) | `start_erasure`, `erase`, `export_subject` |
 | Payments | Payment link | `forget_person`, `export_person` |
@@ -449,7 +471,7 @@ A part that cannot leave out one record holds the whole class for that person. O
 on the account class keeps the address in use.
 
 **Finish.** After the settling time, every class is counted again. Leftovers are cleared
-with a second receipt, under a new erasure ID if the part treats a repeat as finished. When
+with a second receipt. When
 nothing is left and no class is held, the person is cleared from the request and it is
 `done`.
 
@@ -498,6 +520,7 @@ Runs daily, one class at a time in the register's order.
 | Too many | A run that finds over 500 rows and over 10% of the class stops with `too_many` until someone confirms. A wrong period then does little harm |
 | Order that matters | A class may bring its own code. Marking results go before the tasks they came from, those before the answers, and those before the attempt. A summary is not rebuilt from half of it |
 | Text stored twice | Both copies are blanked in one transaction. If one is missing or they do not match, neither is touched and it alerts |
+| Shells | Removed with `remove_shell` once every class counts nothing for that person, kept records included |
 | Whole people | "Delete members two years after they leave" makes one deletion request each, with `asked_by` set to `schedule`. Identity counts as checked by the schedule. The rest of the path is the same, with the same stops and proof |
 | Other clean-up | 061 and 062 keep their own clean-up code and periods. This run calls it, so there is one schedule and one place for holds |
 | Crash | The next run carries on. Deleting old rows twice is harmless |
@@ -598,29 +621,53 @@ If the log cannot be written, deletions wait and alert. Nothing is cleared unlog
    While `restore_mark` is lower, every web request gets a 503 with `privacy.restoring`, and
    workers run only what these steps need.
 3. **Check keys and schema.** Bring the schema up to date. Start-up refuses a missing key.
-4. **Payments:** run [`restored`](062-payment-event-intake.md#restore-a-backup).
+4. **Payments:** hold them, as
+   [contract 062](062-payment-event-intake.md#restore-a-backup) says.
 5. **Close people again:** run `replay`. It applies holds from the log first, then starts
-   every logged deletion under its first ID, skipping checks it passed the first time, and
-   puts back requests that were open. Someone missing from the backup still gets their
-   markers and is stopped by address.
-6. **Payments:** catch up. Hooks may give access back to someone from step 5. The next step
-   clears it.
+   every logged deletion under its first ID, except that payments take a new one. It skips
+   checks passed the first time, and puts back requests that were open. Someone missing from
+   the backup still gets their markers and is stopped by address.
+6. **Payments:** let catch-up finish, or a cancelled subscription still looks live.
+   Hooks may give access back to someone from step 5. The next step clears it.
 7. **Clear again:** run `replay` until it reports nothing left except held classes and
    providers that have not answered. It then applies hold endings and clears what they free.
 8. **Timed deletion:** run the schedule, dry run first. `too_many` is likely here; confirm it.
 9. **Messages:** run `recover_stops` and look at
    [what is lost](061-message-delivery-and-consent.md#what-is-lost).
-10. **Open the door.** `replay --finish` checks 5 to 8 and sets `restore_mark`. Payments lift
-    their own hold. Then release service mail, and later optional mail.
+10. **Open the door.** `finish_restore` checks 5 to 8 and sets `restore_mark`. End the
+    payment hold as contract 062 says. Then release service mail, and later optional mail.
 
 | If | Then |
 | --- | --- |
 | A step crashes | Run it again. Each is safe to repeat |
-| A payment event is stuck | Lift the payment hold with a reason. The deletion of that person's link waits; the door opens only once it is done |
+| A payment event is stuck | Settle it as contract 062 says. That person's payment link waits, and the door opens only once it is cleared |
 | The log cannot be read | The door stays shut. Someone decides with the privacy lead. Opening anyway takes a named override, which is audited |
 | The log and database are both lost | Deletions since the backup are unknown. That is a personal data breach to assess, so they are kept apart |
 
 Practise this before the first real deletion, and once a year.
+
+### While old code still deletes
+
+From build step 4 to the switch in step 5, the product's old code does the deleting, so it
+must write to the outside log itself. `log_old` does that:
+
+| Entry | When the product calls it |
+| --- | --- |
+| Received, closed | After the old request is saved, and after it is refused, withdrawn or finished |
+| Started | Once the old request can no longer be refused or withdrawn, and before the first delete. If the call fails, nothing is deleted. After it succeeds, the old code must finish. It passes the erasure ID it gives contract 061, if it does |
+
+- It is called outside any transaction. Calling again after a crash adds a harmless second
+  entry. Holds are written by `place_hold` and `end_hold` as usual.
+- **On adoption,** a command writes entries for live holds, open requests, and every deletion
+  newer than the oldest backup that the product still has a record of. A person ID is enough.
+  Destroy older backups that hold someone whose deletion cannot be listed, or keep them only
+  with that gap written down.
+- **A restore during step 4** follows the same steps, but `replay` does not exist yet. In its
+  place, `read_log` lists the entries, and the product places the holds, runs its old deletion
+  for each one started, and reopens the requests. `finish_restore` then opens the door.
+- **A restore from step 5's Ready build on** uses `replay` for every entry, whichever code
+  wrote it. It clears by the register, so it does not matter that the old code did the first
+  deletion. If the backup already had it, the repeat finds nothing.
 
 ## The Seam
 
@@ -640,11 +687,18 @@ may not.
 ```rust
 pub struct Class {
     pub name: &'static str,
-    pub tables: Vec<Table>,          // every column, with its type
+    pub tables: Vec<Table>,          // every column it owns, with its type
     pub on_delete: OnDelete,         // Delete | Blank(columns) | Keep { reason }
-    pub limit: Limit,                // After { period, from } | None { why }
+    pub limit: Limit,                // After { period, from } | WithRow | None { why }
     pub after: Vec<&'static str>,    // classes that must be cleared first
     pub look: Look,                  // Never | OnDelete | OnExport | Both
+}
+
+/// Columns a product added to a table whose owner deletes the row.
+pub struct Joined {
+    pub class: &'static str,         // the owner's class
+    pub table: &'static str,
+    pub columns: Vec<Column>,        // type, and exported or why not
 }
 
 /// Owns some classes. `Tables` implements all of it from `Class` alone; write
@@ -653,6 +707,7 @@ pub struct Class {
 #[async_trait]
 pub trait Part: Send + Sync {
     fn classes(&self) -> Vec<Class>;
+    fn joined(&self) -> Vec<Joined> { Vec::new() }
     /// Before the start, outside any transaction: cancel what could still charge.
     /// Delete nothing here. Safe to repeat.
     async fn prepare(&self, work: &Work) -> PrivacyResult<Ready>; // Ready | NotYet
@@ -701,7 +756,15 @@ impl Privacy {
     /// For imports.
     pub async fn known_deleted(&self, conn: &mut PgConnection, source: &str,
         known: &KnownAs) -> PrivacyResult<bool>;
+    /// For deletion code that has not moved here yet. Received | Started | Closed.
+    /// Returns once the entry is safely stored.
+    pub async fn log_old(&self, entry: OldEntry) -> PrivacyResult<()>;
+
     /// For a restore. `key` opens the outside log.
+    pub async fn read_log(&self, key: LogKey) -> PrivacyResult<Vec<LogEntry>>;
+    /// Refuses while anything logged is not done.
+    pub async fn finish_restore(&self, report: RestoreReport, by: Actor)
+        -> PrivacyResult<()>;
     pub async fn replay(&self, key: LogKey, mode: ReplayMode) -> PrivacyResult<Replayed>;
 }
 ```
@@ -784,13 +847,15 @@ needed, and no real person's data is used.
 | 1. Register | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Its own table list, once the new one drives the old code |
 | 2. Time and holds | Schedule, holds, file removal | One class at a time | Each clean-up job as its class moves |
 | 3. Export | Requests, checks, looks, the file. [030's export](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) | The request page, wording, action proof | Its export builder, file job and links |
-| 4. Memory | Markers, `still_here`, `known_deleted`, the outside log | All four, around its existing deletion code | Its own markers, after they are copied |
+| 4. Memory | Markers, `still_here`, `known_deleted`, the outside log with `log_old` and `read_log`, the restore mark | All of them, [around its existing deletion code](#while-old-code-still-deletes). It copies its old markers and writes both kinds | Nothing |
 | 5. Deletion | Start, clearing, finish, replay, the runbook. 030's close and forget | Its `stop` and `prepare` code, approval, provider steps | Its deletion runner and request tables' writers |
-| 6. Clean up | Clean-up of old proof | A last comparison | Old request, receipt and marker tables, 30 days after the last read |
+| 6. Clean up | Clean-up of old proof | A last comparison | Its old request, receipt and marker tables, and the code that wrote old markers |
 
 Each needs only the ones above it, except that 5 needs 061 step 2 and 062 step 2, and
-switches on as each part is ready. Until a part lands, the product registers those tables
-itself and removes the entries when it moves.
+switches on as each part is ready. Sign-in's classes come with step 1, its export with 3 and
+its clearing with 5; the product's old code does that work until then. Until messages or
+payments land, the product registers its own tables for them and removes the entries when it
+moves.
 
 **The way back:**
 
@@ -800,13 +865,16 @@ itself and removes the entries when it moves.
   deleted, so each class runs dry beside the old job for a week of replayed dates first, and
   the counts must agree.
 - **Step 3.** The previous build. Files already made expire by themselves.
-- **Step 4** only adds. Leave the tables. Imports go back to the old markers, which stay
-  until step 6, and both are written until then.
+- **Step 4** only adds. Go back to the previous build and leave the tables. Its imports read
+  the old markers, which are complete because **every deletion writes both kinds until step 6,**
+  in the same transaction. From step 5 the product's `stop` code writes the old one. While both
+  exist, an import skips a person found in either.
 - **Step 5** is adopted in two builds. **Ready** has the new worker, but new requests still go
   to the old code. **Switch** sends them to the new. The way back is to Ready, never straight
   to the build before it, because **a deletion finishes in the code that started it.** Going
   back further is safe once no new-style deletion is unfinished. A command reports that.
-- **Step 6.** Restore the tables from the final copy, kept 30 days.
+- **Step 6.** Restore the tables from the final copy, kept 30 days, then the step 5 build. That
+  build also reads the new markers, so it still knows anyone deleted since the copy.
 
 Step 5 carries the most risk, so it is adopted alone, with a restore practised first. Ship
 step 1 early: it finds what today's deletion misses.
@@ -824,8 +892,14 @@ New tests, in Underlay, on real Postgres:
 
 **Register**
 
-- add a table, a column and a JSON key: each fails until classified. So does a cascade
-  across classes, a loop, and a `Keep` with no limit
+- add a table, a column and a JSON key: each fails until classified. So does a loop, a `Keep`
+  with no limit, and two parts claiming one column
+- the check passes on contract 030's own schema, cascades included, with its three classes. A
+  cascade from a row a class can delete into another class fails
+- an app with its own columns on `auth.users` and `auth.session` passes once they are listed,
+  and fails before. Hold its `auth.users` class: the rest of the account is blanked and those
+  columns stay. Every one is exported and cleared
+- `remove_shell` refuses while any row points at the account, even one added at that moment
 - fill every registered column with a recognisable value. After a deletion, search every
   table, job, log, error and file for it. It is found only where the register says `Keep`
 - the same values all appear in an export, except those left out with a reason
@@ -851,6 +925,8 @@ New tests, in Underlay, on real Postgres:
 
 - an old import after a deletion, before one, and during one; with a changed address; after
   a key change; with a copied older marker. No one returns, and no newer value is replaced
+- delete people at steps 4 and 5, go back to the build before step 4, and run its import: no one
+  returns
 - the person signs up again. The new account is untouched by the old request and import
 - a missing, wrong or swapped key stops start-up
 
@@ -865,6 +941,8 @@ New tests, in Underlay, on real Postgres:
 - restore a backup from before a deletion, a hold, a hold ending, an open request, a changed
   address and a cancelled subscription. Follow the runbook, stopping and repeating each
   step. Until it is finished no page is served and nothing is sent
+- the same with a deletion made by old code, at step 4 through `read_log` and at Ready through
+  `replay`, stopping the old code on each side of `log_old`
 - a changed, planted or missing log entry
 - someone who joined after the backup and was then deleted
 
@@ -873,6 +951,8 @@ New tests, in Underlay, on real Postgres:
 - another person, a signed-out browser, an old link, staff without the right, and the
   person with a stale sign-in cannot fetch an export
 - no address, name or text in any audit row, receipt, job, error or log
+- while a deletion waits on a hold, no payment, payment row ID or payment erasure ID
+  appears in this schema
 - the three apps above as test products, Harbour with no staff action at all
 
 ## Security and Privacy Review
