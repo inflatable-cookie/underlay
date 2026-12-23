@@ -2,6 +2,7 @@
 
 use std::error::Error as _;
 use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -9,12 +10,17 @@ use lettre::message::{
     header::{ContentType, HeaderName, HeaderValue},
     Mailbox, MultiPart, SinglePart,
 };
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters};
+use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
+use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
 use lettre::transport::smtp::Error as SmtpError;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::adapter::EmailAdapter;
+use crate::deliver::{
+    DeliveryOutcome, OutcomeReason, OutgoingEmail, MESSAGE_ID_FIELD, PROVIDER_CALL_TIME,
+};
 use crate::error::{EmailError, EmailResult};
 use crate::manager::{SmtpConfig, TlsMode};
 use crate::types::{Email, EmailAddress, SendResult};
@@ -23,6 +29,7 @@ use crate::types::{Email, EmailAddress, SendResult};
 pub struct SmtpAdapter {
     transport: AsyncSmtpTransport<Tokio1Executor>,
     timeout: Duration,
+    direct: DirectSmtp,
 }
 
 impl SmtpAdapter {
@@ -57,7 +64,11 @@ impl SmtpAdapter {
         let timeout = config.timeout();
         let transport = builder.build();
 
-        Ok(Self { transport, timeout })
+        Ok(Self {
+            transport,
+            timeout,
+            direct: DirectSmtp::new(config)?,
+        })
     }
 
     /// Convert an EmailAddress to a lettre Mailbox.
@@ -195,6 +206,251 @@ impl EmailAdapter for SmtpAdapter {
                 self.timeout
             ))),
         }
+    }
+
+    async fn deliver(&self, from: &EmailAddress, message: &OutgoingEmail) -> DeliveryOutcome {
+        let Ok(mut email) = message.to_email(from) else {
+            return DeliveryOutcome::not_ready(OutcomeReason::Sender);
+        };
+        email
+            .headers
+            .insert(MESSAGE_ID_FIELD.into(), message.message_id().to_string());
+        // Lettre is stricter than our own check.
+        if email.from.email.parse::<lettre::Address>().is_err() {
+            return DeliveryOutcome::not_ready(OutcomeReason::Sender);
+        }
+        let Ok(message) = Self::build_message(&email) else {
+            return DeliveryOutcome::refused(OutcomeReason::InvalidMessage);
+        };
+        self.direct.deliver(&message).await
+    }
+}
+
+/// One conversation with the server for one message.
+///
+/// Lettre's transport reports an error without saying how far it got, so
+/// `deliver` takes the steps itself.
+struct DirectSmtp {
+    host: String,
+    port: u16,
+    tls: Tls,
+    credentials: Option<Credentials>,
+    hello: ClientId,
+    call_time: Duration,
+}
+
+/// How far a conversation got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Connect,
+    SignIn,
+    Sender,
+    Recipient,
+    Data,
+    /// The message itself. From here a lost reply can hide an accepted message.
+    Content,
+}
+
+impl DirectSmtp {
+    fn new(config: &SmtpConfig) -> EmailResult<Self> {
+        let parameters = || {
+            TlsParameters::new(config.host().to_owned())
+                .map_err(|e| EmailError::ConfigError(format!("SMTP relay error: {e}")))
+        };
+        Ok(Self {
+            host: config.host().to_owned(),
+            port: config.port(),
+            tls: match config.tls_mode() {
+                TlsMode::Required if config.port() == 465 => Tls::Wrapper(parameters()?),
+                TlsMode::Required => Tls::Required(parameters()?),
+                TlsMode::Opportunistic => Tls::Opportunistic(parameters()?),
+                TlsMode::None => Tls::None,
+            },
+            credentials: config
+                .username()
+                .zip(config.password())
+                .map(|(name, password)| Credentials::new(name.to_owned(), password.to_owned())),
+            hello: ClientId::default(),
+            call_time: config.timeout().min(PROVIDER_CALL_TIME),
+        })
+    }
+
+    async fn deliver(&self, message: &Message) -> DeliveryOutcome {
+        match tokio::time::timeout(self.call_time, self.converse(message)).await {
+            Ok((mut connection, Ok(()))) => {
+                // The message is accepted whatever the goodbye does.
+                if let Some(connection) = &mut connection {
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(500), connection.quit()).await;
+                }
+                DeliveryOutcome::Accepted {
+                    // A server's reply is free text, so there is no ID to keep.
+                    provider_message_id: None,
+                }
+            }
+            Ok((_, Err(outcome))) => outcome,
+            Err(_) => DeliveryOutcome::unknown(OutcomeReason::TimedOut),
+        }
+    }
+
+    async fn converse(
+        &self,
+        message: &Message,
+    ) -> (Option<AsyncSmtpConnection>, Result<(), DeliveryOutcome>) {
+        let mut connection = match self.connect().await {
+            Ok(connection) => connection,
+            Err(outcome) => return (None, Err(outcome)),
+        };
+        let result = hand_over(&mut connection, message).await;
+        (Some(connection), result)
+    }
+
+    /// Name lookup and opening the connection share half the call time, so a
+    /// server that cannot be reached is told apart from one that went quiet.
+    async fn connect(&self) -> Result<AsyncSmtpConnection, DeliveryOutcome> {
+        let never_opened = DeliveryOutcome::try_later(OutcomeReason::ConnectFailed);
+        let lookup = tokio::net::lookup_host((self.host.as_str(), self.port));
+        let Ok(Ok(addresses)) = tokio::time::timeout(self.call_time / 4, lookup).await else {
+            return Err(never_opened);
+        };
+        let addresses: Vec<_> = addresses.collect();
+        if addresses.is_empty() {
+            return Err(never_opened);
+        }
+        self.open(&addresses).await
+    }
+
+    async fn open(&self, addresses: &[SocketAddr]) -> Result<AsyncSmtpConnection, DeliveryOutcome> {
+        let tries = u32::try_from(addresses.len()).unwrap_or(u32::MAX).max(1);
+        let wrapper = match &self.tls {
+            Tls::Wrapper(parameters) => Some(parameters.clone()),
+            _ => None,
+        };
+        let mut connection = AsyncSmtpConnection::connect_tokio1(
+            addresses,
+            // Lettre allows this long for each address.
+            Some(self.call_time / 4 / tries),
+            &self.hello,
+            wrapper,
+            None,
+        )
+        .await
+        .map_err(|error| outcome_at(Step::Connect, &error))?;
+        let upgrade = match &self.tls {
+            Tls::Required(parameters) => Some(parameters),
+            Tls::Opportunistic(parameters) if connection.can_starttls() => Some(parameters),
+            _ => None,
+        };
+        if let Some(parameters) = upgrade {
+            connection
+                .starttls(parameters.clone(), &self.hello)
+                .await
+                .map_err(|error| outcome_at(Step::Connect, &error))?;
+        }
+        if let Some(credentials) = &self.credentials {
+            connection
+                .auth(DEFAULT_MECHANISMS, credentials)
+                .await
+                .map_err(|error| outcome_at(Step::SignIn, &error))?;
+        }
+        Ok(connection)
+    }
+}
+
+async fn hand_over(
+    connection: &mut AsyncSmtpConnection,
+    message: &Message,
+) -> Result<(), DeliveryOutcome> {
+    let envelope = message.envelope();
+    let content = message.formatted();
+    let mut options = Vec::new();
+    let ascii = |address: &lettre::Address| AsRef::<str>::as_ref(address).is_ascii();
+    // The sender is always ASCII, so this can only be the recipient.
+    if !envelope.from().into_iter().chain(envelope.to()).all(ascii) {
+        if !connection
+            .server_info()
+            .supports_feature(Extension::SmtpUtfEight)
+        {
+            return Err(DeliveryOutcome::refused(OutcomeReason::Recipient));
+        }
+        options.push(MailParameter::SmtpUtfEight);
+    }
+    if !content.is_ascii() {
+        if !connection
+            .server_info()
+            .supports_feature(Extension::EightBitMime)
+        {
+            return Err(DeliveryOutcome::refused(OutcomeReason::InvalidMessage));
+        }
+        options.push(MailParameter::Body(MailBodyParameter::EightBitMime));
+    }
+
+    connection
+        .command(Mail::new(envelope.from().cloned(), options))
+        .await
+        .map_err(|error| outcome_at(Step::Sender, &error))?;
+    for recipient in envelope.to() {
+        connection
+            .command(Rcpt::new(recipient.clone(), Vec::new()))
+            .await
+            .map_err(|error| outcome_at(Step::Recipient, &error))?;
+    }
+    let ready = connection
+        .command(Data)
+        .await
+        .map_err(|error| outcome_at(Step::Data, &error))?;
+    if !ready.has_code(354) {
+        // Nothing was handed over, so this is a server we cannot talk to.
+        return Err(DeliveryOutcome::not_ready(OutcomeReason::Settings));
+    }
+    let reply = connection
+        .message(&content)
+        .await
+        .map_err(|error| outcome_at(Step::Content, &error))?;
+    if matches!(u16::from(reply.code()), 200..=299) {
+        Ok(())
+    } else {
+        Err(DeliveryOutcome::unknown(OutcomeReason::UnclearReply))
+    }
+}
+
+fn outcome_at(step: Step, error: &SmtpError) -> DeliveryOutcome {
+    use OutcomeReason as Why;
+
+    // A 4xx or 5xx reply is the server saying it did not take the message, at
+    // every step.
+    if let Some(code) = error.status().map(u16::from) {
+        return match (step, code) {
+            (_, 432 | 530 | 534 | 535 | 538) => DeliveryOutcome::not_ready(Why::Credentials),
+            (_, 400..=499) => DeliveryOutcome::try_later(Why::ProviderBusy),
+            (Step::Connect, _) => DeliveryOutcome::not_ready(Why::Settings),
+            (Step::SignIn, _) => DeliveryOutcome::not_ready(Why::Credentials),
+            (Step::Sender, _) => DeliveryOutcome::not_ready(Why::Sender),
+            (Step::Recipient, _) => DeliveryOutcome::refused(Why::Recipient),
+            (Step::Data | Step::Content, 552) => DeliveryOutcome::refused(Why::TooLarge),
+            (Step::Data | Step::Content, _) => DeliveryOutcome::refused(Why::InvalidMessage),
+        };
+    }
+    if step == Step::Content {
+        return DeliveryOutcome::unknown(if error.is_response() {
+            Why::UnclearReply
+        } else {
+            Why::ConnectionLost
+        });
+    }
+    // Before that nothing was handed over. A broken socket may work next time.
+    // A certificate or a missing feature will not.
+    let mut source = error.source();
+    while let Some(cause) = source {
+        if cause.is::<io::Error>() {
+            return DeliveryOutcome::try_later(Why::ConnectFailed);
+        }
+        source = cause.source();
+    }
+    if error.is_tls() || error.is_client() {
+        DeliveryOutcome::not_ready(Why::Settings)
+    } else {
+        DeliveryOutcome::try_later(Why::ConnectFailed)
     }
 }
 

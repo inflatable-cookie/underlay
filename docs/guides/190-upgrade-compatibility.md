@@ -19,6 +19,29 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Adopting message delivery, step 1
+
+Additive, and not yet in a release. To adopt it:
+
+1. Copy
+   [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql)
+   into your migrations. It only adds a `delivery` schema and is safe to run twice.
+2. If you embed migrations, make sure the build you would roll back to accepts one it does
+   not know (`set_ignore_missing(true)` in SQLx).
+3. Call `underlay_delivery::check_schema` at start-up.
+4. If you use Postmark, replace your adapter with `PostmarkAdapter`. Errors from `send`
+   carry Postmark's code but not its text, which can quote the recipient.
+5. Build your streams with `MailStreams::start` before any worker runs, and raise the
+   alerts it returns. Set `must_be_test` everywhere outside production, or `not_checked`
+   for a local mail catcher. There is no default.
+
+SES needs a configuration set for each stream. The one for service mail must set its own
+suppression reasons to `BOUNCE` only, and the credentials need `ses:GetConfigurationSet`.
+
+Check with `effigy rust:test:db -- -p underlay-delivery`. Way back: the previous build,
+leaving the empty tables. Rules:
+[contract 061](../knowledge/contracts/061-message-delivery-and-consent.md).
+
 ## Upgrading to 0.21.5
 
 Additive. Pin `rust-v0.21.5` and `ts-v0.21.5` together.

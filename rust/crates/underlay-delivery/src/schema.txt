@@ -1,0 +1,283 @@
+check attempt_content_pair on attempt
+check attempt_finished_with_outcome on attempt
+check attempt_hash_pair on attempt
+check attempt_outcome_known on attempt
+check consent_record_can_stop on consent_record
+check consent_record_contact_proved on consent_record
+check consent_record_decision_known on consent_record
+check consent_record_forgotten_whole on consent_record
+check consent_record_from_somebody on consent_record
+check consent_record_granted_to_words on consent_record
+check consent_record_hash_pair on consent_record
+check consent_record_whole_wording on consent_record
+check hash_key_use_known on hash_key
+check message_code_never_queued on message
+check message_dedupe_unless_code on message
+check message_for_somebody on message
+check message_forgotten_whole on message
+check message_hash_pair on message
+check message_kind_known on message
+check provider_event_hash_pair on provider_event
+check purpose_channels_not_empty on purpose
+check purpose_kind_known on purpose
+check purpose_rule_known on purpose
+check purpose_rule_only_optional on purpose
+check suppression_person_with_address on suppression
+check suppression_release_reason on suppression
+check throttle_claim_hash_pair on throttle_claim
+check throttle_claim_one_owner on throttle_claim
+check throttle_claim_state_known on throttle_claim
+column attempt.address text
+column attempt.address_hash bytea
+column attempt.address_key_id text
+column attempt.content_hash bytea
+column attempt.content_key_id text
+column attempt.finished_at timestamp with time zone
+column attempt.id uuid not null
+column attempt.lease_until timestamp with time zone not null
+column attempt.message_id uuid not null
+column attempt.number integer not null
+column attempt.outcome text
+column attempt.provider text not null
+column attempt.provider_message_id text
+column attempt.reason text
+column attempt.started_at timestamp with time zone not null
+column attempt.stream text not null
+column click.count integer not null
+column click.first_at timestamp with time zone not null
+column click.id uuid not null
+column click.last_at timestamp with time zone not null
+column click.link text not null
+column click.message_id uuid not null
+column consent_record.action text not null
+column consent_record.actor uuid
+column consent_record.address text
+column consent_record.address_hash bytea
+column consent_record.address_key_id text
+column consent_record.address_proved_at timestamp with time zone
+column consent_record.decided_at timestamp with time zone not null
+column consent_record.decision text not null
+column consent_record.erasure_id uuid
+column consent_record.evidence text
+column consent_record.forgotten_at timestamp with time zone
+column consent_record.id uuid not null
+column consent_record.import_key text
+column consent_record.imported boolean not null default
+column consent_record.keep_until timestamp with time zone
+column consent_record.locale text
+column consent_record.person_id uuid
+column consent_record.place text not null
+column consent_record.purpose text not null
+column consent_record.recorded_at timestamp with time zone not null default
+column consent_record.sequence bigint not null identity
+column consent_record.wording_key text
+column consent_record.wording_version integer
+column consent_wording.key text not null
+column consent_wording.locale text not null
+column consent_wording.published_at timestamp with time zone
+column consent_wording.text text not null
+column consent_wording.version integer not null
+column erasure.id uuid not null
+column erasure.person_id uuid
+column erasure.started_at timestamp with time zone not null
+column erasure.subject_cleared_at timestamp with time zone
+column erasure_address.address_hash bytea not null
+column erasure_address.address_key_id text not null
+column erasure_address.erasure_id uuid not null
+column erasure_kind.cleared_at timestamp with time zone not null
+column erasure_kind.erasure_id uuid not null
+column erasure_kind.kind text not null
+column hash_key.check_value bytea not null
+column hash_key.created_at timestamp with time zone not null default
+column hash_key.id text not null
+column hash_key.is_current boolean not null default
+column hash_key.method text not null
+column hash_key.use text not null
+column marker.name text not null
+column marker.set_at timestamp with time zone not null
+column marker.value text not null
+column message.address text
+column message.address_hash bytea
+column message.address_key_id text
+column message.channel text not null
+column message.created_at timestamp with time zone not null default
+column message.dedupe_hash bytea
+column message.dedupe_key_id text
+column message.erasure_id uuid
+column message.expires_at timestamp with time zone not null
+column message.forgotten_at timestamp with time zone
+column message.group_id uuid
+column message.id uuid not null
+column message.inputs jsonb
+column message.is_code boolean not null default
+column message.kind text not null
+column message.not_before timestamp with time zone
+column message.person_id uuid
+column message.purpose text not null
+column message.read_at timestamp with time zone
+column message.reason text
+column message.status text not null
+column message.status_at timestamp with time zone not null
+column message.template_key text
+column message.template_version text
+column message_group.cancelled_at timestamp with time zone
+column message_group.created_at timestamp with time zone not null default
+column message_group.id uuid not null
+column provider_event.address_hash bytea
+column provider_event.address_key_id text
+column provider_event.applied_at timestamp with time zone
+column provider_event.content_hash bytea not null
+column provider_event.erasure_id uuid
+column provider_event.event_hash bytea not null
+column provider_event.event_key_id text not null
+column provider_event.id uuid not null
+column provider_event.kind text not null
+column provider_event.message_id uuid
+column provider_event.occurred_at timestamp with time zone
+column provider_event.provider text not null
+column provider_event.provider_message_id text
+column provider_event.received_at timestamp with time zone not null
+column purpose.channels text[] not null
+column purpose.created_at timestamp with time zone not null default
+column purpose.key text not null
+column purpose.kind text not null
+column purpose.replaces text
+column purpose.retired_at timestamp with time zone
+column purpose.rule text
+column suppression.address text
+column suppression.address_hash bytea not null
+column suppression.address_key_id text not null
+column suppression.created_at timestamp with time zone not null default
+column suppression.erasure_id uuid
+column suppression.id uuid not null
+column suppression.import_key text
+column suppression.message_id uuid
+column suppression.person_id uuid
+column suppression.reason text not null
+column suppression.release_reason text
+column suppression.released_at timestamp with time zone
+column suppression.released_by uuid
+column suppression.scope text not null
+column suppression.source text not null
+column suppression.stopped_at timestamp with time zone not null
+column throttle_claim.address_hash bytea
+column throttle_claim.address_key_id text
+column throttle_claim.ends_at timestamp with time zone
+column throttle_claim.erasure_id uuid
+column throttle_claim.id uuid not null
+column throttle_claim.import_key text
+column throttle_claim.message_id uuid
+column throttle_claim.person_id uuid
+column throttle_claim.reserved_at timestamp with time zone not null
+column throttle_claim.state text not null
+column throttle_claim.throttle_key text not null
+column unsubscribe_token.address text
+column unsubscribe_token.address_hash bytea not null
+column unsubscribe_token.address_key_id text not null
+column unsubscribe_token.created_at timestamp with time zone not null default
+column unsubscribe_token.erasure_id uuid
+column unsubscribe_token.expires_at timestamp with time zone not null
+column unsubscribe_token.first_used_at timestamp with time zone
+column unsubscribe_token.id uuid not null
+column unsubscribe_token.message_id uuid
+column unsubscribe_token.person_id uuid
+column unsubscribe_token.purpose text not null
+column unsubscribe_token.token_hash bytea not null
+foreign key attempt (address_key_id) to delivery.hash_key (id)
+foreign key attempt (content_key_id) to delivery.hash_key (id)
+foreign key attempt (message_id) to delivery.message (id) on delete cascade
+foreign key click (message_id) to delivery.message (id) on delete cascade
+foreign key consent_record (address_key_id) to delivery.hash_key (id)
+foreign key consent_record (erasure_id) to delivery.erasure (id)
+foreign key consent_record (purpose) to delivery.purpose (key)
+foreign key consent_record (wording_key, wording_version, locale) to delivery.consent_wording (key, version, locale)
+foreign key erasure_address (address_key_id) to delivery.hash_key (id)
+foreign key erasure_address (erasure_id) to delivery.erasure (id)
+foreign key erasure_kind (erasure_id) to delivery.erasure (id)
+foreign key message (address_key_id) to delivery.hash_key (id)
+foreign key message (dedupe_key_id) to delivery.hash_key (id)
+foreign key message (erasure_id) to delivery.erasure (id)
+foreign key message (group_id) to delivery.message_group (id)
+foreign key message (purpose) to delivery.purpose (key)
+foreign key provider_event (address_key_id) to delivery.hash_key (id)
+foreign key provider_event (erasure_id) to delivery.erasure (id)
+foreign key provider_event (event_key_id) to delivery.hash_key (id)
+foreign key provider_event (message_id) to delivery.message (id) on delete cascade
+foreign key purpose (replaces) to delivery.purpose (key)
+foreign key suppression (address_key_id) to delivery.hash_key (id)
+foreign key suppression (erasure_id) to delivery.erasure (id)
+foreign key suppression (message_id) to delivery.message (id) on delete set null
+foreign key throttle_claim (address_key_id) to delivery.hash_key (id)
+foreign key throttle_claim (erasure_id) to delivery.erasure (id)
+foreign key throttle_claim (message_id) to delivery.message (id) on delete set null
+foreign key unsubscribe_token (address_key_id) to delivery.hash_key (id)
+foreign key unsubscribe_token (erasure_id) to delivery.erasure (id)
+foreign key unsubscribe_token (message_id) to delivery.message (id) on delete set null
+foreign key unsubscribe_token (purpose) to delivery.purpose (key)
+index attempt (address_key_id, address_hash) partial
+index attempt (lease_until) partial
+index attempt (provider, provider_message_id)
+index consent_record (address_key_id, address_hash) partial
+index consent_record (address_key_id, address_hash, purpose, decided_at, sequence) partial
+index consent_record (erasure_id) partial
+index consent_record (person_id) partial
+index consent_record (person_id, purpose, decided_at, sequence) partial
+index erasure_address (address_key_id, address_hash)
+index message (address_key_id, address_hash) partial
+index message (erasure_id) partial
+index message (group_id, status)
+index message (not_before) partial
+index message (person_id) partial
+index message (status_at) partial
+index provider_event (address_key_id, address_hash) partial
+index provider_event (erasure_id) partial
+index provider_event (message_id) partial
+index provider_event (provider, provider_message_id) partial
+index suppression (address_key_id, address_hash)
+index suppression (erasure_id) partial
+index suppression (message_id) partial
+index suppression (person_id) partial
+index throttle_claim (address_key_id, address_hash, throttle_key)
+index throttle_claim (erasure_id) partial
+index throttle_claim (message_id) partial
+index throttle_claim (person_id, throttle_key)
+index unsubscribe_token (address_key_id, address_hash)
+index unsubscribe_token (erasure_id) partial
+index unsubscribe_token (message_id) partial
+index unsubscribe_token (person_id) partial
+primary key attempt (id)
+primary key click (id)
+primary key consent_record (id)
+primary key consent_wording (key, version, locale)
+primary key erasure (id)
+primary key erasure_address (erasure_id, address_key_id, address_hash)
+primary key erasure_kind (erasure_id, kind)
+primary key hash_key (id)
+primary key marker (name)
+primary key message (id)
+primary key message_group (id)
+primary key provider_event (id)
+primary key purpose (key)
+primary key suppression (id)
+primary key throttle_claim (id)
+primary key unsubscribe_token (id)
+trigger consent_record_keep on consent_record
+trigger consent_record_keep_all on consent_record
+trigger consent_record_published on consent_record
+trigger consent_wording_keep on consent_wording
+trigger consent_wording_keep_all on consent_wording
+unique index attempt (message_id) partial
+unique index attempt (message_id, number)
+unique index click (message_id, link)
+unique index consent_record (import_key)
+unique index consent_record (sequence)
+unique index erasure (person_id)
+unique index hash_key (use) partial
+unique index message (dedupe_key_id, dedupe_hash)
+unique index provider_event (provider, event_key_id, event_hash)
+unique index purpose (replaces)
+unique index suppression (address_key_id, address_hash, scope, expression) partial
+unique index suppression (address_key_id, address_hash, scope, reason) partial
+unique index suppression (import_key)
+unique index throttle_claim (import_key)
+unique index unsubscribe_token (token_hash)

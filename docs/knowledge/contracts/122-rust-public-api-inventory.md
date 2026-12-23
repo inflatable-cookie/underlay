@@ -2,7 +2,7 @@
 
 Status: active
 Owner: repo maintainers
-Depends on: `001`, `020`, `021`, `023`, `025`, `030`, `031`, `040`, `060`, `070`, `120`
+Depends on: `001`, `020`, `021`, `023`, `025`, `030`, `031`, `040`, `060`, `061`, `070`, `120`
 
 ## Contract boundary
 
@@ -29,7 +29,8 @@ The tables identify previous crates by their Cargo package names.
 | `underlay-auth` | Auth provider, principals, roles, repositories, and domain rows. Feature-gated modules expose JWT, session rotation, credentials, auth state, and rate-limit adapters. App schemas implement the repository traits. |
 | `underlay-jobs` | Job types, handler/store traits, registry, runner, event hooks, dead letters, scheduler config, and timed graceful shutdown (`ShutdownController`, `ShutdownReceiver`, `ShutdownTiming`, interruption disposition, outcome resolution, and claim reconciliation). `events` provides event shapes and the writer seam. `postgres` provides concrete repositories, notifications, scheduling, outbox, and SQL. |
 | `underlay-storage` | Blob adapter contract and object keys, optional S3 and local adapters, and opt-in media traits and types, storage keys, renditions, and Nightfire integration. Media persistence is app-owned. |
-| `underlay-email` | Email manager, configuration and sending contracts, with SMTP and SES adapters and optional templates. |
+| `underlay-email` | Email manager, configuration and sending contracts, with SMTP, SES and Postmark adapters and optional templates. `EmailAdapter::deliver`, `OutgoingEmail`, `DeliveryOutcome`, `MailStreams` and `AccountCheck` make up the checked path in [Contract 061](061-message-delivery-and-consent.md). |
+| `underlay-delivery` | The `delivery` tables (`DELIVERY_TABLES_SQL`), `check_schema`, `HashKeys`, `check_keys`, `CanonicalAddress` and the stored words. Being built in steps under [Contract 061](061-message-delivery-and-consent.md). |
 | `underlay-ai-runtime` | Provider-agnostic AI contracts, OpenAI-compatible adapter, routing, retry, and circuit breaker configuration. See [Contract 080](080-ai-runtime-and-suggestions.md). |
 | `underlay-devtools` | Tooling for database reset and migration sync. The `migration` feature includes pipeline/plugin/run-store contracts, bundle and seed workflows, verification, and governance reporting. |
 | `underlay-testing` | Test support. `db` provides stable Postgres fixtures `TestDb` (per-test schemas), `TestDbServer` and `TestDatabase` (per-test database clones), all using the same pool type as `underlay-db`. `server` provides Axum test helpers. |

@@ -425,8 +425,8 @@ Rules:
 ### Email infrastructure
 
 `underlay-email` owns a pluggable outbound email service seam. Reliable delivery,
-suppression and consent are designed in
-[contract 061](061-message-delivery-and-consent.md) and build on the jobs above.
+suppression and consent live in `underlay-delivery`, under
+[contract 061](061-message-delivery-and-consent.md), and build on the jobs above.
 
 Core pieces:
 
@@ -440,6 +440,8 @@ Core pieces:
 - `AdapterType`
 - `SmtpConfig`
 - `SesConfig`
+- `PostmarkConfig`
+- `MailStreams`
 - `DevCaptureConfig`
 - optional `EmailTemplateEngine`
 - optional `EmailContext`

@@ -49,6 +49,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   change nothing until they adopt the new entry points. See
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
+- **Message delivery tables and checked mail adapters (additive).** Step 1 of
+  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
+  The new `underlay-delivery` crate holds the `delivery` tables, a schema check,
+  keyed address hashes and a key check. `underlay-email` gains a Postmark
+  adapter (`postmark` feature), `EmailAdapter::deliver` with five outcomes for
+  SMTP, SES and Postmark, `EmailAddress::with_ascii_domain`, and `MailStreams`,
+  which refuses to start on a mail account of the wrong kind. Nothing queues or
+  sends through the tables yet, and `send` is unchanged. Impact class:
+  `additive`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-1).
 
 ### Breaking
 

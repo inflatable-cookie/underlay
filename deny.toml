@@ -1,6 +1,6 @@
 [graph]
 all-features = false
-features = ["underlay-storage/s3", "underlay-email/ses"]
+features = ["underlay-storage/s3", "underlay-email/postmark", "underlay-email/ses"]
 
 [advisories]
 yanked = "deny"

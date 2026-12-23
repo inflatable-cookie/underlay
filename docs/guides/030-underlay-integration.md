@@ -13,6 +13,8 @@ Underlay is a reusable foundation that provides:
 | `underlay-auth` | Auth boundary and opt-in modules, including Axum extractors and Ed25519 JWT issuance and verification |
 | `underlay-db` | SQLx helpers (optional) |
 | `underlay-jobs` | Background jobs with opt-in domain events and PostgreSQL outbox processing |
+| `underlay-email` | Email with SMTP, SES and Postmark adapters, delivery outcomes and the mail account guard |
+| `underlay-delivery` | Message delivery and consent tables, with their start-up checks |
 | `underlay-storage` | Opt-in blob adapters, media types and media processing |
 
 ## How Underlay Enters the Workspace

@@ -1,7 +1,13 @@
 use async_trait::async_trait;
 
+use uuid::Uuid;
+
+use crate::deliver::{
+    AdapterSupport, DeliveryOutcome, MailAccount, MessageKind, MessageLookup, OutcomeReason,
+    OutgoingEmail, StreamCheck,
+};
 use crate::error::EmailResult;
-use crate::types::{Email, SendResult};
+use crate::types::{Email, EmailAddress, SendResult};
 
 /// Trait for email sending backends.
 ///
@@ -29,6 +35,45 @@ pub trait EmailAdapter: Send + Sync {
     async fn health_check(&self) -> EmailResult<()> {
         Ok(())
     }
+
+    /// Make exactly one call for one message and say what happened.
+    ///
+    /// An adapter never retries, follows a redirect or outlasts
+    /// [`PROVIDER_CALL_TIME`](crate::PROVIDER_CALL_TIME) here. Anything it does
+    /// not recognise is [`Unknown`](DeliveryOutcome::Unknown).
+    ///
+    /// The default makes no call. It does not use [`send`](Self::send), whose
+    /// errors cannot tell a failure after handing the message over from one before.
+    async fn deliver(&self, _from: &EmailAddress, _message: &OutgoingEmail) -> DeliveryOutcome {
+        DeliveryOutcome::not_ready(OutcomeReason::NotSupported)
+    }
+
+    /// The provider's name for the stream this adapter sends on, if it has one.
+    fn stream(&self) -> Option<&str> {
+        None
+    }
+
+    /// What the provider can do beyond accepting a message.
+    fn supports(&self) -> AdapterSupport {
+        AdapterSupport::default()
+    }
+
+    /// Look for a message by our own ID.
+    async fn lookup(&self, _message_id: Uuid) -> MessageLookup {
+        MessageLookup::Unavailable
+    }
+
+    /// Ask the provider whether its account delivers to anyone.
+    ///
+    /// A setting, host name or token prefix is not proof.
+    async fn account(&self) -> MailAccount {
+        MailAccount::Unknown
+    }
+
+    /// Check at the provider that the stream suits this kind of message.
+    async fn check_stream(&self, _kind: MessageKind) -> StreamCheck {
+        StreamCheck::Ready
+    }
 }
 
 /// A no-op adapter that does nothing (useful for testing).
@@ -49,6 +94,16 @@ impl EmailAdapter for NoopAdapter {
 
     fn name(&self) -> &'static str {
         "noop"
+    }
+
+    async fn deliver(&self, _from: &EmailAddress, message: &OutgoingEmail) -> DeliveryOutcome {
+        DeliveryOutcome::Accepted {
+            provider_message_id: Some(format!("noop-{}", message.message_id())),
+        }
+    }
+
+    async fn account(&self) -> MailAccount {
+        MailAccount::Test
     }
 }
 
