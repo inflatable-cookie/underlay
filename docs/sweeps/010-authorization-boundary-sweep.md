@@ -19,8 +19,6 @@ export ADMIN_REPO="/path/to/myapp-admin"
 export WEB_REPO="/path/to/myapp-web"
 ```
 
-Acowtancy mapping: `farmyard`, `dairy`, `cream`.
-
 ---
 
 ## Step 1 - Verify route topology and boundary separation

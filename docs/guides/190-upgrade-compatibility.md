@@ -200,7 +200,7 @@ and config 3.0 remain in effect.
   from `@inflatable-cookie/underlay/config` and env-authority APIs from
   `@inflatable-cookie/underlay/tools/env-authority`. The
   `underlay-env-authority` bin comes from the same package.
-- In Acowtancy, migrate the root QA dependency and Cream's public-config
+- In every workspace, migrate the root QA dependency and any public-config
   script, server hook and package reference in the Vite config. Update any
   tooling entries that still name the old package.
 - Declare the [Svelte peers](../knowledge/contracts/090-ts-runtime-and-client-orchestration.md#typescript-package-layers)
@@ -214,9 +214,6 @@ and config 3.0 remain in effect.
 | underlay-reference `apps/acme-front` | None |
 | underlay-reference `packages/acme-client` | `svelte` (the reorder-conflict test imports `/runtime/reorder`) |
 | underlay-reference `packages/acme-ui` | None |
-| Acowtancy root | None |
-| Acowtancy `apps/cream` | None |
-| Acowtancy `apps/dairy` | None |
 
 Refresh the Bun and Cargo locks. Run the consumer's normal validation
 including the config build or env-authority check where used. For a mixed
@@ -377,11 +374,11 @@ assuming the cache was the cause.
 
 ### Shared Client Session Coordinator (`2026-12-20`)
 
-- Impact class: `additive` for `underlay-reference` and Acowtancy. Existing
+- Impact class: `additive` for `underlay-reference`. Existing
   `client/http` exports and app auth managers keep working; no app change is
   required until adoption.
 - Affected consumers: `underlay-reference` (`packages/acme-client` client
-  layer) and Acowtancy (`packages/cattle-grid` client layer).
+  layer) and any app with its own client auth manager.
 - New surface: `@inflatable-cookie/underlay/client/session` exports
   `createSessionCoordinator()`, `configureSessionCoordinator()`, and
   `getSessionCoordinator()`. It owns access-token expiry, one refresh per page,
@@ -438,7 +435,7 @@ assuming the cache was the cause.
 - Impact class: `breaking` for consumers using package `db:*` selectors,
   rootless local state flows, or fail-open local dev overlays; proof hardening is
   otherwise compatible
-- Affected consumers: the six-consumer family
+- Affected consumers: the known consumers
 - Required actions:
   1. Plan local state from the product root with `effigy state plan`.
   2. Apply it with `effigy state apply local --yes` only after identifying the
@@ -463,11 +460,6 @@ assuming the cache was the cause.
     disposable local target
 - Current consumer proof:
   - Underlay Reference `854e5ad2f9d4a7c62277447b6686bacb166516e7`
-  - Contact Patch `8d5b6f4c463eb4bcdef4e2c60fb16d4cc878c8df`
-  - Songsprout `e1fd46ef1230492dc2be0b5787768350823da5c4`
-  - Composer `b7cafd9cb281f46ec4ade802eb49b01e1f9b58d8`
-  - Acowtancy `df06ddef24e0e3d5cf8d69094be897ee9af39f29`
-    (repair merge `a7e813701d6f8d934162a2945a4c3dd9aea4984b`)
 - Changed guidance:
   - [migration workflow contract](../knowledge/contracts/021-database-migration-and-schema-workflow.md)
   - [testing posture contract](../knowledge/contracts/022-testing-posture-and-shared-harnesses.md)
@@ -494,7 +486,7 @@ assuming the cache was the cause.
 - Cutover:
   - polyrepo and flat top-level package layouts are unsupported from
     `2026-08-26`
-  - all six known consumer roots conform; no compatibility window remains
+  - all known consumer roots conform; no compatibility window remains
 - Validation:
   - run the repo-owned workspace-shape selector
   - after a fast-forward, inspect any `retired-top-level-package` findings;
@@ -503,10 +495,7 @@ assuming the cache was the cause.
   - run one frozen root install
   - run `effigy health`, planned targeted tests/checks, and `git diff --check`
 - Current consumer proof:
-  - Acowtancy is the live reference workspace
   - Underlay Reference is the bootstrap fixture
-  - Contact Patch, Songsprout, and Composer completed the same
-    migration in `g09.026`–`g09.030`
 - Changed guidance:
   - [contract 024](../knowledge/contracts/024-new-app-bootstrap-and-bring-up.md)
   - [project structure](./020-project-structure.md)
@@ -517,7 +506,7 @@ assuming the cache was the cause.
 
 - Impact class: `breaking` for unknown consumers using retired
   compatibility-only suggestion helper import paths; no remaining source
-  migration for the named six-consumer family
+  migration for the known consumers
 - Affected consumers:
   - apps importing lower selection or reorder helpers from
     `@inflatable-cookie/underlay/patterns`
@@ -562,7 +551,7 @@ assuming the cache was the cause.
   8. Do not import app UI primitives from Underlay; use Poodle or app-local UI.
 - Cutover:
   - canonical contract date: `2026-06-06`
-  - the six known consumer roots are already updated or confirmed compatible
+  - the known consumer roots are already updated or confirmed compatible
   - compatibility-only suggestion helper re-exports from `runtime/data` and
     `patterns/selection-history` were retired by `g07.013`
   - `runtime/data` remains valid as the aggregate compatibility path; the
@@ -581,18 +570,11 @@ assuming the cache was the cause.
     `@inflatable-cookie/underlay/components`
 - Current consumer proof:
   - `underlay-reference`: no source migration needed
-  - `contact-patch`: `cp-client` suggestion imports moved to
-    `client/suggestions`
-  - `acowtancy`: no source migration needed
-  - `songsprout`: `bloom/check` and `greenhouse/check` passed after config
-    cleanup
-  - `loophole/composer`: `composer-admin/check` and `composer-front/check`
-    passed after config cleanup
-  - `g07.016`: all six known consumers moved live `runtime/data` source imports
+  - `g07.016`: all known consumers moved live `runtime/data` source imports
     to `runtime/collections`, `runtime/reorder`, or `runtime/selection`
   - `g07.018`: nested media subpaths were added; the aggregate
     `runtime/media` path remains valid
-  - `g07.019`: all six known consumers moved live aggregate `runtime/media`
+  - `g07.019`: all known consumers moved live aggregate `runtime/media`
     imports to `runtime/media/types`, `runtime/media/upload`, or
     `runtime/media/detail`
   - `g07.020`: no consumer migration required; the focused client DTO subpaths
@@ -615,7 +597,7 @@ assuming the cache was the cause.
 ### Rust Hardening API Tightening (`2026-06-06`)
 
 - Impact class: `breaking` for unknown consumers using retired convenience APIs;
-  already rolled out for the named six-consumer family
+  already rolled out for the known consumers
 - Affected consumers:
   - apps configuring auth cookies with unchecked
     `AuthCookieConfig` string setters
@@ -650,7 +632,7 @@ assuming the cache was the cause.
      components, control characters, and surrounding whitespace are rejected.
 - Cutover:
   - canonical contract date: `2026-06-06`
-  - no compatibility window remains for the named six-consumer family because
+  - no compatibility window remains for the known consumers because
     all known consumers validate against the current surface
 - Validation:
   - in `underlay`: `cargo test -p underlay-http`
@@ -662,11 +644,6 @@ assuming the cache was the cause.
     `PostgresMediaConfig::with_schema`
 - Current consumer proof:
   - `underlay-reference`: `effigy health` passed
-  - `contact-patch`: `effigy health` passed
-  - `acowtancy`: `effigy health` passed with the known non-failing
-    `farmyard-migration` dead-code warning
-  - `songsprout`: `effigy health` passed
-  - `loophole/composer`: `effigy health` passed
 - Changed guidance:
   - g06.178 consumer sweep
   - [122 Rust public API inventory](../knowledge/contracts/122-rust-public-api-inventory.md)
@@ -700,18 +677,13 @@ For current job paths and features, use the
   5. remove the old adapter feature flags
 - Cutover:
   - canonical contract date: `2026-06-05`
-  - no compatibility window remains for the named six-consumer family; all six
-    have moved
+  - no compatibility window remains for the known consumers; all have moved
 - Validation:
   - in `underlay`: `effigy rust:check`
   - in `underlay`: `effigy qa:docs`
   - in consumers: run targeted checks for the jobs wrapper and API crates
 - Current consumer proof:
   - `underlay-reference/apps/acme-api`: `cargo check -p acme-jobs -p acme-api`
-  - `contact-patch/cp-api`: `cargo check -p cp-jobs -p cp-api`
-  - `songsprout/nursery`: `cargo check -p nursery-jobs -p nursery-api`
-  - `acowtancy/farmyard`: `cargo check -p farmyard-jobs -p farmyard-api`
-  - `loophole/composer/composer-api`: `cargo check -p composer-api`
 - Changed guidance:
   - [055 Background Jobs](055-background-jobs.md)
   - g06.025 rollout proof
@@ -751,7 +723,7 @@ For current job paths and features, use the
      identifiers, blob keys, cookies, or migration bundle refs by string.
 - Cutover:
   - canonical contract date: `2026-06-05`
-  - no compatibility window is required for the named six-consumer family
+  - no compatibility window is required for the known consumers
     because none owns a direct `SessionStore` implementation
 - Validation:
   - in `underlay`: `effigy rust:check`
@@ -761,10 +733,6 @@ For current job paths and features, use the
     rejection test around `rotate_session_if_current`
 - Current consumer proof:
   - `underlay-reference/apps/acme-api`: `cargo check -p acme-api` passed
-  - `contact-patch/cp-api`: `cargo check -p cp-api` passed
-  - `acowtancy/farmyard`: `cargo check -p farmyard-api` passed
-  - `songsprout/nursery`: `cargo check -p nursery-api` passed
-  - `loophole/composer/composer-api`: `cargo check -p composer-api` passed
 - Caveat:
   - remaining Effigy scanner findings are not release-blocking for this
     transition: god-file scan is at `critical=0`, `high=17`, `warning=44`

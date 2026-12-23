@@ -45,7 +45,7 @@ function parseConflictContext(value: unknown): ReorderConflictDetails | null {
 /**
  * Extract reorder conflict details from a transport/application error.
  *
- * Supports Underlay/Cattle-Grid style errors where the response envelope is
+ * Supports Underlay-style API client errors where the response envelope is
  * attached at `error.raw` and context lives in either:
  * - `raw.context`
  * - `raw.error.context`

@@ -9,7 +9,7 @@ Use this sweep to keep layout behavior centralized in Underlay primitives and ut
   - `InlineListCard`
   - `DetailsCard`
   - `ContainerGrid`
-- Consuming admin apps (for example Dairy) detail tabs and list-card surfaces.
+- Consuming admin apps (for example `acme-admin`) detail tabs and list-card surfaces.
 
 ## Step 1 - Verify Underlay Layout Baseline
 
@@ -78,7 +78,7 @@ bun run check
 ```
 
 ```bash
-# Consumer app (example: Dairy)
+# Consumer app (example: acme-admin)
 bun run check
 ```
 
@@ -86,6 +86,6 @@ bun run check
 
 When applying to other Underlay apps:
 
-- Migrate one detail surface family at a time (for example Learning first, then Content, then System).
+- Migrate one detail surface family at a time (for example one feature area at a time).
 - Keep a short exception log for intentional custom styling that remains.
 - Avoid introducing compatibility aliases or temporary layout classes; keep the API and CSS surface clean.

@@ -34,7 +34,7 @@ fn test_rendition_config_builder() {
 }
 
 #[test]
-fn test_farmyard_compat_config() {
+fn test_compat_preset_config() {
     let config = RenditionConfig::farmyard_compat();
     assert_eq!(config.thumbnail_max_dimension(), 128);
     assert_eq!(config.jpeg_quality(), 80);

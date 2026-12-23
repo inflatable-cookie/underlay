@@ -47,8 +47,6 @@ export ADMIN_REPO="/path/to/myapp-admin"
 export WEB_REPO="/path/to/myapp-web"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`, `cream`.
-
 ---
 
 ## Step 1 - Inventory all public route paths

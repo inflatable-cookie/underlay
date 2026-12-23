@@ -68,13 +68,11 @@ Out of scope:
 
 ### Fleet requirement rule
 
-Admin apps in the [current consumer-app sweep family](023-release-and-compatibility-rollout.md#sources-of-truth)
+Admin apps in the consumer fleet covered by [contract 023](023-release-and-compatibility-rollout.md#sources-of-truth)
 must own the full admin media family.
 
-Affected apps:
-
-- `underlay-reference/apps/acme-admin`
-- `acowtancy/apps/dairy`
+Affected apps: `underlay-reference/apps/acme-admin` and every other admin
+app in the fleet.
 
 Rules:
 

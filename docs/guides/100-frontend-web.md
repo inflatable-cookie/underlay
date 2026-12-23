@@ -83,13 +83,13 @@ Frontend consumers should target canonical resource endpoints and select payload
 
 See [073-api-profiles-and-query-contract.md](./073-api-profiles-and-query-contract.md).
 
-## Static Deployment (Acowtancy-Style)
+## Static Deployment
 
-Acowtancy deploys SvelteKit frontends with `@sveltejs/adapter-static` and uses:
+A static deployment builds SvelteKit frontends with `@sveltejs/adapter-static` and uses:
 
 - `export const ssr = false` by default at `src/routes/+layout.ts`
 - route-level opt-in to SSR + prerender where needed (e.g. marketing/home pages)
-- a short dev-time import alias to the TS client’s `src/` folder (e.g. `@cattle-grid`)
+- a short dev-time import alias to the TS client’s `src/` folder (e.g. `@acme-client`)
 - CSP through SvelteKit, with the static host applying response headers
 
 ### 1) Adapter + Aliases (`vite.config.js`)
@@ -107,7 +107,7 @@ export default defineConfig({
     }),
     alias: {
       "@app": "src",
-      "@cattle-grid": "../cattle-grid/src"
+      "@acme-client": "../acme-client/src"
     },
     prerender: {
       handleUnseenRoutes: "ignore"
@@ -126,12 +126,12 @@ export const prerender = true;
 ### 3) Configure the Client (`src/hooks.client.ts`)
 
 ```ts
-import { configureCattleGrid } from "@cattle-grid";
+import { configureAcmeClient } from "@acme-client";
 import { env } from "$env/dynamic/public";
 
-configureCattleGrid({
-  baseUrl: env.PUBLIC_FARMYARD_BASE_URL,
-  apiVersion: env.PUBLIC_FARMYARD_API_VERSION
+configureAcmeClient({
+  baseUrl: env.PUBLIC_ACME_BASE_URL,
+  apiVersion: env.PUBLIC_ACME_API_VERSION
 });
 ```
 

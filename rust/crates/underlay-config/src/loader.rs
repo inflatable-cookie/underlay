@@ -50,12 +50,12 @@ pub trait AppSection: DeserializeOwned {
     /// ```
     /// # use underlay_config::{AppSection, EnvKey};
     /// # #[derive(serde::Deserialize)]
-    /// # struct Farmyard {}
-    /// impl AppSection for Farmyard {
-    ///     const NAMESPACE: &'static str = "farmyard";
+    /// # struct Acme {}
+    /// impl AppSection for Acme {
+    ///     const NAMESPACE: &'static str = "acme";
     ///
     ///     fn env_keys() -> &'static [EnvKey] {
-    ///         const { &[EnvKey::secret("AI_ROUTER_API_KEY").binds("farmyard.ai.api_key")] }
+    ///         const { &[EnvKey::secret("AI_ROUTER_API_KEY").binds("acme.ai.api_key")] }
     ///     }
     /// }
     /// ```

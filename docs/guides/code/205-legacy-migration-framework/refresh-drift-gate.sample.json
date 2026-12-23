@@ -11,7 +11,7 @@
     "run_report": "/workspace/runtime/refresh-pass/run-report.json",
     "decision_index_file": "/workspace/runtime/refresh-pass/decision_index.json",
     "decision_journal_file": "/workspace/runtime/refresh-pass/decision_journal.ndjson",
-    "gate_file": "/workspace/runtime/refresh-pass/metadata/acowtancy.refresh.2026-03-02.refresh-drift-gate.json"
+    "gate_file": "/workspace/runtime/refresh-pass/metadata/acme.refresh.2026-03-02.refresh-drift-gate.json"
   },
   "thresholds": {
     "drift_max_unresolved": 0,

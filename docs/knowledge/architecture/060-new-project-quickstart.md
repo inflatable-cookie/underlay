@@ -1,9 +1,9 @@
 # New Project Quickstart
 
 > **Superseded.** The step-by-step quickstart that once lived here described a
-> pre-`g06` layout (`apps/bloom`, `libs/petal`, a `legacy/libraries` symlink)
-> that no current consumer uses, and pinned stale toolchain versions
-> (`axum 0.7`, `bun 9+`). It has been retired to prevent new apps bootstrapping
+> pre-`g06` layout (app and library directories under `apps/` and `libs/`, a
+> `legacy/libraries` symlink) that no current consumer uses, and pinned stale
+> toolchain versions (`axum 0.7`, `bun 9+`). It has been retired to prevent new apps bootstrapping
 > against a layout the reference apps abandoned.
 
 A new Underlay consumer is **one Git repository** with `apps/*`, `packages/*`,
@@ -21,6 +21,5 @@ For bringing up a new consumer app, use the current sources:
 - **Monorepo rollout closeout** —
   the six-consumer proof and migration evidence.
 
-`acowtancy` is the live proof of the contract; mirror it. `underlay-reference`
-is the bootstrap fixture. Contact Patch and Songsprout also
-conform after the `g09.026`–`g09.030` rollout.
+`underlay-reference` is the bootstrap fixture and the executable proof of the
+contract; mirror it.

@@ -121,5 +121,5 @@ Important:
 ## Notes
 
 - The prompt leans on `underlay/docs/contracts/024-new-app-bootstrap-and-bring-up.md` for the normative shape and on `underlay/docs/guides/020-project-structure.md` plus `underlay/docs/guides/030-underlay-integration.md` for the procedure, so a fresh project stays aligned with the contract.
-- `acowtancy` is the live proof of this layout. Mirror it when a judgement call is not covered by the guides.
+- `underlay-reference` is the live proof of this layout. Mirror it when a judgement call is not covered by the guides.
 - A sibling Underlay checkout is a QA and tooling convenience only. It never becomes the committed dependency shape, and nothing should be symlinked or gitignored into the app repository to fake one.

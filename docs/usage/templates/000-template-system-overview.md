@@ -334,6 +334,29 @@ Underlay-based apps.
 - Building public-facing pages (use Poodle primitives directly)
 - The template needs more escape hatch than leverage
 
+## Migrating An Existing Page
+
+Move a page onto a template one page at a time:
+
+1. **Audit**: classify the page as list, detail or form and note special
+   features (cascading filters, client-side filtering, conditional reorder,
+   stitched loaders, custom empty states, tab variants).
+2. **Check the gaps**: compare against what the template API supports today. If
+   the template cannot express a behavior, enhance the template first.
+3. **Migrate**: rewrite with the template and preserve all behavior.
+4. **Validate**: exercise filters, sort, batch actions, reorder and navigation.
+5. **Measure**: compare line count and behavior before and after.
+
+Move a page **back** to hand-rolled composition if:
+
+- the template needs more than about 80% of the original line count
+- a custom behavior does not fit the declarative API and enhancing the template
+  would break other apps
+- performance regresses by more than about 20% (double loads, extra renders)
+- developer ergonomics degrade
+- the page needs a template API change that would affect stability for the sake
+  of one edge case
+
 ## Next Steps
 
 - [Entity List Page](./entity-list-page.md) — Browse and filter lists

@@ -32,7 +32,7 @@ Recipe ownership rule:
 - treat the Underlay pattern as the backend/client/runtime delivery checklist
 - treat the Poodle guides as the canonical visible Svelte composition layer
 
-3. Add common Dairy-scale extensions
+3. Add common large-admin extensions
 - Autonomous lists: `docs/patterns/autonomous-admin-list.md`
 - Reorder: `docs/patterns/reorderable-collections.md`
 - Trash lifecycle: `docs/patterns/trash-lifecycle.md`

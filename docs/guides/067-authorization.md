@@ -303,7 +303,7 @@ Role extractors like `AdminUser` provide significant benefits over manual role c
 - **Single point of change**: Update authorization logic in one place
 - **Cleaner handlers**: Focus on business logic, not authorization
 
-**Real-world example**: In Farmyard (Acowtancy), introducing `AdminUser` eliminated 68 manual role checks across 4 files, removing ~540 lines of boilerplate code.
+**Payoff**: Introducing an `AdminUser` extractor replaces every repeated manual role check, so a typical admin API sheds hundreds of lines of boilerplate.
 
 ### Step 6: Use in Handlers
 

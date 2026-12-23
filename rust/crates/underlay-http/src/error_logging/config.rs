@@ -10,7 +10,7 @@ pub const DEFAULT_MAX_CONCURRENT_WRITES: usize = 64;
 #[derive(Clone)]
 pub struct ErrorLoggingConfig {
     pub(crate) pool: DbPool,
-    /// Optional source identifier for the app (e.g., "acme-api", "farmyard-api").
+    /// Optional source identifier for the app (e.g., "acme-api", "acme-jobs").
     source: Option<String>,
     /// Whether to log 4xx client errors (default: true).
     log_client_errors: bool,

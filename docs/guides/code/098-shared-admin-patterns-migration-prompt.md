@@ -72,7 +72,7 @@ Find list components that manually wire up:
 - Escape key handler for selection mode
 - Loading/error/empty state machine
 
-**Note**: Many list components in Acowtancy have been decomposed into sub-files (e.g., `outcomes-list/data-fetch.ts`, `outcomes-list/filters.ts`, `outcomes-list/batch-actions.ts`). AutonomousList may not be a drop-in replacement for these heavily decomposed lists — evaluate whether the AutonomousList abstraction is a good fit or whether the existing decomposition is already clean enough. Simpler lists are better candidates.
+**Note**: Many list components in a mature admin have been decomposed into sub-files (e.g., `outcomes-list/data-fetch.ts`, `outcomes-list/filters.ts`, `outcomes-list/batch-actions.ts`). AutonomousList may not be a drop-in replacement for these heavily decomposed lists — evaluate whether the AutonomousList abstraction is a good fit or whether the existing decomposition is already clean enough. Simpler lists are better candidates.
 
 ### Priority 5: ErrorBoundary (low effort)
 
@@ -110,10 +110,8 @@ After each batch of changes:
 
 ## Recommended Session Plan
 
-Paste the prompt above into each agent session, run from the project root.
+Paste the prompt above into one agent session per app, run from the project root. Start with the app that has the most admin pages.
 
 | Session | App Path                | Priority | Notes                                                        |
 | ------- | ----------------------- | -------- | ------------------------------------------------------------ |
-| 1       | `../acowtancy`          | Highest  | 14 action menus, 38+ detail pages, 18 lists, 14 empty states |
-| 2       | `../underlay-reference` | Medium   | Reference app, good for showcasing patterns                  |
-| 3       | `../songsprout`         | Low      | Minimal underlay integration currently                       |
+| 1       | `../underlay-reference` | Medium   | Reference app, good for showcasing patterns                  |

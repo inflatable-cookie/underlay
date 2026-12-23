@@ -201,75 +201,34 @@ Use this rubric:
 - `workflow-heavy-d`
 - `extract-shared-capability`
 
-## Reference Classification: Dairy
+## Classification Lessons
 
-### Shared fits already proven
+Applying the rubric to a real admin app usually shows:
 
-- outcome quiz/digital/written question tabs
-- module syllabus-updates tab
-- exam edition digital/written question tabs
-- mock question tab
+- **Shared fits already proven**: page-local child tabs with a good route shape
+  and modest behavior can move to `EntityList`.
+- **Compatibility wrappers still acceptable**: shared root/tab surfaces that
+  combine cursor-style runtime pagination, constrained scope filters, reorder
+  mode, batch delete and copy/move transform actions. These are not "done
+  forever"; they are named compatibility posture until a broader shared-shape
+  extraction or root/tab split is chosen.
+- **Workflow-heavy surfaces**: tabs that are really workflows are not list-shell
+  convergence targets.
 
-These prove that page-local child tabs can move to `EntityList` when the route
-shape is already good and behavior is modest.
-
-### Compatibility wrappers still acceptable
-
-- `ModulesList`
-  - shared root/tab surface
-  - cursor-style runtime pagination
-  - constrained pathway/level filter posture
-  - reorder mode
-  - batch delete
-  - copy/move transform actions
-- `ExamSchedulesList`
-- `ExamEditionsList`
-- `SectionsList`
-- `AreasList`
-- `OutcomesList`
-- `PreSeenReleasesList`
-
-These are not "done forever." They are named compatibility posture until a
-broader shared-shape extraction or root/tab split is chosen.
-
-### Concrete extraction target: `ModulesList`
-
-`ModulesList` is the clearest evidence that one more retained shared shape may
-be needed.
-
-It is not a plain child browse surface because it combines:
-
-- root and tab reuse
-- cursor-style runtime pagination
-- scoped constraint filters (`pathwayId`, `levelId`)
-- batch delete
-- reorder mode
-- small transform-launch actions
-
-That points at one of three deliberate outcomes:
+A surface that combines root and tab reuse, cursor-style pagination, scoped
+constraint filters, batch delete, reorder mode and small transform-launch
+actions is not a plain child browse surface. That points at one of three
+deliberate outcomes:
 
 1. split root shell and child shell cleanly
 2. extend shared list/template capability to cover this mixed behavior set
 3. retain one explicit hybrid shared shell for this class of collection
 
-What it does **not** justify is leaving every similar surface app-local by
-default. If more wrappers land in this same bucket, the next platform task is
+What this does **not** justify is leaving every similar surface app-local by
+default. If more wrappers land in the same bucket, the next platform task is
 shared extraction, not more classification.
 
-### Workflow-heavy surfaces
-
-- `ActivitiesList` on outcome, area, bundle, and bundle-topic tabs
-
-These are not list-shell convergence targets in the current lane.
-
-### Extraction target to investigate
-
-- child collection surfaces that combine:
-  - page-shaped route
-  - card presentation
-  - search
-  - batch actions
-  - maybe reorder
-
-If several consumer wrappers land here, the next move is to extend shared
-template capability deliberately rather than leave each wrapper local.
+Extraction target to investigate: child collection surfaces that combine a
+page-shaped route, card presentation, search, batch actions and maybe reorder.
+If several wrappers land here, extend shared template capability deliberately
+rather than leave each wrapper local.

@@ -48,8 +48,6 @@ export CLIENT_REPO="/path/to/myapp-client"
 export ADMIN_REPO="/path/to/myapp-admin"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`.
-
 ---
 
 ## Step 1 — Find detail pages calling list commands
@@ -184,15 +182,14 @@ After fixes:
 
 ---
 
-## Acowtancy-specific findings
+## Worked examples
 
-### Fixed in this sweep
+### Detail page calling a list endpoint with an id filter
 
-**Module detail page** (`dairy/src/routes/(app)/learning/modules/[moduleId]/+page.svelte`):
-- Was calling `getModulesAdminWithCounts()` (list endpoint) with a `module_id` filter
-- Fix: add section/area/update/bundle/preseen counts to the existing single-module admin detail endpoint
+- Was calling a list-with-counts endpoint with an id filter to read one entity
+- Fix: add the needed counts to the existing single-entity admin detail endpoint
 
-**Bundle activity detail page** (`dairy/src/routes/(app)/learning/activities/bundle/[activityId]/+page.svelte`):
-- Was calling `getBundles()` to fetch all bundles, then `.find()` to locate one
-- Was looping through all bundles to fetch their topics
-- Fix: use `getBundle(domainId)` for the single bundle, `getBundleTopics(domainId)` for its topics only
+### Detail page fetching a whole collection to find one item
+
+- Was fetching all items, then `.find()` to locate one, and looping through all of them to fetch child data
+- Fix: use the single-item command for the entity and the child command scoped to that entity only

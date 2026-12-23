@@ -7,7 +7,7 @@ Removal Trigger: Remove this file once all active Underlay-consuming apps are fu
 
 Use this playbook to run a repeatable migration from projection path naming (`*-for-list`, `*-for-filter`) to canonical resource routes with typed `profile` query params.
 
-This is intended for active migration waves across multiple apps (for example Farmyard + Cattle Grid + Dairy + Cream + Cattle Grid consumers).
+This is intended for active migration waves across multiple apps (for example an API, its client package, and the admin and public frontends that consume it).
 
 ## Preconditions
 

@@ -194,7 +194,7 @@ Reference file: `docs/guides/code/176-ai-runtime-routing/ai-routing-admin-page.s
 ```svelte
 <script lang="ts">
   import { auth, authLoading, currentUser } from "$lib/stores/auth";
-  import { platformCommands } from "@cattle-grid";
+  import { platformCommands } from "@acme-client";
   import { PageHeader } from "@inflatable-cookie/poodle-svelte";
   import {
     type AiRoutingOpsSource,

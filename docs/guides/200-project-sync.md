@@ -415,8 +415,8 @@ if let Err(validation_err) = validate_nightfire_value_by_schema(&body) {
 Ensure commands follow the pattern:
 
 ```typescript
-import { apiClient, type ApiResponse } from '@cattle-grid/client';
-import type { Entity, CreateEntityPayload } from '@cattle-grid/types';
+import { apiClient, type ApiResponse } from '@acme-client/client';
+import type { Entity, CreateEntityPayload } from '@acme-client/types';
 
 export function getEntities(): Promise<ApiResponse<Entity[]>> {
   return apiClient.get('/v1/admin/domain/entities');
@@ -550,7 +550,7 @@ Use this section as the required closeout checklist after implementing or updati
 ### If Work Affects Admin Flows
 
 - [ ] `docs/guides/180-admin-workflow-playbook.md` still matches the implementation sequence.
-- [ ] `docs/guides/185-recipe-map-and-testing-matrix.md` still points to valid Acowtancy references.
+- [ ] `docs/guides/185-recipe-map-and-testing-matrix.md` still points to valid pattern documents.
 - [ ] Minimum testing expectations in `docs/guides/185-recipe-map-and-testing-matrix.md` are met.
 
 ### If Work Affects Tooling/Runtime/Upgrades

@@ -340,7 +340,7 @@ LIMIT 15
 ### 1. Create Selection History Store
 
 ```typescript
-// dairy/src/lib/stores/selection-history.ts
+// acme-admin/src/lib/stores/selection-history.ts
 import { createSelectionHistory } from "@inflatable-cookie/underlay/runtime/data";
 
 export const levelSelectionHistory = createSelectionHistory("learning.levels", {
@@ -352,7 +352,7 @@ export const levelSelectionHistory = createSelectionHistory("learning.levels", {
 ### 2. API Client Function
 
 ```typescript
-// cattle-grid/src/commands/learning-commands.ts
+// acme-client/src/commands/learning-commands.ts
 import {
   appendSuggestionParams,
   type SuggestionRequestOptions
@@ -377,7 +377,7 @@ export async function getLevelsForPathway(
 ### 3. Form Component
 
 ```svelte
-<!-- dairy/src/lib/forms/learning/ModuleForm.svelte -->
+<!-- acme-admin/src/lib/forms/learning/ModuleForm.svelte -->
 <script lang="ts">
   import LevelSelector from "$lib/components/LevelSelector.svelte";
   import type {
@@ -385,7 +385,7 @@ export async function getLevelsForPathway(
     SuggestionOptions
   } from "@inflatable-cookie/underlay/runtime/relations";
   import { levelSelectionHistory } from "$lib/stores/selection-history";
-  import { learningCommands } from "@cattle-grid";
+  import { learningCommands } from "@acme-client";
 
   interface Props {
     pathwayId: string;
@@ -434,7 +434,7 @@ export async function getLevelsForPathway(
 ### 4. Server Endpoint (Rust)
 
 ```rust
-// farmyard/crates/api/src/routes/admin/learning.rs
+// acme-api/crates/api/src/routes/admin/learning.rs
 use axum::{extract::{Path, Query, State}, Json};
 use serde::Deserialize;
 use underlay_core::query::suggestions::SuggestionParams;
@@ -471,7 +471,7 @@ pub async fn list_levels_for_pathway(
 ### 5. Repository Implementation (Rust)
 
 ```rust
-// farmyard/crates/db/src/learning.rs
+// acme-api/crates/db/src/learning.rs
 pub async fn list_levels_for_pathway_with_suggestions(
     pool: &DbPool,
     pathway_id: Uuid,

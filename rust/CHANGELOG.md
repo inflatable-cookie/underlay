@@ -194,7 +194,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   rolling back.
 - Affected consumers: apps using `underlay_auth::session::SessionService`
   against their own `SessionRepository` and `AccountProvider` adapters,
-  including `underlay-reference` and `acowtancy`.
+  including `underlay-reference` and one other consumer app.
 
 ## [0.20.0] - 2026-12-19
 
@@ -228,7 +228,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   migration to get the uniqueness rule back.
 - Affected consumers: apps using the canonical `auth.credentials` schema,
   including `underlay-reference`, and apps with their own auth schema such as
-  `acowtancy` (`auth.credential`).
+  one other consumer app (`auth.credential`).
 - Train pins and contracts: adopt `rust-v0.19.2` and `ts-v0.19.2` together.
   Wire 1.0 and config 3.0 are unchanged.
 - Check your own passkey queries too. A lookup that reads
@@ -240,8 +240,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
     `900000000003__underlay_auth__0003_repair_passkey_credential_id_unique.sql`
     and apply it. Resolve any duplicate passkey credential IDs first; the
     migration stops without changing rows if duplicates exist.
-  - Apps with their own auth table or index names (for example Acowtancy's
-    `auth.credential`): do not apply the canonical file to `auth.credentials`
+  - Apps with their own auth table or index names (for example an app whose
+    table is `auth.credential`): do not apply the canonical file to `auth.credentials`
     unchanged. Write and apply the equivalent migration for your table in this
     order:
     - First, stop with a clear error if duplicate passkey credential IDs exist,
@@ -321,7 +321,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - Impact class: `additive` (fail-closed behavior fix for invalid declared
   filters; existing valid plain-column mappings and undeclared client fields
   keep their previous behavior).
-- Affected consumers: `underlay-reference` and `acowtancy`.
+- Affected consumers: `underlay-reference` and one other consumer app.
 - Train pins and contracts: `rust-v0.18.3` and `ts-v0.18.3`; wire 1.0 and
   config 3.0 are unchanged.
 - Migrate affected filter mappings in the same change as the upgrade. Until
@@ -369,7 +369,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - No changes in this train; released in lockstep at 0.18.0.
 
 - Impact class: `breaking` (consumer rollout).
-- Affected consumers: underlay-reference and Acowtancy.
+- Affected consumers: underlay-reference and one other consumer app.
 - Train pins and contract versions: `rust-v0.18.0` and `ts-v0.18.0`, wire 1.0
   and config 3.0.
 - Required actions:
@@ -390,7 +390,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `breaking`
-- Affected consumers: underlay-reference and Acowtancy.
+- Affected consumers: underlay-reference and one other consumer app.
 - Train pins and contract versions: `rust-v0.16.0`, `ts-v0.17.0` and `config-v0.16.0`, with wire 1.0 unchanged and
   config 3.0.
 - Required actions:
@@ -418,7 +418,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `additive`
-- Affected consumers: underlay-reference (acme-api) and Acowtancy Farmyard.
+- Affected consumers: underlay-reference (acme-api) and one other consumer app.
 - Train pins and contract versions: `rust-v0.15.2`, with wire 1.0 and
   config 2.0 unchanged.
 - Required actions:
@@ -444,7 +444,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `additive`
-- Affected consumers: underlay-reference (acme-api) and Acowtancy Farmyard.
+- Affected consumers: underlay-reference (acme-api) and one other consumer app.
 - Train pins and contract versions: `rust-v0.15.1`, with wire 1.0 and
   config 2.0 unchanged.
 - Required actions:
@@ -568,7 +568,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Impact class: `breaking`
-- Affected consumers: underlay-reference (acme-api) and Acowtancy Farmyard.
+- Affected consumers: underlay-reference (acme-api) and one other consumer app.
 - Train pins and contract versions: `rust-v0.15.0`, config contract 2.0,
   wire contract 1.0 unchanged. Pair with `ts-v0.16.0`, plus `config-v0.15.0`
   where the standalone package is used.
@@ -620,7 +620,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 - Impact class: `additive` (security behaviour change, no signature changes)
 - Affected consumers: apps using `underlay-auth` password login or email
-  TOTP codes (underlay-reference, Acowtancy Farmyard).
+  TOTP codes (underlay-reference and one other consumer app).
 - Train pins and contract versions: `rust-v0.14.2`; wire and config contracts
   unchanged.
 - Required actions:
@@ -699,8 +699,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - Upgrade block, impact class breaking:
-  - Affected consumers: every Rust consumer of the retired crates (Acowtancy
-    Farmyard, underlay-reference acme-api).
+  - Affected consumers: every Rust consumer of the retired crates (one other
+    consumer app, underlay-reference acme-api).
   - Train pins and contracts: `rust-v0.14.0`, `ts-v0.14.0` and, where used,
     `config-v0.14.0`. Wire contract 1.0, config contract 1.2.
   - Required actions: run `bun run underlay-migrate-0.14 . --dry-run`, then

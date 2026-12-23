@@ -2,8 +2,7 @@
 
 Status: active
 Owner: repo maintainers
-Related: `docs/sweeps/021-consumer-security-convergence.md` (what drifted),
-`docs/guides/192-config-model.md` (the canonical config model),
+Related: `docs/guides/192-config-model.md` (the canonical config model),
 `product-guardrails.md` (what may move into Underlay)
 
 ## Why the consumers drifted
@@ -18,12 +17,12 @@ independently. The reference app's own bugs were cloned with it:
 
 | Bug | Origin | Cloned to |
 |---|---|---|
-| `update_user` missing role-hierarchy check | acme | cp |
-| `validateQrSvg` regex blacklist | acme | cp |
-| DB diagnostics in 5xx wire messages | acme `db_errors.rs` | cp, composer |
-| App-owned `EncryptionService` | acme | cp (byte-different copies) |
-| `ENVIRONMENT` unset → local/dev | template convention | cp, composer |
-| Refresh session logic | acme | cp, farmyard, nursery |
+| `update_user` missing role-hierarchy check | acme | one other app |
+| `validateQrSvg` regex blacklist | acme | one other app |
+| DB diagnostics in 5xx wire messages | acme `db_errors.rs` | two other apps |
+| App-owned `EncryptionService` | acme | one other app (byte-different copies) |
+| `ENVIRONMENT` unset → local/dev | template convention | two other apps |
+| Refresh session logic | acme | three other apps |
 
 ### 2. Underlay shipped primitives, not secured paths
 
@@ -55,7 +54,7 @@ green. Drift was invisible until the sweep.
 
 ### 6. The newest consumer was the healthiest
 
-Composer got almost everything right from birth — proof that the fix is
+The app bootstrapped last got almost everything right from birth — proof that the fix is
 to make the *starting point* correct, not to audit harder after the fact.
 
 ## Centralization mechanisms
@@ -89,7 +88,7 @@ every consumer still re-implements the guarded mutation handlers
 (create/update/role/suspend/unsuspend) and the extractor wiring. An
 `underlay-admin` route kit: app supplies its role ladder + repository;
 the kit supplies hierarchy-enforced handlers, ETag/freshness plumbing,
-and the `cannot_manage_self` semantics. acme/cp collapse to
+and the `cannot_manage_self` semantics. Consumers collapse to
 configuration.
 
 **B3. Environment + seed guard helpers.** ~~`resolve_environment()` (one
@@ -130,11 +129,10 @@ and refresh via the crate. Bounded reads and deliberate sequential loops carry
 rule-scoped, reasoned allowances; see
 [security conformance](../../guides/030-underlay-integration.md#security-conformance)
 for the marker form and its unused-marker failure.
-Contact Patch, Acowtancy, and Songsprout retain their existing
-direct shell callers. Underlay Reference currently runs workspace-shape and
-env-authority checks only; those checks do not provide security coverage.
-Its released-package security selector belongs to a separate consumer
-rollout after a release contains the new bin.
+Consumers may keep direct shell callers of the checker. Underlay Reference
+currently runs workspace-shape and env-authority checks only; those checks do
+not provide security coverage. Its released-package security selector belongs
+to a separate rollout after a release contains the new bin.
 
 ### C. Reference app as executable spec
 
@@ -169,3 +167,113 @@ Underlay Reference is the bootstrap source; its bugs cloned. Rules going forward
    is a red build, not a future sweep.
 4. **The reference app is the proof.** If a pattern can't be kept
    exemplary in acme, it isn't ready to be a pattern.
+
+## Canonical security shapes
+
+The shape each concern should take in every app. Underlay owns the primitive
+where one is named; the reference app is the executable proof.
+
+### Environment resolution
+
+Read the env var once in infra config. Unset resolves to `prod` (fail closed);
+unknown values resolve to `Prod` via `underlay_core::Environment::parse`. One
+source feeds CORS, seeds, cookies, blob and docs gating. Staging is the single
+pre-production tier (`uat` is its alias); `is_deployed()` selects all tiers
+outside Local, Effigy and Test, while `is_production()` selects Prod only.
+`ENVIRONMENT` is the single identifier; app-specific vars are deprecated
+fallbacks via `underlay_core::Environment::resolve`. CORS is built only via
+`underlay_http::admin_cors_layer` (conformance check `cors-canonical`).
+
+### Dev seeds
+
+Seeds run only when env is Local or Test (or Dev for apps whose local dev
+resolves as `dev`) **and** the database URL host is local (loopback or
+`*.test`), via `underlay_db::is_local_database_url`. Known-credential seeds are
+acceptable for local dev only and are never reachable on a deployed instance.
+
+### TOTP secrets at rest
+
+`underlay_auth::SecretCipher` (`enc:v1:`), key from `ENCRYPTION_KEY` (vault in
+dev, secret manager in prod), required outside Local/Dev/Test, fail-closed
+decrypt. Legacy plaintext or other-format rows are read-only and re-encrypted
+on next write.
+
+### Admin role hierarchy
+
+`underlay_auth::RoleHierarchy` (standard ladder or app-specific `new`) guards
+every user mutation, including create: no self-management, no managing peers
+or superiors, super role only assignable by the super role.
+
+### DB error responses
+
+One helper: a static operation string to the client, SQLSTATE diagnostics to
+log-only context (`underlay_http::internal_db_error` or a thin local
+delegate). Handlers never return `e.to_string()` from a database error.
+
+### Sessions and refresh
+
+`underlay_auth::session`: refresh rotation with CAS, reuse detection and family
+revocation; account status re-checked on every refresh (suspended or deleted
+accounts cannot keep sessions); roles re-issued from the DB on rotation;
+absolute session cap. An app that checks status per request instead documents
+the variant.
+
+### Login-path status enforcement
+
+Every credential path (password, TOTP, email code, passkey, OAuth) rejects
+suspended and deleted accounts with a generic 403, and unknown status values
+fail closed. `underlay-auth-password` exposes dedicated
+`AccountSuspended`/`AccountDeleted` variants.
+
+### Rate limiting
+
+DB-backed (or at least cleaned) limiter; the Postgres backend
+(`underlay-ratelimit` postgres feature) is the standard for deployed
+instances. IP resolution uses trusted-proxy-aware config, with per-endpoint
+buckets on all auth endpoints, and the limiter fails closed on backend error.
+A shared "unknown" fallback bucket is a denial-of-service vector; fall back to
+`ConnectInfo`.
+
+### Blob and media
+
+Dev adapter in local/dev only; prod fails closed at boot in the API **and**
+jobs workers (explicit `ALLOW_NOOP` opt-in only). Uploads go through
+`initiate_upload_validated` (`BlobAdapterUploadExt`): MIME allowlist, size cap,
+magic-byte verification, hash verified at finalise.
+
+### OpenAPI / Swagger exposure
+
+Mounted only in development environments (`build_router_with_options`).
+
+### Security headers and CSP
+
+Emit headers at the layer that serves the bytes. SPAs (adapter-static): a
+static-host config (`_headers`/nginx) committed to the repo, starting from
+`templates/static-host/` (CSP allowing the API origin, nosniff,
+frame-ancestors, Referrer-Policy). Server-rendered apps (adapter-node): hooks,
+enforced rather than report-only.
+
+### Frontend XSS hygiene
+
+`{@html}` only behind `sanitizeHtml` or `sanitizeSvgHtml`; no regex
+blacklists; iframes `sandbox=""`; redirect targets through
+`resolveRedirectTo`. Known residuals: `navigateOnCancel` accepts caller hrefs
+(safe for current callers) and `sanitizeEmbedHtml` strips the iframe `sandbox`
+attribute (allowlist gap).
+
+### Secrets management
+
+No tracked secrets, ever. `config/local.toml` is untracked; `.env*` is ignored
+with `!.env.example`; keys come from the Effigy vault in dev and env injection
+in prod; `ENCRYPTION_KEY` and JWT keys are required at boot outside local/dev.
+
+### Email 2FA
+
+Hashed codes, attempt caps, send-rate caps, expiry, and fail closed when
+delivery errors.
+
+### Webhooks and callbacks
+
+Signature verification is mandatory before any state change, with a timestamp
+tolerance and a constant-time compare. A stub verifier that accepts everything
+is a defect.

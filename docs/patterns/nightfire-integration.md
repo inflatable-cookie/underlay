@@ -44,15 +44,6 @@ Centralize Nightfire setup once, then keep forms/details consistent:
 
 ### Phase 5: Versioning and Safety
 
-- [ ] Use explicit schema versions (`acow:...@1` style)
+- [ ] Use explicit schema versions (`acme:...@1` style)
 - [ ] Keep unknown block fallback behavior user-safe
 - [ ] Avoid direct untyped JSON access in page components
-
----
-
-## References in Acowtancy
-
-- `dairy/src/routes/(app)/+layout.svelte`
-- `dairy/src/lib/nightfire/render-registrations.ts`
-- `dairy/src/lib/pages/ActivityDetailPage.svelte`
-- `dairy/src/lib/forms/learning/ModuleForm.svelte`

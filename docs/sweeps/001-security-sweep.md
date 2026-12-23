@@ -2,7 +2,7 @@
 
 This sweep is a reusable, end-to-end security review for applications built on Underlay patterns.
 
-It is based on the structure used in Acowtancy (`farmyard` API, `cattle-grid` client, `dairy` admin, `cream` web), but written so you can run it in any Underlay-based project.
+It assumes an API, a client package, an admin frontend and a public web frontend, and is written so you can run it in any Underlay-based project.
 
 ## Scope
 
@@ -31,8 +31,6 @@ export ADMIN_REPO="/path/to/myapp-admin"
 export WEB_REPO="/path/to/myapp-web"
 ```
 
-For Acowtancy, these map to `farmyard`, `cattle-grid`, `dairy`, `cream`.
-
 ## Output
 
 Produce a findings report with:
@@ -60,8 +58,6 @@ rg -n "COOKIE_SECURE|CORS_ORIGINS|std::process::exit\(1\)" "$API_REPO"
 Pass criteria:
 
 - Backend refuses to start in non-local env when secure-cookie or origin controls are missing.
-
-Acowtancy reference: `farmyard/crates/api/src/main.rs` enforces `COOKIE_SECURE` and `CORS_ORIGINS` outside local/dev/test.
 
 ### 1.2 Check secret boundary discipline
 
@@ -92,8 +88,6 @@ Pass criteria:
 - Admin routes use typed auth extractors.
 - No ad-hoc manual role checks scattered in handlers.
 
-Acowtancy reference: `farmyard/crates/api/src/state.rs` defines `AdminUser` and `SuperadminUser` extractors.
-
 ### 2.2 Validate admin/front route separation
 
 ```bash
@@ -121,8 +115,6 @@ Pass criteria:
 - Refresh token flow is cookie-based where applicable.
 
 Note: session/local storage may exist for non-auth UX state; flag only if auth material is stored.
-
-Acowtancy reference: `cattle-grid/src/utils/token-store.ts` stores tokens in memory only.
 
 ### 3.2 Verify secure cookie flags
 
@@ -179,7 +171,7 @@ Pass criteria:
 - Every `{@html}` sink has a documented trust boundary.
 - No user-controlled unsanitized HTML reaches the sink.
 
-Acowtancy examples to review:
+Examples to review:
 
 - TOTP QR SVG rendering
 - Embedded media HTML rendering
@@ -236,7 +228,7 @@ Review each hit:
 - If only internal logs/trace context: usually acceptable.
 - If included in user-visible response payload: raise severity.
 
-Acowtancy sweep note: this command currently returns multiple hits and should be triaged regularly.
+Note: this command can return multiple hits and should be triaged regularly.
 
 ---
 
@@ -296,8 +288,6 @@ Pass criteria:
 - Non-local env requires configured API key and allowlisted host.
 - HTTPS enforced outside local/dev/test.
 - Placeholder keys rejected outside local/dev/test.
-
-Acowtancy reference: `farmyard/crates/infra/src/config.rs` (`validate_ai_runtime_config`).
 
 ---
 

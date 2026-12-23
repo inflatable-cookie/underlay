@@ -8,7 +8,7 @@ The current crate map is the live implementation shape. The target
 reference-grade reset is documented in
 [020-reference-grade-underlay-architecture.md](020-reference-grade-underlay-architecture.md).
 Crate roots and adapter/tooling boundaries change only in controlled breaking
-batches, proven against the live consumer fleet, `underlay-reference` and `acowtancy`.
+batches, proven against the live consumer fleet.
 
 ### Core
 

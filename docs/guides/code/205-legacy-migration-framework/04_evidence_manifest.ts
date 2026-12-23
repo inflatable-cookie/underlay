@@ -91,7 +91,7 @@ function validateProjectName(value: string): string {
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) {
     fail(
       "MIG_CFG_009",
-      `PROJECT_NAME must be lowercase kebab-case (example: acowtancy-demo), got: ${value}`,
+      `PROJECT_NAME must be lowercase kebab-case (example: acme-demo), got: ${value}`,
     );
   }
   return value;

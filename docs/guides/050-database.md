@@ -197,9 +197,9 @@ apps/api/
         └── lib.rs
 ```
 
-## Farmyard-Style Migrations + Seeds (Recommended)
+## Workspace Migrations + Seeds (Recommended)
 
-Acowtancy's Farmyard uses a pattern that works well in the single-repository
+This pattern works well in the single-repository
 workspace:
 
 - Keep `migrations/` and `migrations_dev/` at the API package root
@@ -276,7 +276,7 @@ let pool = underlay_devtools::migrate_from_env_with("DATABASE_URL", |pool| {
 run_dev_seeds(&pool).await?;
 ```
 
-## Farmyard-Style Effigy Tasks (Recommended)
+## Workspace Effigy Tasks (Recommended)
 
 Keep the implementation in the API package, but expose operator workflows from
 its Effigy catalog under `migration:*`. The workspace root routes those tasks;

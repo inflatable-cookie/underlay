@@ -43,8 +43,8 @@ my-project/
 
 **Naming convention:** directory names may be product-specific, but roles must
 stay recognizable and the root README must say which directory plays which role.
-`acowtancy` uses `apps/farmyard` (api), `apps/cream` (front), `apps/dairy`
-(admin), `packages/cattle-grid` (client), and `packages/froyo` (ui).
+`underlay-reference` uses `apps/acme-api` (api), `apps/acme-front` (front),
+`apps/acme-admin` (admin), and `packages/acme-client` (client).
 
 ### Path mapping convention
 

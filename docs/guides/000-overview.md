@@ -195,9 +195,9 @@ packages — they arrive as released dependencies.
 
 ## Reference Implementation
 
-`acowtancy` is the live proof of this architecture: one Git root, `apps/*`,
-`packages/*`, root `docs/`, one root Bun manifest and lockfile, internal
-`workspace:*` edges, and released Underlay/Poodle dependencies.
+The target shape is one Git root with `apps/*`, `packages/*`, root `docs/`,
+one root Bun manifest and lockfile, internal `workspace:*` edges, and released
+Underlay/Poodle dependencies.
 
 `underlay-reference` remains the bootstrap fixture and carries the Acme example
 stack (Rust backend, TypeScript client, admin and public SvelteKit frontends,

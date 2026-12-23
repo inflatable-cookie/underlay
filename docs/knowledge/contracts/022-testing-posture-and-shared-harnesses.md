@@ -27,15 +27,10 @@ Shared testing support:
 - [`underlay-testing`](../../../rust/crates/underlay-testing/src/lib.rs)
 - [TypeScript testing exports](../../../ts/src/testing/index.ts)
 
-Reference consumer evidence:
+Reference evidence:
 
 - `underlay-reference` — root tasks plus `apps/acme-api`, `apps/acme-admin`,
   and `apps/acme-front`
-- `acowtancy` — root tasks plus `apps/farmyard`, `apps/dairy`, and `apps/cream`
-- `contact-patch` — root tasks plus `apps/cp-api`, `apps/cp-admin`, and
-  `apps/cp-front`
-- `songsprout` — root tasks plus `apps/nursery`, `apps/greenhouse`, and
-  `apps/bloom`
 
 Observed test roots:
 
@@ -47,7 +42,7 @@ Observed test roots:
   - `vitest.config.ts`
 
 If these diverge, the contract plus the clearest modern proof posture
-(`underlay-reference`, `dairy`, `farmyard`) win.
+(`underlay-reference`) win.
 
 ## Contract Goal
 
@@ -218,7 +213,7 @@ managed-suite flows.
 
 Example:
 
-- `farmyard` managed DB suite with setup and teardown
+- an app-owned managed DB suite with setup and teardown
 
 Rules:
 
@@ -321,10 +316,9 @@ Bad outcomes:
 Assessed 2026-08-26 by `g09.036`; initial verdict: `drifting`.
 
 The minimum-versus-strong distinction holds. Fourteen runtime packages meet the
-minimum, both Contact Patch API and front are strong, and Underlay Reference
-API plus Farmyard drift because their health routes omit an API build/check
-baseline.
-Farmyard's managed suite is sound at package QA but root QA does not reach it.
+minimum, some API and front packages are strong, and some APIs drift because
+their health routes omit an API build/check baseline. One managed suite was
+sound at package QA but root QA did not reach it.
 
 Shared harness findings:
 
@@ -335,7 +329,7 @@ Shared harness findings:
 - `TestServer` now has one bounded Underlay Reference health-route proof; no
   fleet-wide rewrite is implied
 - `createMockHttpClient()` now proves structural compatibility by extending the
-  exported `HttpClient`; the Acowtancy compatibility cast is removed
+  exported `HttpClient`; the app-local compatibility cast is removed
 
 See
 `g09.036 - Testing Posture Contract Assessment`.

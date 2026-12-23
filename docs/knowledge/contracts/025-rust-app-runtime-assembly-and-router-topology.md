@@ -31,25 +31,14 @@ Primary shared sources:
 - [`../architecture/020-rust-api-foundation.md`](../architecture/020-rust-api-foundation.md)
 - [`026-route-families-and-access-model.md`](026-route-families-and-access-model.md)
 
-Reference consumer evidence, repo-relative from each consumer root:
+Reference evidence, repo-relative from the app root:
 
 - `underlay-reference`: `apps/acme-api/crates/api/src/main.rs`,
   `apps/acme-api/crates/api/src/routes/mod.rs`,
   `apps/acme-api/crates/api/src/state.rs`
-- `acowtancy`: `apps/farmyard/crates/api/src/main.rs`,
-  `apps/farmyard/crates/api/src/routes/router.rs`,
-  `apps/farmyard/crates/api/src/routes/shared/router.rs`,
-  `apps/farmyard/crates/api/src/state.rs`
-
-Additional consumer evidence, repo-relative from each consumer root:
-
-- `contact-patch`: `apps/cp-api/crates/api/src/main.rs`,
-  `apps/cp-api/crates/api/src/routes/mod.rs`
-- `songsprout`: `apps/nursery/crates/api/src/main.rs`,
-  `apps/nursery/crates/api/src/routes/mod.rs`
 
 If these diverge, the contract plus the clearest modern reference posture
-(`underlay-reference`, `acowtancy` Farmyard) win. Older or flatter assemblies
+(`underlay-reference`) win. Older or flatter assemblies
 must catch up.
 
 ## Contract Goal
@@ -264,7 +253,7 @@ Normal route families:
 - admin
   - operator/admin CRUD and workflow endpoints
 - optional front/public read family
-  - user-facing or student/customer-facing reads and writes that are not admin
+  - user-facing or customer-facing reads and writes that are not admin
 
 Rules:
 
@@ -454,11 +443,10 @@ Original `g09.045` findings, now closed:
 
 - crate roles, `AppState`, one root builder, observability, and shutdown were
   sound across the fleet; lean and rich profiles are both valid
-- route-family source topology was flat or misplaced in Underlay Reference,
-  Contact Patch, and Composer
-- middleware context order drifted in Songsprout, Composer, and Acowtancy
-- direct-router test support was absent or unproved in Songsprout and Composer
-- Farmyard's binary retained a separable large OpenAPI registry
+- route-family source topology was flat or misplaced in some apps
+- middleware context order drifted in some apps
+- direct-router test support was absent or unproved in some apps
+- one binary retained a separable large OpenAPI registry
 
 Shared source links, runtime-family wording, and guide `070` were repaired in
 `g09.046`. Visible cleanup and shutdown helpers are normal binary

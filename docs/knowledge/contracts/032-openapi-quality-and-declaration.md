@@ -34,11 +34,9 @@ Supporting contracts:
 - [`118-front-and-shared-read-api-shapes.md`](118-front-and-shared-read-api-shapes.md)
 - [`119-helper-search-and-lookup-route-catalogue.md`](119-helper-search-and-lookup-route-catalogue.md)
 
-Reference consumer evidence:
+Reference evidence:
 
 - `underlay-reference/apps/acme-api`
-- `contact-patch/apps/cp-api`
-- `songsprout/apps/nursery`
 
 If these diverge, the contract plus the clearest typed route posture win.
 

@@ -4,7 +4,7 @@
 > `underlay-reference` fixture for a complete example of the TypeScript client
 > patterns described here. Copy the package role, not the fixture's old path.
 >
-> **Additional Examples**: This guide includes patterns from production TypeScript API clients (cattle-grid for Acowtancy, stem for Songsprout) built with Underlay.
+> **Additional Examples**: This guide includes patterns from production TypeScript API clients built with Underlay.
 
 This document covers creating a typed API client for the Rust backend.
 
@@ -16,7 +16,7 @@ This guide aligns with Underlay's TypeScript client primitives and error envelop
 
 ## Client Structure
 
-A minimal but scalable layout (using Songsprout's naming):
+A minimal but scalable layout (using generic naming):
 
 ```
 packages/client/

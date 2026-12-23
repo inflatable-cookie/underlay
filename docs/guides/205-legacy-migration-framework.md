@@ -616,43 +616,43 @@ MIGRATION_CONFIG_FILE=./migration.config.json \
 
 # Step 5: refresh decision reuse summary
 RUN_SCOPE=refresh \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/10_decision_reuse_summary.ts
 
 # Step 6: refresh decision reuse summary lint
 RUN_SCOPE=refresh \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/12_decision_reuse_summary_lint.ts
 
 # Step 7: refresh drift gate
 RUN_SCOPE=refresh \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/13_refresh_drift_gate.ts
 
 # Step 8: refresh drift gate lint
 RUN_SCOPE=refresh \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/14_refresh_drift_gate_lint.ts
 
 # Step 9: evidence manifest (mandatory before promotion gates)
 RUN_SCOPE=demo \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/04_evidence_manifest.ts
 
 # Step 10: evidence verification (mandatory before promotion gates)
 RUN_SCOPE=demo \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/05_evidence_verify.ts
 
 # Step 11: unified promotion gate check (writes promotion decision artifact)
 RUN_SCOPE=demo \
-PROJECT_NAME=acowtancy \
+PROJECT_NAME=acme \
 MIGRATION_CONFIG_FILE=./migration.config.json \
   bun run ./docs/guides/code/205-legacy-migration-framework/06_promotion_check.ts
 

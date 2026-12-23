@@ -86,7 +86,7 @@ pub fn routes() -> Router<AppState> {
 
 ### Phase 2: Client - Validation Command
 
-**File**: `cattle-grid/src/commands/{domain}-commands.ts`
+**File**: `client/src/commands/{domain}-commands.ts`
 
 - [ ] Add `validate{Field}(payload)` command
 - [ ] Add `Validate{Field}Payload` type
@@ -130,7 +130,7 @@ export function validateModuleSlug(
 
 ```typescript
 import { debounce } from '$lib/utils';
-import { validateModuleSlug } from '@cattle-grid/commands';
+import { validateModuleSlug } from '@myorg/client';
 
 let slug = '';
 let slugValidation: ValidationResult | null = null;

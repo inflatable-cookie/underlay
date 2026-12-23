@@ -33,7 +33,7 @@ runtime/
 Example:
 
 ```text
-runtime/migrations/demo/2026-03-02/acowtancy/
+runtime/migrations/demo/2026-03-02/acme/
 ```
 
 ## 2. Naming Convention
@@ -165,13 +165,13 @@ Required manifest shape:
 {
   "schema": "underlay.migration.evidence_manifest.v1",
   "schema_version": 1,
-  "project_name": "acowtancy",
+  "project_name": "acme",
   "run_scope": "refresh",
   "run_date_utc": "2026-03-02",
   "artifacts": [
     {
       "artifact_name": "run-report",
-      "path": "metadata/acowtancy.refresh.2026-03-02.run-report.json",
+      "path": "metadata/acme.refresh.2026-03-02.run-report.json",
       "sha256": "..."
     }
   ]

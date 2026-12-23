@@ -50,9 +50,9 @@ For dashboard and overview routes:
 
 The admin frontend uses **layout groups** to separate authenticated routes (with sidebar) from unauthenticated routes (login/register with minimal centered layout).
 
-## Static SPA Deployment (Acowtancy-Style)
+## Static SPA Deployment
 
-Acowtancy’s admin frontend (Dairy) is deployed as a **pure SPA**:
+The admin frontend can be deployed as a **pure SPA**:
 
 - `@sveltejs/adapter-static` with `fallback: "index.html"` and `strict: true`
 - `export const ssr = false` at `src/routes/+layout.ts`
@@ -90,7 +90,7 @@ export default defineConfig({
     }),
     alias: {
       "@app": "src",
-      "@cattle-grid": "../cattle-grid/src"
+      "@acme-client": "../acme-client/src"
     },
     prerender: {
       handleUnseenRoutes: "ignore"
@@ -144,7 +144,7 @@ section is only about the retained runtime services that belong in the layout.
 <script lang="ts">
   import { configureAuth } from "@inflatable-cookie/underlay/runtime/auth";
   import { configureNightfireStrategies } from "@inflatable-cookie/underlay/nightfire/strategies";
-  import { nightfireCommands } from "@cattle-grid";
+  import { nightfireCommands } from "@acme-client";
   import { auth } from "$lib/stores/auth";
 
   // When client/session is bound for this API, it owns 401 refresh.

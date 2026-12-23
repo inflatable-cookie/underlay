@@ -2,7 +2,7 @@
   "schema": "underlay.migration.decision_reuse_summary.v1",
   "schema_version": 1,
   "generated_at": "2026-03-02T12:30:00Z",
-  "project_name": "acowtancy",
+  "project_name": "acme",
   "run_scope": "refresh",
   "run_date_utc": "2026-03-02",
   "reuse_from_digest_ref": "registry.example.com/underlay/site-migration@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

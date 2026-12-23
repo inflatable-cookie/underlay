@@ -26,14 +26,12 @@ Those build on top of this layer.
 
 Live workspace evidence:
 
-- `acowtancy` — the proven implementation of this contract: one Git root,
-  `apps/cream`, `apps/dairy`, `apps/farmyard`, `packages/cattle-grid`,
-  `packages/froyo`, root `docs/`, one root Bun manifest and lockfile, internal
-  `workspace:*` edges, and released Underlay/Poodle dependencies.
-- `underlay-reference` — the conformant bootstrap fixture after `g09.025`.
-- Historical workspace evidence includes `contact-patch`, `compli-me` and
-  `songsprout`. [Contract 023](023-release-and-compatibility-rollout.md)
-  owns the live rollout roster.
+- `underlay-reference` — the conformant bootstrap fixture: one Git root,
+  admin, front and API apps, a shared client package, root `docs/`, one root
+  Bun manifest and lockfile, internal `workspace:*` edges, and released
+  Underlay/Poodle dependencies.
+- [Contract 023](023-release-and-compatibility-rollout.md) owns rollout and
+  pinning rules.
 
 Supporting shared contracts:
 
@@ -120,8 +118,8 @@ Normal package family:
 - `packages/<ui>` — optional shared UI package
 - `docs/` — docs authority
 
-Allowed naming variation: `apps/farmyard`, `apps/dairy`, `apps/cream`,
-`packages/cattle-grid`, `packages/froyo`. The ownership split must still map
+Allowed naming variation: product-specific directory names, such as
+`apps/acme-api`, `apps/acme-admin` and `packages/acme-client`. The ownership split must still map
 back to the family above, and the root README must state which directory plays
 which role.
 

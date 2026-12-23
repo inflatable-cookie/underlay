@@ -102,8 +102,8 @@ Ops pages combine inspection and safe control actions:
 
 ## Reference Implementations
 
-Use Dairy system routes plus the corresponding `cattle-grid` and `farmyard`
-command/route families as the proof set.
+Use the ACME admin system routes plus the matching client commands and API
+route families in `underlay-reference` as the proof set.
 
 ## Related Recipes
 

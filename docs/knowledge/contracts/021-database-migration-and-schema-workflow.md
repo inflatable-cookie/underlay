@@ -23,16 +23,10 @@ It does not define product-specific transform semantics or legacy import logic.
 
 ## Sources of Truth
 
-Reference consumer evidence:
+Reference evidence:
 
 - `underlay-reference` — `apps/acme-api/effigy.toml`,
   `apps/acme-api/migrations/`, and `apps/acme-api/migrations_dev/`
-- `contact-patch` — `apps/cp-api/effigy.toml`, `apps/cp-api/migrations/`, and
-  `apps/cp-api/migrations_dev/`
-- `songsprout` — `apps/nursery/effigy.toml`, `apps/nursery/migrations/`, and
-  `apps/nursery/migrations_dev/`
-- `acowtancy` — `apps/farmyard/effigy.toml` and its advanced state/replay
-  surfaces
 
 Supporting shared contracts:
 
@@ -43,9 +37,8 @@ Supporting shared contracts:
 - [`Migration State Layout And Effigy`](../../usage/migration/000-state-layout-and-effigy.md)
 
 If these diverge, the contract plus the clearest modern posture
-(`underlay-reference`, `contact-patch`) win. `farmyard` remains
-the richer proof for advanced state and replay work, not the baseline for every
-app.
+(`underlay-reference`) win. Apps with advanced state and replay work are the
+richer proof for that tooling, not the baseline for every app.
 
 ## Contract Goal
 
@@ -254,7 +247,7 @@ Richer state, replay, capture, and legacy import tooling is optional.
 
 Rules:
 
-- apps like `farmyard` may add:
+- apps with heavier migration needs may add:
   - state layers
   - seed bundle generation
   - replay artifacts
@@ -328,21 +321,21 @@ Confirmed matches:
 - normal schema changes remain visible SQL inputs
 - Underlay's destructive, existence, audit, security-alert, media, reorder, and
   test helpers retain typed dynamic identifier boundaries
-- Acowtancy remains a justified advanced profile rather than the normal baseline
+- an advanced state profile stays a justified extension rather than the normal baseline
 
 Confirmed drift:
 
-- the five baseline consumers lack the declared root local state stack and
-  retain the retired package-owned `db:*` task namespace
-- active consumer docs still teach the retired task loop
-- Acowtancy's local state artifact hook installs the canonical bundle without
-  invoking its DB apply/dev-seed path
-- Songsprout and Composer can continue after dev-overlay failure; Composer's
-  reset omits its committed dev overlay
+- baseline consumers lacked the declared root local state stack and retained
+  the retired package-owned `db:*` task namespace
+- active consumer docs still taught the retired task loop
+- a local state artifact hook installed the canonical bundle without invoking
+  its DB apply/dev-seed path
+- some apps continued after dev-overlay failure, and one reset omitted its
+  committed dev overlay
 
 These were implementation gaps, not a contract-policy split. `g09.037`–`g09.044`
-repaired the five baseline roots, Acowtancy's advanced state path, fail-closed
-overlays, active guidance, and merge-gate reachability.
+repaired the baseline roots, the advanced state path, fail-closed overlays,
+active guidance, and merge-gate reachability.
 
 Repair state: `conforming`. The final six-root matrix and retained residuals are
 in

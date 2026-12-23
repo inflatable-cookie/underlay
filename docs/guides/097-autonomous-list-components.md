@@ -635,7 +635,7 @@ Here's a complete example of building an autonomous list component:
   import { PageLoading } from "@inflatable-cookie/poodle-svelte";
   import { Tooltip } from "@inflatable-cookie/poodle-svelte";
   import { gotoWithContext } from "@inflatable-cookie/underlay/client/navigation";
-  import { learningCommands } from "@cattle-grid";
+  import { learningCommands } from "@acme-client";
   import { auth } from "$lib/stores/auth";
   import { AreaListCard } from "$lib/cards";
   import Plus from "lucide-svelte/icons/plus";

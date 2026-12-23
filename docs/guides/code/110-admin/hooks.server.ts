@@ -1,7 +1,7 @@
 import type { Handle } from "@sveltejs/kit/hooks";
 
 export const handle: Handle = async ({ event, resolve }) => {
-  const token = event.cookies.get("greenhouse_token") ?? null;
+  const token = event.cookies.get("acme_admin_token") ?? null;
 
   event.locals.authToken = token;
   event.locals.isAuthenticated = token != null;

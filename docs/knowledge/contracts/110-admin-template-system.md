@@ -75,11 +75,10 @@ Primary docs:
 - [`docs/usage/templates/system-index-page.md`](../../usage/templates/system-index-page.md)
 - [`docs/usage/templates/admin-dashboard-page.md`](../../usage/templates/admin-dashboard-page.md)
 - [`docs/usage/templates/template-api-reference.md`](../../usage/templates/template-api-reference.md)
-- [`docs/usage/templates/consumer-rollout.md`](../../usage/templates/consumer-rollout.md)
 
 Rollout evidence:
 
-- the `g03` roll-up in Git history (generation rollover, Acme list/detail proofs, Dairy validation, and entity-form evidence)
+- the `g03` roll-up in Git history (generation rollover, Acme list/detail proofs, validation, and entity-form evidence)
 
 If these diverge, the shared code wins.
 
@@ -642,8 +641,7 @@ Retained cross-app `/system` inventory:
 Known app-local `/system` extras:
 
 - `underlay-reference`: `/system/poodle-gap-review`
-- `acowtancy`: `/system/ai-routing`, `/system/ai-suggestions`,
-  `/system/learning-transforms`
+- other apps add their own product-specific `/system` pages
 
 ### User management seam
 
@@ -825,13 +823,12 @@ Apps own:
 - template docs still carry stale “in development” status language even though
   the surfaces are active and consumer rollouts are well underway
 - the rollout docs and some roadmap notes no longer match current reality after
-  broader consumer migration work moved beyond the older `consumer-rollout.md`
-  snapshot
+  broader consumer migration work moved beyond the older rollout snapshot
 - the stable config types are mostly embedded inside component files rather
   than exported as a cleaner dedicated public type surface
 - `EntityList` carries a large amount of the real template complexity, which
   may mean the page-shell/section split is thin in practice
-- `g03.010` records several complex-shape gaps from Dairy, and some of those
+- `g03.010` records several complex-shape gaps from a consumer admin app, and some of those
   enhancements may have been solved ad hoc during consumer rollout without the
   docs and contract being fully refreshed
 

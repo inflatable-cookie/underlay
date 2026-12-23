@@ -29,8 +29,6 @@ export ADMIN_REPO="/path/to/myapp-admin"
 export WEB_REPO="/path/to/myapp-web"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`, `cream`.
-
 ---
 
 ## Step 1 - Inventory API routes and DTOs
@@ -198,7 +196,7 @@ When drift is found, fix in this order:
 1. API DTO and route response shape (source of truth)
 2. Client type definitions
 3. Client command signatures + endpoint path/query builders
-4. Consumer callsites (`dairy`/`cream`)
+4. Consumer callsites (admin and web frontends)
 5. Regression tests and type checks
 
 If the change is intentional and breaking:

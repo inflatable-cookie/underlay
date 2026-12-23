@@ -21,8 +21,6 @@ export CLIENT_REPO="/path/to/myapp-client"
 export ADMIN_REPO="/path/to/myapp-admin"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`.
-
 ## Step 1 - Find repeated-fetch trigger patterns in admin UI
 
 ```bash

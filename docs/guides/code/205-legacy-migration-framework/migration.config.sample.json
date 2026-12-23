@@ -9,7 +9,7 @@
   "REUSE_FROM_DIGEST_REF_FILE": "./dist/migration-bundle.digest-ref.txt",
   "UNDERLAY_DEVTOOLS_CMD": "underlay-devtools",
   "APP_MIGRATION_RUNNER_CMD": "cargo run -p myapp-migration -- run",
-  "PROJECT_NAME": "acowtancy",
+  "PROJECT_NAME": "acme",
   "DRIFT_MAX_UNRESOLVED": "0",
   "DRIFT_MAX_GOVERNANCE": "0",
   "DRIFT_MAX_LINEAGE": "0"

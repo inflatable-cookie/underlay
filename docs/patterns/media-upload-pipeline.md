@@ -109,8 +109,8 @@ object; do not trust a client-supplied digest.
 
 ## Reference Implementations
 
-Use Dairy media-upload flows plus `cattle-grid` and `farmyard` media command
-and route families as the proof set.
+Use the ACME admin media-upload flows plus the matching client commands and
+API route families in `underlay-reference` as the proof set.
 
 ## Related Recipes
 

@@ -5,7 +5,6 @@ the 2026-08 config convergence (the 2026-08-03 config convergence log in Git his
 If a consumer deviates from this page, fix the consumer.
 
 Related: `docs/knowledge/architecture/070-consumer-drift-prevention.md`,
-`docs/sweeps/021-consumer-security-convergence.md` §1,
 `docs/guides/191-admin-resource-checklist.md`.
 
 ## The dev environment is called `effigy`
@@ -16,8 +15,7 @@ Not `local` (ambiguous — host vs container), not per-app names.
 - The underlay-effigy-bundle injects `ENVIRONMENT=effigy` into every
   task-rendered process via its env schema (`env/dev.env.schema`), including
   managed dev-session apps and (since effigy `6d958589`) the shell tab.
-- `local` stays a legacy alias; app-specific vars (`ACME_ENV`, `CP_ENV`,
-  `COMPOSER_ENV`) are deprecated fallbacks. Config stacks also
+- `local` stays a legacy alias; app-specific vars (for example `ACME_ENV`) are deprecated fallbacks. Config stacks also
   accept `ENVIRONMENT_NAME` as a deprecated fallback, for removal in the next
   minor; they warn once when it is used.
 - `Environment` (`underlay_core::Environment`) has
@@ -155,8 +153,7 @@ The extra header applies to this layer. The helper satisfies `cors-canonical`.
 - Shared dev credentials in all `migrations_dev` seeds:
   `admin@example.com` / `UnderlayDev2026!` / TOTP secret
   `UNDERLAYDEVTOTPSECRET234567ABCDE` — one authenticator entry for the
-  whole fleet. (farmyard's legacy-dump seed harness is the tracked
-  exception — `g09.010`.)
+  whole fleet.
 - Seeds upsert by `id` so existing dev DBs migrate the old admin row.
 
 ## Bootstrapping a new consumer onto the model

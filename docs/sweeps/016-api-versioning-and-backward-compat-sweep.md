@@ -22,8 +22,6 @@ export WEB_REPO="/path/to/myapp-web"
 export UNDERLAY_REPO="/path/to/underlay"
 ```
 
-Acowtancy mapping: `farmyard`, `cattle-grid`, `dairy`, `cream`, `underlay`.
-
 ---
 
 ## Step 1 - Confirm version header contract is explicit
@@ -60,7 +58,7 @@ Pass criteria:
 ## Step 3 - Client factory/version wiring consistency
 
 ```bash
-rg -n "configureCattleGrid|apiVersion|X-Api-Version" "$CLIENT_REPO/src"
+rg -n "configureClient|apiVersion|X-Api-Version" "$CLIENT_REPO/src"
 rg -n "resolvePublicApiConfig|PUBLIC_API_VERSION" "$ADMIN_REPO/src" "$WEB_REPO/src"
 ```
 

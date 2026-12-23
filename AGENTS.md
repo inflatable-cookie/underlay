@@ -29,13 +29,14 @@ apps, and design for the general case rather than the caller in front of you.
   versions. Breaking train changes take the minor version. Rust MSRV is
   1.97.1. Do not raise MSRV, change edition, or drop a supported toolchain
   without an explicit decision.
-- Treat the current consumer-app sweep family as:
-  - `underlay-reference`
-  - `acowtancy`
-  - `compli-me` and `songsprout` are retired consumers.
-  - Treat each live root as the rollout boundary. When config, secrets, shared admin
-    surfaces, or retained template behavior change, inspect the root and all
-    affected child packages inside that consumer workspace.
+- Treat each live consumer root as the rollout boundary. When config, secrets,
+  shared admin surfaces, or retained template behavior change, inspect the root
+  and all affected child packages inside that consumer workspace. `underlay-reference`
+  is the reference consumer.
+- Name no consumer in files, commits or pull requests. Underlay is a public
+  repository: use invented examples (Acme, `underlay-reference`) and say
+  "consumer apps" when you mean them. Consumer-specific detail belongs in that
+  consumer's private repository, not here.
 
 ## Knowledge and Planning
 

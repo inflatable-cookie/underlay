@@ -697,7 +697,7 @@ impl Database {
 Add validation helpers to your TypeScript API client:
 
 ```typescript
-// In your API client (e.g., cattle-grid)
+// In your API client (e.g., acme-client)
 export interface ValidateFieldPayload {
   entity: string;
   field: string;

@@ -304,8 +304,7 @@ UI both need to understand it as a durable list view.
 
 Reference examples:
 
-- Acowtancy Marking Hub uses `pending`, `marked`, `void`, and `all` for a
-  queue-style operational list.
+- a queue-style operational list may use `pending`, `marked`, `void`, and `all`.
 - `underlay-reference` project tasks use `open`, `completed`, and `all`; the
   API applies the variant baseline before status and priority filters.
 

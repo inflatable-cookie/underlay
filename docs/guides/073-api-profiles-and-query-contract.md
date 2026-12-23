@@ -183,7 +183,7 @@ Disallowed:
    like `*ForList*` / `*ForFilter*` are acceptable when they are thin typed
    wrappers over that same route family.
 
-## Frontend Pattern (Dairy/Cream)
+## Frontend Pattern
 
 1. Root lists and tab child collections both use the canonical paged list shape.
 2. Lazy filter dropdowns should use `profile=filter` on the same canonical list route.

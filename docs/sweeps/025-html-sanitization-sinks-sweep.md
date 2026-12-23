@@ -8,8 +8,8 @@ Set these paths before running commands:
 
 ```bash
 UNDERLAY_REPO="/path/to/underlay"
-ADMIN_REPO="/path/to/dairy"
-WEB_REPO="/path/to/cream"
+ADMIN_REPO="/path/to/myapp-admin"
+WEB_REPO="/path/to/myapp-web"
 ```
 
 ## Step 1 - Inventory all HTML sinks

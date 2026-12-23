@@ -19,8 +19,6 @@ export API_REPO="/path/to/myapp-api"
 export JOBS_REPO="/path/to/myapp-jobs"   # if separate; otherwise same backend repo
 ```
 
-Acowtancy mapping: `farmyard` API + `farmyard/crates/jobs` worker.
-
 ---
 
 ## Step 1 - Queue model and state machine sanity

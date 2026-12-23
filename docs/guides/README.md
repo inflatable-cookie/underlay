@@ -91,7 +91,7 @@ Read these documents in order for a complete understanding:
 39. **[176 - AI Runtime Routing](./176-ai-runtime-routing.md)** - Provider-agnostic backend LLM runtime boundary
 40. **[180 - Admin Workflow Playbook](./180-admin-workflow-playbook.md)** - Start-here implementation flow for admin features
 41. **[181 - Temporary API Profile Migration Playbook](./181-temporary-api-profile-migration-playbook.md)** - Cross-app migration checklist (temporary)
-42. **[185 - Recipe Map and Testing Matrix](./185-recipe-map-and-testing-matrix.md)** - Recipe-to-code references + minimum tests
+42. **[185 - Recipe Map and Testing Matrix](./185-recipe-map-and-testing-matrix.md)** - Recipe-to-pattern map + minimum tests
 43. **[190 - Upgrade Compatibility Matrix](./190-upgrade-compatibility.md)** - Upgrade expectations and breakage checks
 44. **[200 - Project Sync](./200-project-sync.md)** - Migration/sync checklist for existing projects
 45. **[205 - Legacy Migration Framework (End-to-End)](./205-legacy-migration-framework.md)** - Historical detailed migration-core reference; use the state-layout/Effigy migration policy for active operator posture
@@ -195,8 +195,7 @@ my-project/
 └── effigy.toml
 ```
 
-`acowtancy` is the live proof of this shape. `underlay-reference` is the
-bootstrap fixture carrying the Acme example stack.
+`underlay-reference` is the bootstrap fixture carrying the Acme example stack.
 
 ## Research
 

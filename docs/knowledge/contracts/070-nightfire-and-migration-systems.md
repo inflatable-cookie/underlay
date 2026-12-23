@@ -223,10 +223,9 @@ Rules:
 - Underlay depends on the released Nightfire tag, contains no generic Rust or
   TS implementation copy, and retains the TypeScript compatibility subpaths
 - new consumers import `nightfire` and `@inflatable-cookie/nightfire/*`
-- Froyo must prove its installed and bundled dependency graph contains no
-  `@inflatable-cookie/underlay` edge before Bovine Desktop removes Underlay
-  from its frozen private candidate
-- Farmyard moves its generic Rust core dependency directly to `nightfire`; its
+- a consumer that drops Underlay must first prove its installed and bundled
+  dependency graph contains no `@inflatable-cookie/underlay` edge
+- a consumer moves its generic Rust core dependency directly to `nightfire`; its
   app-local blocks, registries, schemas, and media handlers remain local
 
 ### Ownership split for content features
