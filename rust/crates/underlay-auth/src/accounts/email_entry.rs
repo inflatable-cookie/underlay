@@ -102,7 +102,7 @@ impl<P: AccountProduct> Accounts<P> {
             let entered = match (account, second) {
                 (Some(account), second) => {
                     if second.is_some() {
-                        with_retry!(self.may_enter(account))?;
+                        with_retry!(self.may_enter(checked, account))?;
                         self.count_authenticator_guess(account).await?;
                     }
                     with_retry!(self.try_enter(caller, checked, account, second))?
@@ -120,10 +120,11 @@ impl<P: AccountProduct> Accounts<P> {
     /// Someone who may not sign in this way hears the usual refusal, whatever their
     /// second code is and however many were tried. It comes before the guess is counted,
     /// so a mailbox that does not open the account cannot use its guesses up.
-    async fn may_enter(&self, account: Uuid) -> Result<(), Stop> {
+    async fn may_enter(&self, checked: &CheckedCode, account: Uuid) -> Result<(), Stop> {
         let mut tx = self.open().await?;
-        // An account that has just gone is dealt with when it is locked again.
-        if let Some(locked) = LockedAccount::lock(&mut tx, account).await? {
+        let locked = LockedAccount::lock(&mut tx, account).await?;
+        // An address that has just moved is dealt with when the account is locked again.
+        if let Some(locked) = locked.filter(|locked| locked.address == checked.address) {
             locked
                 .check_status()
                 .map_err(|(_, reason)| refuse(reason))?;

@@ -564,8 +564,11 @@ async fn an_authenticator_or_recovery_code_works_once_and_guesses_are_capped() {
             assert_eq!(code(&refused), INVALID, "{change} {second:?}");
         }
         // Nor does it use up the account's guesses.
-        let counted = "auth.rate_limit_counters WHERE key LIKE '%authenticator%' AND count > 1000";
-        assert_eq!(count(pool, counted).await, 0, "{change}");
+        exec(pool, "UPDATE auth.rate_limit_counters SET count = 0".into()).await;
+        let refused = sent.enter_with(&accounts, Some("not it"), &none).await;
+        assert_eq!(code(&refused), INVALID, "{change}");
+        let uncounted = "auth.rate_limit_counters WHERE key LIKE '%authenticator%' AND count = 0";
+        assert_eq!(count(pool, uncounted).await, 1, "{change}");
         assert!(sent.is_open(&world).await);
         exec(pool, "UPDATE auth.users SET status = 'active'".to_string()).await;
         if change.starts_with("INSERT") {

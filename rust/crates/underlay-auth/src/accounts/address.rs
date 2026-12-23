@@ -259,7 +259,8 @@ impl<P: AccountProduct> Accounts<P> {
     /// transaction that stores one. Checking the session before that is not enough: the
     /// address may be proved for the first time in between, which ends the sessions of
     /// whoever was there before. It does not check for a recent sign-in or a second
-    /// factor.
+    /// factor, which can also change until the account is locked. Check those after this
+    /// call, in the same transaction.
     ///
     /// # Errors
     ///

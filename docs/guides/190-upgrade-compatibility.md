@@ -411,9 +411,12 @@ Then, in one release:
    address in the same transaction. Clear it whenever you change an address.
 6. In your code that adds a method, call `may_add_method` first in the transaction that
    stores it. Checking the session or the address earlier is not enough: whoever was
-   there before the owner could still add a way in. Where that code has no session, call
-   `lock_accounts`, then refuse an account whose address is not verified or whose
-   `security_version` is not the one read when the flow began. Offer `verify_email_start` and `verify_email_finish` to
+   there before the owner could still add a way in. If you ask for a recent sign-in or a
+   second factor, check that after the call, in the same transaction. A reset and a Google
+   join follow point 4 instead, and store the method in that transaction. Any other flow
+   without a session calls `lock_accounts`, then refuses an address that is not verified,
+   and a `security_version` that is missing or not the one stored when the flow began.
+   Offer `verify_email_start` and `verify_email_finish` to
    someone signed in.
 7. Handle `MessageContent::AddressVerified` in your mailer. It has no code, and names
    every method on the account.
