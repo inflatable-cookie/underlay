@@ -16,7 +16,7 @@ use underlay_email::{DeliveryOutcome, EmailContent, OutcomeReason};
 use super::product::{address, bench, Bench, ANN};
 use super::send::everything;
 use super::stops::suppress;
-use crate::{Build, CodeMailer, DeliveryError, Stop};
+use crate::{CodeMailer, DeliveryError, Stop};
 
 const SHAPES: &str =
     include_str!("../../../underlay-auth/migrations/0004_account_stored_shapes.sql");
@@ -297,7 +297,7 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
     assert_eq!(last, ("skipped".into(), Some("suppressed".into())));
 
     // So does a restore that has not been released.
-    let restored = bench.process(Build::Switch, 1).await;
+    let restored = bench.process(1).await;
     let held = CodeMailer::new(restored, "sign_in", render);
     let other = "bo@example.com";
     assert_eq!(held.send(notice(other)).await, Err(MailError::NotSent));

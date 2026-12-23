@@ -127,14 +127,9 @@ impl StripeClient {
 
     /// `id` must have passed [`event::is_plain_id`].
     pub(crate) async fn event(&self, id: &str) -> Answer<EventFacts> {
-        self.event_body(id).await.keep(|(facts, _)| Some(facts))
-    }
-
-    /// The event as Stripe has it, for the product's old handler.
-    pub(crate) async fn event_body(&self, id: &str) -> Answer<(EventFacts, Vec<u8>)> {
         self.get_bytes(&format!("/v1/events/{id}"))
             .await
-            .keep(|body| Some((event::read(&body).ok()?, body)))
+            .keep(|body| event::read(&body).ok())
     }
 
     /// Every page of a list. A list that stops half-way is no answer.

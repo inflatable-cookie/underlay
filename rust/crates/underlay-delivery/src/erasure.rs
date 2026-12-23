@@ -416,9 +416,8 @@ impl Delivery {
                     erasure: Some(id),
                     message: None,
                     stopped_at: Some(since),
-                    import_key: None,
                 };
-                let kept = self.add_stop(conn, &keys, &stop).await?;
+                let kept = crate::stops::keep(conn, &keys, &stop).await?;
                 if !kept.repeated {
                     stops.added.push(kept.id);
                 }
@@ -489,7 +488,7 @@ impl Delivery {
         let cancelled: Vec<(Uuid, String, String)> = sqlx::query_as(
             "UPDATE delivery.message
              SET status = $2, reason = $3, status_at = clock_timestamp()
-             WHERE id = ANY($1) AND status IN ('queued', 'takeover')
+             WHERE id = ANY($1) AND status = 'queued'
              RETURNING id, kind, purpose",
         )
         .bind(&marked)
@@ -977,7 +976,7 @@ async fn clear_stops(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableR
         .await?;
     sqlx::query(
         "UPDATE delivery.suppression
-         SET address = NULL, person_id = NULL, message_id = NULL, import_key = NULL
+         SET address = NULL, person_id = NULL, message_id = NULL
          WHERE id = ANY($1)",
     )
     .bind(&cleared)

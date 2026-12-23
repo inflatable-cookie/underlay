@@ -15,9 +15,9 @@ use super::objects::{intent, session, with};
 use super::{database, main_account, settings, Alerts, PRODUCT_TABLES, TABLES};
 use crate::testing::ScriptedStripe;
 use crate::{
-    Actor, AmountRule, Asked, EventFilter, EventHandler, EventRow, ExpectedAmount, ExpectedPayment,
-    HookError, ObjectKind, PaymentChange, PaymentId, PaymentProduct, PaymentSettings, PaymentView,
-    Payments, Product, RecordRef, RestoreNumber, Stage, StoredEvent, StripeObject, Told, Why,
+    Actor, AmountRule, Asked, EventFilter, EventRow, ExpectedAmount, ExpectedPayment, HookError,
+    ObjectKind, PaymentChange, PaymentId, PaymentProduct, PaymentSettings, PaymentView, Payments,
+    RecordRef, RestoreNumber, StripeObject, Told, Why,
 };
 
 const SHOP_TABLES: &str = "
@@ -186,73 +186,26 @@ impl PaymentProduct for Hook {
     }
 }
 
-/// What the product did before. It knows orders by the Stripe IDs it is given,
-/// gives access when a checkout is paid, and takes it away on a refund.
-#[derive(Default)]
-pub(super) struct OldCode {
-    pub fails: AtomicU8,
-}
-
-#[async_trait]
-impl EventHandler for OldCode {
-    async fn handle(
-        &self,
-        conn: &mut PgConnection,
-        event: &StoredEvent,
-        body: &[u8],
-    ) -> Result<(), HookError> {
-        if self.fails.load(Ordering::Relaxed) == FAILS {
-            return Err(HookError::new("old_code_failed"));
-        }
-        sqlx::query("INSERT INTO product.fulfilled VALUES ($1, $2)")
-            .bind(&event.event_id)
-            .bind(&event.kind)
-            .execute(&mut *conn)
-            .await?;
-        let body: Value = serde_json::from_slice(body).unwrap();
-        let order = body["data"]["object"]["test_order"]
-            .as_str()
-            .unwrap_or("o1");
-        match event.kind.as_str() {
-            "checkout.session.completed" => set_access(conn, order, true, true).await,
-            "refund.created" => set_access(conn, order, false, false).await,
-            _ => Ok(()),
-        }
-    }
-}
-
 pub(super) struct Shop {
     pub db: underlay_testing::TestDatabase,
     pub stripe: ScriptedStripe,
     pub alerts: Arc<Alerts>,
     pub hook: Arc<Hook>,
-    pub old: Arc<OldCode>,
     pub payments: Payments,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum At {
-    Receive,
-    Ready,
-    Switch,
-}
-
 impl Shop {
-    /// A shop that has switched over, with nothing sold yet.
+    /// An empty shop with the payment and job tables installed.
     pub(super) async fn open() -> Self {
-        Self::open_at(At::Switch).await
-    }
-
-    pub(super) async fn open_at(at: At) -> Self {
         let mut files = vec![PRODUCT_TABLES, SHOP_TABLES, TABLES];
         files.extend(JOB_TABLES);
         let db = database(&files).await;
         let stripe = ScriptedStripe::start().await;
         let alerts = Arc::new(Alerts::default());
-        let (hook, old) = (Arc::new(Hook::default()), Arc::new(OldCode::default()));
+        let hook = Arc::new(Hook::default());
         let payments = Payments::start(
             db.pool().clone(),
-            settings_at(&stripe, at, &hook, &old),
+            shop_settings(&stripe, &hook),
             alerts.clone(),
         )
         .await
@@ -262,21 +215,14 @@ impl Shop {
             stripe,
             alerts,
             hook,
-            old,
             payments,
         };
-        shop.run_jobs().await;
         shop.alerts.take();
         shop
     }
 
-    pub(super) fn settings_at(&self, at: At) -> PaymentSettings {
-        settings_at(&self.stripe, at, &self.hook, &self.old)
-    }
-
-    /// Stop this build and start another on the same database.
-    pub(super) async fn restart(&mut self, at: At) {
-        self.restart_with(self.settings_at(at)).await;
+    pub(super) fn settings(&self) -> PaymentSettings {
+        shop_settings(&self.stripe, &self.hook)
     }
 
     pub(super) async fn restart_with(&mut self, settings: PaymentSettings) {
@@ -310,7 +256,7 @@ impl Shop {
     pub(super) async fn deliver(&self, body: &[u8]) -> u16 {
         let signature = self.stripe.signer().sign(body);
         self.payments
-            .receive_with(&main_account(), &signature, body, self.old.as_ref())
+            .receive(&main_account(), &signature, body)
             .await
             .map_or_else(|error| error.http_status(), |()| 200)
     }
@@ -459,22 +405,9 @@ impl Shop {
     }
 }
 
-fn settings_at(
-    stripe: &ScriptedStripe,
-    at: At,
-    hook: &Arc<Hook>,
-    old: &Arc<OldCode>,
-) -> PaymentSettings {
-    let product = Product {
-        hook: hook.clone(),
-        old_handler: old.clone(),
-    };
+fn shop_settings(stripe: &ScriptedStripe, hook: &Arc<Hook>) -> PaymentSettings {
     PaymentSettings {
-        stage: match at {
-            At::Receive => Stage::Receive,
-            At::Ready => Stage::Ready(product),
-            At::Switch => Stage::Switch(product),
-        },
+        product: hook.clone(),
         ..settings(vec![stripe.settings(main_account())])
     }
 }

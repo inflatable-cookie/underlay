@@ -67,8 +67,7 @@ impl Delivery {
     /// not get back to whoever decides, and pass it here once they accept the loss.
     /// Codes and other service mail need no such answer.
     ///
-    /// Releasing again changes nothing. The product's own outbox is held and closed
-    /// with this one, so its sender asks [`check_old_send`](Self::check_old_send).
+    /// Releasing again changes nothing.
     pub async fn release_after_restore(
         &self,
         conn: &mut PgConnection,
@@ -102,7 +101,7 @@ impl Delivery {
         .await?;
         let waiting: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message
-             WHERE kind = $1 AND status IN ('queued', 'sending', 'takeover', 'old_sender')
+             WHERE kind = $1 AND status IN ('queued', 'sending')
              ORDER BY id FOR NO KEY UPDATE",
         )
         .bind(kind.as_str())

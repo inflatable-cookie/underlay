@@ -44,6 +44,31 @@ async fn a_paused_worker_cannot_write_old_news() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn a_read_in_flight_can_settle_an_event_marked_stuck() {
+    let shop = Shop::open().await;
+    shop.stripe.put(intent("pi_late", "succeeded", 5000));
+    let let_go = shop.stripe.hold("/v1/refunds");
+    shop.send("payment_intent.succeeded", json!({ "id": "pi_late" }))
+        .await;
+    let runner = shop.runner();
+    let worker = tokio::spawn(async move { runner.run_once().await.unwrap() });
+    shop.stripe.until_held().await;
+
+    // Another attempt ran out of retries while this read was in flight.
+    shop.sql(
+        "UPDATE payment.provider_event
+         SET status = 'stuck', reason = 'unfinished', next_attempt_at = NULL",
+    )
+    .await;
+    let_go.notify_one();
+    assert!(worker.await.unwrap());
+    shop.assert_settled().await;
+    assert_eq!(kept(&shop.all().await[0]), 5000);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn many_workers_apply_each_change_once() {
     let shop = Shop::open().await;
     for round in 0..5 {
@@ -445,7 +470,7 @@ async fn a_live_account_applies_nothing_until_its_key_is_confirmed() {
     // Only a live account may start while Stripe is down.
     shop.stripe.go_live();
     shop.sql("UPDATE payment.account SET mode = 'live'").await;
-    let mut settings = shop.settings_at(super::shop::At::Switch);
+    let mut settings = shop.settings();
     settings.accounts[0].must_be = crate::AccountMustBe::Live;
     shop.stripe.set_down(true);
     shop.restart_with(settings).await;

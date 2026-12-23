@@ -39,9 +39,6 @@ pub struct EventFilter {
     pub kind: Option<String>,
     /// Exactly this event, by Stripe's ID.
     pub event_id: Option<String>,
-    /// Only those that old code finished and we have not read. They keep the
-    /// hook off: see [`Payments::moving`].
-    pub unread: bool,
 }
 
 /// One stored event. It holds no personal data and no event body.
@@ -97,27 +94,19 @@ impl Payments {
         limit: u32,
         offset: u64,
     ) -> PaymentResult<EventPage> {
-        let matches = format!(
-            "FROM payment.provider_event e
+        const MATCHES: &str = "FROM payment.provider_event e
              JOIN payment.account a ON a.id = e.account_id
              WHERE ($1::text IS NULL OR a.name = $1)
                  AND ($2::text IS NULL OR e.status = $2)
                  AND ($3::text IS NULL OR e.kind = $3)
-                 AND ($4::text IS NULL OR e.event_id = $4)
-                 {}",
-            if filter.unread {
-                format!("AND {}", self.unread())
-            } else {
-                String::new()
-            }
-        );
+                 AND ($4::text IS NULL OR e.event_id = $4)";
         let account = filter.account.as_ref().map(AccountName::as_str);
         let status = filter.status.map(EventStatus::as_str);
         let rows = format!(
             "SELECT e.id, a.name AS account, e.event_id, e.kind, e.object_id, e.source, e.status,
                     e.reason, e.attempts, e.next_attempt_at, e.settled_at, e.payment_id, {}
                     e.occurred_at, e.received_at
-             {matches} ORDER BY e.received_at DESC, e.id DESC LIMIT $5 OFFSET $6",
+             {MATCHES} ORDER BY e.received_at DESC, e.id DESC LIMIT $5 OFFSET $6",
             if HAS_SUBSCRIPTIONS {
                 "e.subscription_id,"
             } else {
@@ -134,7 +123,7 @@ impl Payments {
             .fetch_all(&self.inner.pool)
             .await?;
         let total: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {matches}")))
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {MATCHES}")))
                 .bind(account)
                 .bind(status)
                 .bind(&filter.kind)
@@ -147,9 +136,29 @@ impl Payments {
         })
     }
 
+    /// Look up a payment by a linked Stripe object ID in the named account.
+    pub async fn payment_by_stripe_id(
+        &self,
+        account: &AccountName,
+        stripe_id: &str,
+    ) -> PaymentResult<Option<PaymentView>> {
+        let live = self.account(account)?;
+        // Keep the link and its payment in the same snapshot if a read moves it.
+        let mut tx = self
+            .inner
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .await?;
+        let objects = [stripe_id.to_owned()];
+        let links = rows::links(&mut tx, live.id, &objects).await?;
+        let id = links.get(stripe_id).copied();
+        let rows = rows::load(&mut tx, id, Lock::No).await?;
+        tx.commit().await?;
+        Ok(rows.into_values().next().map(|row| row.view))
+    }
+
     /// List payments for staff, newest first. A page holds at most 200. The
-    /// product decides who may see it, and can compare it with its own rows
-    /// before it switches over.
+    /// product decides who may see it.
     ///
     /// # Errors
     ///

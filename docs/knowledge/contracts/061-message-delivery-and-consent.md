@@ -1,8 +1,7 @@
 # Contract: Message Delivery and Consent
 
 Status: decided 2026-12-22. Steps 1 to 3 of the [build steps](#build-steps) are built:
-service mail, consent and unsubscribing. Until a step lands, products keep running
-their own.
+service mail, consent and unsubscribing.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -19,9 +18,8 @@ Underlay owns this under the
 builds on the job queue and timed shutdown in
 [contract 060](060-jobs-events-and-operator-systems.md). There is no second queue.
 
-The design keeps what already works in current products and is stricter in places.
-What each product adopts, deletes and must watch for is planned with that product,
-not in this public file.
+The [adoption guide](../../guides/190-upgrade-compatibility.md#adopting-message-delivery)
+starts with an empty database. A move of a running system needs its own design.
 
 ## Words Used Here
 
@@ -179,8 +177,7 @@ one seen is kept in [`delivery.marker`](#markers-deliverymarker). At start-up:
 ### Markers: `delivery.marker`
 
 `name TEXT` (primary key), `value TEXT`, `set_at` time (the database clock when set). All not null. One row each for
-the purpose list version, the finished [copy](#moving-without-losing-or-repeating) of a
-step, the [restore release](#restoring-a-backup) of each kind, and each
+the purpose list version, the [restore release](#restoring-a-backup) of each kind, and each
 [paused](#send-and-retry) provider and stream.
 
 ### Group: `delivery.message_group`
@@ -216,7 +213,7 @@ Unique: `(dedupe_key_id, dedupe_hash)`. Other indexes: `(not_before)` where `que
 
 | `CHECK` | Stops |
 | --- | --- |
-| `is_code` needs `service`, `email`, no `inputs`, and a status other than `queued` or `takeover` | The queue picking up a code it cannot send |
+| `is_code` needs `service`, `email`, no `inputs`, and a status other than `queued` | The queue picking up a code it cannot send |
 | The dedupe pair is null exactly when `is_code` | A message that could be sent twice |
 | Not forgotten: `person_id` or `address`. In-app: `person_id` and no `address` | A message for nobody |
 | Forgotten: an `erasure_id`, and no `person_id`, `address` or `inputs` | A half-cleared row |
@@ -231,7 +228,6 @@ Unique: `(dedupe_key_id, dedupe_hash)`. Other indexes: `(not_before)` where `que
 | `failed` | Definitely not accepted, and no tries left |
 | `skipped` | A check said no. `reason` says which |
 | `cancelled`, `expired` | Stopped, or too late |
-| `takeover`, `old_sender` | Only during a [move](#moving-without-losing-or-repeating). The queue and the sweep never send these |
 
 Grows by: a new status needs no migration. Text messages would be a new `channel` and a
 phone number held in `address`.
@@ -287,7 +283,6 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 | `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL` |
 | `created_at`, `stopped_at` | time | No | First time, and the latest time it was asked for |
 | `released_at`, `released_by`, `release_reason` | time, `UUID`, `TEXT` | Yes | `CHECK`: a reason exactly when released. It is a fixed word. Notes go in the product's audit row |
-| `import_key` | `TEXT` | Yes | Unique. The old row this came from, or was also written to |
 | `erasure_id` | `UUID` | Yes | A row in an erasure still stops messages |
 
 | Reason | Scope | Lifted by |
@@ -308,9 +303,6 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 - **"Already stopped" means that owner's own stop.** Someone else's stop, a bounce or a
   complaint does not count. Asking again moves `stopped_at` forward.
 - Contacts sharing one address cannot be told apart, so they share one stop.
-- **One old row for each stop.** While a product still has its own table, `import_key`
-  names that row. A stop that is over gives its key to a live one. If two live stops share
-  a row, both are kept and staff are alerted.
 
 Released rows stay as history until an erasure covers them.
 
@@ -339,7 +331,7 @@ them and agreeing.
 | `action` | `TEXT` | No | Such as `ticked`, `switched_on`, `one_click` or `operator` |
 | `actor`, `evidence` | `UUID`, `TEXT` | Yes | Who did it, if not the person. `evidence` is a message or import ID, never free text |
 | `imported` | `BOOLEAN` | No | Default false. The other columns keep the original evidence |
-| `import_key` | `TEXT` | Yes | Unique. As for a stop |
+| `import_key` | `TEXT` | Yes | Unique key for the imported choice |
 | `erasure_id`, `forgotten_at`, `keep_until` | | Yes | `forgotten_at` when cleared but kept as evidence, and `keep_until` when it then goes |
 
 Indexes for the current answer, both where `erasure_id` is null: `(person_id, purpose,
@@ -410,7 +402,6 @@ proof of consent, reading or identity. There is no open tracking.
 | `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL` |
 | `state` | `TEXT` | No | `CHECK`: `reserved`, `used`, `released` |
 | `reserved_at`, `ends_at` | time | No; yes | Null `ends_at` means once ever |
-| `import_key` | `TEXT` | Yes | Unique |
 | `erasure_id` | `UUID` | Yes | |
 
 Indexes: `(person_id, throttle_key)`; `(address_key_id, address_hash, throttle_key)`.
@@ -493,7 +484,7 @@ privacy design relies on this section.
 their addresses. In one transaction it:
 
 - marks all of their rows with the erasure ID, so later calls need only that ID
-- cancels messages in `queued` or `takeover`; a code between tries stops at its next check
+- cancels messages in `queued`; a code between tries stops at its next check
 - adds an `unsubscribed` stop, by hash and owned by the erasure, for every purpose whose
   current answer is `withdrawn`, unless the person's own stop is already there. It covers
   each address given and the one on the consent row. An address known only from a consent
@@ -545,7 +536,7 @@ mistake that belongs to someone else.
 | | Provider event | Provider message ID and address hash cleared. The event hash stays, so a repeat is still a repeat |
 | | Click | Deleted |
 | `InApp` | In-app message and its clicks | Deleted |
-| `Stops` | Live stop | Person, address, message link and import key cleared. Hash, scope, reason and times stay for as long as the product sends mail, or we would mail someone who told us to stop |
+| `Stops` | Live stop | Person, address and message link cleared. Hash, scope, reason and times stay for as long as the product sends mail, or we would mail someone who told us to stop |
 | | Lifted stop | Deleted |
 | `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address, `actor`, evidence and import key cleared. The rest, with the hash of the address, stays until that date, then the row goes |
 | `Tokens` | Unsubscribe token | Person and address cleared. Hashes stay, so an old email's link still works |
@@ -663,8 +654,7 @@ returns what is still held.
 A code message shows that a code was sent, never the code. `inputs` are returned as
 stored, so the product checks them for other people's details. The result cannot be
 printed or logged. The product proves who is asking, chooses the format and adds its
-own tables, including old delivery tables during a
-[move](#moving-without-losing-or-repeating).
+own tables.
 
 ## Flows
 
@@ -681,7 +671,7 @@ therefore cannot hold up a receipt.
 
 | | |
 | --- | --- |
-| States | None → `queued`, or `takeover` → `queued` |
+| States | None → `queued` |
 | Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group leaves out an erased person and counts them. The same dedupe key returns the first message and queues nothing |
 | Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one, and ends any past `expires_at`. Code messages are never `queued`, so it never picks one up |
 
@@ -942,7 +932,9 @@ the same choice is there under its `import_key`, never lifts a stop, and adds on
 `withdrawn`. So each person's newest choice goes first. One dated later than now came from a
 wrong clock and is refused with `choice_in_future`, for staff to settle. A key that was used for another choice is refused with
 `choice_differs`, or a no could be lost without a sign. An old unsubscribe
-from everything is a stop, added with `suppress`.
+from everything is a stop. Use `import_stop` with its original time in the product's
+transaction. Newly recorded stops have source `import`. It respects a later lift and
+uses the same erasure rules as `suppress`.
 
 Cookie choices and acceptance of terms are not message consent and stay where they
 are. Permission to share data with another service is not message consent either.
@@ -960,7 +952,7 @@ signature goes nowhere. Service messages with codes have no tracked links.
 - **Campaigns.** The product freezes its audience and queues one message per person
   with a key made from the campaign and person. A crash part-way is safe to repeat.
 - **Cancelling a group** sets `cancelled_at` under the group's row lock, then cancels
-  its messages in `queued` or `takeover`. `queue_group` takes the same lock and refuses, so a campaign being
+  its messages in `queued`. `queue_group` takes the same lock and refuses, so a campaign being
   queued in parts stops too. A message already `sending` may arrive, but is not retried.
 - **Automations.** The product decides that something happened. Its key is made from
   the automation, event and person. Quiet hours delay a message; they do not lose
@@ -997,8 +989,8 @@ still accepted.
 
 **Releasing** is per kind, so codes can start before newsletters. `release_after_restore`
 sets the marker, under the exclusive [key lock](#locks) so that no `queue` is half-way
-through. In the same transaction every message of that kind in `queued`, `sending`,
-`takeover` or `old_sender` becomes `unknown` with reason `restored`, because it may have
+through. In the same transaction every message of that kind in `queued` or `sending`
+becomes `unknown` with reason `restored`, because it may have
 gone out already. That includes messages queued during the hold, so keep it short. From
 then on `queue` refuses anything of that kind that happened before the marker's `set_at`
 with `expired`, so replayed events cannot send again either. At restore number 0 nothing
@@ -1063,17 +1055,9 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef)
         -> DeliveryResult<Check>;
 
-    /// Write the key to the old outbox as already sent, for the way back.
-    async fn queued(&self, conn: &mut PgConnection, key: &str,
-        message: &MessageRef) -> DeliveryResult<()> { Ok(()) }
-
     /// A message ended, or a provider told us about it. For counts and screens.
     async fn changed(&self, conn: &mut PgConnection, change: &MessageChange)
         -> DeliveryResult<()> { Ok(()) }
-
-    /// Write a new stop to the old table too, and return that row's key.
-    async fn stop_added(&self, conn: &mut PgConnection, stop: &StopAdded)
-        -> DeliveryResult<Option<String>> { Ok(None) }
 
     /// Something staff should look at. It names nobody.
     fn alert(&self, alert: &DeliveryAlert);
@@ -1083,12 +1067,8 @@ pub trait DeliveryProduct: Send + Sync + 'static {
 pub struct Check { /* .. */ }
 
 /// Passed to `Delivery::start`.
-pub struct SendSettings { /* restore: RestoreNumber, build: Ready | Switch,
+pub struct SendSettings { /* restore: RestoreNumber,
     unsubscribe: Option<UnsubscribeSettings>, shutdown */ }
-
-/// A message in the product's old outbox: its key, purpose, person or address,
-/// time, how far it got, and the provider's ID if it was accepted.
-pub struct OldSend { /* .. */ }
 
 pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
     retired, loosened_from: exactly what it was before */ }
@@ -1126,8 +1106,7 @@ impl Delivery {
         wording: &Wording) -> DeliveryResult<()>;
     pub async fn current_wording(&self, conn: &mut PgConnection, purpose: &str,
         locale: &str) -> DeliveryResult<Option<Wording>>;
-    /// `ConsentChange` carries an optional `AddressProof`. Returns the old stops to
-    /// lift in the same transaction. The public reply never depends on them.
+    /// `ConsentChange` carries an optional `AddressProof`. Returns the stops lifted.
     pub async fn record_consent(&self, conn: &mut PgConnection,
         change: &ConsentChange) -> DeliveryResult<Released>;
     /// A choice from an older system. Says whether it was new.
@@ -1147,11 +1126,12 @@ impl Delivery {
     pub async fn unsubscribe(&self, token: &str) -> DeliveryResult<Unsubscribed>;
     pub async fn suppress(&self, conn: &mut PgConnection, stop: &Stop)
         -> DeliveryResult<()>;
-    /// For a sender that is still the product's own.
+    pub async fn import_stop(&self, conn: &mut PgConnection, stop: &Stop,
+        stopped_at: DateTime<Utc>) -> DeliveryResult<()>;
+    /// For an optional sender.
     pub async fn check_stops(&self, conn: &mut PgConnection, who: &Recipient,
         purpose: &str) -> DeliveryResult<StopCheck>;
-    /// Lifts one stop, and its copies under other keys. Returns the old rows to
-    /// lift in the same transaction.
+    /// Lifts one stop and its copies under other keys.
     pub async fn release(&self, conn: &mut PgConnection, address: &EmailAddress,
         stop: Uuid, by: Uuid, reason: ReleaseReason, proof: Option<&AddressProof>)
         -> DeliveryResult<Released>;
@@ -1170,18 +1150,6 @@ impl Delivery {
     /// The jobs that send, and the task that sweeps every minute.
     pub fn register_jobs(&self, registry: &mut JobRegistry);
     pub fn sweep_task() -> ScheduledTaskDefinition;
-
-    /// For the old code: when it queues, and at each result.
-    pub async fn record_old_send(&self, conn: &mut PgConnection, old: &OldSend)
-        -> DeliveryResult<Queued>;
-    /// Before each try by the old code.
-    pub async fn check_old_send(&self, conn: &mut PgConnection, old: &OldSend)
-        -> DeliveryResult<OldCheck>; // Send(id) | Wait | Close
-    pub async fn copy_old_sends(&self, old: &[OldSend]) -> DeliveryResult<u64>;
-    /// `copy` copies every old stop and send, and says how many were new.
-    pub async fn finish_copy(&self, copy: impl FnMut() -> impl Future)
-        -> DeliveryResult<()>;
-    pub async fn prepare_way_back(&self) -> DeliveryResult<()>;
 
     /// What became of these messages, and when. For the warning in contract 063,
     /// and built with its step 4.
@@ -1386,136 +1354,34 @@ Underlay change that is safe to adopt alone. Consumers pin the merged commit und
 the [temporary commit pin](023-release-and-compatibility-rollout.md#temporary-commit-pin).
 One release follows step 6.
 
-**Proof of adoption** is on the local stack with replayed data: a database filled by
-the previous build with made-up people, messages in every status, and recorded
-provider events with their addresses replaced. A hosted test environment is not
-needed.
-
-### Moving without losing or repeating
-
-Each product adopts a sending step in two builds:
-
-1. **Ready.** Adds the tables and copies old sends, stops and choices across. It can
-   work both old and new queues, but still queues the old way. The old code now also
-   claims its key in `delivery.message` in the same transaction, through Underlay, so it
-   takes the same locks and makes the same key. Suppression,
-   consent and unsubscribes are written to both places.
-2. **Switch.** Queues the new way. Old messages finish in the old code.
-
-**In both builds, every sender,** old code and new:
-
-- reads stops from both places, and a stop in either one counts
-- obeys the [restore hold](#restoring-a-backup). A release closes the old queue too
-- stops for an erasure, and clearing a kind clears it in old and new tables in the same
-  transaction
-- lifts a stop in both places, copies included
-
-| Case | Why it is sent once |
-| --- | --- |
-| Queued before the step | Its old job finishes it. The new code never picks it up |
-| The same event replayed after the switch | The key is built the same way, and the row is already there |
-| Being sent by old code | `old_sender`. The new queue leaves it alone |
-| Old attempt left open | Copied as `unknown`. Not sent again |
-| Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and its own address, and moves it to `queued`. It leaves the row alone if that address is new to it and was erased since the event. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
-| Old reason does not prove a refusal | Copied as `unknown` |
-
-**In the old code,** call `lock_recipients` before locking the old row. `queue` takes them
-in that order, so the other way round could deadlock.
-
-**Copying again is safe.** Ready copies in both directions each time it starts. Sent keys
-need no copy back: `queue` has the product write each one to the old outbox as sent, in the
-same transaction. Copying never changes a message queued here, so that row cannot make a
-waiting one look sent. It also never turns `old_sender` into `takeover`: only the old code,
-with its row locked, knows that it has not begun another try. The other way is allowed: a
-`takeover` whose old row is being sent again becomes `old_sender`.
-
-- A stop, choice or claim is known by its `import_key`, so it is added once. One written to
-  both places carries the key of its old row from the start.
-- An old stop that duplicates a live one is added as already lifted, with the reason
-  `merged`. That uses up its key without storing the stop twice. `merged` is never copied
-  back. If the live one is later lifted only in the old table, a merged one still live there
-  becomes a live stop here. If it is lifted here, its merged ones are lifted too.
-- An old row that now has another owner, address, scope or reason is copied as a new stop.
-  The one it was stays.
-- Lifts are copied before live stops.
-- A lift is copied only to the same stop, by key, and only if it is later. So a stop lifted
-  since is not brought back, and no other stop is lifted. Choices follow
-  [the import rules](#consent-change).
-- An old stop with no clear reason keeps the reach it had: `all` if it stopped codes,
-  otherwise `optional`.
-- A copy skips every kind an erasure has cleared, and marks rows it copies for a held kind.
-  Stops are the exception: one still live in the old table is added by hash alone, unless
-  it was lifted here since. One that names nobody does not join an erasure by its address,
-  which came with no time here. If the erasure holds the same stop already, that one covers it. A copied lift never reaches a stop in an erasure.
-  Until step 6, erasure rows keep their person and hashes so that the copy can tell.
-
-**The final copy.** While the previous build still runs, it can send or record a stop that
-nobody has copied. Someone confirms it has stopped, then runs `finish_copy`. That copies
-twice, a minute apart, and refuses if the second pass finds anything new. Then it stores the
-`copied:<step>` marker. Switch refuses to start without it. Ready removes the marker if it
-ever finds something uncopied.
-
-**The way back** from Switch is to redeploy Ready, which sends what Switch queued.
-Never go from Switch straight to the previous build. Going from Ready to the previous
-build is safe when all are true:
-
-- no message queued by Switch is still `queued` or `sending`, because the previous build
-  cannot see the new queue
-- the copy back has finished, so the old tables hold every stop, choice and sent key
-- the marker is removed
-
-**A stop kept only as a hash closes this way back for good** (Tom, 2026-12-23). It cannot be
-written to a table of addresses, so the previous build would mail someone who said stop.
-Going from Switch to Ready stays open.
-
-`prepare_way_back` checks all of this, refuses and says why, or removes the marker. Every
-other process must be stopped first. Old code goes only when no old work is
-unfinished; old tables stay until step 6.
+**Proof of adoption** starts with a fresh database. Use made-up people and provider
+events with their addresses replaced to exercise sending, stops and recovery.
 
 ### Steps
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
 | 1. Shapes and adapters (built) | `underlay-delivery` with every table, its stored words and the schema check. Key and address hashing, and the read-only key check. Adapter outcomes. Postmark adapter with lookup. Stream checks and the mail account guard | The migration, the guard, and the Postmark adapter if it uses one | Its own provider adapter |
-| 2a. Stops and events (built) | Locks, storing first keys, `promote_key` and `remove_key`, purpose list, suppression, copying stops both ways, checking and translating provider events, applying them, listing the provider's stops. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, stops in both places, webhook checks, deletion and export | Its webhook checks |
-| 2b. Service mail (built) | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold, copying old sends, `finish_copy` and the way back | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
+| 2a. Stops and events (built) | Locks, storing first keys, `promote_key` and `remove_key`, purpose list, suppression, checking and translating provider events, applying them, listing the provider's stops. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, stops, webhook checks, deletion and export | Its webhook checks |
+| 2b. Service mail (built) | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
 | 3. Consent and unsubscribe (built) | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
-| 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | A last comparison of old and new tables | Old outbox, event, suppression, consent and delivery tables; double writes |
+| 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | Retention and erasure schedules | Any redundant housekeeping jobs |
 
 Notes:
 
-- **Step 1** changes no queue, so it has one build. Way back: the previous build,
-  leaving the empty tables. If the product embeds its migrations, that build must accept
-  one it does not know (`set_ignore_missing` in SQLx), or it will not start.
-- **Step 2a** sends nothing and changes no queue, so it has one build and the product keeps
-  its own senders. Each asks `check_stops` and its own table before it sends, every stop
-  and lift is written to both places, and `copy_stops` runs at start-up. No message is
-  stored here until step 2b, so the product keeps matching provider events itself, calls
-  `suppress` for them, and moves to `record_event` with 2b. Otherwise every event would
-  match nothing and stop its address by hash. Step 2b has the Ready and Switch builds.
 - **Steps 2 to 5, deletion and export.** A record kind never ships without its erasure
   and export. `forget_person` covers the kinds built so far; until the last one lands,
   the product still deletes and exports the rest itself. From step 3, starting an erasure
   also turns withdrawals into stops. Before that, the product adds them with `suppress`,
   naming the erasure.
-- **Step 2b** has a product with no old outbox run `finish_copy` once too, with nothing to
-  copy. Until step 6 nothing rehashes, so every old key's secret is still needed.
-- **Step 2, complaints.** The consent record a complaint adds starts at step 3, with its
-  erasure and export. Until then the product hears of it through `changed` and records the
-  withdrawal in its own tables, which step 3 copies.
 - **Step 2 and contract 030.** `CodeMailer`, behind the `accounts` feature, gives its
-  account flows an `AccountMailer` that calls `send_code`, for codes and for
-  notices about an account. Codes and notices in flight are not carried across; the person
-  asks again.
+  account flows an `AccountMailer` that calls `send_code` for codes and account notices.
 - **Step 2, campaigns.** Until step 4 they keep their own sender but use the shared
   suppression. Their messages have no row here, so the product keeps matching their
-  provider events itself and calls `suppress`. `record_event` would keep each stop only as
-  a hash, and close [the way back](#moving-without-losing-or-repeating).
-- **Step 3** has one build and nothing is copied both ways. No planned adopter has live data
-  (planner, 2026-12-23). A product with choices in an older system imports them before it
-  sends any optional mail.
+  provider events itself and calls `suppress`. A product with choices in an older
+  system imports them before it sends any optional mail.
 - **Step 3, optional mail.** The product still sends it. It asks `check_stops`, which now
   answers `no_consent` too, and puts `unsubscribe_link` in the email. This build leaves an
   optional message queued by step 4 alone, except to close it once it expires.
@@ -1524,16 +1390,12 @@ Notes:
 - **Step 3, imported consent.** Where the exact words are not known, the record names none,
   or a wording that says so. Nothing is filled in by guesswork. Old opt-outs become
   `withdrawn` records marked `imported`, with their stop.
-- **Step 4.** A campaign started before Switch finishes in the old code. One is never
-  split between the two. Audiences, approval, templates, rendering and admin screens
-  stay in the product.
+- **Step 4.** Audiences, approval, templates, rendering and admin screens stay in the
+  product.
 - **Step 5.** Turning a purpose off now covers its in-app messages too, so the product
-  checks each purpose's channels first. In-app messages keep their IDs and read state.
-  Copied throttle claims keep "once ever" true. Event matching and automation settings
-  stay in the product. Its own "is this still true?" checks move behind `check`.
-- **Step 6** needs [Review B](#security-and-privacy-review) closed, and old delivery
-  history copied or past its keeping time. Way back: restore the old tables from the
-  final copy, kept for 30 days.
+  checks each purpose's channels first. Throttle claims keep “once ever” true. Event
+  matching and automation settings stay in the product, with its checks behind `check`.
+- **Step 6** needs [Review B](#security-and-privacy-review) closed.
 - The product with the fewest kinds of message adopts each step first.
 
 Steps 2 and 4 carry the most risk: codes let people in, and a campaign mistake
@@ -1620,7 +1482,7 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - coming back: works with a newer proof; not with an older one, an import, a staff action,
   a stop on `optional`, a complaint, or a late unsubscribe after agreeing; another person
   at that address stays stopped; replies are identical
-- an old choice copied after a newer live one changes nothing, copying twice adds nothing,
+- a historical choice imported after a newer live one changes nothing, importing twice adds nothing,
   and a clock set back does not reorder choices
 - a group cancelled between two parts of its queueing, and during a call that ends in
   `try_later`
@@ -1648,14 +1510,8 @@ New tests, in Underlay, on real Postgres with a scripted provider:
   is refused, also when it meets the release; provider stops come back; a stop lifted before
   the backup does not
 - each database `CHECK` and unique index refuses the row it exists for
+- an empty database can queue and send its first message without a restore marker
 - the three apps above as test products
-
-For each product and each sending step: fill the old build's database, go to Ready, to
-Switch, back to Ready and to Switch again, then back to Ready and the previous build,
-with work queued at every stage. Mailpit, or a local fake of Postmark, must show each
-message exactly once, except those listed as unknown. Include a replay and an old retry
-meeting at one `takeover` row, a stop added and one lifted in each build, duplicate old
-stops, and Switch started before the final copy.
 
 ## Security and Privacy Review
 
@@ -1665,7 +1521,7 @@ stops, and Switch started before the final copy.
 | Losing one person's stop at a shared inbox | [An owner for each stop](#suppression-deliverysuppression) |
 | Old stops turned off by a lost or changed key | [Start-up and per-call key checks](#keys-deliveryhash_key) |
 | Reading who was mailed from "forgotten" rows | Keyed hashes for the dedupe key, event key and content |
-| An old choice or build restarting mail | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and the [final copy](#moving-without-losing-or-repeating) |
+| An imported choice or stop overriding newer history | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and release times |
 | Renaming or loosening a purpose to restart mail | [The stored purpose list](#purposes-deliverypurpose) |
 | Sending the rest of a cancelled campaign | [The stored group](#campaigns-automations-and-in-app-messages) |
 | Deadlock, or a decision made on data read before a stop | [Locks](#locks) |
@@ -1702,8 +1558,8 @@ erasure and export code.
 - each product's purposes: is each one service or optional, are its rule and channels
   lawful, and are its renames and loosenings right?
 - consent wording and evidence for each place it is asked, and proof for contacts
-- the copy of old consent and stops: counts match, nobody is opted back in, and nobody's
-  codes are newly blocked
+- imported consent and stops keep their dates and scope, respect later history and
+  commit with the product's transaction
 - a restore from a backup, following the product's own steps
 - deletion, holds, receipts, retention, coming back, and what the provider keeps
 - export: nothing missing, nobody else's data, no secrets, and who can run it

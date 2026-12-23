@@ -44,25 +44,8 @@ pub enum DeliveryError {
     /// It happened too long ago, or is no longer worth sending.
     #[error("it is too late for this message")]
     Expired,
-    /// This build still queues with the product's own code.
-    #[error("only the build that has switched may queue here")]
-    NotSwitched,
     #[error("releasing optional mail needs someone to accept what was lost")]
     LossesNotAccepted,
-    /// Something still writes to the old tables.
-    #[error("the second copy found {found} new rows: stop the previous build and copy again")]
-    CopyNotFinished { found: u64 },
-    #[error(
-        "the previous build may not start: {unfinished} messages are not finished, \
-         {stops_to_copy} stops are not copied back, and {stops_only_here} stops are kept only \
-         as a hash, which that build cannot read"
-    )]
-    NoWayBack {
-        unfinished: i64,
-        stops_to_copy: i64,
-        /// The previous build would mail these people. Waiting does not help.
-        stops_only_here: i64,
-    },
     #[error(transparent)]
     Address(#[from] AddressError),
     /// A check without the address could miss a stop.
@@ -95,8 +78,6 @@ pub enum DeliveryError {
     NotOneClick,
     #[error("the person's delivery records are being deleted")]
     PersonErased,
-    #[error("the old row already belongs to another live stop")]
-    OldStopDiffers,
     #[error("the erasure has not been started")]
     ErasureNotStarted,
     #[error("the erasure was started for a different person or addresses")]
@@ -130,10 +111,7 @@ impl DeliveryError {
             Self::NotService { .. } => "delivery.not_service",
             Self::TemplateUnknown { .. } => "delivery.template_unknown",
             Self::Expired => "delivery.expired",
-            Self::NotSwitched => "delivery.not_switched",
             Self::LossesNotAccepted => "delivery.losses_not_accepted",
-            Self::CopyNotFinished { .. } => "delivery.copy_not_finished",
-            Self::NoWayBack { .. } => "delivery.no_way_back",
             Self::Address(_) => "delivery.address_unusable",
             Self::NoAddress => "delivery.no_address",
             Self::StopNotFound => "delivery.stop_not_found",
@@ -149,7 +127,6 @@ impl DeliveryError {
             Self::TokenExpired => "delivery.token_expired",
             Self::NotOneClick => "delivery.not_one_click",
             Self::PersonErased => "delivery.person_erased",
-            Self::OldStopDiffers => "delivery.old_stop_differs",
             Self::ErasureNotStarted => "delivery.erasure_not_started",
             Self::ErasureDiffers => "delivery.erasure_differs",
             Self::ErasureExists { .. } => "delivery.erasure_exists",

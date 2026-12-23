@@ -10,7 +10,7 @@ use super::product::{
 };
 use super::{held, settings as hash_keys};
 use crate::{
-    Build, Decision, DeliveryResult, EraseKind, HashKey, KeyUse, Recipient, StopCheck, Subject,
+    Decision, DeliveryResult, EraseKind, HashKey, KeyUse, Recipient, StopCheck, Subject,
     SubjectAddress, UnsubscribeLink, UnsubscribeSettings, UnsubscribeSettingsError,
 };
 
@@ -187,7 +187,7 @@ async fn a_link_works_after_a_new_address_new_secrets_and_a_new_hash_key() {
     // She moved, and agreed there.
     agreed(&bench, Some(ANN), "new@example.com", NEWS, None).await;
     let next = HashKey::new("address-2", KeyUse::Address, vec![b'z'; 32]).unwrap();
-    let mut how = settings(Build::Switch, 0);
+    let mut how = settings(0);
     how.unsubscribe = Some(UnsubscribeSettings::new(vec![b'v'; 32], LINK).unwrap());
     let new = started_with(
         bench.pool(),
@@ -267,7 +267,7 @@ async fn a_link_of_someone_deleted_still_stops_mail_and_brings_nothing_back() {
 #[ignore = "requires Postgres"]
 async fn the_link_secret_is_not_a_hash_key() {
     let bench = bench().await;
-    let mut how = settings(Build::Ready, 0);
+    let mut how = settings(0);
     how.unsubscribe = Some(UnsubscribeSettings::new(vec![b'a'; 32], LINK).unwrap());
     let error = started_with(
         bench.pool(),

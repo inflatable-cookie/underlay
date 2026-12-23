@@ -33,8 +33,6 @@ pub enum PaymentError {
     AccountUnknown,
     #[error("payments.event_unknown: there is no such event")]
     EventUnknown,
-    #[error("payments.event_not_claimed: call claim_event first, in the same transaction")]
-    NotClaimed,
     #[error("payments.status_unknown: a newer build stored a status this one does not know")]
     StatusUnknown,
     #[error("payments.wrong_isolation: call this in an open transaction that is read committed")]
@@ -45,10 +43,6 @@ pub enum PaymentError {
     ReasonMissing,
     #[error("payments.account_in_use: the account has a live payment or subscription")]
     AccountInUse,
-    #[error("payments.not_ready: settings leave payments with the product's own code")]
-    NotReady,
-    #[error("payments.hook_off: the product's own code still decides")]
-    HookOff,
     #[error("payments.payment_unknown: there is no such payment")]
     PaymentUnknown,
     #[error("payments.subscription_unknown: there is no such subscription")]
@@ -100,8 +94,6 @@ pub enum PaymentError {
     AccountUnchecked,
     #[error("payments.hook_failed: {0}")]
     Hook(HookError),
-    #[error("payments.handler_failed: {0}")]
-    Handler(HookError),
     #[error("payments.database: {0}")]
     Database(DatabaseError),
 }
@@ -119,14 +111,11 @@ impl PaymentError {
             Self::SecretUnchecked => "payments.secret_unchecked",
             Self::AccountUnknown => "payments.account_unknown",
             Self::EventUnknown => "payments.event_unknown",
-            Self::NotClaimed => "payments.event_not_claimed",
             Self::StatusUnknown => "payments.status_unknown",
             Self::WrongIsolation => "payments.wrong_isolation",
             Self::Busy => "payments.busy",
             Self::ReasonMissing => "payments.reason_missing",
             Self::AccountInUse => "payments.account_in_use",
-            Self::NotReady => "payments.not_ready",
-            Self::HookOff => "payments.hook_off",
             Self::PaymentUnknown => "payments.payment_unknown",
             Self::SubscriptionUnknown => "payments.subscription_unknown",
             Self::AlreadySubscribed => "payments.already_subscribed",
@@ -152,7 +141,6 @@ impl PaymentError {
             Self::StripeUnreadable => "payments.stripe_unreadable",
             Self::AccountUnchecked => "payments.account_unchecked",
             Self::Hook(_) => "payments.hook_failed",
-            Self::Handler(_) => "payments.handler_failed",
             Self::Database(_) => "payments.database",
         }
     }
@@ -317,8 +305,6 @@ pub enum PaymentSetupError {
     AccountUnchecked { account: AccountName },
     #[error("payments.schema: {0}")]
     Schema(#[from] crate::schema::SchemaCheckError),
-    #[error("payments.take_over: could not queue the events to read: {0}")]
-    TakeOver(PaymentError),
     #[error("payments.database: could not read or store the accounts")]
     Database(#[from] sqlx::Error),
 }
@@ -337,7 +323,6 @@ impl PaymentSetupError {
             Self::AccountLive { .. } => "payments.account_live",
             Self::AccountUnchecked { .. } => "payments.account_unchecked",
             Self::Schema(_) => "payments.schema",
-            Self::TakeOver(_) => "payments.take_over",
             Self::Database(_) => "payments.database",
         }
     }

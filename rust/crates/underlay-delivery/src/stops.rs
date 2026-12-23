@@ -15,12 +15,11 @@ use crate::delivery::{Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
-use crate::product::{DeliveryAlert, StopAdded};
 use crate::purposes::StoredPurposes;
 use crate::restore::is_held;
 use crate::words::{ErasureKind, SuppressionReason, SuppressionScope, SuppressionSource};
 
-/// The reason on a stop that another already covers. It is never copied back.
+/// The reason on a stop that another already covers.
 pub(crate) const MERGED: &str = "merged";
 /// The reason on a stop its owner lifted by agreeing again.
 pub(crate) const AGREED: &str = "agreed_again";
@@ -194,12 +193,8 @@ impl ReleaseReason {
 
 /// What was lifted.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-#[must_use = "lift the same stops in the product's old table"]
 pub struct Released {
     pub stops: Vec<Uuid>,
-    /// The keys of the same stops in the product's old table. Lift those too, in
-    /// this transaction.
-    pub old_keys: Vec<String>,
 }
 
 /// The address a stop is for.
@@ -246,16 +241,11 @@ pub(crate) struct NewStop<'a> {
     pub(crate) message: Option<Uuid>,
     /// `None` is now. A time in the future counts as now.
     pub(crate) stopped_at: Option<DateTime<Utc>>,
-    pub(crate) import_key: Option<&'a str>,
 }
 
 /// A stored stop, and whether it was there before.
 pub(crate) struct Kept {
     pub(crate) id: Uuid,
-    pub(crate) stopped_at: DateTime<Utc>,
-    pub(crate) old_key: Option<String>,
-    /// Part of an erasure, so nothing may put an address back.
-    pub(crate) erased: bool,
     pub(crate) repeated: bool,
 }
 
@@ -265,11 +255,31 @@ impl Delivery {
     /// A stop for a person whose records are being deleted is kept as a hash.
     pub async fn suppress(&self, conn: &mut PgConnection, stop: &Stop) -> DeliveryResult<()> {
         let entered = enter(conn, Isolation::ReadCommitted).await?;
-        let result = self.suppress_in(conn, stop).await;
+        let result = self.suppress_in(conn, stop, None).await;
         entered.leave(conn, result).await
     }
 
-    async fn suppress_in(&self, conn: &mut PgConnection, stop: &Stop) -> DeliveryResult<()> {
+    /// Record a historical stop in the caller's transaction with source
+    /// `import`. A later lift takes precedence. Future times count as now.
+    ///
+    /// Uses the same key, person, address and erasure locks as [`suppress`](Self::suppress).
+    pub async fn import_stop(
+        &self,
+        conn: &mut PgConnection,
+        stop: &Stop,
+        stopped_at: DateTime<Utc>,
+    ) -> DeliveryResult<()> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self.suppress_in(conn, stop, Some(stopped_at)).await;
+        entered.leave(conn, result).await
+    }
+
+    async fn suppress_in(
+        &self,
+        conn: &mut PgConnection,
+        stop: &Stop,
+        stopped_at: Option<DateTime<Utc>>,
+    ) -> DeliveryResult<()> {
         let canonical = CanonicalAddress::new(&stop.address)?;
         let keys = self.live_keys(conn).await?;
         let (person, mut erasure) = match stop.owner {
@@ -289,67 +299,48 @@ impl Delivery {
             erasure = erasure_of(conn, person).await?;
             lock_erasures(conn, erasure).await?;
         }
-        optional_purpose(conn, &stop.scope).await?;
+        let scopes = optional_purpose(conn, &stop.scope).await?;
+        let lookup = keys.address_lookup([&canonical]);
         // Late news about someone deleted names only the address. It cannot be told
         // from news about a contact who came back, and a hash stops both.
         let mut hash_only = erasure.is_some();
+        let mut erased = Erasures::none();
         if person.is_none() && erasure.is_none() {
-            let lookup = keys.address_lookup([&canonical]);
-            let erased = Erasures::given(conn, &lookup).await?;
+            erased = Erasures::given(conn, &lookup).await?;
             lock_erasures(conn, erased.ids()).await?;
             hash_only = !erased.is_empty();
             let late = stop.source == SuppressionSource::Event;
             erasure = erased.owner(stop.reason).filter(|_| late);
+        }
+        if let Some(at) = stopped_at {
+            let owners = erased.ids();
+            let whose = match (stop.reason, erasure.or(person)) {
+                (SuppressionReason::Unsubscribed, Some(owner)) => LiftOf::Owner(owner),
+                (SuppressionReason::Unsubscribed, None) => LiftOf::Nobody(&owners),
+                _ => LiftOf::Anyone,
+            };
+            if lifted_since(conn, &lookup, &scopes, stop.reason, whose, at).await? {
+                return Ok(());
+            }
         }
         let new = NewStop {
             at: At::Address(&canonical),
             address: (!hash_only).then_some(&stop.address),
             scope: stop.scope.clone(),
             reason: stop.reason,
-            source: stop.source,
+            source: stopped_at.map_or(stop.source, |_| SuppressionSource::Import),
             person: person.filter(|_| erasure.is_none()),
             erasure,
             message: None,
-            stopped_at: None,
-            import_key: None,
+            stopped_at,
         };
-        self.add_stop(conn, &keys, &new).await.map(drop)
-    }
-
-    /// Store a stop and tell the product, which may write its old table too.
-    pub(crate) async fn add_stop(
-        &self,
-        conn: &mut PgConnection,
-        keys: &LiveKeys<'_>,
-        new: &NewStop<'_>,
-    ) -> DeliveryResult<Kept> {
-        let kept = keep(conn, keys, new).await?;
-        let added = StopAdded {
-            id: kept.id,
-            address: new.address.filter(|_| !kept.erased).cloned(),
-            scope: new.scope.clone(),
-            reason: new.reason,
-            source: new.source,
-            person_id: new.person,
-            stopped_at: kept.stopped_at,
-            old_key: kept.old_key.clone(),
-            repeated: kept.repeated,
-        };
-        if let Some(old_key) = self.product.stop_added(conn, &added).await? {
-            if !attach_key(conn, kept.id, &old_key).await? {
-                let stop = kept.id;
-                self.product.alert(&DeliveryAlert::OldRowShared { stop });
-            }
-        }
-        Ok(kept)
+        keep(conn, &keys, &new).await.map(drop)
     }
 
     /// Whether anything here stops mail for this purpose: a stop, the person's own
     /// answer, or no answer where one is needed.
     ///
-    /// For a sender that is still the product's own. Call it in the transaction
-    /// that claims the message, and check the product's old table too: a stop in
-    /// either place counts.
+    /// Call it in the transaction that claims the message.
     ///
     /// It does not know whether a person ever proved the address. Send optional mail
     /// only to one they have, or anyone could sign up somebody else's.
@@ -765,49 +756,6 @@ pub(crate) async fn lock_erasures(
     Ok(())
 }
 
-/// Name a stop's row in the old table, unless it has one. A stop that is over
-/// gives the key up. `false` if another live stop has it.
-pub(crate) async fn attach_key(
-    conn: &mut PgConnection,
-    stop: Uuid,
-    old_key: &str,
-) -> DeliveryResult<bool> {
-    let own: Option<String> =
-        sqlx::query_scalar("SELECT import_key FROM delivery.suppression WHERE id = $1")
-            .bind(stop)
-            .fetch_one(&mut *conn)
-            .await?;
-    if own.is_some() {
-        return Ok(true);
-    }
-    let holder: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id, released_at IS NULL FROM delivery.suppression WHERE import_key = $1
-         FOR NO KEY UPDATE",
-    )
-    .bind(old_key)
-    .fetch_optional(&mut *conn)
-    .await?;
-    match holder {
-        Some((_, true)) => return Ok(false),
-        Some((holder, false)) => detach_key(conn, holder).await?,
-        None => {}
-    }
-    sqlx::query("UPDATE delivery.suppression SET import_key = $2 WHERE id = $1")
-        .bind(stop)
-        .bind(old_key)
-        .execute(conn)
-        .await?;
-    Ok(true)
-}
-
-pub(crate) async fn detach_key(conn: &mut PgConnection, stop: Uuid) -> DeliveryResult<()> {
-    sqlx::query("UPDATE delivery.suppression SET import_key = NULL WHERE id = $1")
-        .bind(stop)
-        .execute(conn)
-        .await?;
-    Ok(())
-}
-
 /// Whose lift counts, for [`lifted_since`].
 #[derive(Clone, Copy)]
 pub(crate) enum LiftOf<'a> {
@@ -817,7 +765,8 @@ pub(crate) enum LiftOf<'a> {
     Nobody(&'a [Uuid]),
 }
 
-/// Whether a stop like this was lifted at or after `at`, for any reason but these.
+/// Whether a stop like this was lifted at or after `at`. Merging live stops
+/// during erasure does not count as lifting them.
 pub(crate) async fn lifted_since(
     conn: &mut PgConnection,
     lookup: &Lookup,
@@ -825,7 +774,6 @@ pub(crate) async fn lifted_since(
     reason: SuppressionReason,
     whose: LiftOf<'_>,
     at: DateTime<Utc>,
-    not_for: &[&str],
 ) -> DeliveryResult<bool> {
     let (anyone, nobody, owners) = match &whose {
         LiftOf::Anyone => (true, false, &[][..]),
@@ -836,7 +784,7 @@ pub(crate) async fn lifted_since(
         "SELECT EXISTS (
              SELECT FROM delivery.suppression
              WHERE scope = ANY($1) AND reason = $2 AND released_at >= $3
-                 AND release_reason <> ALL($9)
+                 AND release_reason <> $9
                  AND ($4 OR CASE
                      WHEN $5 THEN person_id IS NULL
                          AND (erasure_id IS NULL OR erasure_id = ANY($6))
@@ -852,7 +800,7 @@ pub(crate) async fn lifted_since(
     .bind(owners)
     .bind(&lookup.keys)
     .bind(&lookup.hashes)
-    .bind(not_for)
+    .bind(MERGED)
     .fetch_one(conn)
     .await?)
 }
@@ -891,7 +839,7 @@ pub(crate) fn blocks(scope: &str, reason: &str, kind: MessageKind, purposes: &[&
 }
 
 /// The live stop this one would repeat, moved forward. `None` if there is none.
-pub(crate) async fn move_forward(
+async fn move_forward(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
     new: &NewStop<'_>,
@@ -905,7 +853,7 @@ pub(crate) async fn move_forward(
         }
         scopes => scopes?,
     };
-    let rows: Vec<(Uuid, DateTime<Utc>, Option<String>, bool)> = sqlx::query_as(
+    let rows: Vec<Uuid> = sqlx::query_scalar(
         "WITH live AS (
              SELECT id FROM delivery.suppression
              WHERE released_at IS NULL AND scope = ANY($1) AND reason = $2
@@ -919,7 +867,7 @@ pub(crate) async fn move_forward(
          SET stopped_at = greatest(
              stopped_at, least(coalesce($6, clock_timestamp()), clock_timestamp()))
          FROM live WHERE s.id = live.id
-         RETURNING s.id, s.stopped_at, s.import_key, s.erasure_id IS NOT NULL",
+         RETURNING s.id",
     )
     .bind(&scopes)
     .bind(new.reason.as_str())
@@ -929,16 +877,7 @@ pub(crate) async fn move_forward(
     .bind(new.stopped_at)
     .fetch_all(conn)
     .await?;
-    Ok(rows
-        .into_iter()
-        .min_by_key(|(id, ..)| *id)
-        .map(|(id, stopped_at, old_key, erased)| Kept {
-            id,
-            stopped_at,
-            old_key,
-            erased,
-            repeated: true,
-        }))
+    Ok(rows.into_iter().min().map(|id| Kept { id, repeated: true }))
 }
 
 /// Move the same owner's stop forward, or add one.
@@ -952,12 +891,9 @@ pub(crate) async fn keep(
             return Ok(kept);
         }
         // Another call can add the same row first. Then it is there to move.
-        if let Some((id, stopped_at)) = insert(conn, keys, new, None).await? {
+        if let Some(id) = insert(conn, keys, new).await? {
             return Ok(Kept {
                 id,
-                stopped_at,
-                old_key: new.import_key.map(str::to_owned),
-                erased: new.erasure.is_some(),
                 repeated: false,
             });
         }
@@ -966,24 +902,21 @@ pub(crate) async fn keep(
 }
 
 /// Add a row. `None` if the same live stop is already there.
-pub(crate) async fn insert(
+async fn insert(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
     new: &NewStop<'_>,
-    lifted: Option<&'static str>,
-) -> DeliveryResult<Option<(Uuid, DateTime<Utc>)>> {
+) -> DeliveryResult<Option<Uuid>> {
     let (key, hash) = new.at.stored(keys)?;
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_scalar(
         "INSERT INTO delivery.suppression
              (id, address, address_hash, address_key_id, scope, reason, source, person_id,
-              message_id, created_at, stopped_at, released_at, release_reason, import_key,
-              erasure_id)
+              message_id, created_at, stopped_at, erasure_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
              least(coalesce($10, clock_timestamp()), clock_timestamp()),
-             least(coalesce($10, clock_timestamp()), clock_timestamp()),
-             CASE WHEN $11::text IS NOT NULL THEN clock_timestamp() END, $11, $12, $13)
+             least(coalesce($10, clock_timestamp()), clock_timestamp()), $11)
          ON CONFLICT DO NOTHING
-         RETURNING id, stopped_at",
+         RETURNING id",
     )
     .bind(Uuid::now_v7())
     .bind(new.address.map(|address| &address.email))
@@ -995,15 +928,13 @@ pub(crate) async fn insert(
     .bind(new.person)
     .bind(new.message)
     .bind(new.stopped_at)
-    .bind(lifted)
-    .bind(new.import_key)
     .bind(new.erasure)
     .fetch_optional(conn)
     .await?)
 }
 
 /// Lift every live stop of one owner that matches, under every key. Rows merged
-/// into them are over too, so their old rows are lifted with them.
+/// into them get the same release time.
 pub(crate) async fn lift(
     conn: &mut PgConnection,
     lookup: &Lookup,
@@ -1013,7 +944,7 @@ pub(crate) async fn lift(
     by: Option<Uuid>,
     why: &str,
 ) -> DeliveryResult<Released> {
-    let mut rows: Vec<(bool, Uuid, Option<String>)> = sqlx::query_as(
+    let mut rows: Vec<(bool, Uuid)> = sqlx::query_as(
         "WITH found AS (
              SELECT id, released_at IS NOT NULL AS merged FROM delivery.suppression
              WHERE (released_at IS NULL OR release_reason = $8)
@@ -1027,7 +958,7 @@ pub(crate) async fn lift(
          UPDATE delivery.suppression s
          SET released_at = clock_timestamp(), released_by = $6, release_reason = $7
          FROM found WHERE s.id = found.id
-         RETURNING found.merged, s.id, s.import_key",
+         RETURNING found.merged, s.id",
     )
     .bind(scopes)
     .bind(reason)
@@ -1041,11 +972,10 @@ pub(crate) async fn lift(
     .await?;
     rows.sort_unstable();
     let mut released = Released::default();
-    for (merged, id, old_key) in rows {
+    for (merged, id) in rows {
         if !merged {
             released.stops.push(id);
         }
-        released.old_keys.extend(old_key);
     }
     Ok(released)
 }

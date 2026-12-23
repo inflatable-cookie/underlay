@@ -34,133 +34,51 @@ Behaviour is unchanged on Nightfire 0.7. Afterwards nothing outside
 `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`). That does not make `underlay/nightfire/*`
 work on Nightfire 1.0.
 
-## Adopting message delivery, step 1
+## Adopting message delivery
 
-Additive, and not yet in a release. To adopt it:
+Start with an empty database. Copy
+[`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql)
+into your migrations and apply the `underlay-jobs` migrations. The original delivery
+migration was edited before release. If you applied an earlier unreleased copy, replace it
+and rebuild your disposable database. A live-system move needs its own design.
 
-1. Copy
-   [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql)
-   into your migrations. It only adds a `delivery` schema and is safe to run twice.
-2. If you embed migrations, make sure the build you would roll back to accepts one it does
-   not know (`set_ignore_missing(true)` in SQLx).
-3. Call `underlay_delivery::check_schema` at start-up.
-4. If you use Postmark, replace your adapter with `PostmarkAdapter`. Errors from `send`
-   carry Postmark's code but not its text, which can quote the recipient.
-5. Build your streams with `MailStreams::start` before any worker runs, and raise the
-   alerts it returns. Set `must_be_test` everywhere outside production, or `not_checked`
-   for a local mail catcher. There is no default.
+1. Start `MailStreams` with `must_be_test` outside production, or `not_checked` for a local
+   mail catcher. Raise the alerts it returns. For SES, use a configuration set per stream.
+   The service set must suppress only `BOUNCE`, and the key needs `ses:GetConfigurationSet`.
+2. Make and retain three secrets of at least 32 random bytes for `address`, `dedupe` and
+   `event`. Keep each for as long as a backup could need it.
+3. Implement `DeliveryProduct` with a versioned purpose list, `has_template`, `render`
+   and `check`. Give a message the same rendered content on every attempt. Call
+   `Delivery::start` with the streams, keys and `SendSettings` before starting workers.
+4. Call `register_jobs` in each worker and schedule `sweep_task()`. Call `queue` in the
+   transaction for the change being reported. Send codes through `CodeMailer` for
+   `underlay_auth::accounts`, or call `send_code` after commit. Never retry a code on
+   your own after `Unknown`.
+5. Check provider webhooks with `PostmarkEvents`, `ResendEvents` or `SesEvents`, then
+   call `record_event` for service mail. SNS topics must use `SignatureVersion` 2.
+   Call `suppress` to add a stop and `release` for support. Take your account row first.
+   Call `lock_recipients` first within Delivery when the transaction covers several recipients.
+6. On deletion, call `subject_addresses` and `forget_person` and save the receipts.
+   Include `export_subject` in your export. Give an address its time with
+   `SubjectAddress::theirs` only when staff have confirmed when this person alone held it.
+   Export uses those same times. Its `others` flag tells staff something was left out.
 
-SES needs a configuration set for each stream. The one for service mail must set its own
-suppression reasons to `BOUNCE` only, and the credentials need `ses:GetConfigurationSet`.
+After a restore, raise the restore number before any process starts. Run lost erasures
+again, then `recover_stops`, then `release_after_restore` per kind. Waiting messages of
+that kind end as `unknown`. Campaign senders must treat `StopCheck::Held` as “not now”.
 
-Check with `effigy rust:test:db -- -p underlay-delivery`. Way back: the previous build,
-leaving the empty tables. Rules:
-[contract 061](../knowledge/contracts/061-message-delivery-and-consent.md).
-
-## Adopting message delivery, step 2a: stops and events
-
-Additive, and not yet in a release. It sends nothing: your own senders stay. Adopt all of
-it in one build, so that no stop lives in one place only.
-
-1. Make three secrets of at least 32 random bytes, for `address`, `dedupe` and `event`
-   hashes. Keep each for as long as a backup could need it. Losing one turns off old stops.
-2. Implement `DeliveryProduct`: your purpose list, `changed`, `stop_added` to write your
-   own stop table in the same transaction, and `alert`.
-3. Call `Delivery::start` after `MailStreams::start` and before any worker runs. It makes
-   the `check_schema` and `check_keys` calls for you.
-4. Next, at every start, pass all your own stop rows to `copy_stops`, lifted ones included.
-   Then run `stops_to_copy_back` and `stop_copied` until nothing new comes back, passing
-   the last lift's time as the next `lifted_since`.
-5. In every sender, call `check_stops` in the transaction that claims the message, and
-   check your own table too. A stop in either place counts. Do not send after an error.
-6. Replace every write to your stop table: `suppress` to add, `release` for support, and
-   `record_consent` from [step 3](#adopting-message-delivery-step-3-consent-and-unsubscribe)
-   when someone turns mail on again. In the same transaction, lift the `old_keys` they
-   return in your own table.
-7. Check webhooks with `PostmarkEvents`, `ResendEvents` or `SesEvents`. SNS topics must
-   use `SignatureVersion` 2. Keep your own matching and your own record of events seen, and
-   call `suppress` for a new hard bounce, complaint or unsubscribe. Do not call
-   `record_event` yet: it matches messages stored here, and there are none until step 2b.
-8. On deletion, call `subject_addresses`, then `forget_person`, and save its receipts. Give
-   an address its time with `SubjectAddress::theirs` only when staff have confirmed when
-   this person alone held it. Without one, rows that name nobody are left alone. Turn
-   each withdrawal in your own tables into a stop with `suppress`, naming the erasure. Clear
-   your own tables in the same transaction. Add `export_subject` to your export, with the
-   same times. Its `others` flag tells staff that something was left out.
-
-After restoring a backup, run lost erasures again and then `recover_stops`, before your own
-senders start. The restore hold comes with step 2b.
-
-**Locks.** Take your account row before any of these calls. If one transaction covers
-several people or addresses, call `lock_recipients` with all of them first.
-
-Way back: the previous build, once `stops_to_copy_back` lists nothing and its `only_here`
-is 0. That counts stops kept only as a hash, which the previous build would not see.
+Leave SMTP `with_resend_refusing_duplicates` off until a test account proves it refuses
+duplicates. Before changing to another provider account with it on, stop workers and
+let open attempts finish.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
+[Contract 061](../knowledge/contracts/061-message-delivery-and-consent.md)
 
-## Adopting message delivery, step 2b: service mail
+### Consent and unsubscribe
 
-Not yet in a release. It changes 2a's API: `Delivery::start` takes `SendSettings`, and
-`DeliveryProduct` needs `has_template`, `render` and `check`. No new migration, but
-`underlay-jobs` tables must be there. The service stream must support `deliver`. Adopt it in
-two builds.
-
-**Ready**, still queuing the old way:
-
-1. Start with `Build::Ready` and the restore number. Call `register_jobs`, and schedule
-   `sweep_task`. Without the sweep, a lost job or crashed send is never settled.
-2. In the old code, call `lock_recipients` before locking its row. Call `record_old_send`
-   where it queues and at each result, and `check_old_send` before every try. Add
-   the old row only if `new` is true. Send only on `Send`, and give the provider that message
-   ID. On `Wait` keep the row for later, and on `Close` close it. Build the key exactly as you will for
-   `queue`.
-3. Report `Refused` only when the provider certainly did not take it. Anything else is
-   `Unclear`. An `Unclear` message is never sent again.
-4. In `queued`, write the key to the old outbox as sent, over whatever is there.
-5. Send codes with `send_code`, after commit, or through `CodeMailer` if you use
-   `underlay_auth::accounts`; it also sends the notice that an address was verified. It
-   works in both builds. On public pages reply
-   without waiting for it. Never send again by itself after `Unknown`.
-6. Move from `suppress` to `record_event` for provider events about service mail. Keep
-   matching campaign events yourself, and call `suppress` for them, until step 4. Pass `accepted_as` with old
-   sends, or their later bounces are kept only as a hash and close the way back.
-7. In `check`, skip an address that your own stop table stops. The previous build may still
-   be adding to it.
-8. At each start, copy stops both ways as in 2a, then pass at least 30 days of old sends to
-   `copy_old_sends`, finished ones included.
-
-**Between them,** make sure no process of the previous build is left. Then run `finish_copy`
-from Ready. It takes a minute. A product with no old outbox runs it too, returning 0.
-
-**Switch** queues with `queue`, in the same transaction as the change it reports. Keep the
-old sender until its messages are finished. `render` must give the same content each time.
-
-**After restoring a backup,** raise the restore number before any process starts. Run lost
-erasures and `recover_stops`, then `release_after_restore` for each kind. Waiting messages of
-that kind end `unknown`. Campaign senders must treat `StopCheck::Held` as "not now".
-
-**Way back.** From Switch, deploy Ready; it sends what is queued. From Ready, copy stops
-back, stop every process, run `prepare_way_back`, and deploy the previous build at once. It
-refuses while messages are unfinished or stops are uncopied, and for good once any stop is
-kept only as a hash.
-
-**Resend over SMTP:** leave `with_resend_refusing_duplicates` off until a test account has
-shown that it refuses a duplicate. Before changing to another provider account with it on,
-stop the workers and let open attempts finish.
-
-Check with `effigy rust:test:db -- -p underlay-delivery`.
-
-## Adopting message delivery, step 3: consent and unsubscribe
-
-Not yet in a release. No new migration. It changes the API of 2a and 2b:
-
-- `agreed_again` is gone. Use `record_consent`.
-- `SendSettings` needs `unsubscribe`, and `forget_person` a keep date for consent. `None`
-  deletes consent records with the person.
-- `EraseKind::ALL` is gone, because `Consent` carries that date.
-- `check_stops` answers `NoConsent` for a `NeedsConsent` purpose until there is a yes here.
-  **If an older system holds choices, import them before you send any optional mail.**
+For optional mail, set `SendSettings::unsubscribe`. For deletion, pass the optional
+consent keep date to `forget_person`. Pass `None` to delete consent with the person.
+`check_stops` answers `NoConsent` for a `NeedsConsent` purpose until there is a yes here.
 
 1. Make one more secret of at least 32 random bytes, for links. Pass it with the address of
    your unsubscribe page in `UnsubscribeSettings`. Changing it later breaks no link.
@@ -191,155 +109,70 @@ Not yet in a release. No new migration. It changes the API of 2a and 2b:
 
 **Choices from an older system.** Call `import_choice` for each, newest first for each person,
 with its own date and a key that never changes. Use a different key for each purpose. Leave out what is not known. A withdrawal
-becomes a stop too. For an old unsubscribe from everything, call `suppress` with
-`Stop::unsubscribed_from_all`. A yes for someone who was deleted is refused.
+becomes a stop too. For a historical stop, including an unsubscribe from everything,
+call `import_stop` with the stop and its original time. It marks newly recorded stops
+as `import` and respects a later lift. Both import calls use your transaction. Import
+choices before sending optional mail. A yes for someone who was deleted is refused.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 
-## Adopting payment events, step 1
+## Adopting payment events
 
-Additive, and not yet in a release. Do not pin it before Review A in
-[contract 062](../knowledge/contracts/062-payment-event-intake.md#security-review) has
-passed. Your own handler still decides what happens to a payment. To adopt it:
+Start with an empty database. Copy
+[`0001_create_payment_tables.sql`](../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql)
+into your migrations and apply the `underlay-jobs` migrations. The original payment
+migration was edited before release. If you applied an earlier unreleased copy, replace it
+and rebuild your disposable database. A live-system move needs its own design.
 
-1. Copy
-   [`0001_create_payment_tables.sql`](../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql)
-   into your migrations. It only adds a `payment` schema and is safe to run twice. Make sure
-   the build you would roll back to accepts a migration it does not know
-   (`set_ignore_missing(true)` in SQLx).
-2. Check which Stripe account and mode each environment's key belongs to. Set `must_be_live`
-   in production and `must_be_test` everywhere else. A development machine that holds a live
-   key will not start.
-3. If you use a restricted key, give it `balance_read` and `event_read` for this step, and
-   start with it somewhere safe first.
-4. Call `Payments::start` before any worker runs or request is served. Give it an
-   `AlertSink` that reaches staff, and your audit table.
-5. List in `product_kinds` every other event kind your handler acts on, such as
-   `payout.paid` or `invoice.upcoming`. A kind in neither list never reaches it. Start-up
-   refuses one that Underlay already handles.
-6. Move your handler behind `EventHandler`. Do its work on the connection it is given, do not
-   commit, and return `Ok` for a kind that needs nothing.
-7. Delete your signature code, test signer and key checks.
+1. Choose the Stripe account and mode for each environment. Use `must_be_live` in
+   production and `must_be_test` elsewhere. Give a restricted key read access for balance,
+   events and the Stripe objects your product uses. See the
+   [account guard](../knowledge/contracts/062-payment-event-intake.md#start-up).
+2. Implement `PaymentProduct`. Set access from the current view using `kept()`, so a
+   refund or dispute counts even if the payment is settled. The callback can be called
+   again with the same facts. For `Why::Restore`, put access right without sending a receipt.
+3. Put the product in `PaymentSettings::product`. Call `Payments::start` before serving
+   requests or starting workers. Give it an audit table and an `AlertSink` that reaches
+   staff. Register the job handlers in every worker and schedule `sweep_task()`.
+4. Pass the Stripe signature header and the exact body to `receive`, or mount
+   `receive_request` with the `axum` feature. Answer 200 after the event and its job are
+   stored. Keep the body out of logs and storage.
+5. Call `expect` in your own transaction before locking or changing your existing rows,
+   then `may_ask` before asking Stripe. Use the returned keys and
+   `PAYMENT_ID_METADATA`. Call `attach` where applicable and use `find_asked` if the
+   ask's result is uncertain. Follow the [asking rules](../knowledge/contracts/062-payment-event-intake.md#ask).
+6. Use `payment_by_stripe_id` to find the payment linked to a Stripe object in that account.
+   An event about an unrecognised payment still gets recorded. Staff can review its
+   unmatched flag and use `match_record` when they know which record it belongs to.
+7. Call `forget_person` in the deletion transaction and include `export_person` in your
+   export. After a restore, raise the same restore number used by Delivery before
+   starting any process. Reconcile payments before lifting the hold.
 
-```rust
-struct OldHandler;
+Keep test payments in Stripe's test mode until the relevant cases pass the
+[invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate).
+Use the `testing` feature's `ScriptedStripe` and `EventSigner` in tests.
+Check with `effigy rust:test:db -- -p underlay-payments`. To test without subscriptions,
+run `oxide test -p underlay-payments --no-default-features --lib --tests -- --ignored --test-threads=1`.
 
-#[async_trait]
-impl EventHandler for OldHandler {
-    async fn handle(
-        &self,
-        conn: &mut PgConnection,
-        event: &StoredEvent,
-        body: &[u8],
-    ) -> Result<(), HookError> {
-        match event.kind.as_str() {
-            "checkout.session.completed" => fulfil_order(conn, body).await,
-            _ => Ok(()),
-        }
-    }
-}
+### Subscriptions
 
-async fn stripe_events(State(app): State<App>, request: Request) -> PaymentResult<()> {
-    receive_request(&app.payments, &app.stripe_account, request, &OldHandler).await
-}
-```
+Leave the feature off when the app has no subscriptions. A subscription payment is
+then recorded as unmatched. Before the first sale:
 
-The route must be public and get the body exactly as Stripe sent it. `body` holds personal
-data, so do not store or log it. If your handler cannot work on that connection, keep its own
-duplicate check.
-
-Use the `testing` feature's `ScriptedStripe` and `EventSigner` in your tests, never a real
-key. Check with `effigy rust:test:db -- -p underlay-payments`. Way back: the previous build,
-leaving the tables.
-
-## Adopting payment events, step 2
-
-Payments, refunds and disputes. Adopt it after step 1, in two builds. Do not pin it before
-the step 2 part of Review A in
-[contract 062](../knowledge/contracts/062-payment-event-intake.md#security-review) has
-passed. No migration is needed.
-
-**Compile changes for a step 1 adopter:** `PaymentSettings` has a `stage`, and `Stage::Receive`
-keeps step 1's behaviour. `PaymentError::Database` now holds a `DatabaseError`, which prints
-only the SQLSTATE; `into_source` gives the original. `claim_event` refuses a connection with no
-open transaction.
-
-**Build 1, Ready.** Your old code still decides.
-
-1. Give a restricted key the
-   [permissions](../knowledge/contracts/062-payment-event-intake.md#start-up) for this step.
-2. Implement `PaymentProduct`. Set your rows from `change.now`, and send a receipt only when
-   your own row changes and `why` is not `Restore`. Decide access with `is_settled()` and
-   `kept()`. Return `Flag` for something that will never work, and an error only for what may pass.
-3. Set `Stage::Ready`. Call `register_jobs` in every worker, and schedule `sweep_task()`.
-4. `import` every old payment. Running it again is safe.
-5. For a new payment call `expect` in the order's transaction, then `may_ask`. Take
-   `for_call` just before each Stripe call and pass it as the idempotency key. Put the payment ID
-   under `PAYMENT_ID_METADATA` on every object you make, then `attach` the one that takes the
-   money. On `payments.look_first`, call `find_asked`.
-6. Leave recovery links off on checkouts. Underlay does not follow them. Money that comes through
-   one is stored and alerts, but the record could be asked for again meanwhile.
-7. Call `forget_person` where you delete an account, before its row goes.
-8. Compare `list_payments` with your own rows.
-9. Check whether you may start Switch, as below.
-
-**Some apps may not start Switch yet.** We have not confirmed how Stripe reports an invoice paid
-outside Stripe, one paid by customer credit, or a credit note before or after payment. If you
-sell by invoice, issue credit notes, take invoice payments outside Stripe or use customer credit,
-stay in Ready until the
-[invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate) is open. You do
-not need to test this yourself. If you use none of these, carry on. If you take no real money yet,
-you may start Switch now, but take none until the gate is open.
-
-To check, first clear what `moving()` counts as `unread`, then page through `list_payments`. A
-payment with one of these shapes always has an `Invoice` in its `objects`. `paid_outside`,
-`credit`, `credited_back` and the `credit_note` flag suggest which shape it is, but rest on the
-same unconfirmed reports, so go by the invoice.
-
-**Build 2, Switch.** Only if the invoice gate lets you. Stop every Ready process first, and ship
-nothing else with it.
-
-1. Run the import again, then set `Stage::Switch`.
-2. Watch `moving()`. The hook stays off while `unread` is above 0. List those events with
-   `EventFilter::unread`, and `replay` them. Use `accept_unread` only for one that no longer
-   matters: an unread refund would give access back.
-3. Keep writing the rows your old code reads, so that you can go back.
-
-**Way back:** from Switch to Ready, never further in one step. From Ready to the step 1 build
-once `moving()` says `unfinished` is 0.
-
-**After a restore,** raise the restore number before any process starts. `expect` and `may_ask`
-refuse until staff call `lift_hold`. Send no refunds while `is_held`. Until step 4 there is no
-catch-up, so resend missed events from Stripe's dashboard before lifting it.
-
-## Adopting payment events, step 3
-
-Subscriptions. **If you have none, leave the `subscriptions` feature off.** The one change for a
-step 2 adopter is to remove `old_subscriptions` from `Product`. A subscription's payment is then
-recorded as unmatched.
-
-Otherwise turn it on before you sell your first one, in `Stage::Switch`. An app with no live data can
-start there on an empty database, with steps 2 and 3 together. Do not pin it before the step 3 part of
-Review A in [contract 062](../knowledge/contracts/062-payment-event-intake.md#security-review) has
-passed, and take no real money for a subscription before the
-[invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate) opens.
-
-Underlay does not bring over subscriptions you already sold. If you have any, ask first.
-
-1. Turn on the feature, and copy
+1. Enable `subscriptions` and copy
    [`0002_create_subscription_tables.sql`](../../rust/crates/underlay-payments/migrations/0002_create_subscription_tables.sql)
-   into your migrations. It only adds, and is safe to run twice. If you were already in Switch,
-   watch `moving()` as in step 2: the hook waits for every subscription event your code finished.
-2. Give a restricted key `subscription_read`.
-3. Implement `subscription_changed`.
-4. For a new one, call `expect_subscription` and `may_ask_subscription` as you do for a payment. Put
-   its ID under `SUBSCRIPTION_ID_METADATA` in the checkout's `metadata` **and** in
-   `subscription_data.metadata`. There is nothing to attach. Make one checkout for each ask. One with
-   no ID of ours alerts as `unmatched`: give it a record with `match_subscription`.
-5. Before `forget_person`, cancel the person's subscriptions at Stripe and call
-   `refresh_subscription`. Expire an open checkout and call `find_asked_subscription`. It refuses
-   while one can still charge.
-6. If you use the privacy register, use `payments_with_subscriptions()` in place of `payments()`.
+   into your migrations. Give a restricted key `subscription_read`.
+2. Implement `subscription_changed`. Call `expect_subscription` and
+   `may_ask_subscription` as you would for a payment. Put the ID under
+   `SUBSCRIPTION_ID_METADATA` in both checkout and subscription metadata. Make one
+   checkout per ask. Use `match_subscription` to give an unmatched subscription a record.
+3. Before `forget_person`, cancel the person's subscriptions in Stripe and call
+   `refresh_subscription`. Expire any open checkout and call `find_asked_subscription`.
+   Erasure refuses while a subscription can still charge.
+4. If you use the privacy register, use `payments_with_subscriptions()` in place of
+   `payments()`. Wait for the subscription cases in the
+   [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate)
+   before taking real money.
 
 **In `subscription_changed`:**
 

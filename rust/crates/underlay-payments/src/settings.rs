@@ -13,8 +13,6 @@ use underlay_db::audit::AuditTable;
 use underlay_db::{DeleteGuard, RestoreNumber};
 
 use crate::error::PaymentSetupError;
-use crate::event;
-use crate::receive::EventHandler;
 use crate::stripe::STRIPE_CALL_TIME;
 use crate::view::PaymentProduct;
 use crate::words::Mode;
@@ -148,46 +146,13 @@ impl fmt::Debug for AccountSettings {
     }
 }
 
-/// How far the product has moved its payments over. Take the three in turn, and
-/// stop every process of one before starting the next. To go back from
-/// [`Switch`](Self::Switch), go to [`Ready`](Self::Ready), never further.
-#[derive(Debug, Clone)]
-pub enum Stage {
-    /// Only store events. The product's own code does the rest.
-    Receive,
-    /// Read and record payments too, beside the product's own code, which still
-    /// decides. The hook is off.
-    Ready(Product),
-    /// The hook decides. It stays off until every event the old code finished
-    /// has been read: see [`Payments::moving`](crate::Payments::moving).
-    Switch(Product),
-}
-
-/// What the product supplies from [`Stage::Ready`] on.
-#[derive(Clone)]
-pub struct Product {
-    pub hook: Arc<dyn PaymentProduct>,
-    /// The product's own handler. It finishes events in [`Stage::Ready`].
-    pub old_handler: Arc<dyn EventHandler>,
-}
-
-impl fmt::Debug for Product {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Product").finish_non_exhaustive()
-    }
-}
-
 /// Everything [`Payments::start`](crate::Payments::start) checks.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PaymentSettings {
     pub accounts: Vec<AccountSettings>,
-    pub stage: Stage,
+    pub product: Arc<dyn PaymentProduct>,
     /// Raised at every restore of the database. The same one messages use.
     pub restore_number: RestoreNumber,
-    /// Event kinds that only the product's own handler uses, such as
-    /// `payout.paid`. A kind in neither this list nor Underlay's is ignored,
-    /// and the handler never sees it.
-    pub product_kinds: Vec<String>,
     /// Where changed keys and secrets, and what staff do, are written down.
     pub audit: AuditTable,
     /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
@@ -195,17 +160,19 @@ pub struct PaymentSettings {
     pub delete_guard: Option<Arc<dyn DeleteGuard>>,
 }
 
+impl fmt::Debug for PaymentSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PaymentSettings")
+            .field("accounts", &self.accounts)
+            .field("restore_number", &self.restore_number)
+            .field("audit", &self.audit)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PaymentSettings {
     pub(crate) fn check(&self) -> Result<(), PaymentSetupError> {
         let problem = |problem| Err(PaymentSetupError::Settings { problem });
-        for kind in &self.product_kinds {
-            if !event::is_plain_kind(kind) {
-                return problem("an event kind for the product is not a Stripe event kind");
-            }
-            if event::is_ours(kind) {
-                return problem("an event kind for the product is one Underlay handles");
-            }
-        }
         let mut names = HashSet::new();
         let mut secrets: Vec<&HmacSecret> = Vec::new();
         for account in &self.accounts {

@@ -5,12 +5,8 @@
 //! the schema, every key and every account, and is the only way to get a
 //! [`Payments`].
 //!
-//! [`Stage`] says how far a product has moved its payments over. In
-//! [`Stage::Receive`] its own handler decides what happens to a payment:
-//! [`Payments::receive_with`] stores the event, then runs that handler once, in
-//! one transaction. From [`Stage::Ready`] on, jobs read each payment from Stripe
-//! and record it, and in [`Stage::Switch`] they tell the product through
-//! [`PaymentProduct`].
+//! [`Payments::receive`] checks and stores an event, and queues a job in the
+//! same transaction. Jobs read Stripe and apply what they find through [`PaymentProduct`].
 //!
 //! An event only says that something changed. What Stripe says now is what is
 //! true, so late, repeated and reordered events end the same way.
@@ -28,7 +24,6 @@ mod figures;
 mod hold;
 mod jobs;
 mod locks;
-mod moving;
 mod objects;
 mod people;
 mod picture;
@@ -52,7 +47,7 @@ mod view;
 mod web;
 mod words;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -66,15 +61,12 @@ pub use ask::{AskKey, Asked, ExpectedPayment, PAYMENT_ID_METADATA};
 pub use error::{DatabaseError, HookError, PaymentError, PaymentResult, PaymentSetupError};
 pub use event::MAX_EVENT_BYTES;
 pub use jobs::sweep_task;
-pub use moving::Moving;
-pub use people::{ErasureId, ErasureReceipt, Imported, ImportedPayment, PersonPayments};
-pub use receive::{EventHandler, EventId, Received, StoredEvent};
+pub use people::{ErasureId, ErasureReceipt, PersonPayments};
+pub use receive::EventId;
 #[cfg(feature = "subscriptions")]
 pub use schema::SUBSCRIPTION_TABLES_SQL;
 pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL};
-pub use settings::{
-    AccountMustBe, AccountName, AccountSettings, PaymentSettings, Product, Stage, UnknownMustBe,
-};
+pub use settings::{AccountMustBe, AccountName, AccountSettings, PaymentSettings, UnknownMustBe};
 pub use staff::{Actor, EventFilter, EventPage, EventRow, PaymentFilter, PaymentPage};
 pub use start::{retire_account, retire_closed_account};
 pub use stripe::{STRIPE_API_VERSION, STRIPE_CALL_TIME};
@@ -111,9 +103,8 @@ pub struct Payments {
 struct Inner {
     pool: PgPool,
     accounts: HashMap<AccountName, LiveAccount>,
-    stage: Stage,
+    product: Arc<dyn PaymentProduct>,
     restore_number: RestoreNumber,
-    product_kinds: HashSet<String>,
     audit: AuditTable,
     delete_guard: Option<Arc<dyn DeleteGuard>>,
     alerts: Arc<dyn AlertSink>,
@@ -143,44 +134,6 @@ impl Payments {
         accounts
             .find(|(_, account)| account.id == id)
             .ok_or(PaymentError::AccountUnknown)
-    }
-
-    /// What the product supplied, once it has moved its payments over.
-    fn product(&self) -> PaymentResult<&Product> {
-        match &self.inner.stage {
-            Stage::Receive => Err(PaymentError::NotReady),
-            Stage::Ready(product) | Stage::Switch(product) => Ok(product),
-        }
-    }
-
-    fn switched(&self) -> Option<&Product> {
-        match &self.inner.stage {
-            Stage::Switch(product) => Some(product),
-            Stage::Receive | Stage::Ready(_) => None,
-        }
-    }
-
-    /// Do we read and record subscriptions? Without the feature, never.
-    fn takes_subscriptions(&self) -> bool {
-        rows::HAS_SUBSCRIPTIONS && self.product().is_ok()
-    }
-
-    /// The events that a job of ours reads, as SQL.
-    fn owned(&self) -> &'static str {
-        if self.takes_subscriptions() {
-            "object_id IS NOT NULL"
-        } else {
-            "object_id IS NOT NULL AND kind NOT LIKE 'customer.subscription.%'"
-        }
-    }
-
-    /// The events that old code finished and that we have not read, as SQL.
-    fn unread(&self) -> String {
-        let owned = self.owned();
-        format!(
-            "status = 'applied' AND settled_at IS NULL AND {owned}
-             AND coalesce(reason, '') <> 'accepted'"
-        )
     }
 
     /// Write down who did something, and why.

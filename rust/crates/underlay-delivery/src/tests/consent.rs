@@ -15,7 +15,7 @@ use super::product::{
 };
 use super::stops::suppress;
 use crate::{
-    AddressProof, AgreedBy, Build, Channel, ConsentChange, ConsentEntry, Decision, Delivery,
+    AddressProof, AgreedBy, Channel, ConsentChange, ConsentEntry, Decision, Delivery,
     DeliveryResult, EraseKind, EventKind, Purpose, PurposeList, PurposeRule, PurposeShape,
     Recipient, Released, Stop, StopCheck, StopOwner, Subject, SubjectAddress, SuppressionSource,
     WithdrawnBy, Wording, WordingRef,
@@ -112,7 +112,7 @@ pub(super) async fn history(bench: &Bench, person: Option<Uuid>, to: &str) -> Ve
 
 /// The same product with one more purpose, which needs no yes.
 async fn with_tips(bench: &Bench) -> Delivery {
-    let mut acme = Acme::new(false);
+    let mut acme = Acme::new();
     let rule = PurposeShape::optional(PurposeRule::AllowedUntilStopped, &[Channel::Email]);
     let needs = || PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
     acme.list = PurposeList::new(
@@ -584,7 +584,7 @@ async fn a_record_kept_as_evidence_names_nobody_answers_nothing_and_goes_on_its_
         .await;
     // Its owner is not known any more, so anyone's hold keeps it.
     for (held_class, left) in [("delivery.consent", 1), ("delivery.stops", 0)] {
-        let mut settings = settings(Build::Switch, 0);
+        let mut settings = settings(0);
         settings.delete_guard = Some(Arc::new(Holds(held_class, vec![])));
         let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
         let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
@@ -704,7 +704,7 @@ async fn an_answer_holds_under_every_name_of_its_purpose() {
     let at = ago(5);
     let imported = |purpose| choice_at("old", Some(ANN), purpose, Decision::Granted, at);
     assert!(import(&bench, &imported("newsletter")).await.unwrap());
-    let mut acme = Acme::new(false);
+    let mut acme = Acme::new();
     let needs = || PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
     acme.list = PurposeList::new(
         2,
@@ -721,7 +721,7 @@ async fn an_answer_holds_under_every_name_of_its_purpose() {
         held(None),
         Arc::new(Acme {
             list: purposes(1),
-            ..Acme::new(false)
+            ..Acme::new()
         }),
         ProviderStops::NotSupported,
     )

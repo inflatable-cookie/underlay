@@ -58,19 +58,16 @@ impl Payments {
     ///
     /// Refuses a blank reason and an unknown event.
     pub async fn replay(&self, event: EventId, by: Actor, reason: &str) -> PaymentResult<()> {
-        self.product()?;
         check_reason(reason)?;
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
-        // One that old code finished but we gave up reading keeps its status.
         let event_id: Option<String> = sqlx::query_scalar(
             "UPDATE payment.provider_event
-             SET status = CASE WHEN status = 'stuck' THEN 'received' ELSE status END,
+             SET status = 'received',
                  reason = NULL, settled_at = NULL, attempts = 0, next_attempt_at = now(),
                  updated_at = now()
              WHERE id = $1 AND object_id IS NOT NULL
-                 AND (status = 'stuck' OR (status = 'applied' AND settled_at IS NULL
-                     AND next_attempt_at IS NULL))
+                 AND status = 'stuck'
              RETURNING event_id",
         )
         .bind(event)
@@ -112,7 +109,6 @@ impl Payments {
         by: Actor,
         reason: &str,
     ) -> PaymentResult<PaymentView> {
-        self.product()?;
         self.note(id, by, "payments.payment_refreshed", reason)
             .await?;
         let mut conn = self.inner.pool.acquire().await?;
@@ -144,10 +140,8 @@ impl Payments {
     /// # Errors
     ///
     /// Refuses a blank reason, a payment never read from Stripe
-    /// ([`PaymentError::LookFirst`]), and a hook that is off
-    /// ([`PaymentError::HookOff`]).
+    /// ([`PaymentError::LookFirst`]).
     pub async fn tell_again(&self, id: PaymentId, by: Actor, reason: &str) -> PaymentResult<()> {
-        self.product()?;
         self.note(id, by, "payments.payment_told_again", reason)
             .await?;
         self.tell_now(id, true).await
@@ -170,7 +164,6 @@ impl Payments {
         by: Actor,
         reason: &str,
     ) -> PaymentResult<()> {
-        self.product()?;
         check_reason(reason)?;
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
@@ -231,7 +224,6 @@ impl Payments {
     ) -> PaymentResult<()> {
         flag_all(rows);
         let before = rows::load(conn, rows.keys().copied(), Lock::No).await?;
-        let hook = self.hook(conn, live.id).await?;
         for (id, row) in rows.iter_mut() {
             let is_same = (before.get(id)).is_some_and(|old| old.told_facts() == row.told_facts());
             if is_same {
@@ -239,9 +231,7 @@ impl Payments {
             }
             row.version += 1;
             rows::save(conn, row).await?;
-            if let Some(product) = hook {
-                self.tell(conn, live, product, row, why).await?;
-            }
+            self.tell(conn, live, row, why).await?;
         }
         Ok(())
     }

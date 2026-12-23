@@ -16,8 +16,8 @@ use super::product::{address, bench, committed, event, settings, started_with, B
 use super::stops::suppress;
 use crate::export::EXPORTED;
 use crate::{
-    Build, DeliveryError, EraseKind, ErasureReceipt, EventKind, FoundBy, Stop, StopCheck,
-    StopOwner, Subject, SubjectAddress, SubjectExport, SuppressionSource,
+    DeliveryError, EraseKind, ErasureReceipt, EventKind, FoundBy, Stop, StopCheck, StopOwner,
+    Subject, SubjectAddress, SubjectExport, SuppressionSource,
 };
 
 const SHARED: &str = "shared@example.com";
@@ -648,9 +648,7 @@ async fn every_column_is_exported_or_left_out_for_a_reason() {
             (_, column) if column.ends_with("_hash") || column.ends_with("_key_id") => {
                 Some("a hash or its key; the row says one is kept")
             }
-            ("suppression" | "consent_record", "import_key") => {
-                Some("an ID of the product's own table")
-            }
+            ("consent_record", "import_key") => Some("an ID of the product's own table"),
             ("suppression", "released_by") => Some("staff; says support instead"),
             _ => None,
         };
@@ -721,7 +719,7 @@ async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
             ("delivery.consent", keep_for_a_day),
             ("delivery.tokens", EraseKind::Tokens),
         ] {
-            let mut settings = settings(Build::Switch, 0);
+            let mut settings = settings(0);
             settings.delete_guard = Some(Arc::new(Holds(class, vec![who])));
             let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
             let started = started_with(bench.pool(), held(None), acme, provider, settings).await;

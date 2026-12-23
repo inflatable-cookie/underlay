@@ -9,11 +9,10 @@ use underlay_jobs::postgres::JobRepository;
 use underlay_jobs::JobConfig;
 
 use super::{
-    database, everything_stored, main_account, start, Alerts, Bench, OldHandler, PRODUCT_TABLES,
-    TABLES,
+    database, everything_stored, main_account, start, Alerts, Bench, PRODUCT_TABLES, TABLES,
 };
 use crate::testing::{EventSigner, ScriptedStripe};
-use crate::{EventHandler, HookError, StoredEvent};
+use crate::{HookError, PaymentChange, PaymentProduct, Told};
 
 /// Every value in `events.json` that must not be kept has one of these in it.
 /// Numbers are long, so a timing or an ID cannot match by chance. The last is in
@@ -124,46 +123,39 @@ async fn no_personal_or_card_data_reaches_a_table_log_alert_or_error() {
     let mut errors = String::new();
     let mut sent = 0;
     for event in &recorded {
-        for fails in [true, false] {
-            let handler = OldHandler { fails, takes_ms: 0 };
-            // First refused because nobody can find it, then taken.
-            for known in [false, true] {
-                if known {
-                    stripe.add_event(event.clone());
-                }
-                let mut bodies = vec![event.to_string().into_bytes()];
-                bodies.extend(
-                    broken(event)
-                        .iter()
-                        .map(|event| event.to_string().into_bytes()),
-                );
-                bodies.push(event.to_string().into_bytes()[..200].to_vec());
-                for body in bodies {
-                    let right = stripe.signer().sign(&body);
-                    let debugging =
-                        format!("{right},secret={},payload=LEAK", stripe.signing_secret());
-                    let wrong = EventSigner::new("LEAK_signing_secret").sign(&body);
-                    for signature in [&right, &debugging, &wrong] {
-                        let result = payments
-                            .receive_with(&main_account(), signature, &body, &handler)
-                            .await;
-                        if let Err(error) = result {
-                            errors += &format!("{error} {error:?}\n");
-                        }
-                        sent += 1;
+        // First refused because nobody can find it, then taken.
+        for known in [false, true] {
+            if known {
+                stripe.add_event(event.clone());
+            }
+            let mut bodies = vec![event.to_string().into_bytes()];
+            bodies.extend(
+                broken(event)
+                    .iter()
+                    .map(|event| event.to_string().into_bytes()),
+            );
+            bodies.push(event.to_string().into_bytes()[..200].to_vec());
+            for body in bodies {
+                let right = stripe.signer().sign(&body);
+                let debugging = format!("{right},secret={},payload=LEAK", stripe.signing_secret());
+                let wrong = EventSigner::new("LEAK_signing_secret").sign(&body);
+                for signature in [&right, &debugging, &wrong] {
+                    let result = payments.receive(&main_account(), signature, &body).await;
+                    if let Err(error) = result {
+                        errors += &format!("{error} {error:?}\n");
                     }
+                    sent += 1;
                 }
             }
         }
     }
-    assert!(sent > 500, "{sent}");
+    assert!(sent > 300, "{sent}");
     for code in [
         "signature_refused",
         "event_unreadable",
         "event_wrong_mode",
         "event_wrong_account",
         "event_not_ours",
-        "handler_failed",
     ] {
         assert!(errors.contains(code), "no {code} error was seen");
     }
@@ -193,49 +185,64 @@ async fn no_personal_or_card_data_reaches_a_table_log_alert_or_error() {
 struct SamePersonTwice;
 
 #[async_trait::async_trait]
-impl EventHandler for SamePersonTwice {
-    async fn handle(
+impl PaymentProduct for SamePersonTwice {
+    async fn payment_changed(
         &self,
         conn: &mut sqlx::PgConnection,
-        _: &StoredEvent,
-        _: &[u8],
-    ) -> Result<(), HookError> {
+        _: &PaymentChange,
+    ) -> Result<Told, HookError> {
         for _ in 0..2 {
-            sqlx::query("INSERT INTO product.person VALUES ('zephyrine.LEAK@example.com')")
+            sqlx::query("INSERT INTO product.contacts VALUES ('zephyrine.LEAK@example.com')")
                 .execute(&mut *conn)
                 .await?;
         }
-        Ok(())
+        Ok(Told::Done)
+    }
+
+    #[cfg(feature = "subscriptions")]
+    async fn subscription_changed(
+        &self,
+        _: &mut sqlx::PgConnection,
+        _: &crate::SubscriptionChange,
+    ) -> Result<Told, HookError> {
+        Ok(Told::Done)
+    }
+
+    async fn person_active(
+        &self,
+        _: &mut sqlx::PgConnection,
+        _: uuid::Uuid,
+    ) -> Result<bool, HookError> {
+        Ok(true)
     }
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_product_rule_that_fails_at_commit_is_not_quoted() {
-    let bench = Bench::start().await;
-    sqlx::raw_sql(
-        "CREATE TABLE product.person
+    let mut shop = super::shop::Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.pay(id, "cs_1", "pi_1").await;
+    shop.sql(
+        "CREATE TABLE product.contacts
              (email TEXT CONSTRAINT person_email UNIQUE DEFERRABLE INITIALLY DEFERRED)",
     )
-    .execute(bench.pool())
-    .await
-    .unwrap();
-    let body = bench.checkout();
-    let signature = bench.stripe.signer().sign(&body);
-    let error = bench
+    .await;
+    let mut settings = shop.settings();
+    settings.product = Arc::new(SamePersonTwice);
+    shop.restart_with(settings).await;
+    let error = shop
         .payments
-        .receive_with(&main_account(), &signature, &body, &SamePersonTwice)
+        .tell_again(id, super::shop::staff(), "retry")
         .await
         .unwrap_err();
-    assert_eq!(error.http_status(), 503);
     assert_clean("an error", &format!("{error} {error:?}"));
-    // The product can still get at the cause.
-    let crate::PaymentError::Handler(hook) = error else {
-        panic!("not the handler's error");
+    let crate::PaymentError::Database(database) = error else {
+        panic!("expected the failed commit");
     };
-    assert!(hook.into_source().is_some());
-    assert_eq!(bench.events().await[0].2, "received");
-    bench.db.cleanup().await.unwrap();
+    assert_eq!(database.code().as_deref(), Some("23505"));
+    assert_eq!(super::count(shop.pool(), "product.contacts").await, 0);
+    shop.close().await;
 }
 
 #[tokio::test]

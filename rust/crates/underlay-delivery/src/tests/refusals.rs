@@ -62,14 +62,14 @@ fn stop() -> Value {
     json!({
         "id": Uuid::from_u128(0xf1), "address": "person@example.com", "address_hash": "\\x01",
         "address_key_id": "address-1", "scope": "purpose:newsletter", "reason": "unsubscribed",
-        "source": "link", "person_id": PERSON, "stopped_at": TIME, "import_key": "old-1",
+        "source": "link", "person_id": PERSON, "stopped_at": TIME,
     })
 }
 
 fn bounce() -> Value {
     with(
         &stop(),
-        json!({ "scope": "all", "reason": "hard_bounce", "person_id": null, "import_key": null }),
+        json!({ "scope": "all", "reason": "hard_bounce", "person_id": null }),
     )
 }
 
@@ -100,7 +100,7 @@ fn click() -> Value {
 fn throttle() -> Value {
     json!({
         "id": Uuid::from_u128(0x41), "person_id": PERSON, "throttle_key": "weekly",
-        "state": "reserved", "reserved_at": TIME, "import_key": "old-1",
+        "state": "reserved", "reserved_at": TIME,
     })
 }
 
@@ -158,13 +158,13 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
     let finished = json!({ "number": 2, "finished_at": TIME, "outcome": "accepted" });
     let attempt = |changes| with(&with(&attempt(), finished.clone()), changes);
     let event = |changes| with(&event(), changes);
-    let stop = |changes| with(&with(&stop(), json!({ "import_key": null })), changes);
+    let stop = |changes| with(&stop(), changes);
     let bounce = |changes| with(&bounce(), changes);
     let consent = |changes| with(&with(&consent(), json!({ "import_key": null })), changes);
     let kept = json!({ "forgotten_at": TIME, "erasure_id": ERASURE, "keep_until": TIME,
                        "person_id": null, "address": null });
     let kept = |changes| consent(with(&kept, changes));
-    let throttle = |changes| with(&with(&throttle(), json!({ "import_key": null })), changes);
+    let throttle = |changes| with(&throttle(), changes);
     let key = |id: &str, key_use: &str, current: bool| {
         json!({ "id": id, "use": key_use, "method": "hmac-sha-256", "check_value": "\\x01",
                 "is_current": current })
@@ -322,11 +322,6 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
         ),
         (
             "message",
-            code(json!({ "status": "takeover" })),
-            "message_code_never_queued",
-        ),
-        (
-            "message",
             code(json!({ "inputs": { "code": 1 } })),
             "message_code_never_queued",
         ),
@@ -473,11 +468,6 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
             "suppression_live_address_idx",
         ),
         (
-            "suppression",
-            stop(json!({ "person_id": OTHER_PERSON, "import_key": "old-1" })),
-            "suppression_import_key_key",
-        ),
-        (
             "consent_record",
             consent(json!({ "decision": "maybe" })),
             "consent_record_decision_known",
@@ -590,11 +580,6 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
             "throttle_claim",
             throttle(json!({ "state": "other" })),
             "throttle_claim_state_known",
-        ),
-        (
-            "throttle_claim",
-            throttle(json!({ "import_key": "old-1" })),
-            "throttle_claim_import_key_key",
         ),
     ];
     let mut covered = BTreeSet::new();

@@ -32,8 +32,8 @@ const ROWS: &str = "
         message_id, provider_message_id, address_hash, address_key_id, received_at)
     VALUES (ID, 'x', 'x', 'h', 'h', 'k', ID, 'x', 'h', 'k', now());
     INSERT INTO delivery.suppression (id, address, address_hash, address_key_id, scope, reason,
-        source, person_id, message_id, stopped_at, import_key, erasure_id)
-    VALUES (ID, 'a@example.com', 'h', 'k', 'all', 'unsubscribed', 'link', ID, ID, now(), 'x', ID);
+        source, person_id, message_id, stopped_at, erasure_id)
+    VALUES (ID, 'a@example.com', 'h', 'k', 'all', 'unsubscribed', 'link', ID, ID, now(), ID);
     INSERT INTO delivery.unsubscribe_token (id, token_hash, message_id, person_id, address,
         address_hash, address_key_id, purpose, expires_at)
     VALUES (ID, 'h', ID, ID, 'a@example.com', 'h', 'k', 'p', now());

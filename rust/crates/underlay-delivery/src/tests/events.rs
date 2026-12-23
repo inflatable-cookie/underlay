@@ -58,8 +58,6 @@ async fn each_status_moves_only_where_the_table_says() {
     for (from, kind, to) in [
         ("sending", E::Delivered, "delivered"),
         ("queued", E::HardBounce, "bounced"),
-        ("takeover", E::Delivered, "delivered"),
-        ("old_sender", E::SoftBounce, "sent"),
         ("unknown", E::Unsubscribed, "sent"),
         ("failed", E::Delivered, "delivered"),
         ("failed", E::SoftBounce, "failed"),

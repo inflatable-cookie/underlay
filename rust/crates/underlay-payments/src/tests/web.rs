@@ -1,7 +1,5 @@
 //! The route handler, as a product would mount it.
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
@@ -9,15 +7,15 @@ use axum::routing::post;
 use axum::Router;
 use tower::ServiceExt;
 
-use super::{main_account, Bench, OldHandler};
+use super::{main_account, Bench};
 use crate::{receive_request, MAX_EVENT_BYTES};
 
-fn app(bench: &Bench, handler: OldHandler) -> Router {
-    let (payments, handler) = (bench.payments.clone(), Arc::new(handler));
+fn app(bench: &Bench) -> Router {
+    let payments = bench.payments.clone();
     Router::new().route(
         "/webhooks/stripe",
         post(move |request: Request| async move {
-            receive_request(&payments, &main_account(), request, &*handler).await
+            receive_request(&payments, &main_account(), request).await
         }),
     )
 }
@@ -44,21 +42,26 @@ async fn a_route_answers_for_each_result_with_no_body() {
     let bench = Bench::start().await;
     let body = bench.checkout();
     let signature = bench.stripe.signer().sign(&body);
-    let works = || app(&bench, OldHandler::default());
-    let fails = app(
-        &bench,
-        OldHandler {
-            fails: true,
-            takes_ms: 0,
-        },
+    let works = || app(&bench);
+    // Failure to queue a job must undo the event insert and return 503.
+    sqlx::query("ALTER TABLE platform.job RENAME TO unavailable_job")
+        .execute(bench.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        send(works(), &[&signature], body.clone()).await,
+        (StatusCode::SERVICE_UNAVAILABLE, 0)
     );
-
-    assert_eq!(send(fails, &[&signature], body.clone()).await.0, 503);
+    assert!(bench.events().await.is_empty());
+    sqlx::query("ALTER TABLE platform.unavailable_job RENAME TO job")
+        .execute(bench.pool())
+        .await
+        .unwrap();
     for _ in 0..2 {
         let answer = send(works(), &[&signature], body.clone()).await;
         assert_eq!(answer, (StatusCode::OK, 0));
     }
-    assert_eq!(bench.fulfilled().await, 1);
+    assert_eq!(super::count(bench.pool(), "platform.job").await, 1);
 
     let none: &[&str] = &[];
     for signatures in [none, &["t=1"], &[&signature, &signature]] {
