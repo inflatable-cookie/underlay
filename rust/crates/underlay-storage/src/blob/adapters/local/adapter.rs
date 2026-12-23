@@ -8,7 +8,7 @@ use chrono::Utc;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
-use super::bounded::{create_only, read_bounded, TEMP_PREFIX};
+use super::bounded::{create_only, read_bounded};
 use super::config::LocalConfig;
 use super::mime::guess_content_type;
 #[cfg(test)]
@@ -361,7 +361,9 @@ impl BlobAdapter for LocalAdapter {
                 let kind = entry.file_type().await?;
                 if kind.is_dir() {
                     folders.push((Some(key), entry.path()));
-                } else if kind.is_file() && !name.starts_with(TEMP_PREFIX) {
+                } else if kind.is_file() {
+                    // A leftover of a crashed write too: its name is a valid key, so to
+                    // skip it could hide a real file.
                     keys.push(key);
                 }
             }

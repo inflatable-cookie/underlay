@@ -871,7 +871,7 @@ pub fn privacy(proof: Period) -> Tables {
         ],
         plain: vec![Table::new("privacy.restore_mark", LeadsTo::Nobody)
             .columns("only_row number ready_at seen_at created_at", Plain)
-            .columns("shut_at log_read_at", Plain)],
+            .columns("shut_at log_read_at timed_since", Plain)],
         ..Tables::default()
     }
 }

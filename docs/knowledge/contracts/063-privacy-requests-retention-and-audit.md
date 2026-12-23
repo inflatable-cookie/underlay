@@ -222,6 +222,7 @@ time](#settings), so an upload under way has landed.
 | `ready_at`, `seen_at` | time | Yes | When it finished, and when the app last ran. A null `seen_at` means that no app has used this crate here |
 | `shut_at` | time | Yes | Set when something looked like a [restore](#restoring-a-backup). The door is shut until someone clears it |
 | `log_read_at` | time | Yes | When the whole outside log was last read |
+| `timed_since` | `JSONB` | No | Default `{}`. When each class with a period was first seen, by class name |
 
 The migration adds the row at 0, never from settings, so a backup older than this table still
 counts as restored. An app whose number is already above 0 runs
@@ -434,7 +435,7 @@ database. After that it is refused with `privacy.not_asked`.
   class, all such rows count as held. A row does not name nobody if a record that names someone
   points at it, such as the message a stop came from: it is that person's.
 - **A hold stops deletion, not ordinary edits.** A changed address still replaces the old one,
-  and an import may move its key to a newer stop.
+  and removing a Google sign-in clears the address Google vouched for.
 - It comes before the caller locks its own rows. Code that holds a later lock, such as a
   payment hook, leaves the delete to a job.
 - **So clearing any kind of one person's delivery records by an address waits for anyone's hold** on that
@@ -687,7 +688,7 @@ because of that is alerted.
 | Held | Those rows are skipped. A part that can only delete for everyone at once pauses the whole class |
 | Order that matters | A class may bring its own code. Marks go before the answers they grade, and answers before the attempt |
 | Text stored twice | The product's own code. Both copies are blanked in one transaction. If they do not match, neither is touched and it alerts |
-| Not running | Alerts when a class with a period has had no finished real run for 2 days |
+| Not running | Alerts when a class with a period has had no finished real run for 2 days. One that never finished counts from its own first try, or from when it was first seen |
 | Crash | The next run carries on |
 
 #### Whole people
@@ -923,7 +924,7 @@ All three are invented to test the seam.
 | Settling time | 1 hour | Longer than any job lease or request |
 | Oldest backup kept; keep proof for | None. The product must set both | Proof outlives the outside log |
 | Restore number | 0 | The same value as contract 061 |
-| Outside log and its secret | None. The product must set both | At least 32 random bytes |
+| Outside log and its secret | None. The product must set both | At least 32 random bytes. Each environment needs its own secret and its own storage, or one finds the other's holds missing and shuts its door |
 
 A bad setting that a built step uses stops start-up.
 

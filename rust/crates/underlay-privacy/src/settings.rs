@@ -22,6 +22,8 @@ pub struct PrivacySettings {
     pub restore: RestoreNumber,
     /// Where holds, confirmations and restores are written down.
     pub audit: AuditTable,
+    /// Each environment needs its own secret and its own storage. If staging shared
+    /// production's, each would find the other's holds missing and shut its door.
     pub log: OutsideLog,
     /// The age of the oldest backup that could ever be restored.
     pub oldest_backup_days: u32,

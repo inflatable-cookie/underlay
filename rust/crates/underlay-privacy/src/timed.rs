@@ -382,24 +382,37 @@ impl Privacy {
         Ok(runs.fetch_all(self.pool()).await?)
     }
 
-    /// Alert about each class with no finished run for 2 days.
+    /// Alert about each class with no finished run for 2 days. One that has never finished
+    /// counts from its own first try, or from when this first saw it. What other classes
+    /// do says nothing about it.
     pub(crate) async fn check_running(&self) -> PrivacyResult<()> {
-        for class in self.timed_classes() {
-            // A class that never ran counts from its first try, or from the last run of
-            // any class if it was added since.
-            let late: bool = sqlx::query_scalar(
-                "SELECT coalesce(
-                     max(finished_at) FILTER (WHERE class = $1 AND NOT dry_run AND result = 'done'),
-                     min(started_at) FILTER (WHERE class = $1),
-                     max(started_at),
-                     (SELECT created_at FROM privacy.restore_mark)
-                 ) < now() - interval '2 days' FROM privacy.schedule_run",
-            )
-            .bind(class.name)
-            .fetch_one(self.pool())
-            .await?;
-            if late {
-                self.alert(PrivacyAlert::NotRunning { class: class.name });
+        let classes: Vec<&'static str> = { self.timed_classes().iter() }
+            .map(|class| class.name)
+            .collect();
+        sqlx::query(
+            "UPDATE privacy.restore_mark SET timed_since = timed_since || (
+                 SELECT jsonb_object_agg(name, now()) FROM unnest($1::text[]) AS name
+                 WHERE NOT timed_since ? name)
+             WHERE NOT timed_since ?& $1",
+        )
+        .bind(&classes)
+        .execute(self.pool())
+        .await?;
+        let late: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM privacy.restore_mark, unnest($1::text[]) AS name
+             WHERE coalesce(
+                 (SELECT max(finished_at) FROM privacy.schedule_run
+                     WHERE class = name AND NOT dry_run AND result = 'done'),
+                 (SELECT min(started_at) FROM privacy.schedule_run WHERE class = name),
+                 (timed_since ->> name)::timestamptz
+             ) < now() - interval '2 days'",
+        )
+        .bind(&classes)
+        .fetch_all(self.pool())
+        .await?;
+        for class in classes {
+            if late.iter().any(|name| name == class) {
+                self.alert(PrivacyAlert::NotRunning { class });
             }
         }
         Ok(())

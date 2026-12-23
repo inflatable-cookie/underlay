@@ -344,12 +344,23 @@ async fn a_schedule_that_has_stopped_is_noticed() {
     assert_eq!(bench.alerts(), []);
     ran(&bench, "49 hours").await;
     assert_eq!(bench.alerts(), [PrivacyAlert::NotRunning { class }]);
-    // It may never have run at all.
+    // It may never have run at all. Then it counts from when it was first seen, so one
+    // added long after the first start gets its 2 days.
     let bench2 = Bench::new().await;
+    bench2
+        .run("UPDATE privacy.restore_mark SET created_at = now() - interval '9 days'")
+        .await;
     bench2.privacy.watch().await.unwrap();
     assert_eq!(bench2.alerts(), []);
+    // Another class runs all the time, and says nothing about this one.
     bench2
-        .run("UPDATE privacy.restore_mark SET created_at = now() - interval '3 days'")
+        .run(
+            "UPDATE privacy.restore_mark SET timed_since =
+                 jsonb_build_object('acme.answers', now() - interval '3 days');
+             INSERT INTO privacy.schedule_run (class, rule, cutoff, dry_run, started_at,
+                 finished_at, result)
+             VALUES ('acme.other', 'x', now(), FALSE, now(), now(), 'done')",
+        )
         .await;
     bench2.privacy.watch().await.unwrap();
     assert_eq!(bench2.alerts(), [PrivacyAlert::NotRunning { class }]);

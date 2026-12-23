@@ -274,6 +274,7 @@ take this version.
 2. Make a private bucket for the outside log, with different access from the database and its
    backups, and a secret of at least 32 random bytes. The app needs to list, read, create and
    delete there. A bucket that keeps versions needs a rule that expires old ones.
+   Each environment needs its own secret and its own bucket, or one shuts the other's door.
 3. Give `Privacy::start` the pool and `PrivacySettings`. The restore number is the one messages
    and payments use. If that number is already above 0, the door starts shut: run `restore`
    once. Every store a `File` column names must be in `stores`. List every class your own jobs still delete in `deleted_elsewhere`.

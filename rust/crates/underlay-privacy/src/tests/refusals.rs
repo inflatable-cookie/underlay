@@ -693,7 +693,7 @@ async fn every_column_that_must_be_set_refuses_a_null() {
         ),
         ("export_file", file(), "id request_id storage_key created_at"),
         ("file_removal", removal(), "store storage_key attempts created_at"),
-        ("restore_mark", json!({}), "only_row number created_at"),
+        ("restore_mark", json!({}), "only_row number created_at timed_since"),
     ];
     for (table, row, columns) in required {
         let real: BTreeSet<String> = sqlx::query_scalar(
