@@ -8,6 +8,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
 
+use super::authenticator::{log_refused, needs_authenticator};
 use super::codes::{check_target, claim_locked, needs_transaction, CheckedCode};
 use super::live::{Enrolled, StoredSession};
 use super::product::AccountProduct;
@@ -131,20 +132,63 @@ impl<P: AccountProduct> Accounts<P> {
         check_action(action)?;
         // Before the guess is counted: a session that is gone, or a code that does not
         // count for this account, gets nothing to guess at.
-        with_retry!(self.may_prove_by_code(action))?;
+        with_retry!(self.may_prove(action, Method::EmailCode))?;
         let checked = self
             .check_account_code(caller, action.account, action.purpose, action.target, typed)
             .await?;
         with_retry!(self.try_prove_by_code(action, &checked))
     }
 
-    /// The refusals [`try_prove_by_code`](Self::try_prove_by_code) would give for the
-    /// account and session, without a code. It holds nothing afterwards.
-    async fn may_prove_by_code(&self, action: &Action<'_>) -> Result<(), Stop> {
+    /// Exchange a code from the authenticator, or a recovery code, for an action proof.
+    ///
+    /// # Errors
+    ///
+    /// `auth.2fa_not_set_up` if no authenticator is on. `auth.2fa_invalid`.
+    /// `auth.rate_limited` after the account's hourly authenticator guesses. Otherwise as
+    /// [`prove_by_code`](Self::prove_by_code).
+    pub async fn prove_by_authenticator(
+        &self,
+        caller: &Caller,
+        action: &Action<'_>,
+        typed: &str,
+    ) -> Result<ActionProof, FlowError> {
+        check_action(action)?;
+        with_retry!(self.may_prove(action, Method::Authenticator))?;
+        self.count_authenticator_guess(action.account).await?;
+        let proved = with_retry!(self.try_prove_by_authenticator(action, typed));
+        log_refused(caller, action.account, &proved);
+        proved
+    }
+
+    async fn try_prove_by_authenticator(
+        &self,
+        action: &Action<'_>,
+        typed: &str,
+    ) -> Result<ActionProof, Stop> {
+        let mut tx = self.open().await?;
+        let locked = self
+            .lock_with_session(&mut tx, action.account, action.session)
+            .await?;
+        let used = self
+            .use_authenticator(&mut tx, action.account, typed)
+            .await?;
+        let method = used.proof().method();
+        let proof = self.earn(&mut tx, action, &locked, method, None).await?;
+        tx.commit().await?;
+        self.tell_of_recovery_code(&locked, used)?;
+        Ok(proof)
+    }
+
+    /// The refusals that proving by this method would give for the account and session,
+    /// without a code. It holds nothing afterwards.
+    async fn may_prove(&self, action: &Action<'_>, method: Method) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         self.lock_with_session(&mut tx, action.account, action.session)
             .await?;
-        self.check_counts(&mut tx, action, Method::EmailCode).await
+        if method == Method::Authenticator {
+            needs_authenticator(&mut tx, action.account).await?;
+        }
+        self.check_counts(&mut tx, action, method).await
     }
 
     async fn try_prove_by_code(
@@ -170,8 +214,9 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(proof)
     }
 
-    /// Give an action proof for a password, authenticator code or passkey the
-    /// product's own code has checked.
+    /// Give an action proof for a password or passkey the product's own code has
+    /// checked. For an authenticator, call
+    /// [`prove_by_authenticator`](Self::prove_by_authenticator).
     ///
     /// Call it in the transaction that claims the challenge or authenticator step,
     /// and call [`lock_accounts`](super::lock_accounts) in that first. Otherwise a
@@ -372,13 +417,21 @@ impl<P: AccountProduct> Accounts<P> {
         action: &Action<'_>,
         proof: Uuid,
     ) -> Result<Method, FlowError> {
+        Ok(self.claim(conn, action, proof).await?)
+    }
+
+    pub(super) async fn claim(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+        proof: Uuid,
+    ) -> Result<Method, Stop> {
         if !action.purpose.is_action() {
-            return Err(invalid("purpose_gives_no_proof"));
+            return Err(invalid("purpose_gives_no_proof").into());
         }
         needs_transaction(conn).map_err(FlowError::Unavailable)?;
         let locked = LockedAccount::lock(conn, action.account)
-            .await
-            .map_err(Stop::from)?
+            .await?
             .ok_or_else(|| invalid("account_missing"))?;
         locked.check_status().map_err(refuse_status)?;
         let method = spend(
@@ -395,14 +448,14 @@ impl<P: AccountProduct> Accounts<P> {
             .live_session(conn, action.account, action.session)
             .await
         {
-            Err(Stop::Flow(FlowError::Refused(_))) => return Err(invalid("session_over")),
+            Err(Stop::Flow(FlowError::Refused(_))) => return Err(invalid("session_over").into()),
             session => session?,
         };
         match self.check_counts(conn, action, method).await {
             Err(Stop::Flow(FlowError::Refused(refusal))) if refusal.code == "auth.forbidden" => {
-                Err(invalid("method_does_not_count"))
+                Err(invalid("method_does_not_count").into())
             }
-            checked => Ok(checked.map(|()| method)?),
+            checked => checked.map(|()| method),
         }
     }
 

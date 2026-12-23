@@ -3,6 +3,7 @@
 use underlay_core::Uuid;
 
 use super::address::account_holding;
+use super::authenticator::Used;
 use super::codes::{code_refused, CheckedCode};
 use super::product::AccountProduct;
 use super::proofs::{AuthenticatorProof, EmailedCode, SignInProofs};
@@ -159,7 +160,7 @@ impl<P: AccountProduct> Accounts<P> {
             return Ok(None);
         };
         claim_for_address(&mut tx, checked).await?;
-        let second = match second {
+        let used = match second {
             None => None,
             Some(typed) => Some(self.use_authenticator(&mut tx, account, typed).await?),
         };
@@ -171,7 +172,7 @@ impl<P: AccountProduct> Accounts<P> {
                     account,
                     // The claim above is what a change to the account would have closed.
                     security_version: Some(locked.security_version),
-                    proofs: entry_proofs(checked, second),
+                    proofs: entry_proofs(checked, used.map(Used::proof)),
                     second_factor_requested: false,
                     auth_outcome: AuthOutcome::Signin,
                 },
@@ -179,6 +180,9 @@ impl<P: AccountProduct> Accounts<P> {
             )
             .await?;
         tx.commit().await?;
+        if let Some(used) = used {
+            self.tell_of_recovery_code(&locked, used)?;
+        }
         Ok(Some(signed_in))
     }
 

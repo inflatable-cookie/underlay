@@ -254,6 +254,26 @@ impl Enrolled {
         methods
     }
 
+    /// Whether these methods together satisfy the policy, by the contract's proofs table.
+    pub(super) fn have_way_in(&self, policy: &SignInPolicy) -> bool {
+        if policy.passkey && !self.passkeys.is_empty() {
+            return true;
+        }
+        let password = policy.password && self.password;
+        let two_steps = match policy.second_factor {
+            SecondFactor::Always => true,
+            SecondFactor::WhenEnrolled => self.authenticator,
+            SecondFactor::ForAreas => false,
+        };
+        if two_steps {
+            // Google cannot carry a second step, and one emailed code is not two proofs.
+            (self.authenticator && (password || policy.email_entry))
+                || (password && self.accepts_email(policy))
+        } else {
+            password || policy.email_entry || (policy.google && !self.google.is_empty())
+        }
+    }
+
     /// Whether an emailed code stands in for this account's second factor now.
     pub(super) fn accepts_email(&self, policy: &SignInPolicy) -> bool {
         match policy.email_as_second_factor {
@@ -273,13 +293,13 @@ impl Enrolled {
         latest_end: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> SecondFactorState {
-        let began_with_password = proofs.iter().any(|p| p.method == Method::Password);
+        let password = began_with_password(proofs);
         let proved_at = proofs
             .iter()
             .filter(|proof| match proof.method {
                 Method::Authenticator | Method::RecoveryCode => true,
                 Method::Passkey => policy.passkey && passkey_is_second_factor(policy),
-                Method::EmailCode => began_with_password && self.accepts_email(policy),
+                Method::EmailCode => password && self.accepts_email(policy),
                 Method::Password | Method::Google => false,
             })
             .map(|proof| proof.at)
@@ -293,6 +313,10 @@ impl Enrolled {
                 .filter(|until| *until > now),
         }
     }
+}
+
+pub(super) fn began_with_password(proofs: &[SessionProof]) -> bool {
+    proofs.iter().any(|proof| proof.method == Method::Password)
 }
 
 pub(super) fn passkey_is_second_factor(policy: &SignInPolicy) -> bool {

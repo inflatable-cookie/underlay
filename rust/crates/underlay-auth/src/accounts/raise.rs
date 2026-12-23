@@ -3,14 +3,16 @@
 use sqlx::{types::Json, PgConnection};
 use underlay_core::Uuid;
 
-use super::live::{Enrolled, StoredSession};
+use super::authenticator::{log_refused, needs_authenticator};
+use super::codes::{claim_locked, CheckedCode, CodeSent};
+use super::live::{began_with_password, Enrolled, StoredSession};
 use super::product::AccountProduct;
-use super::proofs::RaiseProof;
+use super::proofs::{EmailedCode, RaiseProof};
 use super::refresh::RenewedSession;
-use super::refusal::{refused, Stop};
+use super::refusal::{refused, with_retry, Stop};
 use super::service::{account_status, refuse_status, AccountTx, Accounts, LockedAccount};
 use super::types::{
-    AccountChange, AccountEvent, Caller, FlowError, Method, SecondFactorState, SessionProof,
+    AccountChange, AccountEvent, Caller, FlowError, Purpose, SecondFactorState, SessionProof,
 };
 use crate::session::SessionFingerprint;
 use crate::AuthError;
@@ -27,6 +29,13 @@ pub struct Raise {
     pub proof: RaiseProof,
 }
 
+/// What [`Accounts::try_raise`] uses up.
+#[derive(Clone, Copy)]
+enum Typed<'a> {
+    App(&'a str),
+    Emailed(&'a CheckedCode),
+}
+
 impl<P: AccountProduct> Accounts<P> {
     /// Raise one live session, so it opens the product's areas for a time.
     ///
@@ -38,7 +47,9 @@ impl<P: AccountProduct> Accounts<P> {
     /// To raise the session that a second factor was added in, finish with
     /// [`second_factor_added`](Self::second_factor_added) instead.
     ///
-    /// Until build step 9 it trusts `raise.proof`. State only what was checked.
+    /// For a code, call [`raise_by_authenticator`](Self::raise_by_authenticator) or
+    /// [`raise_by_email_finish`](Self::raise_by_email_finish). Until build step 9 this
+    /// trusts `raise.proof`, so state only what was checked.
     ///
     /// # Errors
     ///
@@ -51,6 +62,124 @@ impl<P: AccountProduct> Accounts<P> {
         tx.check_not_adding()?;
         let renewed = self.raise(&mut tx, raise).await?;
         tx.commit().await?;
+        Ok(renewed)
+    }
+
+    /// Raise a session with a code from the authenticator, or a recovery code.
+    ///
+    /// # Errors
+    ///
+    /// `auth.2fa_not_set_up` if no authenticator is on. `auth.2fa_invalid`.
+    /// `auth.rate_limited` after the account's hourly authenticator guesses. The session
+    /// refusals, those for an account that is not active, or [`FlowError::Unavailable`].
+    pub async fn raise_by_authenticator(
+        &self,
+        caller: &Caller,
+        account: Uuid,
+        session: Uuid,
+        typed: &str,
+    ) -> Result<RenewedSession, FlowError> {
+        // Before the guess is counted, so a session that is gone gets none.
+        with_retry!(self.may_raise(account, session, false))?;
+        self.count_authenticator_guess(account).await?;
+        let raised = with_retry!(self.try_raise(caller, account, session, Typed::App(typed)));
+        log_refused(caller, account, &raised);
+        raised
+    }
+
+    /// Send a code that raises this session, where the policy accepts email as the second
+    /// factor and the session began with a password.
+    ///
+    /// # Errors
+    ///
+    /// `auth.forbidden` if it does not count here. The session refusals. Otherwise as for
+    /// [`request_code`](Self::request_code).
+    pub async fn raise_by_email_start(
+        &self,
+        caller: &Caller,
+        account: Uuid,
+        session: Uuid,
+    ) -> Result<CodeSent, FlowError> {
+        with_retry!(self.may_raise(account, session, true))?;
+        // Tied to the session, so it does not pass for a sign-in.
+        let target = session.to_string();
+        let (message, expires_at) = self
+            .account_code(caller, account, &Purpose::Login, Some(&target), None)
+            .await?;
+        self.send_now(message, expires_at).await
+    }
+
+    /// Raise the session with that code.
+    ///
+    /// # Errors
+    ///
+    /// `auth.2fa_invalid`. `auth.forbidden` if it does not count here, which leaves the
+    /// code usable. The session refusals, those for an account that is not active, or
+    /// [`FlowError::Unavailable`].
+    pub async fn raise_by_email_finish(
+        &self,
+        caller: &Caller,
+        account: Uuid,
+        session: Uuid,
+        typed: &str,
+    ) -> Result<RenewedSession, FlowError> {
+        with_retry!(self.may_raise(account, session, true))?;
+        let target = session.to_string();
+        let checked = self
+            .check_account_code(caller, account, &Purpose::Login, Some(&target), typed)
+            .await?;
+        with_retry!(self.try_raise(caller, account, session, Typed::Emailed(&checked)))
+    }
+
+    /// The refusals that raising would give for the account and session, without a code.
+    async fn may_raise(&self, account: Uuid, session: Uuid, by_email: bool) -> Result<(), Stop> {
+        let mut tx = self.open().await?;
+        let locked = self.lock_with_session(&mut tx, account, session).await?;
+        if !by_email {
+            return needs_authenticator(&mut tx, account).await;
+        }
+        let (_, policy) = self.policy(&mut tx, account).await?;
+        let enrolled = Enrolled::read(&mut tx, account).await?;
+        let stored = self.live_session(&mut tx, account, session).await?;
+        let address = locked.address.clone();
+        let proof = RaiseProof::EmailCode(EmailedCode { address, id: None });
+        let password = began_with_password(&stored.proofs());
+        Ok(proof.check(&policy, &enrolled, &locked.address, password)?)
+    }
+
+    async fn try_raise(
+        &self,
+        caller: &Caller,
+        account: Uuid,
+        session: Uuid,
+        typed: Typed<'_>,
+    ) -> Result<RenewedSession, Stop> {
+        let mut tx = self.open().await?;
+        let locked = self.lock_with_session(&mut tx, account, session).await?;
+        let (proof, used) = match typed {
+            Typed::App(typed) => {
+                let used = self.use_authenticator(&mut tx, account, typed).await?;
+                (RaiseProof::Authenticator(used.proof()), Some(used))
+            }
+            Typed::Emailed(checked) => {
+                claim_locked(&mut tx, &locked, checked).await?;
+                let address = checked.address.clone();
+                let id = Some(checked.id);
+                (RaiseProof::EmailCode(EmailedCode { address, id }), None)
+            }
+        };
+        let raise = Raise {
+            caller: caller.clone(),
+            account,
+            session,
+            security_version: Some(locked.security_version),
+            proof,
+        };
+        let renewed = self.raise(&mut tx, raise).await?;
+        tx.commit().await?;
+        if let Some(used) = used {
+            self.tell_of_recovery_code(&locked, used)?;
+        }
         Ok(renewed)
     }
 
@@ -82,8 +211,8 @@ impl<P: AccountProduct> Accounts<P> {
         let (roles, policy) = self.policy(tx, account).await?;
         let enrolled = Enrolled::read(tx, account).await?;
         let mut proofs = stored.proofs();
-        let began_with_password = proofs.iter().any(|p| p.method == Method::Password);
-        proof.check(&policy, &enrolled, &locked.address, began_with_password)?;
+        let password = began_with_password(&proofs);
+        proof.check(&policy, &enrolled, &locked.address, password)?;
 
         let method = proof.method();
         let added = SessionProof {
