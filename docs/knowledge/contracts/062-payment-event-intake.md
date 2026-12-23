@@ -445,8 +445,9 @@ Three ways an invoice can be `paid` without a card payment:
 | Customer credit | Counts as paid, in `amount_credit` |
 | [Credit note](https://docs.stripe.com/invoicing/dashboard/credit-notes) before payment | Never counts as money or credit. It can make an invoice `paid` with nothing taken, so the payment is flagged `credit_note` and is not settled |
 
-A credit note after payment lowers what is kept, and is flagged `credit_note`. How Stripe
-reports each case is confirmed with a recorded reply before step 2 is merged.
+A credit note after payment lowers what is kept, and is flagged `credit_note`.
+
+How Stripe reports these cases is not confirmed yet. See the [invoice gate](#invoice-gate).
 
 ### Settled, owed and kept
 
@@ -823,8 +824,9 @@ link's address.
 
 Waits grow from one minute to four hours. After 24 hours or 12 tries, whichever is
 later, the event becomes `stuck` with its reason, and an alert goes out. Tries that
-fail because Stripe is down do not count. The error is stored as a code. A sweep
-queues again any `received` event whose job is missing.
+fail because Stripe is down do not count. A reply that arrives but is not in a shape we know does
+count, as `stripe_unreadable`, because waiting may never fix it. The error is stored as a code.
+A sweep queues again any `received` event whose job is missing.
 
 A hook that cannot apply something should return `Flag(reason)`: the payment is saved
 and staff see it. An error undoes both changes and tries again, so it suits only faults
@@ -1266,6 +1268,28 @@ go from Switch straight to the previous build. Going from Ready to the previous 
 safe once no event is `received` or `stuck`. A command reports that. Never go back past step 1
 once a Ready build has run, because those events would never reach our table.
 
+### Invoice gate
+
+Four cases rest on Stripe's published description, not yet on real replies:
+
+1. an invoice marked paid outside Stripe
+2. an invoice paid by customer credit, wholly and in part
+3. a credit note before payment that covers the whole invoice
+4. credit notes after payment: refunded, given as customer credit, and settled outside Stripe
+
+**An app that sells by invoice, issues credit notes, takes invoice payments outside Stripe or
+uses customer credit may not start step 2's Switch** until recorded replies for all four, with
+personal details replaced, are in Underlay's tests and pass. An app that uses none of these may.
+
+The planner gets the replies from an empty Stripe sandbox. That is not left to the first app to
+adopt the step. A follow-up Underlay task turns them into tests and fixes any difference. Until
+then, tests that rest on the description have `published_description` in their names.
+
+**Ready's report shows whether the gate applies.** It is `list_payments`. All four cases are
+invoices, so once every event and old row is read, a payment with one always has an invoice in
+`objects`. Its amounts and flags suggest which case it is, but rest on the same description. The
+app must also count what it plans to sell, which no report shows.
+
 ### Steps
 
 | Step | Underlay adds | A product adopts | A product deletes |
@@ -1289,6 +1313,7 @@ Notes:
   objects.
 - **Step 2, old payments.** Checkouts opened before the step have no ID of ours in
   `metadata`. They are found by the Stripe ID the import copied.
+- **Step 2, Switch.** Not for an app the [invoice gate](#invoice-gate) stops.
 - **Step 2, deletion.** The product calls `forget_person` from Ready on, beside clearing its
   old tables, and before anything in contract 061.
 - **Step 3.** Grace periods, reminders and access move behind the hook unchanged.

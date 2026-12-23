@@ -166,10 +166,23 @@ open transaction.
    money. On `payments.look_first`, call `find_asked`.
 6. Turn off recovery links on checkouts. Until one runs out, the payment cannot be asked for again.
 7. Call `forget_person` where you delete an account, before its row goes.
-8. Compare `list_payments` with your own rows. In a sandbox, confirm an invoice paid outside
-   Stripe, one paid by customer credit, and a credit note before and after payment.
+8. Compare `list_payments` with your own rows.
+9. Check whether you may start Switch, as below.
 
-**Build 2, Switch.** Stop every Ready process first, and ship nothing else with it.
+**Some apps may not start Switch yet.** We have not confirmed how Stripe reports an invoice paid
+outside Stripe, one paid by customer credit, or a credit note before or after payment. If you
+sell by invoice, issue credit notes, take invoice payments outside Stripe or use customer credit,
+stay in Ready until the
+[invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate) is open. You do
+not need to test this yourself. If you use none of these, carry on.
+
+To check, first clear what `moving()` counts as `unread`, then page through `list_payments`. A
+payment with one of these shapes always has an `Invoice` in its `objects`. `paid_outside`,
+`credit`, `credited_back` and the `credit_note` flag suggest which shape it is, but rest on the
+same unconfirmed reports, so go by the invoice.
+
+**Build 2, Switch.** Only if the invoice gate lets you. Stop every Ready process first, and ship
+nothing else with it.
 
 1. Run the import again, then set `Stage::Switch`.
 2. Watch `moving()`. The hook stays off while `unread` is above 0. List those events with

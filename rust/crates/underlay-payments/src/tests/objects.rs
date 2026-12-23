@@ -1,6 +1,8 @@
 //! Objects shaped like Stripe's, with made-up personal details that must never
 //! be kept. The fields and their types come from Stripe's published API
-//! description; no account was asked.
+//! description; no account was asked. So a test that uses `credit_note`, or
+//! changes an invoice's credit or what was paid outside Stripe, is not proof of
+//! what Stripe sends. Those tests have `published_description` in their names.
 
 use serde_json::{json, Value};
 

@@ -84,6 +84,8 @@ pub enum PaymentError {
     KeyRefused,
     #[error("payments.stripe_unclear: Stripe gave no clear answer")]
     StripeUnclear,
+    #[error("payments.stripe_unreadable: Stripe's reply is not in a shape we know")]
+    StripeUnreadable,
     #[error("payments.account_unchecked: Stripe has not confirmed our key since start-up")]
     AccountUnchecked,
     #[error("payments.hook_failed: {0}")]
@@ -133,6 +135,7 @@ impl PaymentError {
             Self::ObjectNotOurs => "payments.not_ours",
             Self::KeyRefused => "payments.key_refused",
             Self::StripeUnclear => "payments.stripe_unclear",
+            Self::StripeUnreadable => "payments.stripe_unreadable",
             Self::AccountUnchecked => "payments.account_unchecked",
             Self::Hook(_) => "payments.hook_failed",
             Self::Handler(_) => "payments.handler_failed",

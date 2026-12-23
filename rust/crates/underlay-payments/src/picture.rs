@@ -91,7 +91,7 @@ fn check(
     live: bool,
 ) -> PaymentResult<()> {
     if id.0 != asked.id {
-        return Err(PaymentError::StripeUnclear);
+        return Err(PaymentError::StripeUnreadable);
     }
     check_mode(is_live, live)
 }

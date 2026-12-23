@@ -240,9 +240,11 @@ async fn up_to_needs_a_discount_to_explain_a_lower_price() {
     shop.close().await;
 }
 
+/// Rests on Stripe's published description, not on a recorded reply. It proves
+/// our sums, not that Stripe reports it this way.
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn an_invoice_is_paid_in_parts_outside_stripe_and_by_credit() {
+async fn by_published_description_an_invoice_is_paid_in_parts_outside_stripe_and_by_credit() {
     let shop = Shop::open().await;
     let id = shop.expect("o1").await;
     shop.payments.may_ask(id).await.unwrap();
@@ -282,9 +284,11 @@ async fn an_invoice_is_paid_in_parts_outside_stripe_and_by_credit() {
     shop.close().await;
 }
 
+/// Rests on Stripe's published description, not on a recorded reply. It proves
+/// our sums, not that Stripe reports it this way.
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn credit_notes_never_count_as_money() {
+async fn by_published_description_credit_notes_never_count_as_money() {
     let shop = Shop::open().await;
     // Before payment: the invoice says paid, and nothing was taken.
     let before = shop.expect("before").await;

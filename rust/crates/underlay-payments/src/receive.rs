@@ -219,7 +219,7 @@ impl Payments {
                 self.alert(account, PaymentProblem::KeyRefused { event_id });
                 return Err(PaymentError::SecretUnchecked);
             }
-            Answer::Unclear => return Err(PaymentError::SecretUnchecked),
+            Answer::Unclear | Answer::Unreadable => return Err(PaymentError::SecretUnchecked),
         }
         // Every one of these signed an event that is ours.
         for fingerprint in fingerprints {

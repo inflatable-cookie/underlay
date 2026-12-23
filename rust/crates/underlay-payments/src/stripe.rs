@@ -36,8 +36,10 @@ pub(crate) enum Answer<T> {
     Missing,
     /// Stripe rejects the key, or the key may not ask.
     Refused,
-    /// An error, a timeout, or a reply we cannot read.
+    /// An error or a timeout.
     Unclear,
+    /// Stripe answered, but not with what we asked for. Asking again may not help.
+    Unreadable,
 }
 
 /// The two reads that say whose key it is. Neither is enough alone: the account
@@ -147,7 +149,7 @@ impl StripeClient {
                 .await
                 .found()?;
             if page.has_more && page.data.is_empty() {
-                return Err(PaymentError::StripeUnclear);
+                return Err(PaymentError::StripeUnreadable);
             }
             all.extend(page.data);
             if !page.has_more {
@@ -180,7 +182,8 @@ impl StripeClient {
                     body.extend_from_slice(&chunk);
                 }
                 Ok(None) => return Answer::Is(body),
-                Ok(Some(_)) | Err(_) => return Answer::Unclear,
+                Ok(Some(_)) => return Answer::Unreadable,
+                Err(_) => return Answer::Unclear,
             }
         }
     }
@@ -193,16 +196,17 @@ impl<T> Answer<T> {
             Self::Missing => Err(PaymentError::ObjectNotOurs),
             Self::Refused => Err(PaymentError::KeyRefused),
             Self::Unclear => Err(PaymentError::StripeUnclear),
+            Self::Unreadable => Err(PaymentError::StripeUnreadable),
         }
     }
 
-    /// Read the answer. One that cannot be read is no clear answer.
     fn keep<U>(self, read: impl FnOnce(T) -> Option<U>) -> Answer<U> {
         match self {
-            Self::Is(value) => read(value).map_or(Answer::Unclear, Answer::Is),
+            Self::Is(value) => read(value).map_or(Answer::Unreadable, Answer::Is),
             Self::Missing => Answer::Missing,
             Self::Refused => Answer::Refused,
             Self::Unclear => Answer::Unclear,
+            Self::Unreadable => Answer::Unreadable,
         }
     }
 }

@@ -227,8 +227,8 @@ impl Payments {
     ///
     /// # Errors
     ///
-    /// [`PaymentError::StripeUnclear`] if a list did not finish. Nothing has
-    /// changed, so try again.
+    /// [`PaymentError::StripeUnclear`] or [`PaymentError::StripeUnreadable`] if
+    /// a list did not finish. Nothing has changed, so try again.
     pub async fn find_asked(&self, id: PaymentId) -> PaymentResult<Asked> {
         self.product()?;
         let mut conn = self.inner.pool.acquire().await?;

@@ -91,7 +91,9 @@ fn disputes(n: &str, payment: &str) -> History {
     ]
 }
 
-fn credited(n: &str, payment: &str) -> History {
+/// Rests on Stripe's published description, not on a recorded reply. It proves
+/// our sums, not that Stripe reports it this way.
+fn credited_by_published_description(n: &str, payment: &str) -> History {
     let (bill, pi, note) = (format!("in_{n}"), format!("pi_{n}"), format!("cn_{n}"));
     let after = with(
         invoice(&bill, "paid", Some(payment)),
@@ -240,5 +242,13 @@ macro_rules! stories {
 
 mod in_any_order {
     use super::check;
-    stories!(purchase, slow_bank, in_parts, refunds, disputes, credited, stranger);
+    stories!(
+        purchase,
+        slow_bank,
+        in_parts,
+        refunds,
+        disputes,
+        stranger,
+        credited_by_published_description
+    );
 }

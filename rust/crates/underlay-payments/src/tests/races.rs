@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::objects::{intent, refund, session};
+use super::objects::{applied, intent, invoice, refund, session, with};
 use super::shop::{expected, flags, kept, paid_session, Shop, FAILS, FLAGS, PANICS, WORKS};
 use crate::{ErasureId, ObjectKind, PaymentError, PaymentStatus};
 
@@ -256,6 +256,40 @@ async fn stripe_being_down_never_uses_up_a_try() {
     shop.close().await;
 }
 
+/// Waiting would never end, and nobody would hear of it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_reply_we_cannot_read_ends_as_stuck_and_tells_staff() {
+    let shop = Shop::open().await;
+    let id = shop.expect("o1").await;
+    shop.payments.may_ask(id).await.unwrap();
+    let paid = invoice("in_1", "paid", Some(&id.to_string()));
+    let odd = with(paid.clone(), json!({ "amount_paid_off_stripe": null }));
+    shop.stripe.put(intent("pi_1", "succeeded", 5000));
+    shop.stripe.put(applied("in_1", "pi_1", "paid"));
+    shop.happen("invoice.paid", odd).await;
+    shop.sql("UPDATE payment.provider_event SET received_at = now() - interval '25 hours'")
+        .await;
+    for _ in 0..13 {
+        shop.run_later().await;
+    }
+    let event = &shop.events().await[0];
+    assert_eq!((event.status.as_str(), event.attempts), ("stuck", 12));
+    assert_eq!(event.reason.as_deref(), Some("stripe_unreadable"));
+    assert_eq!(shop.alerts.take(), ["payments.event_stuck"]);
+    assert_eq!(shop.order("o1").await, (false, 0));
+
+    // Once it can be read, staff try again.
+    shop.stripe.put(paid);
+    shop.payments
+        .replay(event.id, super::shop::staff(), "Underlay was updated")
+        .await
+        .unwrap();
+    shop.run_jobs().await;
+    assert!(shop.view(id).await.is_settled());
+    shop.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_event_about_nothing_we_can_find_ends_as_stuck() {
@@ -263,7 +297,7 @@ async fn an_event_about_nothing_we_can_find_ends_as_stuck() {
     shop.send("payment_intent.succeeded", json!({ "id": "pi_nowhere" }))
         .await;
     // One in the other mode is the same.
-    let live = super::objects::with(
+    let live = with(
         intent("pi_live", "succeeded", 5000),
         json!({ "livemode": true }),
     );
