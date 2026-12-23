@@ -40,6 +40,7 @@ batches, proven against the live consumer fleet.
 | `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES, Postmark), delivery outcomes, webhook checks, the mail account guard and templates |
 | `underlay-delivery` | Stops, provider events, erasure and export for messages, with their tables and hash keys, built in steps under [contract 061](../contracts/061-message-delivery-and-consent.md) |
 | `underlay-payments` | Payment event tables, start-up account checks, the event store and the staff event list, built in steps under [contract 062](../contracts/062-payment-event-intake.md) |
+| `underlay-privacy` | The `privacy` tables, and the register of personal data with its check, built in steps under [contract 063](../contracts/063-privacy-requests-retention-and-audit.md) |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |
 
 ### Developer Tools
@@ -59,6 +60,7 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 | `underlay-db` | `config`, `audit`, `soft-delete`, `security-alerts` | Empty defaults. Enable features for config section decoding, audit logging, soft delete, or security alerts. |
 | `underlay-storage` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-storage) | Empty defaults. Enable blob, media, or the capabilities the app uses. |
 | `underlay-payments` | `axum`, `openapi`, `testing` | Empty defaults. `testing` is for dev-dependencies only. |
+| `underlay-privacy` | `cli` | Empty defaults. `cli` builds the `underlay-privacy-draft` command. |
 | `underlay-email` | `smtp`, `ses`, `postmark`, `templates` | Backend + template engine |
 | `underlay-http` | See the [Rust API inventory](../contracts/122-rust-public-api-inventory.md#consolidation-into-underlay-http) | Empty defaults. Enable features for the HTTP integrations the app uses. |
 | `underlay-jobs` | `events`, `postgres` | Job contracts are always available. `postgres` adds SQLx and cron and enables `events`. |

@@ -94,6 +94,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `RestoreNumber`; `underlay-delivery` now uses both, with no change for its callers.
   Impact class: `additive`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-1).
+- **A register of personal data, checked against the database (additive).** Step 1 of
+  [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+  The new `underlay-privacy` crate holds the `privacy` tables, the register for every
+  Underlay table, a check for a product's tests and its start-up, and a command that writes
+  a first draft. Nothing deletes, holds or exports yet. Impact class: `additive`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-the-privacy-register-step-1).
 
 ### Breaking
 

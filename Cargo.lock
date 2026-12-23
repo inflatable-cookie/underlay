@@ -5801,6 +5801,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "underlay-privacy"
+version = "0.21.5"
+dependencies = [
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "underlay-db",
+ "underlay-testing",
+ "uuid",
+]
+
+[[package]]
 name = "underlay-storage"
 version = "0.21.5"
 dependencies = [

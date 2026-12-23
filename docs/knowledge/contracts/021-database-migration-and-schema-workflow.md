@@ -141,6 +141,16 @@ Rules:
 - they should not depend on local dev data being present
 - new apps should start with one clear `migrations/` root in the API package
 
+### Personal data rule
+
+**A migration in this repository that adds a table or column must also add it to
+[`underlay-privacy`'s register](../../../rust/crates/underlay-privacy/src/parts.rs),** saying
+what sort of data it holds and what a deletion does with it. Until it does, `effigy
+rust:test:db -- -p underlay-privacy` fails. [Contract
+063](063-privacy-requests-retention-and-audit.md#the-register) explains the choices.
+
+A product that has adopted the register does the same in its own part.
+
 ### Dev overlay rule
 
 Dev-only seed and convenience data belongs in a separate dev overlay lane.

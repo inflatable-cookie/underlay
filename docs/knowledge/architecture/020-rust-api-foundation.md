@@ -29,5 +29,6 @@ Underlay’s Rust layer is intended to support a modular API codebase (multiple 
 - `underlay-delivery` provides stops, provider events, erasure and export for messages, on the
   message delivery and consent tables.
 - `underlay-payments` checks and stores payment provider events, and runs the product's handler for each one once.
+- `underlay-privacy` lists which tables and columns hold personal data, and checks the list against the database.
 - `underlay-jobs` provides job contracts with opt-in domain events and
   PostgreSQL runtime. `underlay_http::metrics` provides shared Prometheus helpers.

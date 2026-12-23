@@ -108,8 +108,8 @@ instrumentation, profile or platform behaviour. See
 The hosted Rust job runs the ignored Postgres suites in `underlay-auth`,
 `underlay-db`, `underlay-http`, `underlay-jobs`, and `underlay-testing`
 against its Postgres service. `effigy rust:test:db` also runs those in
-`underlay-delivery` and `underlay-payments`, which the hosted job does not yet name. Both use all
-features, library and integration-test targets, and serial execution. Locally,
+`underlay-delivery`, `underlay-payments` and `underlay-privacy`, which the hosted job does not
+yet name. Both use all features, library and integration-test targets, and serial execution. Locally,
 that selector uses `UNDERLAY_TEST_DATABASE_URL` when supplied and otherwise
 falls back to Docker-backed test databases.
 
