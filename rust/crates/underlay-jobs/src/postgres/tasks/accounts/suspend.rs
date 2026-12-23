@@ -36,7 +36,8 @@ pub trait InactiveAccountPolicy: Send + Sync + 'static {
     ///
     /// Underlay knows no roles, so leave out staff here. It also knows only the
     /// activity still stored: if the product keeps its own last-seen time, check
-    /// it. `conn` is the job's open transaction, with the candidates locked. Do
+    /// it. An account support has just reactivated still looks quiet until someone
+    /// signs in, so leave those out too. `conn` is the job's open transaction, with the candidates locked. Do
     /// not commit it or lock another account.
     async fn may_suspend(
         &self,

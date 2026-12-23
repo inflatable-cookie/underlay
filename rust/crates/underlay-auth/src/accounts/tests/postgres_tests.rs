@@ -591,7 +591,7 @@ async fn any_older_address_rule_is_replaced() {
         // A rule on another column that only mentions the address stays.
         run(
             pool,
-            "CREATE UNIQUE INDEX acme_provider ON auth.users (provider_verified_email)
+            "CREATE UNIQUE INDEX acme_own ON auth.users (display_name, created_at)
              WHERE email IS NOT NULL",
         )
         .await
@@ -610,7 +610,7 @@ async fn any_older_address_rule_is_replaced() {
         assert_eq!(
             unique,
             [
-                "auth.acme_provider",
+                "auth.acme_own",
                 "auth.users_email_canonical_unique",
                 "auth.users_pkey"
             ],
@@ -630,6 +630,51 @@ async fn any_older_address_rule_is_replaced() {
         }
         db.cleanup().await.unwrap();
     }
+}
+
+/// Older copies hold text as VARCHAR, take UUIDs from an extension, and have rules
+/// of their own that the flows would trip over.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn older_spellings_and_rules_become_the_stored_shapes() {
+    let db = database(&[SINGULAR_SHAPE]).await;
+    let pool = db.pool();
+    run(
+        pool,
+        "DROP INDEX auth.acme_email_folded;
+         ALTER TABLE auth.users ALTER COLUMN email TYPE VARCHAR(255),
+             ALTER COLUMN status TYPE VARCHAR(32), ALTER COLUMN status SET DEFAULT 'active',
+             ADD CONSTRAINT acme UNIQUE (email);
+         ALTER TABLE auth.credential ALTER COLUMN type TYPE VARCHAR(32);
+         ALTER TABLE auth.session ALTER COLUMN status DROP DEFAULT,
+             ALTER COLUMN status TYPE VARCHAR(32), ALTER COLUMN status SET DEFAULT 'active',
+             ADD CHECK (is_active = (status = 'active')),
+             ADD CHECK (revocation_reason IN ('signed_out'));
+         ALTER TABLE auth.verification_session
+             ADD COLUMN session_id UUID REFERENCES auth.session (id);
+         CREATE FUNCTION public.gen_random_uuid() RETURNS uuid LANGUAGE sql
+             AS 'SELECT pg_catalog.gen_random_uuid()';
+         ALTER TABLE auth.login_attempt ALTER COLUMN id SET DEFAULT public.gen_random_uuid();",
+    )
+    .await
+    .unwrap();
+    run(
+        pool,
+        "INSERT INTO auth.users (id, email, display_name)
+         VALUES (gen_random_uuid(), 'robin@acme.example', 'Robin')",
+    )
+    .await
+    .unwrap();
+
+    migrate(pool).await.unwrap();
+    assert_schema(pool).await;
+    assert_second_run_changes_nothing(pool).await;
+
+    let again =
+        "INSERT INTO auth.users (id, email) VALUES (gen_random_uuid(), 'ROBIN@acme.example')";
+    assert!(run(pool, again).await.is_err());
+    assert_eq!(count(pool, "auth.users").await, 1);
+    db.cleanup().await.unwrap();
 }
 
 #[tokio::test]
@@ -668,6 +713,24 @@ async fn what_cannot_be_moved_stops_it_before_anything_changes() {
         (
             credential(1, "oauth_google", google) + &credential(2, "oauth_google", google),
             "1 Google account(s) in auth.credentials are linked to more than one account",
+        ),
+        (
+            "DROP INDEX auth.idx_auth_passkey_credential_id_unique;".to_string()
+                + &credential(1, "passkey", r#"{"credential_id": "p-1"}"#)
+                + &credential(2, "passkey", r#"{"credential_id": "p-1"}"#),
+            "1 passkey ID(s) in auth.credentials are stored more than once",
+        ),
+        (
+            "DROP INDEX auth.idx_auth_password_unique;".to_string()
+                + &credential(1, "password", "{}")
+                + &credential(1, "password", "{}"),
+            "1 account(s) in auth.credentials have two passwords",
+        ),
+        (
+            "CREATE DOMAIN public.acme_address AS TEXT;
+             ALTER TABLE auth.users ALTER COLUMN email TYPE public.acme_address;"
+                .to_string(),
+            "auth.users.email must be TEXT",
         ),
         (
             "CREATE TABLE auth.session (id UUID PRIMARY KEY);".to_string(),
@@ -798,7 +861,7 @@ async fn the_schema_check_names_what_is_wrong() {
         ),
         (
             "ALTER TABLE auth.session DROP CONSTRAINT session_status_check",
-            "auth.session.status: needs a CHECK that allows only active, revoked, expired",
+            "auth.session.status: needs a CHECK that lists active, revoked, expired",
         ),
         (
             "ALTER TABLE auth.credential ADD CONSTRAINT short CHECK (type IN ('password', 'totp', \
@@ -813,6 +876,19 @@ async fn the_schema_check_names_what_is_wrong() {
         (
             "ALTER TABLE auth.state DROP CONSTRAINT state_user_id_fkey",
             "auth.state.user_id: needs a foreign key to auth.users with ON DELETE CASCADE",
+        ),
+        (
+            "ALTER TABLE auth.session ADD CHECK (is_active = (status = 'active'))",
+            "auth.session.is_active: values are checked in Rust; drop CHECK ((is_active = (status \
+             = 'active'::text)))",
+        ),
+        (
+            "ALTER TABLE auth.state ADD FOREIGN KEY (session_id) REFERENCES auth.session (id)",
+            "auth.state.session_id: must have no foreign key",
+        ),
+        (
+            "CREATE UNIQUE INDEX acme ON auth.verification_session (user_id, purpose)",
+            "auth.verification_session.user_id: acme is an extra uniqueness rule; drop it",
         ),
         (
             "ALTER TABLE auth.rate_limit_counters DROP CONSTRAINT rate_limit_counters_pkey",

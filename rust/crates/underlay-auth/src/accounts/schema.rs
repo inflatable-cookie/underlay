@@ -354,6 +354,36 @@ const TABLES: &[Table] = &[
     },
 ];
 
+/// A column whose values are not listed in the database.
+struct OpenColumn {
+    table: &'static str,
+    column: &'static str,
+    /// Leave rules that also cover another column to the product.
+    alone: bool,
+}
+
+const fn open(table: &'static str, column: &'static str, alone: bool) -> OpenColumn {
+    OpenColumn {
+        table,
+        column,
+        alone,
+    }
+}
+
+/// The same list as section 7 of migration `0004`.
+const OPEN_COLUMNS: &[OpenColumn] = &[
+    open("verification_session", "purpose", false),
+    open("verification_session", "method", false),
+    open("verification_session", "verified_email", false),
+    open("email_code", "purpose", true),
+    open("state", "state_type", true),
+    open("users", "suspension_reason", true),
+    open("session", "revocation_reason", true),
+    open("session", "is_active", false),
+    open("login_attempt", "failure_reason", true),
+    open("security_alert_event", "alert_type", true),
+];
+
 /// One thing wrong with the stored shapes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -440,7 +470,7 @@ struct FoundIndex {
     unique_rule: bool,
     primary_key: bool,
     valid: bool,
-    names_email: bool,
+    keys: Vec<String>,
     definition: String,
 }
 
@@ -453,8 +483,9 @@ struct Found {
 /// Compare the `auth` tables with the stored shapes. Call it at start-up, after
 /// migrations, and stop if it fails.
 ///
-/// It only reads. Extra tables, plain indexes and length limits are allowed. An
-/// extra column is too, if a row can be inserted without naming it.
+/// It only reads. Extra tables, plain indexes and length limits are allowed, and
+/// so is a list of statuses with more values than Underlay's. An extra column is
+/// too, if a row can be inserted without naming it.
 ///
 /// # Errors
 ///
@@ -534,10 +565,10 @@ const INDEXES_SQL: &str = r#"
            (i.indisunique OR i.indisexclusion) AS unique_rule,
            i.indisprimary AS primary_key,
            i.indisvalid AS valid,
-           EXISTS (
-               SELECT 1 FROM generate_series(1, i.indnkeyatts) AS k (n)
-               WHERE pg_get_indexdef(i.indexrelid, k.n, FALSE) ~ '\memail\M'
-           ) AS names_email,
+           ARRAY(
+               SELECT pg_get_indexdef(i.indexrelid, k.n, FALSE)
+               FROM generate_series(1, i.indnkeyatts) AS k (n) ORDER BY k.n
+           ) AS keys,
            split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2) AS definition
     FROM pg_index AS i
     JOIN pg_class AS t ON t.oid = i.indrelid
@@ -583,6 +614,12 @@ fn report(
         column: column.map(str::to_string),
         problem: problem.into(),
     });
+}
+
+/// Whether an index key uses `column`, on its own or in an expression.
+fn names(key: &str, column: &str) -> bool {
+    key.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|word| word == column)
 }
 
 fn check_table(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>) {
@@ -674,6 +711,19 @@ fn check_keys(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>) {
         );
     }
 
+    if found.constraints.iter().any(|link| {
+        link.table_name == table.name
+            && link.kind == "f"
+            && link.columns.iter().any(|column| column == "session_id")
+    }) {
+        report(
+            problems,
+            table.name,
+            Some("session_id"),
+            "must have no foreign key",
+        );
+    }
+
     if let Some((column, parent)) = table.parent {
         let parent = format!("auth.{parent}");
         let linked = found.constraints.iter().any(|link| {
@@ -707,7 +757,7 @@ fn check_checks(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>)
                         problems,
                         table.name,
                         Some(column),
-                        format!("needs a CHECK that allows only {}", values.join(", ")),
+                        format!("needs a CHECK that lists {}", values.join(", ")),
                     );
                 }
                 for value in *values {
@@ -738,23 +788,22 @@ fn check_checks(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>)
         }
     }
 
-    if table.name == "verification_session" {
-        for check in found
-            .checks(table.name)
-            .filter(|check| check.lists_values())
-        {
-            if let Some(column) = check
-                .columns
-                .iter()
-                .find(|column| ["purpose", "method", "verified_email"].contains(&column.as_str()))
-            {
-                report(
-                    problems,
-                    table.name,
-                    Some(column),
-                    format!("values are checked in Rust; drop {}", check.definition),
-                );
-            }
+    for check in found
+        .checks(table.name)
+        .filter(|check| check.lists_values())
+    {
+        let growing = OPEN_COLUMNS.iter().find(|open| {
+            open.table == table.name
+                && check.columns.iter().any(|column| column == open.column)
+                && (!open.alone || check.columns.len() == 1)
+        });
+        if let Some(open) = growing {
+            report(
+                problems,
+                table.name,
+                Some(open.column),
+                format!("values are checked in Rust; drop {}", check.definition),
+            );
         }
     }
 }
@@ -781,20 +830,36 @@ fn check_indexes(table: &Table, found: &Found, problems: &mut Vec<SchemaProblem>
         }
     }
 
-    if table.name == "users" {
-        for index in found.indexes(table.name) {
-            if index.unique_rule
-                && !index.primary_key
-                && index.names_email
-                && index.definition != ADDRESS_RULE
-            {
-                report(
-                    problems,
-                    table.name,
-                    Some("email"),
-                    format!("{} is another uniqueness rule on the address", index.name),
-                );
-            }
+    for index in found.indexes(table.name) {
+        let expected = table
+            .indexes
+            .iter()
+            .any(|known| known.unique && known.definition == index.definition);
+        if !index.unique_rule || index.primary_key || expected {
+            continue;
+        }
+        if table.name == "users" && index.keys.iter().any(|key| names(key, "email")) {
+            report(
+                problems,
+                table.name,
+                Some("email"),
+                format!("{} is another uniqueness rule on the address", index.name),
+            );
+            continue;
+        }
+        // One that also covers a product column is the product's own rule.
+        let shared: Vec<_> = index
+            .keys
+            .iter()
+            .filter_map(|key| table.columns.iter().find(|column| names(key, column.name)))
+            .collect();
+        if shared.len() == index.keys.len() {
+            report(
+                problems,
+                table.name,
+                shared.first().map(|column| column.name),
+                format!("{} is an extra uniqueness rule; drop it", index.name),
+            );
         }
     }
 }

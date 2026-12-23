@@ -1614,7 +1614,15 @@ once.
 - Report how many accounts have no verified address, and how many of those have a
   passkey as their only second factor. They keep it, and must sign in with it.
 
-A rename is the one change here that the previous build cannot run on. A product
+- Turn `VARCHAR` columns into `TEXT`, and drop rules that list the values of a growing
+  column, tie `is_active` to `status`, or point `session_id` at a session.
+
+A product's own longer list of statuses stays, because an unknown one cannot sign in.
+
+A previous build that writes a login attempt's IP as text, or reads its time from
+`created_at`, changes that first, like the `ON CONFLICT` above.
+
+A rename is the one other change here that the previous build cannot run on. A product
 with no live users goes back by resetting its data. One with live users agrees
 another way back before it starts.
 
@@ -2411,6 +2419,9 @@ Notes:
   for inactive accounts asks the product which accounts it may suspend instead of
   reading a role column, and calls `security_changed`. A product changes its
   schedules in the same release as the rename.
+- **Step 2, copied raises.** Step 1 copies a session's second factor once. The previous
+  build does not clear that copy when a factor is removed, so a product with such columns
+  adopts step 2 no sooner than one raise lifetime after step 1.
 - **Step 2** calls the session function from code Underlay does not own yet, so
   that code states which proofs it checked, for sign-in and for raises, and the
   security version it read when it began. That trust ends at step 9.

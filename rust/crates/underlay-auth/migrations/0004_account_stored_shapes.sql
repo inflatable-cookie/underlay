@@ -7,7 +7,9 @@
 --
 -- Everything that can stop it is checked first, before anything changes. Apart
 -- from the rename it only adds or loosens, so a build that already uses the
--- singular names keeps working.
+-- singular names keeps working. Three things such a build changes first, if it has
+-- them: ON CONFLICT naming the old address rule, a login attempt's IP written as
+-- text, and a login attempt's time read from created_at.
 --
 -- Counts are raised as notices and warnings. They never contain an address.
 
@@ -56,6 +58,16 @@ BEGIN
     END LOOP;
 
     IF to_regclass('auth.users') IS NOT NULL THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_attribute
+            WHERE attrelid = 'auth.users'::regclass AND attname = 'email' AND NOT attisdropped
+              AND atttypid IN ('text'::regtype, 'character varying'::regtype)
+        ) THEN
+            RAISE EXCEPTION
+                'underlay-auth migration 0004: auth.users.email must be TEXT; change its type before applying this migration'
+                USING HINT = 'Nothing was changed.';
+        END IF;
+
         SELECT count(*) INTO bad FROM (
             SELECT 1 FROM auth.users
             WHERE email IS NOT NULL
@@ -104,6 +116,34 @@ BEGIN
                 'underlay-auth migration 0004: % Google account(s) in % are linked to more than one account; resolve them before applying this migration',
                 bad, credentials
                 USING HINT = 'Nothing was changed. Group the oauth_google rows by metadata google_user_id to find them.';
+        END IF;
+
+        EXECUTE format(
+            $q$SELECT count(*) FROM (
+                   SELECT 1 FROM %s WHERE type = 'passkey'
+                   GROUP BY metadata ->> 'credential_id' HAVING count(*) > 1
+               ) AS shared$q$,
+            credentials) INTO bad;
+        IF bad > 0 THEN
+            RAISE EXCEPTION
+                'underlay-auth migration 0004: % passkey ID(s) in % are stored more than once; resolve them before applying this migration',
+                bad, credentials
+                USING HINT = 'Nothing was changed. Group the passkey rows by metadata credential_id to find them.';
+        END IF;
+
+        -- An unfinished authenticator is deleted below, so it does not count.
+        EXECUTE format(
+            $q$SELECT count(*) FROM (
+                   SELECT 1 FROM %s
+                   WHERE type IN ('password', 'oauth_google') OR (type = 'totp' AND verified)
+                   GROUP BY user_id, type HAVING count(*) > 1
+               ) AS doubled$q$,
+            credentials) INTO bad;
+        IF bad > 0 THEN
+            RAISE EXCEPTION
+                'underlay-auth migration 0004: % account(s) in % have two passwords, authenticators or Google links; resolve them before applying this migration',
+                bad, credentials
+                USING HINT = 'Nothing was changed. Group the rows by user_id and type to find them.';
         END IF;
     END IF;
 END
@@ -259,6 +299,35 @@ CREATE TABLE IF NOT EXISTS auth.security_alert_event (
 -- =========================================
 -- 4. Columns on tables that were already there
 -- =========================================
+
+-- Text is TEXT. A length limit held as VARCHAR(n) goes; one held as a CHECK stays.
+DO $$
+DECLARE
+    item RECORD;
+BEGIN
+    FOR item IN
+        SELECT c.relname, a.attname
+        FROM pg_attribute AS a
+        JOIN pg_class AS c ON c.oid = a.attrelid
+        JOIN (VALUES
+            ('users', ARRAY['email', 'status', 'suspension_reason', 'provider_verified_email']),
+            ('credential', ARRAY['type', 'secret_encrypted', 'display_name']),
+            ('email_code', ARRAY['email', 'purpose', 'target_id', 'code_hash']),
+            ('state', ARRAY['state_type']),
+            ('verification_session', ARRAY['purpose', 'target_id', 'method', 'verified_email']),
+            ('rate_limit_counters', ARRAY['key']),
+            ('session', ARRAY['status', 'revocation_reason', 'access_token_fingerprint',
+                'refresh_token_fingerprint', 'ip_address', 'user_agent', 'device_kind']),
+            ('login_attempt', ARRAY['failure_reason']),
+            ('security_alert_event', ARRAY['alert_type', 'scope_key'])
+        ) AS shared (tbl, cols) ON shared.tbl = c.relname AND a.attname = ANY (shared.cols)
+        WHERE c.relnamespace = 'auth'::regnamespace AND NOT a.attisdropped
+          AND a.atttypid = 'character varying'::regtype
+    LOOP
+        EXECUTE format('ALTER TABLE auth.%I ALTER COLUMN %I TYPE TEXT', item.relname, item.attname);
+    END LOOP;
+END
+$$;
 
 ALTER TABLE auth.users
     ADD COLUMN IF NOT EXISTS suspension_reason TEXT,
@@ -421,6 +490,39 @@ ALTER TABLE auth.security_alert_event
 ALTER TABLE auth.security_alert_event
     ALTER COLUMN ip_address DROP NOT NULL;
 
+-- Add the defaults that are missing, and rewrite those that only spell the same
+-- value differently: a UUID function from an extension, or a VARCHAR cast. Any
+-- other default is left for the schema check to name.
+DO $$
+DECLARE
+    item RECORD;
+BEGIN
+    FOR item IN
+        SELECT wanted.*
+        FROM (VALUES
+            ('users', 'status', $d$'active'::text$d$),
+            ('session', 'status', $d$'active'::text$d$),
+            ('session', 'device_kind', $d$'personal'::text$d$),
+            ('security_alert_event', 'scope_key', $d$''::text$d$),
+            ('email_code', 'id', 'pg_catalog.gen_random_uuid()'),
+            ('verification_session', 'id', 'pg_catalog.gen_random_uuid()'),
+            ('login_attempt', 'id', 'pg_catalog.gen_random_uuid()'),
+            ('security_alert_event', 'id', 'pg_catalog.gen_random_uuid()')
+        ) AS wanted (tbl, col, def)
+        JOIN pg_attribute AS a
+          ON a.attrelid = format('auth.%I', wanted.tbl)::regclass AND a.attname = wanted.col
+        LEFT JOIN pg_attrdef AS d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        WHERE d.oid IS NULL
+           OR pg_get_expr(d.adbin, d.adrelid) ~ '^\w+\.gen_random_uuid\(\)$'
+           OR replace(pg_get_expr(d.adbin, d.adrelid), '::character varying', '::text')
+              IN (wanted.def, '(' || wanted.def || ')::text')
+    LOOP
+        EXECUTE format('ALTER TABLE auth.%I ALTER COLUMN %I SET DEFAULT %s',
+            item.tbl, item.col, item.def);
+    END LOOP;
+END
+$$;
+
 -- =========================================
 -- 5. Role and display name belong to the product
 -- =========================================
@@ -491,17 +593,41 @@ DECLARE
     item RECORD;
     old_item RECORD;
 BEGIN
-    -- Purposes and methods are checked in Rust, so new ones need no migration.
-    -- A rule that quotes no value, such as a length limit, is the product's.
+    -- Lists that grow are checked in Rust, so a new value needs no migration. A
+    -- rule that quotes no value, such as a length limit, is the product's. A rule
+    -- tying is_active to status would stop a writer that sets one from ending a
+    -- session. A foreign key on session_id would lock these rows with the session.
     FOR old_item IN
-        SELECT DISTINCT c.conname
+        SELECT DISTINCT rules.tbl, c.conname
+        FROM (VALUES
+            ('verification_session', 'purpose', FALSE),
+            ('verification_session', 'method', FALSE),
+            ('verification_session', 'verified_email', FALSE),
+            ('email_code', 'purpose', TRUE),
+            ('state', 'state_type', TRUE),
+            ('users', 'suspension_reason', TRUE),
+            ('session', 'revocation_reason', TRUE),
+            ('session', 'is_active', FALSE),
+            ('login_attempt', 'failure_reason', TRUE),
+            ('security_alert_event', 'alert_type', TRUE)
+        ) AS rules (tbl, col, alone)
+        JOIN pg_attribute AS a
+          ON a.attrelid = format('auth.%I', rules.tbl)::regclass AND a.attname = rules.col
+        JOIN pg_constraint AS c
+          ON c.conrelid = a.attrelid AND c.contype = 'c' AND a.attnum = ANY (c.conkey)
+        WHERE strpos(pg_get_constraintdef(c.oid), '''') > 0
+          AND (NOT rules.alone OR c.conkey = ARRAY[a.attnum])
+        UNION
+        SELECT rel.relname, c.conname
         FROM pg_constraint AS c
+        JOIN pg_class AS rel ON rel.oid = c.conrelid
         JOIN pg_attribute AS a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
-        WHERE c.conrelid = 'auth.verification_session'::regclass AND c.contype = 'c'
-          AND a.attname IN ('purpose', 'method', 'verified_email')
-          AND strpos(pg_get_constraintdef(c.oid), '''') > 0
+        WHERE c.conrelid IN ('auth.state'::regclass, 'auth.verification_session'::regclass)
+          AND c.contype = 'f' AND a.attname = 'session_id'
     LOOP
-        EXECUTE format('ALTER TABLE auth.verification_session DROP CONSTRAINT %I', old_item.conname);
+        EXECUTE format('ALTER TABLE auth.%I DROP CONSTRAINT %I', old_item.tbl, old_item.conname);
+        RAISE NOTICE 'underlay-auth migration 0004: dropped constraint % on auth.%',
+            old_item.conname, old_item.tbl;
     END LOOP;
 
     -- Short, fixed lists. One that lacks a value is replaced.
@@ -604,6 +730,7 @@ $$;
 DO $$
 DECLARE
     item RECORD;
+    address_rule OID;
 BEGIN
     -- An index counts by what it does, not by its name, so one a product already
     -- has is kept. The definitions are written as Postgres prints them.
@@ -675,6 +802,18 @@ BEGIN
         END IF;
     END LOOP;
 
+    -- Never drop a rule without knowing that the new one is there.
+    SELECT indexrelid INTO address_rule
+    FROM pg_index
+    WHERE indrelid = 'auth.users'::regclass AND indisunique AND indisvalid
+      AND split_part(pg_get_indexdef(indexrelid), ' USING ', 2)
+          = 'btree (lower((email COLLATE "C")))'
+    LIMIT 1;
+    IF address_rule IS NULL THEN
+        RAISE EXCEPTION
+            'underlay-auth migration 0004: the unique index on auth.users.email was not created as expected';
+    END IF;
+
     -- The folded address is now unique, so every other uniqueness rule on it goes,
     -- whatever its name and whether it is a constraint or a bare index.
     FOR item IN
@@ -684,8 +823,7 @@ BEGIN
           ON c.conindid = i.indexrelid AND c.conrelid = i.indrelid AND c.contype IN ('u', 'x')
         WHERE i.indrelid = 'auth.users'::regclass
           AND (i.indisunique OR i.indisexclusion) AND NOT i.indisprimary
-          AND split_part(pg_get_indexdef(i.indexrelid), ' USING ', 2)
-              <> 'btree (lower((email COLLATE "C")))'
+          AND i.indexrelid <> address_rule
           AND EXISTS (
               SELECT 1 FROM generate_series(1, i.indnkeyatts) AS k (n)
               WHERE pg_get_indexdef(i.indexrelid, k.n, FALSE) ~ '\memail\M')
@@ -706,14 +844,14 @@ $$;
 DO $$
 DECLARE
     spaced BIGINT;
-    capitals BIGINT;
+    not_ascii BIGINT;
     unverified BIGINT;
     passkey_only BIGINT;
 BEGIN
     SELECT count(*) FILTER (WHERE email ~ '^\s|\s$'),
-           count(*) FILTER (WHERE lower(email COLLATE "C") <> lower(email)),
+           count(*) FILTER (WHERE octet_length(email) <> char_length(email)),
            count(*) FILTER (WHERE email_verified_at IS NULL)
-    INTO spaced, capitals, unverified
+    INTO spaced, not_ascii, unverified
     FROM auth.users;
 
     SELECT count(*) INTO passkey_only
@@ -727,8 +865,9 @@ BEGIN
     IF spaced > 0 THEN
         RAISE WARNING 'underlay-auth migration 0004: % address(es) in auth.users.email have outer spaces, so sign-in will not find them', spaced;
     END IF;
-    IF capitals > 0 THEN
-        RAISE WARNING 'underlay-auth migration 0004: % address(es) in auth.users.email hold capitals outside A-Z, which are no longer folded', capitals;
+    -- Whether a letter is a capital depends on the database locale, so count them all.
+    IF not_ascii > 0 THEN
+        RAISE WARNING 'underlay-auth migration 0004: % address(es) in auth.users.email hold letters outside ASCII; any capitals among those are no longer folded', not_ascii;
     END IF;
     RAISE NOTICE 'underlay-auth migration 0004: % account(s) have no verified address; % of those have a passkey as their only second factor',
         unverified, passkey_only;
