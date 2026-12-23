@@ -91,12 +91,12 @@ async fn copying_twice_adds_nothing_and_a_lift_reaches_only_its_own_stop() {
     );
 
     // The row now names another address, so it is a new stop. The first one stays.
-    let moved = OldStop::new(
+    let moved = [OldStop::new(
         "3",
         off_at("x@example.com", StopOwner::Person(ANN)),
         ago(30),
-    );
-    assert_eq!(copy(&bench, &[moved.clone()]).await, [1, 0, 0, 0]);
+    )];
+    assert_eq!(copy(&bench, &moved).await, [1, 0, 0, 0]);
     assert_eq!(copy(&bench, &moved).await, [0, 0, 0, 1]);
     assert_eq!(
         bench.check(None, "x@example.com", "newsletter").await,
