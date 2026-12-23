@@ -160,7 +160,8 @@ async fn a_read_locks_subscriptions_in_order() {
     let id = ann.id.unwrap();
     let reading = shop.payments.refresh_subscription(id, staff(), "look");
     let looking = async {
-        let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)";
+        let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock')";
         let mut conn = shop.pool().acquire().await.unwrap();
         while !sqlx::query_scalar::<_, bool>(waits)
             .fetch_one(&mut *conn)
