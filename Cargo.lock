@@ -5654,12 +5654,16 @@ dependencies = [
 name = "underlay-delivery"
 version = "0.21.5"
 dependencies = [
+ "async-trait",
+ "chrono",
  "hmac",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "underlay-email",
  "underlay-jobs",
  "underlay-testing",

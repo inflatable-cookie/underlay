@@ -8,6 +8,8 @@ use sqlx::PgConnection;
 use thiserror::Error;
 
 use crate::address::CanonicalAddress;
+use crate::error::DeliveryResult;
+use crate::locks::lock_keys_shared;
 use crate::words::KeyUse;
 
 const METHOD: &str = "hmac-sha-256";
@@ -145,7 +147,7 @@ impl HashKeys {
         Ok(Self(keys))
     }
 
-    /// Hash an address under every address key, for a lookup.
+    /// Hash an address under every address key held, for a lookup.
     pub fn address_hashes(&self, address: &CanonicalAddress) -> Vec<KeyedHash> {
         self.0
             .iter()
@@ -154,7 +156,7 @@ impl HashKeys {
             .collect()
     }
 
-    fn get(&self, id: &str) -> Option<&HashKey> {
+    pub(crate) fn get(&self, id: &str) -> Option<&HashKey> {
         self.0.iter().find(|key| key.id == id)
     }
 }
@@ -234,6 +236,8 @@ pub enum KeyProblem {
     WrongSecret { id: String },
     #[error("key {id:?} uses a method this build does not know")]
     UnknownMethod { id: String },
+    #[error("no key for {key_use} hashes is current")]
+    NoneCurrent { key_use: String },
 }
 
 /// Why [`check_keys`] failed.
@@ -250,8 +254,174 @@ fn list(problems: &[KeyProblem]) -> String {
     problems.join("; ")
 }
 
-/// The row step 2 will write when it first stores a key.
-#[cfg(test)]
+/// The keys in use, read under the shared key lock and good for one transaction.
+///
+/// Every hash that is stored comes from here, through a method for its one use,
+/// so a row cannot name a key made for another.
+pub(crate) struct LiveKeys<'a> {
+    keys: &'a HashKeys,
+    /// The ID and whether it is current, for each stored key.
+    stored: Vec<(String, bool)>,
+}
+
+/// A value under every key it may be stored with, as two arrays for `unnest`.
+#[derive(Default)]
+pub(crate) struct Lookup {
+    pub(crate) keys: Vec<String>,
+    pub(crate) hashes: Vec<Vec<u8>>,
+}
+
+impl Lookup {
+    fn push(&mut self, hash: KeyedHash) {
+        self.keys.push(hash.key_id);
+        self.hashes.push(hash.hash.to_vec());
+    }
+
+    pub(crate) fn holds(&self, key: &str, hash: &[u8]) -> bool {
+        self.keys
+            .iter()
+            .zip(&self.hashes)
+            .any(|(k, h)| k == key && h == hash)
+    }
+}
+
+impl<'a> LiveKeys<'a> {
+    /// Take the shared key lock, then read which keys are in use.
+    pub(crate) async fn lock(
+        conn: &mut PgConnection,
+        keys: &'a HashKeys,
+    ) -> DeliveryResult<LiveKeys<'a>> {
+        lock_keys_shared(conn).await?;
+        check_keys(conn, keys).await?;
+        let stored = sqlx::query_as("SELECT id, is_current FROM delivery.hash_key ORDER BY id")
+            .fetch_all(conn)
+            .await?;
+        Ok(Self { keys, stored })
+    }
+
+    fn of_use(&self, key_use: KeyUse) -> impl Iterator<Item = (&HashKey, bool)> {
+        self.stored
+            .iter()
+            .filter_map(|(id, current)| self.keys.get(id).map(|key| (key, *current)))
+            .filter(move |(key, _)| key.key_use == key_use)
+    }
+
+    fn current(&self, key_use: KeyUse) -> DeliveryResult<&HashKey> {
+        self.of_use(key_use)
+            .find_map(|(key, current)| current.then_some(key))
+            .ok_or_else(|| {
+                KeyCheckError::Keys(vec![KeyProblem::NoneCurrent {
+                    key_use: key_use.as_str().into(),
+                }])
+                .into()
+            })
+    }
+
+    fn lookup<'v>(
+        &self,
+        key_use: KeyUse,
+        label: &str,
+        values: impl IntoIterator<Item = &'v [u8]>,
+    ) -> Lookup {
+        let mut lookup = Lookup::default();
+        for value in values {
+            for (key, _) in self.of_use(key_use) {
+                lookup.push(key.hash(label, value));
+            }
+        }
+        lookup
+    }
+
+    /// The hash to store for an address.
+    pub(crate) fn address(&self, address: &CanonicalAddress) -> DeliveryResult<KeyedHash> {
+        Ok(self
+            .current(KeyUse::Address)?
+            .hash("address", address.as_bytes()))
+    }
+
+    /// The hashes any of these addresses may be stored under.
+    pub(crate) fn address_lookup<'v>(
+        &self,
+        addresses: impl IntoIterator<Item = &'v CanonicalAddress>,
+    ) -> Lookup {
+        self.lookup(
+            KeyUse::Address,
+            "address",
+            addresses.into_iter().map(CanonicalAddress::as_bytes),
+        )
+    }
+
+    /// The hashes to store for an event: its key and its content, under one key.
+    pub(crate) fn event(
+        &self,
+        key: &[u8],
+        content: &[u8],
+    ) -> DeliveryResult<(KeyedHash, KeyedHash)> {
+        let current = self.current(KeyUse::Event)?;
+        Ok((
+            current.hash("event-key", key),
+            current.hash("event-content", content),
+        ))
+    }
+
+    /// Every key an event may be stored under, each with both hashes.
+    pub(crate) fn event_lookup(&self, key: &[u8], content: &[u8]) -> (Lookup, Lookup) {
+        (
+            self.lookup(KeyUse::Event, "event-key", [key]),
+            self.lookup(KeyUse::Event, "event-content", [content]),
+        )
+    }
+}
+
+/// Store the first key of each use, if the table is empty. Needs the exclusive
+/// key lock.
+pub(crate) async fn store_first_keys(
+    conn: &mut PgConnection,
+    keys: &HashKeys,
+) -> DeliveryResult<()> {
+    if any_stored(conn).await? {
+        return Ok(());
+    }
+    for key_use in KeyUse::ALL {
+        if let Some(first) = keys.0.iter().find(|key| key.key_use == *key_use) {
+            make_current(conn, first).await?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn any_stored(conn: &mut PgConnection) -> DeliveryResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM delivery.hash_key)")
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// Add the key if it is new, and hash with it from now on. Needs the exclusive
+/// key lock.
+pub(crate) async fn make_current(conn: &mut PgConnection, key: &HashKey) -> DeliveryResult<()> {
+    let (id, key_use, method, check) = stored_row(key);
+    sqlx::query("UPDATE delivery.hash_key SET is_current = FALSE WHERE use = $1 AND id <> $2")
+        .bind(key_use)
+        .bind(&id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "INSERT INTO delivery.hash_key (id, use, method, check_value, is_current)
+         VALUES ($1, $2, $3, $4, TRUE)
+         ON CONFLICT (id) DO UPDATE SET is_current = TRUE",
+    )
+    .bind(id)
+    .bind(key_use)
+    .bind(method)
+    .bind(check)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The row that stores a key.
 pub(crate) fn stored_row(key: &HashKey) -> (String, &'static str, &'static str, Vec<u8>) {
     let check = key.check().finalize().into_bytes().to_vec();
     (key.id.clone(), key.key_use.as_str(), METHOD, check)

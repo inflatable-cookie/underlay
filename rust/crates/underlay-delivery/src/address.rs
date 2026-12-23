@@ -9,7 +9,7 @@ use underlay_email::EmailAddress;
 /// both spellings of an international domain are equal.
 ///
 /// Changing this form would turn off every stored stop.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CanonicalAddress(String);
 
 impl CanonicalAddress {

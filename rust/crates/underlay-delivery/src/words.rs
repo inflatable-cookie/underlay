@@ -93,16 +93,6 @@ stored_words! {
         Unknown => "unknown",
     }
 
-    /// What a provider told us later.
-    EventKind {
-        Delivered => "delivered",
-        HardBounce => "hard_bounce",
-        SoftBounce => "soft_bounce",
-        Complaint => "complaint",
-        Unsubscribed => "unsubscribed",
-        ProviderBlocked => "provider_blocked",
-    }
-
     /// Why an address is stopped. A live stop with an unknown reason stops
     /// every optional message.
     SuppressionReason {
