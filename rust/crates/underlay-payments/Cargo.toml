@@ -1,0 +1,43 @@
+[package]
+name = "underlay-payments"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# The route handler for Stripe's events.
+axum = ["dep:axum", "dep:http-body-util"]
+# OpenAPI schemas for the staff lists.
+openapi = ["dep:utoipa"]
+# A scripted Stripe and a signer, for tests only.
+testing = ["tokio/io-util", "tokio/net", "tokio/rt", "tokio/sync"]
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "time"] }
+underlay-core = { workspace = true, features = ["secret"] }
+underlay-db = { path = "../underlay-db", features = ["audit"] }
+uuid = { workspace = true }
+
+axum = { workspace = true, optional = true }
+http-body-util = { version = "0.1", optional = true }
+utoipa = { workspace = true, optional = true, features = ["chrono", "uuid"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tower = { workspace = true, features = ["util"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
+underlay-testing = { path = "../underlay-testing", features = ["db"] }
+
+[lints]
+workspace = true

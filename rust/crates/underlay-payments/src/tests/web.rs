@@ -1,0 +1,75 @@
+//! The route handler, as a product would mount it.
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::Router;
+use tower::ServiceExt;
+
+use super::{main_account, Bench, OldHandler};
+use crate::{receive_request, MAX_EVENT_BYTES};
+
+fn app(bench: &Bench, handler: OldHandler) -> Router {
+    let (payments, handler) = (bench.payments.clone(), Arc::new(handler));
+    Router::new().route(
+        "/webhooks/stripe",
+        post(move |request: Request| async move {
+            receive_request(&payments, &main_account(), request, &*handler).await
+        }),
+    )
+}
+
+async fn send(app: Router, signatures: &[&str], body: impl Into<Body>) -> (StatusCode, usize) {
+    let mut request = Request::post("/webhooks/stripe");
+    for signature in signatures {
+        request = request.header("Stripe-Signature", *signature);
+    }
+    let response = app
+        .oneshot(request.body(body.into()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1024)
+        .await
+        .unwrap();
+    (status, body.len())
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_route_answers_for_each_result_with_no_body() {
+    let bench = Bench::start().await;
+    let body = bench.checkout();
+    let signature = bench.stripe.signer().sign(&body);
+    let works = || app(&bench, OldHandler::default());
+    let fails = app(
+        &bench,
+        OldHandler {
+            fails: true,
+            takes_ms: 0,
+        },
+    );
+
+    assert_eq!(send(fails, &[&signature], body.clone()).await.0, 503);
+    for _ in 0..2 {
+        let answer = send(works(), &[&signature], body.clone()).await;
+        assert_eq!(answer, (StatusCode::OK, 0));
+    }
+    assert_eq!(bench.fulfilled().await, 1);
+
+    let none: &[&str] = &[];
+    for signatures in [none, &["t=1"], &[&signature, &signature]] {
+        let answer = send(works(), signatures, body.clone()).await;
+        assert_eq!(answer, (StatusCode::UNAUTHORIZED, 0));
+    }
+    let over = vec![b' '; MAX_EVENT_BYTES + 1];
+    let answer = send(works(), &[&signature], over).await;
+    assert_eq!(answer, (StatusCode::PAYLOAD_TOO_LARGE, 0));
+    assert_eq!(bench.alerts.take(), ["payments.event_too_large"]);
+    let full = vec![b' '; MAX_EVENT_BYTES];
+    assert_eq!(send(works(), &[&signature], full).await.0, 401);
+    bench.db.cleanup().await.unwrap();
+}

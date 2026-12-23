@@ -11,6 +11,8 @@ mod environment;
 mod error;
 mod id;
 pub mod query;
+#[cfg(feature = "secret")]
+pub mod secret;
 #[cfg(feature = "telemetry")]
 pub mod telemetry;
 #[cfg(feature = "validation")]

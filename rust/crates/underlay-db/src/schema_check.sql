@@ -2,7 +2,7 @@ WITH tables AS (
     SELECT c.oid, c.relname::text AS name
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'delivery' AND c.relkind IN ('r', 'p')
+    WHERE n.nspname = $1 AND c.relkind IN ('r', 'p')
 ),
 key_columns AS (
     SELECT
@@ -41,6 +41,7 @@ SELECT 'foreign key ' || t.name || ' (' || (
         FROM unnest(c.confkey) WITH ORDINALITY AS k (attnum, place)
         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.confrelid AND a.attnum = k.attnum
     ) || ')' || CASE c.confdeltype
+        WHEN 'r' THEN ' on delete restrict'
         WHEN 'c' THEN ' on delete cascade'
         WHEN 'n' THEN ' on delete set null'
         WHEN 'd' THEN ' on delete set default'

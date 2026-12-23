@@ -5,6 +5,7 @@ aws = ["aws-config", "aws-credential-types", "aws-types", "serde", "url", "uuid"
 client = ["reqwest", "serde", "thiserror", "tokio", "tracing", "url", "uuid"]
 default = ["serde", "uuid"]
 derive = ["regex", "serde", "thiserror", "url", "uuid"]
+secret = ["hmac", "serde", "sha2", "uuid"]
 suggestions = ["serde", "serde_urlencoded", "uuid"]
 telemetry = ["serde", "tracing-subscriber", "uuid"]
 validation = ["regex", "serde", "thiserror", "url", "uuid"]

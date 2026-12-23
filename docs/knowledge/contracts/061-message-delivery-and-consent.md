@@ -1000,7 +1000,9 @@ was not recovered.
 | The mail account check | Whether each account must be test or live |
 
 It lives in a new crate, `underlay-delivery`, because consent and in-app messages
-are not email. Provider adapters stay in `underlay-email`. Names may be tidied
+are not email. Provider adapters stay in `underlay-email`. What it shares with
+[contract 062](062-payment-event-intake.md) has one copy: keyed hashes in
+`underlay_core::secret`, and the restore number and schema check in `underlay-db`. Names may be tidied
 while building; the split may not.
 
 ```rust
