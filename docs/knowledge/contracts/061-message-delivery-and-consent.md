@@ -414,6 +414,8 @@ each other for good. Take locks in this order, and skip what a call does not nee
 
 1. The product's account row, and anything else
    [contract 030](030-auth-and-session-systems.md) locks after it. Nothing here locks those.
+   Then [contract 062's locks](062-payment-event-intake.md#locks), if payments are in the
+   same transaction.
 2. The key lock, shared.
 3. Person locks.
 4. Address locks.
@@ -918,7 +920,9 @@ order for messages, payments and deletions together.
 raises it before any process starts on it. Each check compares it with the
 `restore:service` or `restore:optional` marker and sends only if they match. Underlay
 cannot see a restore for itself, so raising the number belongs in the product's restore
-steps. Provider events and unsubscribes are still accepted.
+steps. The same number also holds [asking for
+payment](062-payment-event-intake.md#restore-a-backup). Provider events and unsubscribes are
+still accepted.
 
 **Before releasing:**
 

@@ -424,9 +424,9 @@ underlay-core = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", r
 ```
 
 - rolling back means returning to the previous pin
-- Praxis depends on `underlay-storage` by release tag over https. A consumer
-  using both must redirect that dependency to its own commit, or Cargo builds
-  two copies whose types do not match and the workspace contract check fails:
+- A shared library may depend on `underlay-storage` by release tag over https. A
+  consumer using both must redirect that dependency to its own commit, or Cargo
+  builds two copies whose types do not match and the workspace contract check fails:
 
 ```toml
 [patch."https://github.com/inflatable-cookie/underlay.git"]
