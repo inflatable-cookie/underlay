@@ -56,22 +56,22 @@ Answer: yes. Each app is run as its own company, with one live and one test acco
 
 ## Q-009 — How long can someone change their mind about deletion?
 
-Recommendation: 7 days by default, and any product can set 0 to 14. It protects someone
-whose session was stolen, and fits easily inside the month the law allows. Deletion
-cannot be undone after it. See
-[Approve](contracts/063-privacy-requests-retention-and-audit.md#approve).
+Recommendation: 7 days by default, and any product can set 0 to 14, or 3 to 14 if nobody
+approves. It protects someone whose session was stolen, and fits easily inside the month
+the law allows. Deletion cannot be undone after it. See
+[Cooling-off](contracts/063-privacy-requests-retention-and-audit.md#cooling-off).
 
 ## Q-010 — How long do we keep backups, and where does the deletion log live?
 
 Recommendation: backups for 35 days, and the log in a separate private bucket under a
 different login from the database. One mistake or stolen key must not lose both. The log
-is kept 7 days longer than the oldest backup. Decide before step 4 of
+is kept 7 days longer than the oldest backup. Decide before step 2 of
 [contract 063](contracts/063-privacy-requests-retention-and-audit.md#build-steps).
 
 ## Q-011 — How long do we keep proof of privacy requests?
 
 Recommendation: six years after a request closes, the usual UK time limit for a legal
-claim. The proof names no person. Ask the lawyer to confirm before step 6 of
+claim. The proof names no person. Ask the lawyer to confirm before step 5 of
 [contract 063](contracts/063-privacy-requests-retention-and-audit.md#build-steps).
 
 ## Q-012 — Should we ask Stripe for its redaction tool?
@@ -80,3 +80,8 @@ Recommendation: yes, for each Stripe account, now, because it is a preview that 
 to turn on. We would use it only when a payment record's keeping time ends. Until then,
 deleting someone removes their Stripe customer and saved cards, but Stripe keeps their past
 payments. See [Stripe](contracts/063-privacy-requests-retention-and-audit.md#stripe).
+
+Clearing payment records at the end of their seven years stays off until this is settled,
+because it would lose the Stripe IDs that redaction needs. Nothing needs that clean-up
+before then. If the answer is yes, contract 062 must hand those IDs over before it deletes
+them, and contract 063 gains a step that asks Stripe to redact first.
