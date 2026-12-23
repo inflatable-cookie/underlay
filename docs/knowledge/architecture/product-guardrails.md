@@ -40,6 +40,8 @@ same in an app with no learning in it. Products keep what makes them different.
   [Message Delivery and Consent](../contracts/061-message-delivery-and-consent.md).
   Then payment events:
   [Payment Event Intake](../contracts/062-payment-event-intake.md).
+  Then privacy requests and retention:
+  [Privacy Requests, Retention and Audit](../contracts/063-privacy-requests-retention-and-audit.md).
 - Until a mechanism has moved, its product keeps running it.
 
 ## Scan warnings
