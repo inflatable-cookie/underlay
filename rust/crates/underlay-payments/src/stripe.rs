@@ -38,7 +38,8 @@ pub(crate) enum Answer<T> {
     Refused,
     /// An error or a timeout.
     Unclear,
-    /// Stripe answered, but not with what we asked for. Asking again may not help.
+    /// Stripe says our question is wrong, or its reply is not in a shape we know.
+    /// Asking again may never help.
     Unreadable,
 }
 
@@ -173,6 +174,7 @@ impl StripeClient {
             StatusCode::OK => {}
             StatusCode::NOT_FOUND => return Answer::Missing,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Answer::Refused,
+            StatusCode::BAD_REQUEST => return Answer::Unreadable,
             _ => return Answer::Unclear,
         }
         let mut body = Vec::new();

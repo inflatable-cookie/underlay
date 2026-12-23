@@ -259,7 +259,7 @@ async fn stripe_being_down_never_uses_up_a_try() {
 /// Waiting would never end, and nobody would hear of it.
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_reply_we_cannot_read_ends_as_stuck_and_tells_staff() {
+async fn a_reply_that_waiting_may_not_fix_ends_as_stuck_and_tells_staff() {
     let shop = Shop::open().await;
     let id = shop.expect("o1").await;
     shop.payments.may_ask(id).await.unwrap();
@@ -268,21 +268,37 @@ async fn a_reply_we_cannot_read_ends_as_stuck_and_tells_staff() {
     shop.stripe.put(intent("pi_1", "succeeded", 5000));
     shop.stripe.put(applied("in_1", "pi_1", "paid"));
     shop.happen("invoice.paid", odd).await;
+    // Stripe says that our request for this one is wrong.
+    shop.stripe.play(
+        "/v1/invoices/in_2?expand[]=amount_paid_off_stripe",
+        crate::testing::Play::Reply(400, "{}".into()),
+    );
+    shop.send("invoice.paid", json!({ "id": "in_2" })).await;
     shop.sql("UPDATE payment.provider_event SET received_at = now() - interval '25 hours'")
         .await;
     for _ in 0..13 {
         shop.run_later().await;
     }
-    let event = &shop.events().await[0];
-    assert_eq!((event.status.as_str(), event.attempts), ("stuck", 12));
-    assert_eq!(event.reason.as_deref(), Some("stripe_unreadable"));
-    assert_eq!(shop.alerts.take(), ["payments.event_stuck"]);
+    let events = shop.events().await;
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!((event.status.as_str(), event.attempts), ("stuck", 12));
+        assert_eq!(event.reason.as_deref(), Some("stripe_unreadable"));
+    }
+    assert_eq!(shop.alerts.take(), ["payments.event_stuck"; 2]);
     assert_eq!(shop.order("o1").await, (false, 0));
 
     // Once it can be read, staff try again.
     shop.stripe.put(paid);
+    let event = events
+        .iter()
+        .find(|event| event.object_id.as_deref() == Some("in_1"));
     shop.payments
-        .replay(event.id, super::shop::staff(), "Underlay was updated")
+        .replay(
+            event.unwrap().id,
+            super::shop::staff(),
+            "Underlay was updated",
+        )
         .await
         .unwrap();
     shop.run_jobs().await;

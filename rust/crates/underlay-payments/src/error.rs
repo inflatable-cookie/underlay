@@ -84,7 +84,7 @@ pub enum PaymentError {
     KeyRefused,
     #[error("payments.stripe_unclear: Stripe gave no clear answer")]
     StripeUnclear,
-    #[error("payments.stripe_unreadable: Stripe's reply is not in a shape we know")]
+    #[error("payments.stripe_unreadable: Stripe rejects our request, or its reply is not in a shape we know")]
     StripeUnreadable,
     #[error("payments.account_unchecked: Stripe has not confirmed our key since start-up")]
     AccountUnchecked,

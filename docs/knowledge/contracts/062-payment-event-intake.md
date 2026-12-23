@@ -824,9 +824,9 @@ link's address.
 
 Waits grow from one minute to four hours. After 24 hours or 12 tries, whichever is
 later, the event becomes `stuck` with its reason, and an alert goes out. Tries that
-fail because Stripe is down do not count. A reply that arrives but is not in a shape we know does
-count, as `stripe_unreadable`, because waiting may never fix it. The error is stored as a code.
-A sweep queues again any `received` event whose job is missing.
+fail because Stripe is down do not count. A 400, or a reply that is not in a shape we know, does
+count, as `stripe_unreadable`, because waiting may never fix it. The error is stored as a code. A
+sweep queues again any `received` event whose job is missing.
 
 A hook that cannot apply something should return `Flag(reason)`: the payment is saved
 and staff see it. An error undoes both changes and tries again, so it suits only faults
