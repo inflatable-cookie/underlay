@@ -71,7 +71,8 @@ unless a `CHECK` is named.
 | `start_after` | time | Yes | When the cooling-off ends |
 | `prepared_at` | time | Yes | When something outside was first cancelled for this |
 | `erasure_id` | `UUID` | Yes | Random, made by the start, for contract 061 |
-| `started_at`, `logged_at` | time | Yes | `logged_at` is when the outside log had the start |
+| `started_at`, `logged_at` | time | Yes | `logged_at` is when the outside log had the start and every ID saved since. Null while it lacks one |
+| `log_parts` | `INTEGER` | No | Default 0. The number of the last [log part](#restoring-a-backup) this row includes |
 | `closed_at`, `close_reason` | time, `TEXT` | Yes | A code |
 | `subject_cleared_at` | time | Yes | When the person was removed from this row |
 
@@ -79,7 +80,8 @@ unless a `CHECK` is named.
 | --- | --- |
 | `state` is one of the eight in [the flows](#flows). An export is never `approved` or `held` | A state no code can move |
 | `closed_at` and `close_reason` are set exactly when `done`, `refused` or `withdrawn` | A finished request that blocks the next one |
-| `started_at` and `erasure_id` are set exactly for a deletion that is `running`, `held` or `done`. `logged_at` needs them | A withdrawn deletion that had begun |
+| `started_at` and `erasure_id` are set exactly for a deletion that is `running`, `held` or `done`. `logged_at` and a `log_parts` above 0 need them | A withdrawn deletion that had begun |
+| `log_parts` is not negative. `logged_at` needs it above 0. A deletion that is `done` needs `logged_at` | A finished deletion a restore could not repeat |
 | `checked_at` and `check_method` go together. Only `received`, `refused` and `withdrawn` may lack them | Acting for a stranger |
 | `approved_at` is null for an export and when `received` or `checked`, and set when `approved` or started. `approved_by` needs it | A deletion nobody approved |
 | `register_hash`, `notice_ids`, `start_after` and `prepared_at` are null for an export. `start_after` is set once started | A start with no cooling-off |
@@ -542,9 +544,16 @@ open checkouts at Stripe. Then it locks the account and request and checks it al
 6. Save in each step's `outside_ids` the provider IDs and storage keys it will need.
 
 From here it cannot be undone, but no data has been deleted. The job then writes the start to
-the outside log, with those IDs, and saves `logged_at`. **Clearing refuses to run without
-that.** If a provider ID turns up later, say from a checkout that finished during the start,
-saving it empties `logged_at`, so nothing more is cleared or called until the log has it too.
+the outside log, with those IDs, as part 1. **Clearing refuses to run without `logged_at`.** If
+a provider ID turns up later, say from a checkout that finished during the start, saving it
+empties `logged_at`, so nothing more is cleared or called until the log has it too, in the next
+part. Its step goes back to `waiting` if it was `cleared` or `done`. A `done` request takes no
+more IDs.
+
+**Confirming a part** locks the request and saves `log_parts`. It sets `logged_at` only if the
+parts so far hold every saved ID; otherwise another part follows. If the next part is already
+in the log, from a crash or a second job, its IDs are saved to the steps in the same way, and
+it is confirmed instead of written.
 
 **Clearing.** Each class is one transaction: lock the account if it is a sign-in class, then
 the request, take the class lock, read the holds, clear, save the counts, mark the step
@@ -574,7 +583,7 @@ requests and their ended holds, and it is `done`.
 | Crash or failure | What happens |
 | --- | --- |
 | Before the start commits | Nothing here changed. `prepared_at` says if something outside did |
-| Before the log is confirmed | The same part is written again under the same name |
+| Before a log part is confirmed | It is written, or read back if it is there, and confirmed |
 | During a class or a provider call | The class rolls back whole, or the call repeats. "Already gone" counts as success |
 | One class fails 5 times | Alerts and keeps trying. Classes that must follow it wait. A subscription found still live alerts at once |
 
@@ -683,20 +692,25 @@ them.**
 
 | The outside log | |
 | --- | --- |
-| Entries | Deletion started, hold placed. Each has all the columns of its row. A start also has every step's class and `outside_ids`. An ID found later goes in a numbered further part, and the parts are read as one entry |
-| Where | Private storage, apart from the database and its backups, under different access. One [create-only](../../../rust/crates/underlay-storage/src/blob/adapter.rs) file per part, named by kind, row ID and number. A name already there must hold the same content, or it alerts |
+| Entries | Deletion started, hold placed. Each has all the columns of its row. A start also has every step's class and `outside_ids`. An ID found later goes in a further part, numbered from 1 with no gaps, and the parts are read as one entry |
+| Where | Private storage, apart from the database and its backups, under different access. One [create-only](../../../rust/crates/underlay-storage/src/blob/adapter.rs) file per part, named by kind, row ID and number. A name already there is never overwritten. A hold's must match its row, or it alerts |
 | Protected by | Sealed and signed with one secret from settings, so a planted or changed file is refused. An older secret stays in settings while an entry made with it exists |
-| Kept | As long as the oldest backup that could be restored, plus 7 days. See [Q-010](../questions.md#q-010--how-long-do-we-keep-backups-and-where-does-the-deletion-log-live) |
+| Kept | As long as the oldest backup that could be restored, plus 7 days, counted from an entry's last part. See [Q-010](../questions.md#q-010--how-long-do-we-keep-backups-and-where-does-the-deletion-log-live) |
 
 **The door** is shut while the restore number in settings differs from `restore_mark`. Every
 web request then gets a 503 with `privacy.restoring`, except unsubscribes, provider events and
 the commands below. Workers run only what these steps need.
 
 **A restore nobody announced** also shuts it. At start-up and hourly, the app lists the log and
-looks for each start and hold in the database. One missing means a restore, however recent. If
-the log cannot be listed, deletions wait and it alerts. A `seen_at` over 6 hours old at
-start-up may mean one. Someone then raises the number, or confirms with `not_restored` that the
-app was only switched off. That is audited, and refused while anything logged is missing.
+then looks for each start, hold and part in the database. A missing start or hold means a
+restore, however recent. **So does a part numbered above the request's `log_parts`.** The one
+exception is the very next part while `logged_at` is null: that is a write not yet
+[confirmed](#delete), and confirming it adds its IDs before anything is cleared.
+
+If the log cannot be listed, deletions wait and it alerts. A `seen_at` over 6 hours old at
+start-up may mean a restore. Someone then raises the number, or confirms with `not_restored`
+that the app was only switched off. That is audited, and refused while anything logged is
+missing.
 
 **The steps:**
 
@@ -727,11 +741,12 @@ app was only switched off. That is audited, and refused while anything logged is
    no account to close, and the rest of the start still runs
 5. **adds the logged `outside_ids` to each step,** beside any the restored rows give, in that
    same transaction. So a Stripe customer or file made after the backup is still removed, though
-   no row or account here mentions it. A start the database has, but has not finished, gets them
-   too, and a step already `done` runs again. `logged_at` is set, and nothing is written again
+   no row or account here mentions it. A start the database already has gets them too if its
+   `log_parts` is behind, and a step already `cleared` or `done` goes back to `waiting`. `log_parts` becomes
+   the last part's number. An ID the log lacks goes in the next part before anything is cleared
 6. clears, as [above](#delete). A provider step runs from its saved IDs alone
-7. saves the number and opens the door, once nothing is left to clear but held classes and
-   providers that have not answered
+7. saves the number and opens the door, once every part in the log is in the database, and
+   nothing is left to clear but held classes and providers that have not answered
 
 If the log cannot be read, the door stays shut unless someone opens it with a named, audited
 override. If log and database are both lost, that is a personal data breach to assess.
@@ -889,7 +904,10 @@ real Postgres:
   without raising the number, from a day-old and a ten-minute-old backup. A changed, planted or
   missing entry. An account, Stripe customer and file made after the backup, and a customer
   found after the start: all are gone, with a crash between any two steps, and after a second
-  restore
+  restore. A ten-minute-old backup from between a start's first part and a later one, number not
+  raised, with the real request still running and already `done`: the door shuts, and the later
+  customer and file go. A crash between writing and confirming a part, with another ID saved
+  meanwhile: the door stays open and both IDs are logged
 - **The three apps above,** Harbour with no staff action at all
 
 ## Security and Privacy Review
