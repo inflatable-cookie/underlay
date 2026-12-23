@@ -16,6 +16,11 @@ release notes after 0.13.x.
   [temporary commit pin](docs/knowledge/contracts/023-release-and-compatibility-rollout.md#temporary-commit-pin)
   in contract 023, which also covers the `underlay-storage` redirect a consumer
   using both must apply.
+- **Config contract 3.1 (additive).** The config contract revision moves from
+  3.0 to 3.1 because only sample values in the `origin-rewrite` config fixture
+  changed; no config keys, bindings, or loader behaviour changed. Consumers
+  need do nothing and adopt 3.1 with their next train pins on both surfaces.
+  Impact class: `additive`.
 
 ## [0.21.0] - 2026-12-20
 

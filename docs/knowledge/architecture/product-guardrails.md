@@ -38,6 +38,8 @@ same in an app with no learning in it. Products keep what makes them different.
   Sign-in is first: [Account Flows](../contracts/030-auth-and-session-systems.md#account-flows).
   Message delivery and consent records are next:
   [Message Delivery and Consent](../contracts/061-message-delivery-and-consent.md).
+  Then payment events:
+  [Payment Event Intake](../contracts/062-payment-event-intake.md).
 - Until a mechanism has moved, its product keeps running it.
 
 ## Scan warnings

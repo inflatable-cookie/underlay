@@ -5,57 +5,57 @@
       "files": {
         "default.toml": [
           "[app]",
-          "name = \"Acowtancy\"",
+          "name = \"Acme\"",
           "profile_roles = [\"api\", \"front\", \"admin\"]"
         ],
         "effigy.toml": [
           "[app.urls]",
-          "api_base_url = \"https://farmyard.acowtancy.test\"",
-          "front_url = \"https://acowtancy.test\"",
-          "admin_url = \"https://dairy.acowtancy.test\"",
+          "api_base_url = \"https://api.acme.test\"",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
           "",
           "[web.cors]",
-          "allowed_origins = [\"https://acowtancy.test\", \"https://dairy.acowtancy.test\", \"https://other.test\"]",
+          "allowed_origins = [\"https://acme.test\", \"https://admin.acme.test\", \"https://other.test\"]",
           "",
           "[web.cookies]",
-          "domain = \".acowtancy.test\"",
+          "domain = \".acme.test\"",
           "",
           "[services.email]",
-          "app_url = \"https://acowtancy.test/mail\"",
+          "app_url = \"https://acme.test/mail\"",
           "",
           "[auth]",
-          "webauthn_rp_id = \"acowtancy.test\"",
-          "google_redirect_uri = \"https://farmyard.acowtancy.test/v1/auth/google/callback\"",
+          "webauthn_rp_id = \"acme.test\"",
+          "google_redirect_uri = \"https://api.acme.test/v1/auth/google/callback\"",
           "",
           "[observability.error_tracking]",
-          "connect_origin = \"https://errors.acowtancy.test\""
+          "connect_origin = \"https://errors.acme.test\""
         ]
       },
       "env": {
         "ENVIRONMENT": "effigy",
-        "EFFIGY_PROFILE_API_PUBLIC_URL": "https://farmyard.acowtancy-w1a2b.test",
-        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acowtancy-w1a2b.test",
-        "EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "https://dairy.acowtancy-w1a2b.test"
+        "EFFIGY_PROFILE_API_PUBLIC_URL": "https://api.acme-w1a2b.test",
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acme-w1a2b.test",
+        "EFFIGY_PROFILE_ADMIN_PUBLIC_URL": "https://admin.acme-w1a2b.test"
       },
       "expect": {
         "values": {
-          "app.urls.api_base_url": "https://farmyard.acowtancy-w1a2b.test",
-          "app.urls.front_url": "https://acowtancy-w1a2b.test",
-          "app.urls.admin_url": "https://dairy.acowtancy-w1a2b.test",
+          "app.urls.api_base_url": "https://api.acme-w1a2b.test",
+          "app.urls.front_url": "https://acme-w1a2b.test",
+          "app.urls.admin_url": "https://admin.acme-w1a2b.test",
           "web.cors.allowed_origins": [
-            "https://acowtancy-w1a2b.test",
-            "https://dairy.acowtancy-w1a2b.test",
+            "https://acme-w1a2b.test",
+            "https://admin.acme-w1a2b.test",
             "https://other.test"
           ],
-          "web.cookies.domain": ".acowtancy-w1a2b.test",
-          "services.email.app_url": "https://acowtancy-w1a2b.test/mail",
-          "auth.webauthn_rp_id": "acowtancy-w1a2b.test",
+          "web.cookies.domain": ".acme-w1a2b.test",
+          "services.email.app_url": "https://acme-w1a2b.test/mail",
+          "auth.webauthn_rp_id": "acme-w1a2b.test",
           "auth.webauthn_rp_origins": [
-            "https://acowtancy-w1a2b.test",
-            "https://dairy.acowtancy-w1a2b.test"
+            "https://acme-w1a2b.test",
+            "https://admin.acme-w1a2b.test"
           ],
-          "auth.google_redirect_uri": "https://farmyard.acowtancy-w1a2b.test/v1/auth/google/callback",
-          "observability.error_tracking.connect_origin": "https://errors.acowtancy.test"
+          "auth.google_redirect_uri": "https://api.acme-w1a2b.test/v1/auth/google/callback",
+          "observability.error_tracking.connect_origin": "https://errors.acme.test"
         }
       }
     },
@@ -64,30 +64,30 @@
       "files": {
         "default.toml": [
           "[app]",
-          "name = \"Acowtancy\"",
+          "name = \"Acme\"",
           "profile_roles = [\"api\", \"front\", \"admin\"]"
         ],
         "effigy.toml": [
           "[app.urls]",
-          "api_base_url = \"https://farmyard.acowtancy.test\"",
-          "front_url = \"https://acowtancy.test\"",
-          "admin_url = \"https://dairy.acowtancy.test\"",
+          "api_base_url = \"https://api.acme.test\"",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
           "",
           "[web.cors]",
-          "allowed_origins = [\"https://acowtancy.test\", \"https://dairy.acowtancy.test\", \"https://other.test\"]",
+          "allowed_origins = [\"https://acme.test\", \"https://admin.acme.test\", \"https://other.test\"]",
           "",
           "[web.cookies]",
-          "domain = \".acowtancy.test\"",
+          "domain = \".acme.test\"",
           "",
           "[services.email]",
-          "app_url = \"https://acowtancy.test/mail\"",
+          "app_url = \"https://acme.test/mail\"",
           "",
           "[auth]",
-          "webauthn_rp_id = \"acowtancy.test\"",
-          "google_redirect_uri = \"https://farmyard.acowtancy.test/v1/auth/google/callback\"",
+          "webauthn_rp_id = \"acme.test\"",
+          "google_redirect_uri = \"https://api.acme.test/v1/auth/google/callback\"",
           "",
           "[observability.error_tracking]",
-          "connect_origin = \"https://errors.acowtancy.test\""
+          "connect_origin = \"https://errors.acme.test\""
         ]
       },
       "env": {
@@ -95,23 +95,23 @@
       },
       "expect": {
         "values": {
-          "app.urls.api_base_url": "https://farmyard.acowtancy.test",
-          "app.urls.front_url": "https://acowtancy.test",
-          "app.urls.admin_url": "https://dairy.acowtancy.test",
+          "app.urls.api_base_url": "https://api.acme.test",
+          "app.urls.front_url": "https://acme.test",
+          "app.urls.admin_url": "https://admin.acme.test",
           "web.cors.allowed_origins": [
-            "https://acowtancy.test",
-            "https://dairy.acowtancy.test",
+            "https://acme.test",
+            "https://admin.acme.test",
             "https://other.test"
           ],
-          "web.cookies.domain": ".acowtancy.test",
-          "services.email.app_url": "https://acowtancy.test/mail",
-          "auth.webauthn_rp_id": "acowtancy.test",
+          "web.cookies.domain": ".acme.test",
+          "services.email.app_url": "https://acme.test/mail",
+          "auth.webauthn_rp_id": "acme.test",
           "auth.webauthn_rp_origins": [
-            "https://acowtancy.test",
-            "https://dairy.acowtancy.test"
+            "https://acme.test",
+            "https://admin.acme.test"
           ],
-          "auth.google_redirect_uri": "https://farmyard.acowtancy.test/v1/auth/google/callback",
-          "observability.error_tracking.connect_origin": "https://errors.acowtancy.test"
+          "auth.google_redirect_uri": "https://api.acme.test/v1/auth/google/callback",
+          "observability.error_tracking.connect_origin": "https://errors.acme.test"
         }
       }
     },
@@ -205,35 +205,35 @@
       "files": {
         "default.toml": [
           "[app]",
-          "name = \"Acowtancy\"",
+          "name = \"Acme\"",
           "profile_roles = [\"api\", \"front\", \"admin\"]"
         ],
         "effigy.toml": [
           "[app.urls]",
-          "api_base_url = \"https://farmyard.acowtancy.test\"",
-          "front_url = \"https://acowtancy.test\"",
-          "admin_url = \"https://dairy.acowtancy.test\"",
+          "api_base_url = \"https://api.acme.test\"",
+          "front_url = \"https://acme.test\"",
+          "admin_url = \"https://admin.acme.test\"",
           "",
           "[web.cors]",
-          "allowed_origins = [\"https://acowtancy.test\", \"https://dairy.acowtancy.test\", \"https://other.test\"]",
+          "allowed_origins = [\"https://acme.test\", \"https://admin.acme.test\", \"https://other.test\"]",
           "",
           "[web.cookies]",
-          "domain = \".acowtancy.test\"",
+          "domain = \".acme.test\"",
           "",
           "[services.email]",
-          "app_url = \"https://acowtancy.test/mail\"",
+          "app_url = \"https://acme.test/mail\"",
           "",
           "[auth]",
-          "webauthn_rp_id = \"acowtancy.test\"",
-          "google_redirect_uri = \"https://farmyard.acowtancy.test/v1/auth/google/callback\"",
+          "webauthn_rp_id = \"acme.test\"",
+          "google_redirect_uri = \"https://api.acme.test/v1/auth/google/callback\"",
           "",
           "[observability.error_tracking]",
-          "connect_origin = \"https://errors.acowtancy.test\""
+          "connect_origin = \"https://errors.acme.test\""
         ]
       },
       "env": {
         "ENVIRONMENT": "effigy",
-        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acowtancy-w1a2b.test"
+        "EFFIGY_PROFILE_FRONT_PUBLIC_URL": "https://acme-w1a2b.test"
       },
       "expect": {
         "errors": [

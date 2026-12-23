@@ -41,10 +41,8 @@ pub fn seed_bundle_build(
         )));
     }
 
-    let config = OciBundleConfig::local_v1(
-        "syllabus_generator",
-        format!("farmyard-seed-{}", seed_manifest.name),
-    );
+    let config =
+        OciBundleConfig::local_v1("underlay", format!("underlay-seed-{}", seed_manifest.name));
 
     let manifest_layer_payload = serde_json::to_vec(&serde_json::json!({
         "schema_version": config.schema_version(),
@@ -139,4 +137,54 @@ fn collect_sql_files(source_dir: &std::path::Path) -> Result<Vec<PathBuf>, Migra
         .collect();
     sql_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     Ok(sql_files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn build_uses_neutral_source_and_seed_prefix() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time should be monotonic")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "underlay-seed-build-test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let source_dir = dir.join("source");
+        std::fs::create_dir_all(&source_dir).expect("source dir should be created");
+        std::fs::write(
+            source_dir.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": "1",
+                "name": "test-seed",
+                "priority": 10,
+                "tables": ["example"],
+                "idempotent_strategy": "delete_insert",
+            })
+            .to_string(),
+        )
+        .expect("manifest should be written");
+        std::fs::write(source_dir.join("001_example.sql"), "SELECT 1;\n")
+            .expect("sql file should be written");
+
+        let output_file = dir.join("bundle.json");
+        let report = seed_bundle_build(&SeedBundleBuildOptions::new(&source_dir, &output_file))
+            .expect("seed bundle should build");
+        assert_eq!(report.bundle_name, "test-seed");
+
+        let package: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&output_file).expect("bundle should be readable"),
+        )
+        .expect("bundle should be valid JSON");
+        let config = &package["layout"]["config"];
+        assert_eq!(config["source_system"], "underlay");
+        assert_eq!(config["target_schema_version"], "underlay-seed-test-seed");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
