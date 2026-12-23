@@ -6,7 +6,6 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = []
 # `CodeMailer`, which sends the codes of `underlay_auth::accounts`.
 accounts = ["dep:underlay-auth"]
 
