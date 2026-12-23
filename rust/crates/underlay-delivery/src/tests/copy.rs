@@ -374,6 +374,72 @@ async fn a_copy_respects_an_erasure_and_never_loses_the_stop() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn a_contacts_stop_outlives_an_erasure_and_another_persons_lift() {
+    let bench = bench().await;
+    let contacts = OldStop::new("contact", off(StopOwner::Contact), ago(5));
+    suppress(&bench, off(StopOwner::Person(BO))).await.unwrap();
+    let again = Agreeing::Person(BO);
+    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &again,
+        "newsletter"
+    ));
+    assert_eq!(lifted.unwrap().stops.len(), 1);
+    let who = Subject::person(ANN).with_address(address(INBOX));
+    let id = Uuid::from_u128(1);
+    let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+
+    // The contact's stop is not Ann's, and Bo lifted only his own.
+    let old = [contacts];
+    assert_eq!(copy(&bench, &old).await, [1, 0, 0, 0]);
+    assert_eq!(copy(&bench, &old).await, [0, 0, 0, 1]);
+    let named = "delivery.suppression WHERE address IS NOT NULL AND released_at IS NULL";
+    assert_eq!((live(&bench).await, bench.count(named).await), (1, 0));
+
+    // Lifted here, the old row is named, and the copy does not bring it back.
+    let proof = AddressProof {
+        address: address(INBOX),
+        proved_at: Utc::now(),
+    };
+    let agreed = Agreeing::Contact(proof);
+    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &agreed,
+        "newsletter"
+    ));
+    assert_eq!(lifted.unwrap().old_keys, ["contact"]);
+    assert_eq!(copy(&bench, &old).await, [0, 0, 0, 1]);
+    assert_eq!(live(&bench).await, 0);
+
+    // Lifted there, it is lifted here.
+    let next = OldStop::new("next", off(StopOwner::Contact), Utc::now());
+    assert_eq!(copy(&bench, &[next.clone()]).await, [1, 0, 0, 0]);
+    assert_eq!(copy(&bench, &[next.lifted(Utc::now())]).await, [0, 0, 1, 0]);
+
+    // What a provider gives back joins the erasure as an unsubscribe, not as a fact.
+    let stop = |reason| ProviderStop {
+        address: address(INBOX),
+        reason,
+        at: ago(1),
+    };
+    let listed = ProviderStops::Listed(vec![
+        stop(ProviderStopReason::Unsubscribed),
+        stop(ProviderStopReason::Complaint),
+    ]);
+    let delivery = started(bench.pool(), held(None), bench.acme.clone(), listed)
+        .await
+        .unwrap();
+    for added in [2, 0] {
+        assert_eq!(delivery.recover_stops(ago(60)).await.unwrap().added, added);
+    }
+    let owned = "delivery.suppression WHERE source = 'restore'
+        AND (erasure_id IS NOT NULL) = (reason = 'unsubscribed')";
+    assert_eq!(bench.count(owned).await, 2);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn recovered_stops_are_hashes_and_one_lifted_since_stays_lifted() {
     let bench = bench().await;
     let stop = |to: &str, reason, minutes| ProviderStop {

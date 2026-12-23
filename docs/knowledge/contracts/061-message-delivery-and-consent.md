@@ -573,7 +573,7 @@ that rather than lose it.
   consent record, whichever kinds are held. If `Messages` is already cleared, the late
   event is stored without its provider message ID or hash. An event with no message counts
   as late news if its address was given to an erasure, and joins the latest one. So does an
-  unsubscribe from an event or a link that names nobody. A stop that names nobody, at an
+  unsubscribe event that the product matched itself and found nobody for. A stop that names nobody, at an
   address given to an erasure, is kept as a hash too, however it arrives.
 - **Held rows stay.** Normal clean-up skips them until their kind is cleared.
 
@@ -1364,7 +1364,7 @@ Each product adopts a sending step in two builds:
 - A copy skips every kind an erasure has cleared, and marks rows it copies for a held kind.
   Stops are the exception: one still live in the old table is added by hash alone, unless
   it was lifted here since. One that names nobody does not join an erasure by its address,
-  which came with no time here. A copied lift never reaches a stop in an erasure.
+  which came with no time here. If the erasure holds the same stop already, that one covers it. A copied lift never reaches a stop in an erasure.
   Until step 6, erasure rows keep their person and hashes so that the copy can tell.
 
 **The final copy.** While the previous build still runs, it can send or record a stop that

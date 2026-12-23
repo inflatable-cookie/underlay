@@ -385,6 +385,29 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
     crate::purposes::sync(&mut tx, &said).await.unwrap();
     tx.rollback().await.unwrap();
 
+    // The old name may be retired as it is renamed. One retired before stays so.
+    let retiring = |version, last: Purpose| {
+        let old = Purpose::new("newsletter", was().retired());
+        PurposeList::new(version, vec![sign_in(), offers(), old, last])
+    };
+    let new = || Purpose::new("news", was()).replacing("newsletter");
+    let mut tx = bench.pool().begin().await.unwrap();
+    crate::purposes::sync(&mut tx, &retiring(2, new()))
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let mut tx = bench.pool().begin().await.unwrap();
+    let only_retired = Purpose::new("other", was());
+    crate::purposes::sync(&mut tx, &retiring(2, only_retired))
+        .await
+        .unwrap();
+    let old = Purpose::new("newsletter", was().retired());
+    let other = Purpose::new("other", was());
+    let list = PurposeList::new(3, vec![sign_in(), offers(), old, other, new()]);
+    let error = crate::purposes::sync(&mut tx, &list).await.unwrap_err();
+    assert!(error.to_string().contains("more than before"), "{error}");
+    tx.rollback().await.unwrap();
+
     // Renamed: a stop under either name counts for both, in old and new builds.
     suppress(&bench, off(StopOwner::Person(ANN), "newsletter"))
         .await

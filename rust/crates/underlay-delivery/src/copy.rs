@@ -17,7 +17,7 @@ use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::stops::{
     any_cleared, attach_key, detach_key, erasure_of, insert, keep, lifted_since, lock_erasures,
-    move_forward, optional_purpose, Erasures, NewStop, Stop, StopOwner, MERGED,
+    move_forward, optional_purpose, Erasures, LiftOf, NewStop, Stop, StopOwner, MERGED,
 };
 use crate::words::{ErasureKind, SuppressionReason, SuppressionSource};
 
@@ -537,17 +537,31 @@ impl Copying<'_> {
             };
             // Its key was cleared too, so the stop itself says that it is here, or
             // that support lifted it.
-            let owner = new.erasure;
+            let whose = match new.erasure {
+                Some(erasure) => LiftOf::Owner(erasure),
+                None if owned => LiftOf::Nobody(&self.erasures),
+                None => LiftOf::Anyone,
+            };
             let (reason, at) = (new.reason, old.stopped_at);
-            if lifted_since(conn, self.lookup, self.scopes, reason, owner, at).await? {
+            if lifted_since(conn, self.lookup, self.scopes, reason, whose, at).await? {
                 return Ok(Copied::Already);
             }
-            let kept = keep(conn, self.keys, &new).await?;
-            return Ok(if kept.repeated {
-                Copied::Already
-            } else {
-                Copied::Added
-            });
+            if self.erasure.is_some() {
+                let kept = keep(conn, self.keys, &new).await?;
+                return Ok(if kept.repeated {
+                    Copied::Already
+                } else {
+                    Copied::Added
+                });
+            }
+            if move_forward(conn, self.keys, &new)
+                .await?
+                .is_some_and(|kept| kept.erased)
+            {
+                return Ok(Copied::Already);
+            }
+            // No erasure has it, so it is an ordinary stop kept as a hash. Its key
+            // lets a lift reach both places.
         }
         let new = self.new_stop();
         for _ in 0..5 {

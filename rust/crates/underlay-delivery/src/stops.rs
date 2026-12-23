@@ -269,10 +269,7 @@ impl Delivery {
             let erased = Erasures::given(conn, &lookup).await?;
             lock_erasures(conn, erased.ids()).await?;
             hash_only = !erased.is_empty();
-            let late = matches!(
-                stop.source,
-                SuppressionSource::Event | SuppressionSource::Link
-            );
+            let late = stop.source == SuppressionSource::Event;
             erasure = erased.owner(stop.reason).filter(|_| late);
         }
         let new = NewStop {
@@ -538,8 +535,8 @@ impl Delivery {
     /// Someone agreed to an optional purpose again, so lift their own stop on it.
     ///
     /// Until consent lives here, call this wherever the product's own code records
-    /// that they agreed. It never lifts anyone else's stop, one on all optional
-    /// mail, a bounce, a complaint or a staff block. Give everyone the same reply.
+    /// that they agreed. It never lifts anyone else's stop, one in an erasure, one on
+    /// all optional mail, a bounce, a complaint or a staff block. Give everyone the same reply.
     pub async fn agreed_again(
         &self,
         conn: &mut PgConnection,
@@ -792,29 +789,47 @@ pub(crate) async fn detach_key(conn: &mut PgConnection, stop: Uuid) -> DeliveryR
     Ok(())
 }
 
-/// Whether we lifted a stop like this at or after `at`. `owner` narrows it to
-/// one owner's.
+/// Whose lift counts, for [`lifted_since`].
+#[derive(Clone, Copy)]
+pub(crate) enum LiftOf<'a> {
+    Anyone,
+    Owner(Uuid),
+    /// A stop that names nobody, also if one of these erasures took it.
+    Nobody(&'a [Uuid]),
+}
+
+/// Whether we lifted a stop like this at or after `at`.
 pub(crate) async fn lifted_since(
     conn: &mut PgConnection,
     lookup: &Lookup,
     scopes: &[String],
     reason: SuppressionReason,
-    owner: Option<Uuid>,
+    whose: LiftOf<'_>,
     at: DateTime<Utc>,
 ) -> DeliveryResult<bool> {
+    let (anyone, nobody, owners) = match &whose {
+        LiftOf::Anyone => (true, false, &[][..]),
+        LiftOf::Owner(owner) => (false, false, std::slice::from_ref(owner)),
+        LiftOf::Nobody(erasures) => (false, true, *erasures),
+    };
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT FROM delivery.suppression
              WHERE scope = ANY($1) AND reason = $2 AND released_at >= $3
                  AND release_reason <> 'merged'
-                 AND ($4::uuid IS NULL OR coalesce(erasure_id, person_id) = $4)
+                 AND ($4 OR CASE
+                     WHEN $5 THEN person_id IS NULL
+                         AND (erasure_id IS NULL OR erasure_id = ANY($6))
+                     ELSE coalesce(erasure_id, person_id) = ANY($6) END)
                  AND (address_key_id, address_hash) IN
-                     (SELECT * FROM unnest($5::text[], $6::bytea[])))",
+                     (SELECT * FROM unnest($7::text[], $8::bytea[])))",
     )
     .bind(scopes)
     .bind(reason.as_str())
     .bind(at)
-    .bind(owner)
+    .bind(anyone)
+    .bind(nobody)
+    .bind(owners)
     .bind(&lookup.keys)
     .bind(&lookup.hashes)
     .fetch_one(conn)

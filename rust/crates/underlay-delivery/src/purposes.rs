@@ -325,31 +325,51 @@ fn newer(list: &PurposeList, stored: &StoredPurposes) -> Result<(), PurposeListE
                 return Err(PurposeListError::LinkLost { key: key() });
             }
         }
-        let mut before = Vec::new();
-        before.extend(own.map(|own| &own.shape));
+        let mut before: Vec<_> = own.map(|own| own.shape.clone()).into_iter().collect();
         if let Some(old) = &purpose.replaces {
-            let linked = own.is_some_and(|own| own.replaces.is_some());
-            // The list may hold the older one too, stored or not. It is compared with
-            // its own past in its turn, so every link of a chain is looked at.
-            let shape = list
-                .get(old)
-                .map(|old| &old.shape)
-                .or_else(|| stored.get(old).map(|old| &old.shape))
-                .ok_or_else(|| PurposeListError::ReplacesUnknown { key: key() })?;
-            if !linked {
-                before.push(shape);
-            }
             if goes_round(list, stored, &purpose.key) {
                 return Err(PurposeListError::RenamedInACircle { key: key() });
             }
+            let replaced = replaced_shape(list, stored, old)
+                .ok_or_else(|| PurposeListError::ReplacesUnknown { key: key() })?;
+            if own.is_none_or(|own| own.replaces.is_none()) {
+                before.push(replaced);
+            }
         }
         for before in before {
-            if purpose.shape.loosens(before) && purpose.loosened_from.as_ref() != Some(before) {
+            if purpose.shape.loosens(&before) && purpose.loosened_from.as_ref() != Some(&before) {
                 return Err(PurposeListError::Loosened { key: key() });
             }
         }
     }
     Ok(())
+}
+
+/// What a renamed purpose allowed. The list may hold it too, stored or not. It is
+/// compared with its own past in its turn, so every link of a chain is looked at.
+/// The names must not go round.
+fn replaced_shape(list: &PurposeList, stored: &StoredPurposes, key: &str) -> Option<PurposeShape> {
+    let Some(listed) = list.get(key) else {
+        return stored.get(key).map(|old| old.shape.clone());
+    };
+    // An old name is often retired in the version that renames it. That takes
+    // nothing away from the new one, unless it was retired before.
+    let mut oldest = listed;
+    let before = loop {
+        if let Some(row) = stored.get(&oldest.key) {
+            break Some(&row.shape);
+        }
+        let Some(older) = &oldest.replaces else {
+            break None;
+        };
+        match list.get(older) {
+            Some(older) => oldest = older,
+            None => break stored.get(older).map(|row| &row.shape),
+        }
+    };
+    let mut shape = listed.shape.clone();
+    shape.retired &= before.is_none_or(|before| before.retired);
+    Some(shape)
 }
 
 /// Every stored key is in the list, or is renamed by one that is.

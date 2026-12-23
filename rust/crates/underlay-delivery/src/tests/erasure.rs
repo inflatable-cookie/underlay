@@ -363,10 +363,9 @@ async fn a_late_event_with_no_message_joins_the_erasure_given_its_address() {
     }
 
     // The same news from the product's own code, which matches events itself.
-    for source in [SuppressionSource::Event, SuppressionSource::Link] {
-        let stop = Stop::unsubscribed_from_all(address(SHARED), StopOwner::Contact, source);
-        suppress(&bench, stop).await.unwrap();
-    }
+    let source = SuppressionSource::Event;
+    let stop = Stop::unsubscribed_from_all(address(SHARED), StopOwner::Contact, source);
+    suppress(&bench, stop).await.unwrap();
     let stops = bench.rows("suppression").await;
     assert_eq!(stops.len(), 3);
     for stop in &stops {
@@ -390,6 +389,48 @@ async fn a_late_event_with_no_message_joins_the_erasure_given_its_address() {
         (&stop["reason"], &stop["address"], &stop["erasure_id"]),
         (&json!("hard_bounce"), &Value::Null, &Value::Null)
     );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_event_that_meets_a_clear_leaves_no_way_back_to_the_address() {
+    let bench = bench().await;
+    // Two erasures were given the address. Only the older one is cleared at first.
+    for (id, who) in [
+        (1, Subject::person(ANN).with_address(address(SHARED))),
+        (2, Subject::contact(today())),
+    ] {
+        let _ = start(&bench, id, &who).await.unwrap();
+    }
+    let lost = |key: String| {
+        event(EventKind::Complaint, &key, None, SHARED).with_provider_message_id(Some(key))
+    };
+    let first = lost("first".into());
+    bench.delivery.record_event(&first).await.unwrap();
+    let calls = (0..6).map(|number| {
+        let (delivery, one) = (bench.delivery.clone(), lost(format!("e{number}")));
+        tokio::spawn(async move { delivery.record_event(&one).await.unwrap() })
+    });
+    let calls: Vec<_> = calls.collect();
+    let (one, two) = tokio::join!(
+        erase(&bench, 1, EraseKind::Messages),
+        erase(&bench, 2, EraseKind::Messages)
+    );
+    let _ = (one.unwrap(), two.unwrap());
+    for call in calls {
+        call.await.unwrap();
+    }
+    let events = "delivery.provider_event WHERE erasure_id IS NOT NULL
+        AND provider_message_id IS NULL AND address_hash IS NULL";
+    assert_eq!(bench.count(events).await, 7);
+    // Cleared events of a contact are found through their erasure.
+    let found = export(&bench, &Subject::contact(today())).await;
+    let events = found
+        .rows
+        .iter()
+        .filter(|row| row.table == "provider_event");
+    assert_eq!(events.count(), 7);
     bench.done().await;
 }
 

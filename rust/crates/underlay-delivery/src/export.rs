@@ -160,13 +160,21 @@ macro_rules! found {
                 SELECT FROM given WHERE key = m.address_key_id AND hash = m.address_hash
                     AND m.created_at >= since AND m.created_at < until))
     ),
+    erasure AS (
+        SELECT e.*, CASE WHEN e.person_id = $1 THEN 'person' ELSE 'hash' END AS found
+        FROM delivery.erasure e
+        WHERE e.person_id = $1 OR (e.person_id IS NULL AND EXISTS (
+            SELECT FROM delivery.erasure_address a
+            JOIN given ON key = a.address_key_id AND hash = a.address_hash
+            WHERE a.erasure_id = e.id AND e.started_at >= since AND e.started_at < until))
+    ),
     event AS (
         SELECT v.*, coalesce(m.found, CASE
             WHEN v.erasure_id IN (SELECT id FROM own_erasure) THEN 'person'
             ELSE 'hash' END) AS found
         FROM delivery.provider_event v LEFT JOIN message m ON m.id = v.message_id
         WHERE m.id IS NOT NULL OR (v.message_id IS NULL AND (
-            v.erasure_id IN (SELECT id FROM own_erasure) OR EXISTS (
+            v.erasure_id IN (SELECT id FROM erasure) OR EXISTS (
                 SELECT FROM given WHERE key = v.address_key_id AND hash = v.address_hash
                     AND v.received_at >= since AND v.received_at < until)))
     ),
@@ -180,14 +188,6 @@ macro_rules! found {
             OR (s.person_id IS NULL AND (m.id IS NOT NULL OR EXISTS (
                 SELECT FROM given WHERE key = s.address_key_id AND hash = s.address_hash
                     AND s.created_at >= since AND s.created_at < until)))
-    ),
-    erasure AS (
-        SELECT e.*, CASE WHEN e.person_id = $1 THEN 'person' ELSE 'hash' END AS found
-        FROM delivery.erasure e
-        WHERE e.person_id = $1 OR (e.person_id IS NULL AND EXISTS (
-            SELECT FROM delivery.erasure_address a
-            JOIN given ON key = a.address_key_id AND hash = a.address_hash
-            WHERE a.erasure_id = e.id AND e.started_at >= since AND e.started_at < until))
     )"
     };
 }
