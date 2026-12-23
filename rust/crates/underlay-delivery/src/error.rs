@@ -48,7 +48,7 @@ pub enum DeliveryError {
     AddressNotProved,
     #[error("the person's delivery records are being deleted")]
     PersonErased,
-    #[error("the old stop's key was already used for a different address")]
+    #[error("the old row already belongs to another live stop")]
     OldStopDiffers,
     #[error("the erasure has not been started")]
     ErasureNotStarted,

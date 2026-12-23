@@ -562,7 +562,8 @@ that rather than lose it.
 - **Late news adds only a stop.** A bounce, complaint or unsubscribe adds its stop by
   hash, owned by the erasure if it is an `unsubscribed` one, with no person, address or
   consent record, whichever kinds are held. If `Messages` is already cleared, the late
-  event is stored without its provider message ID or hash.
+  event is stored without its provider message ID or hash. A stop that names nobody, at an
+  address given to an erasure, is kept as a hash too, however it arrives.
 - **Held rows stay.** Normal clean-up skips them until their kind is cleared.
 
 **Queueing at the same moment.** Both calls take the same [lock](#locks), so either the
@@ -1328,7 +1329,9 @@ Each product adopts a sending step in two builds:
   `merged`. That uses up its key without storing the stop twice. `merged` is never copied
   back. If the live one is later lifted only in the old table, a merged one still live there
   becomes a live stop here. If it is lifted here, its merged ones are lifted too.
-- An old row that has become a different stop is copied as a new one.
+- An old row that now has another owner, address, scope or reason is copied as a new stop.
+  The one it was stays.
+- Lifts are copied before live stops.
 - A lift is copied only to the same stop, by key, and only if it is later. So a stop lifted
   since is not brought back, and no other stop is lifted. Choices follow
   [the import rules](#consent-change).

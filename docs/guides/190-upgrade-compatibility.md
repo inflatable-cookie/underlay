@@ -54,7 +54,8 @@ it in one build, so that no stop lives in one place only.
 3. Call `Delivery::start` after `MailStreams::start` and before any worker runs. It makes
    the `check_schema` and `check_keys` calls for you.
 4. Next, at every start, pass all your own stop rows to `copy_stops`, lifted ones included.
-   Then run `stops_to_copy_back` and `stop_copied` until nothing new comes back.
+   Then run `stops_to_copy_back` and `stop_copied` until nothing new comes back, passing
+   the last lift's time as the next `lifted_since`.
 5. In every sender, call `check_stops` in the transaction that claims the message, and
    check your own table too. A stop in either place counts. Do not send after an error.
 6. Replace every write to your stop table: `suppress` to add, `release` for support, and

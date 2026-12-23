@@ -132,6 +132,38 @@ struct Known {
     merged: bool,
 }
 
+/// The same, read without a lock.
+#[derive(sqlx::FromRow)]
+struct Seen {
+    import_key: String,
+    address: Option<String>,
+    person_id: Option<Uuid>,
+    scope: String,
+    reason: String,
+    released_at: Option<DateTime<Utc>>,
+    /// Nothing asked for before this is new.
+    settled_at: Option<DateTime<Utc>>,
+}
+
+impl Seen {
+    fn covers(&self, old: &OldStop) -> bool {
+        let stop = &old.stop;
+        self.address.as_ref() == Some(&stop.address.email)
+            && self.person_id == person_of(stop)
+            && self.scope == stop.scope.to_string()
+            && self.reason == stop.reason.as_str()
+            && self.settled_at.is_some_and(|at| at >= old.stopped_at)
+    }
+}
+
+/// Only an unsubscribe is somebody's.
+fn person_of(stop: &Stop) -> Option<Uuid> {
+    match stop.owner {
+        StopOwner::Person(person) => Some(person),
+        StopOwner::Contact | StopOwner::Erasure(_) => None,
+    }
+}
+
 /// An old row while it is copied, with every lock it needs.
 struct Copying<'a> {
     old: &'a OldStop,
@@ -155,42 +187,45 @@ impl Delivery {
     ///
     /// Rows before the one that failed were copied. Fix it and copy again.
     pub async fn copy_stops(&self, old: &[OldStop]) -> DeliveryResult<CopiedStops> {
+        // Lifts first, so that a duplicate still live there is not judged by a stop
+        // that is about to go.
+        let (lifted, live): (Vec<_>, Vec<_>) = old.iter().partition(|old| old.lifted_at.is_some());
+        let mut copied = CopiedStops::default();
+        self.copy_all(&lifted, &mut copied).await?;
+        self.copy_all(&live, &mut copied).await?;
+        Ok(copied)
+    }
+
+    async fn copy_all(&self, old: &[&OldStop], copied: &mut CopiedStops) -> DeliveryResult<()> {
         let keys: Vec<_> = old.iter().map(|old| old.key.as_str()).collect();
-        // A merged row is done only while a live one still covers it.
-        type Seen = (
-            String,
-            String,
-            String,
-            DateTime<Utc>,
-            Option<DateTime<Utc>>,
-            bool,
-        );
+        // A merged row is done only while a live one covers it.
         let seen: Vec<Seen> = sqlx::query_as(
-            "SELECT k.import_key, k.scope, k.reason, k.stopped_at, k.released_at,
-                    coalesce(k.release_reason = 'merged', FALSE) AND NOT EXISTS (
-                        SELECT FROM delivery.suppression l
-                        WHERE l.released_at IS NULL AND l.address_key_id = k.address_key_id
-                            AND l.address_hash = k.address_hash AND l.scope = k.scope
-                            AND l.reason = k.reason AND coalesce(l.erasure_id, l.person_id)
-                                IS NOT DISTINCT FROM coalesce(k.erasure_id, k.person_id))
+            "SELECT k.import_key, k.address, k.person_id, k.scope, k.reason, k.released_at,
+                    CASE
+                        WHEN k.released_at IS NULL THEN k.stopped_at
+                        WHEN k.release_reason <> 'merged' THEN k.released_at
+                        ELSE (
+                            SELECT max(l.stopped_at) FROM delivery.suppression l
+                            WHERE l.released_at IS NULL AND l.address_key_id = k.address_key_id
+                                AND l.address_hash = k.address_hash AND l.scope = k.scope
+                                AND l.reason = k.reason AND coalesce(l.erasure_id, l.person_id)
+                                    IS NOT DISTINCT FROM coalesce(k.erasure_id, k.person_id))
+                    END AS settled_at
              FROM delivery.suppression k WHERE k.import_key = ANY($1)",
         )
         .bind(&keys)
         .fetch_all(&self.pool)
         .await?;
-        let seen: HashMap<_, _> = seen.into_iter().map(|row| (row.0.clone(), row)).collect();
+        let seen: HashMap<_, _> = seen
+            .into_iter()
+            .map(|seen| (seen.import_key.clone(), seen))
+            .collect();
 
-        let mut copied = CopiedStops::default();
         for old in old {
             // Most rows are already here. The rest are looked at again under locks.
             let done = match (seen.get(&old.key), old.lifted_at) {
-                (Some((.., released_at, _)), Some(_)) => released_at.is_some(),
-                (Some((_, scope, reason, stopped_at, released_at, uncovered)), None) => {
-                    !uncovered
-                        && *scope == old.stop.scope.to_string()
-                        && reason == old.stop.reason.as_str()
-                        && released_at.unwrap_or(*stopped_at) >= old.stopped_at
-                }
+                (Some(seen), Some(_)) => seen.released_at.is_some(),
+                (Some(seen), None) => seen.covers(old),
                 (None, lifted_at) => lifted_at.is_some(),
             };
             let result = if done {
@@ -205,7 +240,7 @@ impl Delivery {
                 Copied::Already => copied.already += 1,
             }
         }
-        Ok(copied)
+        Ok(())
     }
 
     async fn copy_stop(&self, old: &OldStop) -> DeliveryResult<Copied> {
@@ -213,10 +248,7 @@ impl Delivery {
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         let keys = self.live_keys(&mut tx).await?;
-        let person = match old.stop.owner {
-            StopOwner::Person(person) => Some(person),
-            StopOwner::Contact | StopOwner::Erasure(_) => None,
-        };
+        let person = person_of(&old.stop);
         lock_people(&mut tx, person).await?;
         lock_addresses(&mut tx, [&canonical]).await?;
         let scopes = optional_purpose(&mut tx, &old.stop.scope).await?;
@@ -252,9 +284,6 @@ impl Delivery {
             None if old.lifted_at.is_some() => Copied::Already,
             None => copying.add(&mut tx).await?,
             Some(known) => {
-                if !lookup.holds(&known.address_key_id, &known.address_hash) {
-                    return Err(DeliveryError::OldStopDiffers);
-                }
                 if known.erasure_id != known_in {
                     // An erasure took it while we looked.
                     return Err(DeliveryError::Busy);
@@ -267,7 +296,9 @@ impl Delivery {
     }
 
     /// What the old table lacks. Call it in a transaction of the product's, and
-    /// again until `add` and `lift` bring nothing new. `limit` is for each list.
+    /// again until `add` is empty and `lift` brings nothing new. `limit` is for each
+    /// list. Lifts come oldest first and stay in the list, so pass the last time you
+    /// were given as the next `lifted_since`.
     pub async fn stops_to_copy_back(
         &self,
         conn: &mut PgConnection,
@@ -335,16 +366,23 @@ impl Delivery {
     ) -> DeliveryResult<()> {
         let entered = enter(conn, Isolation::ReadCommitted).await?;
         let result = async {
-            sqlx::query_scalar::<_, Uuid>(
-                "SELECT id FROM delivery.suppression
+            self.live_keys(conn).await?;
+            let found = "SELECT address, person_id FROM delivery.suppression
                  WHERE id = $1 AND import_key IS NULL AND released_at IS NULL
-                     AND erasure_id IS NULL
-                 FOR NO KEY UPDATE",
-            )
-            .bind(stop)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or(DeliveryError::StopNotFound)?;
+                     AND erasure_id IS NULL AND address IS NOT NULL";
+            type Row = (String, Option<Uuid>);
+            let look = || sqlx::query_as::<_, Row>(found).bind(stop);
+            let missing = DeliveryError::StopNotFound;
+            let Some(seen) = look().fetch_optional(&mut *conn).await? else {
+                return Err(missing);
+            };
+            let address = EmailAddress::new(&seen.0).map_err(|_| crate::AddressError)?;
+            let canonical = CanonicalAddress::new(&address)?;
+            lock_people(conn, seen.1).await?;
+            lock_addresses(conn, [&canonical]).await?;
+            if look().fetch_optional(&mut *conn).await? != Some(seen) {
+                return Err(missing);
+            }
             // An old row that was merged into this stop becomes its row.
             if attach_key(conn, stop, old_key).await? {
                 Ok(())
@@ -421,7 +459,15 @@ impl Copying<'_> {
                 }
                 // The one that covered it may have been lifted since, in the old
                 // table. This one was not.
-                Some(_) if known.merged => self.covered(conn, known).await?,
+                Some(_) if known.merged => {
+                    let covering = NewStop {
+                        address: None,
+                        person: known.person_id,
+                        erasure: known.erasure_id,
+                        ..self.new_stop()
+                    };
+                    move_forward(conn, self.keys, &covering).await?.is_some()
+                }
                 Some(released_at) => released_at >= self.old.stopped_at,
             };
         if here {
@@ -435,28 +481,27 @@ impl Copying<'_> {
 
     fn is_same(&self, known: &Known) -> bool {
         let stop = &self.old.stop;
-        self.scopes.contains(&known.scope)
+        self.lookup
+            .holds(&known.address_key_id, &known.address_hash)
+            && self.scopes.contains(&known.scope)
             && known.reason == stop.reason.as_str()
             && (stop.reason != SuppressionReason::Unsubscribed || known.person_id == self.person)
     }
 
-    async fn covered(&self, conn: &mut PgConnection, known: &Known) -> DeliveryResult<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS (
-                 SELECT FROM delivery.suppression
-                 WHERE released_at IS NULL AND scope = ANY($1) AND reason = $2
-                     AND ($2 <> 'unsubscribed'
-                         OR coalesce(erasure_id, person_id) IS NOT DISTINCT FROM $3)
-                     AND (address_key_id, address_hash) IN
-                         (SELECT * FROM unnest($4::text[], $5::bytea[])))",
-        )
-        .bind(self.scopes)
-        .bind(&known.reason)
-        .bind(known.erasure_id.or(known.person_id))
-        .bind(&self.lookup.keys)
-        .bind(&self.lookup.hashes)
-        .fetch_one(conn)
-        .await?)
+    fn new_stop(&self) -> NewStop<'_> {
+        let stop = &self.old.stop;
+        NewStop {
+            canonical: self.canonical,
+            address: Some(&stop.address),
+            scope: stop.scope.clone(),
+            reason: stop.reason,
+            source: SuppressionSource::Import,
+            person: self.person,
+            erasure: self.erasure,
+            message: None,
+            stopped_at: Some(self.old.stopped_at),
+            import_key: Some(&self.old.key),
+        }
     }
 
     /// Add a stop that is live in the old table.
@@ -473,19 +518,14 @@ impl Copying<'_> {
             .fetch_one(&mut *conn)
             .await?;
         let owned = old.stop.reason == SuppressionReason::Unsubscribed;
-        let mut new = NewStop {
-            canonical: self.canonical,
-            address: (!cleared).then_some(&old.stop.address),
-            scope: old.stop.scope.clone(),
-            reason: old.stop.reason,
-            source: SuppressionSource::Import,
-            person: self.person.filter(|_| owned && !cleared),
-            erasure: self.erasure.filter(|_| !cleared || owned),
-            message: None,
-            stopped_at: Some(old.stopped_at),
-            import_key: None,
-        };
         if cleared {
+            let new = NewStop {
+                address: None,
+                person: None,
+                erasure: self.erasure.filter(|_| owned),
+                import_key: None,
+                ..self.new_stop()
+            };
             // Its key was cleared too, so the stop itself says that it is here, or
             // that support lifted it.
             let owner = new.erasure;
@@ -500,7 +540,7 @@ impl Copying<'_> {
                 Copied::Added
             });
         }
-        new.import_key = Some(&old.key);
+        let new = self.new_stop();
         for _ in 0..5 {
             if move_forward(conn, self.keys, &new).await?.is_some() {
                 insert(conn, self.keys, &new, Some(MERGED)).await?;

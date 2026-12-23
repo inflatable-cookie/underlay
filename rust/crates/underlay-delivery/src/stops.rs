@@ -225,6 +225,8 @@ pub(crate) struct Kept {
     pub(crate) id: Uuid,
     pub(crate) stopped_at: DateTime<Utc>,
     pub(crate) old_key: Option<String>,
+    /// Part of an erasure, so nothing may put an address back.
+    pub(crate) erased: bool,
     pub(crate) repeated: bool,
 }
 
@@ -259,9 +261,13 @@ impl Delivery {
             lock_erasures(conn, erasure).await?;
         }
         optional_purpose(conn, &stop.scope).await?;
+        // Late news about someone deleted names only the address. It cannot be told
+        // from news about a contact who came back, and a hash stops both.
+        let hash_only = erasure.is_some()
+            || (person.is_none() && was_erased(conn, &keys.address_lookup([&canonical])).await?);
         let new = NewStop {
             canonical: &canonical,
-            address: erasure.is_none().then_some(&stop.address),
+            address: (!hash_only).then_some(&stop.address),
             scope: stop.scope.clone(),
             reason: stop.reason,
             source: stop.source,
@@ -284,7 +290,7 @@ impl Delivery {
         let kept = keep(conn, keys, new).await?;
         let added = StopAdded {
             id: kept.id,
-            address: new.address.cloned(),
+            address: new.address.filter(|_| !kept.erased).cloned(),
             scope: new.scope.clone(),
             reason: new.reason,
             source: new.source,
@@ -489,16 +495,28 @@ impl Delivery {
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(DeliveryError::StopNotFound)?;
-        if stored_reason == SuppressionReason::Unsubscribed.as_str() {
-            if person.is_some() {
-                return Err(DeliveryError::StopHasOwner);
-            }
-            proved_since(proof, &canonical, since)?;
+        let unsubscribed = stored_reason == SuppressionReason::Unsubscribed.as_str();
+        if unsubscribed && person.is_some() {
+            return Err(DeliveryError::StopHasOwner);
+        }
+        // A purpose may have been renamed since, and its stops are then one.
+        let scopes = match SuppressionScope::parse(&scope) {
+            Some(known) => match optional_purpose(conn, &known).await {
+                Err(DeliveryError::PurposeUnknown { .. } | DeliveryError::NotOptional { .. }) => {
+                    vec![scope]
+                }
+                scopes => scopes?,
+            },
+            None => vec![scope],
+        };
+        if unsubscribed {
+            let latest = latest(conn, &lookup, &scopes, &stored_reason, erasure).await?;
+            proved_since(proof, &canonical, latest.max(Some(since)).unwrap_or(since))?;
         }
         lift(
             conn,
             &lookup,
-            &[scope],
+            &scopes,
             &stored_reason,
             erasure.or(person),
             Some(by),
@@ -567,19 +585,7 @@ impl Delivery {
                 let canonical = CanonicalAddress::new(&proof.address)?;
                 lock_addresses(conn, [&canonical]).await?;
                 let lookup = keys.address_lookup([&canonical]);
-                let latest: Option<DateTime<Utc>> = sqlx::query_scalar(
-                    "SELECT max(stopped_at) FROM delivery.suppression
-                     WHERE (released_at IS NULL OR release_reason = 'merged')
-                         AND reason = $1 AND scope = ANY($2) AND person_id IS NULL AND erasure_id IS NULL
-                         AND (address_key_id, address_hash) IN
-                             (SELECT * FROM unnest($3::text[], $4::bytea[]))",
-                )
-                .bind(unsubscribed)
-                .bind(&scopes)
-                .bind(&lookup.keys)
-                .bind(&lookup.hashes)
-                .fetch_one(&mut *conn)
-                .await?;
+                let latest = latest(conn, &lookup, &scopes, unsubscribed, None).await?;
                 let Some(latest) = latest else {
                     return Ok(Released::default());
                 };
@@ -622,6 +628,44 @@ pub(crate) async fn optional_purpose(
             .map(|key| SuppressionScope::Purpose(key.into()).to_string())
             .collect()),
     }
+}
+
+/// Whether an erasure was given this address.
+async fn was_erased(conn: &mut PgConnection, lookup: &Lookup) -> DeliveryResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM delivery.erasure_address WHERE (address_key_id, address_hash) IN
+                 (SELECT * FROM unnest($1::text[], $2::bytea[])))",
+    )
+    .bind(&lookup.keys)
+    .bind(&lookup.hashes)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// The latest time one owner asked for any of these stops, merged ones included.
+async fn latest(
+    conn: &mut PgConnection,
+    lookup: &Lookup,
+    scopes: &[String],
+    reason: &str,
+    owner: Option<Uuid>,
+) -> DeliveryResult<Option<DateTime<Utc>>> {
+    Ok(sqlx::query_scalar(
+        "SELECT max(stopped_at) FROM delivery.suppression
+         WHERE (released_at IS NULL OR release_reason = 'merged')
+             AND scope = ANY($1) AND reason = $2
+             AND coalesce(erasure_id, person_id) IS NOT DISTINCT FROM $3
+             AND (address_key_id, address_hash) IN
+                 (SELECT * FROM unnest($4::text[], $5::bytea[]))",
+    )
+    .bind(scopes)
+    .bind(reason)
+    .bind(owner)
+    .bind(&lookup.keys)
+    .bind(&lookup.hashes)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Lock erasures, before any of their rows.
@@ -761,7 +805,7 @@ pub(crate) async fn move_forward(
         }
         scopes => scopes?,
     };
-    let rows: Vec<(Uuid, DateTime<Utc>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(Uuid, DateTime<Utc>, Option<String>, bool)> = sqlx::query_as(
         "WITH live AS (
              SELECT id FROM delivery.suppression
              WHERE released_at IS NULL AND scope = ANY($1) AND reason = $2
@@ -775,7 +819,7 @@ pub(crate) async fn move_forward(
          SET stopped_at = greatest(
              stopped_at, least(coalesce($6, clock_timestamp()), clock_timestamp()))
          FROM live WHERE s.id = live.id
-         RETURNING s.id, s.stopped_at, s.import_key",
+         RETURNING s.id, s.stopped_at, s.import_key, s.erasure_id IS NOT NULL",
     )
     .bind(&scopes)
     .bind(new.reason.as_str())
@@ -788,10 +832,11 @@ pub(crate) async fn move_forward(
     Ok(rows
         .into_iter()
         .min_by_key(|(id, ..)| *id)
-        .map(|(id, stopped_at, old_key)| Kept {
+        .map(|(id, stopped_at, old_key, erased)| Kept {
             id,
             stopped_at,
             old_key,
+            erased,
             repeated: true,
         }))
 }
@@ -812,6 +857,7 @@ pub(crate) async fn keep(
                 id,
                 stopped_at,
                 old_key: new.import_key.map(str::to_owned),
+                erased: new.erasure.is_some(),
                 repeated: false,
             });
         }

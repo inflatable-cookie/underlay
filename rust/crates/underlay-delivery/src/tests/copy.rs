@@ -8,8 +8,9 @@ use super::held;
 use super::product::{address, bench, bench_with, committed, started, Acme, Bench, ANN, BO};
 use super::stops::suppress;
 use crate::{
-    Agreeing, CopiedStops, DeliveryAlert, OldStop, ReleaseReason, Stop, StopCheck, StopOwner,
-    Subject, SuppressionSource, UnreadStops,
+    AddressProof, Agreeing, Channel, CopiedStops, DeliveryAlert, OldStop, Purpose, PurposeList,
+    PurposeRule, PurposeShape, ReleaseReason, Stop, StopCheck, StopOwner, Subject,
+    SuppressionSource, UnreadStops,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -19,8 +20,11 @@ fn ago(minutes: i64) -> DateTime<Utc> {
 }
 
 fn off(owner: StopOwner) -> Stop {
-    let source = SuppressionSource::Link;
-    Stop::unsubscribed(address(INBOX), "newsletter", owner, source)
+    off_at(INBOX, owner)
+}
+
+fn off_at(to: &str, owner: StopOwner) -> Stop {
+    Stop::unsubscribed(address(to), "newsletter", owner, SuppressionSource::Link)
 }
 
 fn counts(copied: CopiedStops) -> [u64; 4] {
@@ -86,9 +90,22 @@ async fn copying_twice_adds_nothing_and_a_lift_reaches_only_its_own_stop() {
         StopCheck::Stopped
     );
 
-    let reused = OldStop::new("3", Stop::complaint(address("x@example.com")), ago(1));
-    let error = bench.delivery.copy_stops(&[reused]).await.unwrap_err();
-    assert_eq!(error.code(), "delivery.old_stop_differs");
+    // The row now names another address, so it is a new stop. The first one stays.
+    let moved = OldStop::new(
+        "3",
+        off_at("x@example.com", StopOwner::Person(ANN)),
+        ago(30),
+    );
+    assert_eq!(copy(&bench, &[moved.clone()]).await, [1, 0, 0, 0]);
+    assert_eq!(copy(&bench, &[moved]).await, [0, 0, 0, 1]);
+    assert_eq!(
+        bench.check(None, "x@example.com", "newsletter").await,
+        StopCheck::Stopped
+    );
+    assert_eq!(
+        bench.check(None, INBOX, "newsletter").await,
+        StopCheck::Stopped
+    );
     bench.done().await;
 }
 
@@ -420,5 +437,128 @@ async fn recovered_stops_are_hashes_and_one_lifted_since_stays_lifted() {
             }]
         );
     }
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_old_row_given_to_someone_else_is_their_own_stop() {
+    let bench = bench().await;
+    let at = ago(9);
+    let row = |person| OldStop::new("1", off(StopOwner::Person(person)), at);
+    copy(&bench, &[row(ANN)]).await;
+    assert_eq!(copy(&bench, &[row(BO)]).await, [1, 0, 0, 0]);
+    let agreed = Agreeing::Person(ANN);
+    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &agreed,
+        "newsletter"
+    ))
+    .unwrap();
+    assert_eq!((lifted.stops.len(), lifted.old_keys.len()), (1, 0));
+    let stopped = bench.check(Some(BO), INBOX, "newsletter").await;
+    assert_eq!(stopped, StopCheck::Stopped);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn duplicates_there_are_judged_by_what_is_left_and_by_the_latest_time() {
+    let bench = bench().await;
+    let row = |key: &str, at| OldStop::new(key, off(StopOwner::Contact), at);
+    copy(&bench, &[row("1", ago(60)), row("2", ago(50))]).await;
+    // Asked for again there, so an older proof is not enough.
+    assert_eq!(copy(&bench, &[row("2", ago(1))]).await, [0, 0, 0, 1]);
+    let agreed = Agreeing::Contact(AddressProof {
+        address: address(INBOX),
+        proved_at: ago(20),
+    });
+    let result = committed!(bench, |conn| bench.delivery.agreed_again(
+        conn,
+        &agreed,
+        "newsletter"
+    ));
+    assert_eq!(result.unwrap_err().code(), "delivery.address_not_proved");
+
+    // One pass is enough, whichever row comes first.
+    let lifted = row("1", ago(60)).lifted(Utc::now());
+    for both in [
+        [row("2", ago(1)), lifted.clone()],
+        [lifted, row("2", ago(1))],
+    ] {
+        copy(&bench, &both).await;
+        let check = bench.check(None, INBOX, "newsletter").await;
+        assert_eq!(check, StopCheck::Stopped);
+    }
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn support_lifts_a_renamed_purpose_with_its_older_rows() {
+    let bench = bench().await;
+    let mut acme = Acme::new(false);
+    let shape = || PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
+    acme.list = PurposeList::new(
+        2,
+        vec![
+            Purpose::new("sign_in", PurposeShape::service(&[Channel::Email])),
+            Purpose::new("offers", shape()),
+            Purpose::new("news", shape()).replacing("newsletter"),
+        ],
+    );
+    let none = ProviderStops::NotSupported;
+    let new = started(bench.pool(), held(None), acme.into(), none)
+        .await
+        .unwrap();
+    let to = address(INBOX);
+    let source = SuppressionSource::Link;
+    let stop = Stop::unsubscribed(to.clone(), "news", StopOwner::Contact, source);
+    committed!(bench, |conn| new.suppress(conn, &stop)).unwrap();
+    let old = [OldStop::new("1", off(StopOwner::Contact), ago(5))];
+    assert_eq!(counts(new.copy_stops(&old).await.unwrap()), [0, 1, 0, 0]);
+    let id = committed!(bench, |conn| new.stops_at(conn, &to)).unwrap()[0].id;
+    let proof = AddressProof {
+        address: to.clone(),
+        proved_at: Utc::now(),
+    };
+    let reason = ReleaseReason::Asked;
+    let released = committed!(bench, |conn| new.release(
+        conn,
+        &to,
+        id,
+        BO,
+        reason,
+        Some(&proof)
+    ))
+    .unwrap();
+    assert_eq!(released.old_keys, ["1"]);
+    assert_eq!(counts(new.copy_stops(&old).await.unwrap()), [0, 0, 0, 1]);
+    assert_eq!(live(&bench).await, 0);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn late_news_from_the_old_code_puts_no_address_back() {
+    let bench = bench_with(Acme::new(true)).await;
+    let who = Subject::person(ANN).with_address(address(INBOX));
+    let id = Uuid::from_u128(1);
+    suppress(&bench, Stop::complaint(address(INBOX)))
+        .await
+        .unwrap();
+    let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+    bench.run("DELETE FROM public.acme_stop").await;
+    for stop in [Stop::complaint, Stop::hard_bounce] {
+        suppress(&bench, stop(address(INBOX))).await.unwrap();
+    }
+    suppress(&bench, off(StopOwner::Contact)).await.unwrap();
+    assert_eq!(bench.count("public.acme_stop").await, 0);
+    let named = "delivery.suppression WHERE address IS NOT NULL OR import_key IS NOT NULL";
+    assert_eq!((bench.count(named).await, live(&bench).await), (0, 3));
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
     bench.done().await;
 }
