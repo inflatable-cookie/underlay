@@ -579,10 +579,13 @@ impl Subscription {
         items.any(|item| item.current_period_end.0 == at)
     }
 
-    /// The same, for one that was read whole. Not one for a change that Stripe
-    /// has not made, and may never: it waits to be paid, or is void and the plan
-    /// is not in the period it was for.
+    /// The same, for one that was read whole. Not a void one that staff made. Not
+    /// one for a change that Stripe has not made, and may never: it waits to be
+    /// paid, or is void and the plan is not in the period it was for.
     pub(crate) fn counts(&self, bill: &Invoice) -> bool {
+        if bill.status == "void" && bill.billing_reason.as_deref() == Some("manual") {
+            return false;
+        }
         let is_latest = self.latest_invoice.as_ref() == Some(&bill.id);
         if bill.reason() == BillingReason::Change {
             let waits = is_latest && self.pending_update.is_some();

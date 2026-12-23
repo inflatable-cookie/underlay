@@ -508,13 +508,19 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &
 
 /// Is this one void, and the same time paid for in another way?
 fn is_replaced(void: &Row, payments: &[&Row]) -> bool {
-    let end = |row: &Row| row.link.as_ref().and_then(|link| link.period_end);
+    let period = |row: &Row| {
+        let link = row.link.as_ref()?;
+        link.period_start.zip(link.period_end)
+    };
     let is_change = |row: &Row| {
         let link = row.link.as_ref();
         link.is_some_and(|link| link.reason == BillingReason::Change)
     };
     let replaces = |row: &&Row| {
-        row.view.is_kept_in_full() && !is_change(row) && end(row).is_some() && end(row) == end(void)
+        row.view.is_kept_in_full()
+            && !is_change(row)
+            && period(row).is_some()
+            && period(row) == period(void)
     };
     void.view.status == PaymentStatus::Ended && payments.iter().any(replaces)
 }

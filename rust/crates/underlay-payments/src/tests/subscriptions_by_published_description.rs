@@ -575,17 +575,32 @@ async fn a_void_renewal_is_unpaid_until_another_replaces_it() {
                 "period": { "start": starts(1) + 600, "end": starts(2) },
                 "parent": { "type": "invoice_item_details" } }] } }),
     );
+    // Collected by hand for part of the month.
+    let part = with(
+        small.clone(),
+        json!({ "id": "in_part", "billing_reason": "manual" }),
+    );
+    // Staff made it, then thought better of it.
+    let mistake = with(
+        part.clone(),
+        json!({ "id": "in_mistake", "status": "void" }),
+    );
     let again = with(
         ann.bill("paid", 1),
         json!({ "id": "in_again", "billing_reason": "manual", "created": starts(1) + 300 }),
     );
-    for (bill, access) in [(small, false), (again, true)] {
+    for (bill, access) in [
+        (small, false),
+        (part, false),
+        (again, true),
+        (mistake, true),
+    ] {
         let id = bill["id"].as_str().unwrap().to_owned();
         let taken = bill["total"].as_i64().unwrap();
         let pi = format!("pi_{id}");
         shop.stripe.put(intent(&pi, "succeeded", taken));
         shop.stripe.put(applied(&id, &pi, "paid"));
-        let latest = json!({ "latest_invoice": "in_small" });
+        let latest = json!({ "latest_invoice": &id });
         shop.stripe.put(with(ann.plan("active", 1), latest));
         shop.happen("invoice.paid", bill).await;
         shop.run_jobs().await;
