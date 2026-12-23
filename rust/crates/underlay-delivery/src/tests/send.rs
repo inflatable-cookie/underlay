@@ -14,14 +14,15 @@ use uuid::Uuid;
 
 use super::held;
 use super::product::{
-    accepted, address, bench, committed, event, settings, started_with, Act, Bench, ANN,
+    accepted, address, bench, committed, event, fresh, settings, started_with, Acme, Act, Bench,
+    ANN,
 };
 use super::stops::suppress;
 use crate::send::Next;
 use crate::{
-    Build, CodeMessage, CodeOutcome, Delivery, DeliveryAlert, DeliveryError, DeliveryResult,
-    EventKind, HashKey, KeyUse, MessageKind, Queued, Recipient, ServiceMessage, Stop, StopOwner,
-    Subject, SuppressionSource, Template,
+    CodeMessage, CodeOutcome, Delivery, DeliveryAlert, DeliveryError, DeliveryResult, EventKind,
+    HashKey, KeyUse, MessageKind, Queued, Recipient, ServiceMessage, Stop, StopOwner, Subject,
+    SuppressionSource, Template,
 };
 
 const TO: &str = "ann@example.com";
@@ -131,7 +132,15 @@ pub(super) async fn everything(bench: &Bench) -> String {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_message_is_queued_and_sent_once_however_often_anything_is_repeated() {
-    let bench = bench().await;
+    let mut how = settings(0);
+    how.unsubscribe = None;
+    let bench = fresh(Acme::new(), how).await;
+    assert_eq!(
+        bench
+            .count("delivery.marker WHERE name LIKE 'restore:%'")
+            .await,
+        0
+    );
     *bench.provider.watch.lock().unwrap() = Some(bench.pool().clone());
     // The product's change and the message stand or fall together.
     let mut tx = bench.pool().begin().await.unwrap();
@@ -140,7 +149,7 @@ async fn a_message_is_queued_and_sent_once_however_often_anything_is_repeated() 
     assert_eq!(bench.count("delivery.message").await, 0);
     assert_eq!(bench.count("platform.job").await, 0);
 
-    let other = bench.process(Build::Switch, 0).await;
+    let other = bench.process(0).await;
     let message = receipt("a");
     let both = tokio::join!(
         queue_with(&bench, &bench.delivery, &message),
@@ -474,9 +483,6 @@ async fn queue_refuses_what_may_not_be_sent() {
     // A clock that is ahead is only a clock.
     let ahead = make("sign_in", now + TimeDelta::days(3), template());
     queue_with(&bench, &bench.delivery, &ahead).await.unwrap();
-    let ready = bench.process(Build::Ready, 0).await;
-    let error = queue_with(&bench, &ready, &receipt("r")).await.unwrap_err();
-    assert_eq!(error.code(), "delivery.not_switched");
     let who = Subject::person(ANN);
     let id = Uuid::from_u128(1);
     let _ = committed!(bench, |conn| bench.delivery.start_erasure(conn, id, &who)).unwrap();
@@ -878,7 +884,7 @@ async fn the_sweep_ends_what_nobody_can_send_and_one_fault_stops_nothing_else() 
     assert_eq!(bench.count(job).await, 2, "the lost one has a job again");
     *bench.acme.says.lock().unwrap() = "Thank you".into();
     // During a restore hold nobody can say that it did not go.
-    let held = bench.process(Build::Switch, 1).await;
+    let held = bench.process(1).await;
     held.sweep().await.unwrap();
     assert_eq!(bench.status(id).await, "queued");
     bench.delivery.sweep().await.unwrap();
@@ -948,7 +954,7 @@ async fn a_process_that_slept_or_is_stopping_makes_no_call() {
     *bench.acme.slow.lock().unwrap() = Duration::ZERO;
 
     let stop = ShutdownController::new();
-    let mut how = settings(Build::Switch, 0);
+    let mut how = settings(0);
     how.shutdown = stop.receiver();
     let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
     let stopping = started_with(bench.pool(), held(None), acme, provider, how)
@@ -1081,7 +1087,7 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
         .unwrap()
         .id;
     super::consent::agreed(&bench, Some(ANN), TO, "offers", None).await;
-    let restored = bench.process(Build::Switch, 1).await;
+    let restored = bench.process(1).await;
     let during = queue(&bench, "during the hold").await;
     bench
         .run("UPDATE platform.job SET scheduled_for = NULL")
@@ -1179,7 +1185,7 @@ async fn a_key_change_in_the_middle_repeats_nothing() {
     for _ in 0..2 {
         let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
         let keys = held(Some(next.clone()));
-        let how = settings(Build::Switch, 0);
+        let how = settings(0);
         let process = started_with(bench.pool(), keys, acme, provider, how).await;
         both.push(process.unwrap());
     }

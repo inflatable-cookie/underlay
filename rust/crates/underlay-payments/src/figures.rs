@@ -8,7 +8,7 @@ use crate::objects::{intent_status, Session};
 use crate::picture::{InvoiceRead, MoneyRead, Picture};
 use crate::rows::{Row, Rows};
 use crate::view::{Money, StripeObject};
-use crate::words::{Attention, ObjectKind, PaymentSource, PaymentStatus};
+use crate::words::{Attention, ObjectKind, PaymentStatus};
 
 /// The parts of a picture that belong to one payment.
 struct Parts<'a> {
@@ -144,9 +144,7 @@ pub(crate) fn work_out(
         .or((parts.gone > 0).then_some(PaymentStatus::Ended));
 
     let before = row.view.status;
-    let is_final = matches!(before, PaymentStatus::Paid | PaymentStatus::Ended)
-        // An imported row is only what the product believed.
-        && !(row.source == PaymentSource::Import && row.applied_ticket == 0);
+    let is_final = matches!(before, PaymentStatus::Paid | PaymentStatus::Ended);
     let undoes = is_final
         && match (before, status) {
             (PaymentStatus::Paid, Some(status)) => status != PaymentStatus::Paid,

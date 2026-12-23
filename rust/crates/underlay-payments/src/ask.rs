@@ -119,7 +119,6 @@ impl Payments {
         conn: &mut PgConnection,
         new: ExpectedPayment,
     ) -> PaymentResult<PaymentId> {
-        self.product()?;
         let wait = locks::enter(conn).await?;
         let result = self.expect_locked(conn, new).await;
         locks::leave(conn, &wait, result).await
@@ -192,7 +191,6 @@ impl Payments {
     /// Each refusal says what to do. [`PaymentError::LookFirst`] means
     /// something may already exist: call [`find_asked`](Self::find_asked).
     pub async fn may_ask(&self, id: PaymentId) -> PaymentResult<AskKey> {
-        self.product()?;
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
         let (mut row, others) = lock_with_twins(&mut tx, id).await?;
@@ -242,7 +240,6 @@ impl Payments {
     /// [`PaymentError::StripeUnclear`] or [`PaymentError::StripeUnreadable`] if
     /// a list did not finish. Nothing has changed, so try again.
     pub async fn find_asked(&self, id: PaymentId) -> PaymentResult<Asked> {
-        self.product()?;
         let mut conn = self.inner.pool.acquire().await?;
         let row = rows::find(&mut conn, id).await?;
         // The clock starts before the first list.
@@ -317,11 +314,8 @@ impl Payments {
         row.end();
         row.version += 1;
         rows::save(&mut tx, &row).await?;
-        if let Some(product) = self.hook(&mut tx, account).await? {
-            let (_, live) = self.account_by_id(account)?;
-            self.tell(&mut tx, live, product, &mut row, Why::Event)
-                .await?;
-        }
+        let (_, live) = self.account_by_id(account)?;
+        self.tell(&mut tx, live, &mut row, Why::Event).await?;
         tx.commit().await?;
         Ok(Asked::Now(PaymentStatus::Ended))
     }
@@ -338,7 +332,6 @@ impl Payments {
         conn: &mut PgConnection,
         id: PaymentId,
     ) -> PaymentResult<()> {
-        self.product()?;
         let wait = locks::enter(conn).await?;
         let result = self.cancel_locked(conn, id).await;
         locks::leave(conn, &wait, result).await
@@ -375,7 +368,6 @@ impl Payments {
         account: &AccountName,
         object: StripeObject,
     ) -> PaymentResult<()> {
-        self.product()?;
         let wait = locks::enter(conn).await?;
         let result = self.attach_locked(conn, id, account, &object).await;
         locks::leave(conn, &wait, result).await
@@ -439,8 +431,7 @@ impl Payments {
         conn: &mut PgConnection,
         person: Uuid,
     ) -> PaymentResult<bool> {
-        let product = self.product()?;
-        let active = product.hook.person_active(conn, person).await;
+        let active = self.inner.product.person_active(conn, person).await;
         active.map_err(PaymentError::Hook)
     }
 

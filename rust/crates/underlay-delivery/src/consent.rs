@@ -687,9 +687,8 @@ impl Delivery {
             erasure,
             message: None,
             stopped_at: None,
-            import_key: None,
         };
-        self.add_stop(conn, keys, &stop).await.map(drop)
+        crate::stops::keep(conn, keys, &stop).await.map(drop)
     }
 
     /// The record alone. A contact at an address that was given to an erasure may be

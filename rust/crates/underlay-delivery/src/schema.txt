@@ -150,7 +150,6 @@ column suppression.address_key_id text not null
 column suppression.created_at timestamp with time zone not null default
 column suppression.erasure_id uuid
 column suppression.id uuid not null
-column suppression.import_key text
 column suppression.message_id uuid
 column suppression.person_id uuid
 column suppression.reason text not null
@@ -165,7 +164,6 @@ column throttle_claim.address_key_id text
 column throttle_claim.ends_at timestamp with time zone
 column throttle_claim.erasure_id uuid
 column throttle_claim.id uuid not null
-column throttle_claim.import_key text
 column throttle_claim.message_id uuid
 column throttle_claim.person_id uuid
 column throttle_claim.reserved_at timestamp with time zone not null
@@ -278,6 +276,4 @@ unique index provider_event (provider, event_key_id, event_hash)
 unique index purpose (replaces)
 unique index suppression (address_key_id, address_hash, scope, expression) partial
 unique index suppression (address_key_id, address_hash, scope, reason) partial
-unique index suppression (import_key)
-unique index throttle_claim (import_key)
 unique index unsubscribe_token (token_hash)

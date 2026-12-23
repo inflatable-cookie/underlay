@@ -643,9 +643,7 @@ async fn every_column_is_exported_or_left_out_for_a_reason() {
             (_, column) if column.ends_with("_hash") || column.ends_with("_key_id") => {
                 Some("a hash or its key; the row says one is kept")
             }
-            ("suppression" | "consent_record", "import_key") => {
-                Some("an ID of the product's own table")
-            }
+            ("consent_record", "import_key") => Some("an ID of the product's own table"),
             ("suppression", "released_by") => Some("staff; says support instead"),
             _ => None,
         };

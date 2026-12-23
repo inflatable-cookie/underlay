@@ -1,9 +1,6 @@
 # Contract: Payment Event Intake
 
 Status: decided 2026-12-23. Steps 1 to 3 of the [build steps](#build-steps) are built.
-A product's own handler decides what happens to a payment until it
-[switches](#moving-without-losing-or-repeating). Until a step lands, products keep running
-their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -49,12 +46,11 @@ The event's time is shown to staff. Nothing is ordered by it.
 | Purpose | Which of a record's payments this is. `main` unless the product says otherwise |
 | Payment | One thing someone was asked to pay for: a checkout, an invoice or a direct payment |
 | Live payment | One that is `open`, `processing` or `unknown`. Stripe may still take the money |
-| Asked for | A payment someone may already be able to pay: `asked_at` is set, a Stripe object is linked to it, or the account is [held](#holding). So one found at Stripe or imported always counts |
+| Asked for | A payment someone may already be able to pay: `asked_at` is set, a Stripe object is linked to it, or the account is [held](#holding). So one found at Stripe always counts |
 | Settled | Paid as asked, before any refund or dispute |
 | Kept | What is left of the money after refunds and disputes |
 | Unmatched | Real money or a real subscription with no known record |
 | Stuck | An event Underlay stopped retrying. It stays visible |
-| Old code | The product's own payment handling, until a step replaces it |
 
 ## Rules
 
@@ -150,10 +146,10 @@ Grows by: another account is another row.
 | --- | --- | --- | --- |
 | `id`, `account_id` | `UUID` | No | `id` is the primary key |
 | `event_id`, `kind` | `TEXT` | No | As Stripe sent them |
-| `object_id` | `TEXT` | Yes | The object the event is about. Null for a kind outside Underlay's own list, because it may name a customer. That list has the subscription kinds from step 1, so step 3 can read what old code finished |
+| `object_id` | `TEXT` | Yes | The object the event is about. Null for unsupported kinds, because it may name a customer |
 | `source` | `TEXT` | No | `webhook`, `catch_up`, or `restore` for one found while [held after a restore](#restore-a-backup) |
-| `status` | `TEXT` | No | `received`, `applied`, `ignored` or `stuck`. Who finished it does not matter |
-| `settled_at` | time | Yes | Set only by Underlay's own applied read. Our rows include this event |
+| `status` | `TEXT` | No | `received`, `applied`, `ignored` or `stuck` |
+| `settled_at` | time | Yes | Set when our rows include the event |
 | `reason` | `TEXT` | Yes | A short fixed word |
 | `attempts` | `INTEGER` | No | Default 0. Tries by our own read. Not negative |
 | `next_attempt_at` | time | Yes | |
@@ -161,18 +157,15 @@ Grows by: another account is another row.
 | `occurred_at`, `received_at` | time | No | Stripe's time; the database's (now) |
 
 Unique: `(account_id, event_id)`. Other indexes: `(account_id, object_id)`;
-`(payment_id)`; `(next_attempt_at)` where `received`; `(received_at)` where `settled_at` is
-null and not `ignored`; `(status, received_at)`.
+`(payment_id)`; `(next_attempt_at)` where `received`; `(status, received_at)`.
 
 | `CHECK` | Stops |
 | --- | --- |
 | `ignored`: no `object_id`, `payment_id` or `settled_at` | Keeping a customer's ID, or counting an event nobody read |
 | `stuck` has a `reason` | An event that gave up without saying why |
 
-**`status` says the event is finished, by whichever code handled it. `settled_at` says our rows
-include it.**
-They differ only while a product [moves](#moving-without-losing-or-repeating): old code
-can finish an event that we have not read.
+An event may be `stuck` with `settled_at` set when the read was saved after a failing
+product hook. A stuck event without it still needs a successful read.
 
 Grows by: a new kind is text.
 
@@ -181,7 +174,7 @@ Grows by: a new kind is text.
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
 | `id`, `account_id` | `UUID` | No | `id` is the primary key. Unique together, for the foreign keys |
-| `source` | `TEXT` | No | `expected`, `found` or `import` |
+| `source` | `TEXT` | No | `expected` or `found` |
 | `record_kind`, `record_id` | `TEXT` | Yes | The product's record. Null when unmatched. Never a person |
 | `purpose` | `TEXT` | No | Default `main`. `subscription` is ours, for a subscription's own payments, and `expect` refuses it |
 | `asks_again` | `BOOLEAN` | No | Default false. The product meant to ask again for something already paid |
@@ -313,7 +306,7 @@ Only with the `subscriptions` feature, from step 3.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id`, `account_id`, `source`, `record_kind`, `record_id`, `purpose`, `person_id`, `erasure_id`, `attention`, `asked_at`, tickets, `applied_read_at`, versions | | | As for a payment, with the same `CHECK`s on them. `source` is never `import` |
+| `id`, `account_id`, `source`, `record_kind`, `record_id`, `purpose`, `person_id`, `erasure_id`, `attention`, `asked_at`, tickets, `applied_read_at`, versions | | | As for a payment, with the same `CHECK`s on them |
 | `provider_subscription_id` | `TEXT` | Yes | Null until Stripe has made it. Unique with `account_id` |
 | `status` | `TEXT` | No | `expected`, `never_started`, or Stripe's own word: `trialing`, `active`, `past_due`, `unpaid`, `paused`, `incomplete`, `incomplete_expired`, `canceled` |
 | `collection_method` | `TEXT` | Yes | `charge_automatically` or `send_invoice` |
@@ -402,10 +395,9 @@ relies on this section.
   still charge. That includes an `expected` one once it has been asked for, because someone
   could still finish that checkout and be charged every month with nobody attached. The
   product cancels the subscription or closes the checkout first.
-- **Nothing puts a person back.** `expect`, `match_record` and `import` take the same
-  [person lock](#locks), then call the product's `person_active`. If it says no, the first
-  two refuse with `payments.person_erased`, and `import` keeps the money and leaves the
-  person out. They never fill in a person where `erasure_id` is set. `may_ask` refuses a
+- **Nothing puts a person back.** `expect` and `match_record` take the same
+  [person lock](#locks), then call the product's `person_active`. If it says no, both
+  refuse with `payments.person_erased`. They never fill in a person where `erasure_id` is set. `may_ask` refuses a
   cleared payment too.
 - Later refunds and disputes on a cleared payment still apply. The hook gets no person.
 - **`export_person`** returns their payments, refunds, disputes and subscriptions, without
@@ -577,10 +569,9 @@ Take locks in this order, and skip what a call does not need:
   number. The record lock covers a record's kind and ID, whatever the purpose. The person
   lock is **not** the one contract 061 uses. The hook may queue a message while payments are
   locked, so sharing one lock would let a deletion and a hook wait for each other for good.
-- **The event comes first** because old code locks it and then does whatever it always did.
-  Nothing that holds a later lock waits for an event: a read that settles other events skips
+- **The event comes first.** Nothing that holds a later lock waits for an event: a read that settles other events skips
   any that are locked, and their own jobs find that the work is done.
-- **Who takes them.** `expect`, `match_record` and `import` take the person lock, if there is
+- **Who takes them.** `expect` and `match_record` take the person lock, if there is
   a person, then the record lock. `forget_person` takes the person lock. `may_ask`,
   `attach`, `cancel_expected`, `lock_payments` and every applied read take the record lock.
   A payment of a subscription locks the subscription first.
@@ -641,7 +632,7 @@ nothing else gives a `Payments`, so none can be skipped.
 | --- | --- | --- |
 | Test | Either | Fails: `payments.account_unchecked`. An earlier check does not count |
 | Live | No: new, changed or never confirmed | Fails: `payments.account_unchecked` |
-| Live | Yes | Starts. Events are stored, but nothing is applied until Stripe confirms the key. In step 1 the old handler still runs |
+| Live | Yes | Starts. Events are stored, but nothing is applied until Stripe confirms the key. |
 
 So a Stripe outage cannot stop production restarting with the key it already had, and
 an unproven key never starts anywhere. If a key changes while the process is running,
@@ -696,7 +687,7 @@ lines of an invoice.
 | It is `unknown` | `payments.unknown` |
 | It is `ended` | `payments.ended`. Call `expect` for a new one |
 | Its person was cleared | `payments.person_erased` |
-| `asked_at` is over 20 hours ago, or `source` is `found` or `import`, or a Stripe object is linked and `asked_at` is null | `payments.look_first`. Call `find_asked`. A payment we did not ask for has its own checkout or invoice, which our keys know nothing about, so a new key would make a second one |
+| `asked_at` is over 20 hours ago, or `source` is `found`, or a Stripe object is linked and `asked_at` is null | `payments.look_first`. Call `find_asked`. A payment we did not ask for has its own checkout or invoice, which our keys know nothing about, so a new key would make a second one |
 
 **`AskKey`** gives an idempotency key for each named call, made from the payment ID and the
 call's name. Asking again inside 20 hours gives the same keys, so Stripe returns the same
@@ -713,7 +704,7 @@ and calls `refresh`. The payment becomes `ended`, and `expect` gives a new one w
 searches](https://docs.stripe.com/search): search does not cover checkouts and can lag. It
 goes from an hour before the payment's `created_at` to now, across checkouts, invoices,
 payment intents and subscriptions, cancelled ones included, to the last page of each. It
-links what carries our ID. Then it reads that and everything already linked, such as an imported
+links what carries our ID. Then it reads that and everything already linked, such as an open
 invoice that has no ID of ours. "Nothing" below means nothing linked either:
 
 | Found | Result |
@@ -789,36 +780,6 @@ to 72 hours.
 
 **Crash:** either nothing was committed and Stripe sends it again, or the event and its
 job both exist.
-
-#### While old code finishes events
-
-In step 1, and in a [Ready](#moving-without-losing-or-repeating) build for what that step
-moves, there is no job that finishes an event. So "already stored" is not enough for a
-200. The same is true for good of any kind that only the product handles, which it lists
-in settings. A kind in neither that list nor Underlay's is stored as `ignored` and answered
-200, so the old handler never sees it. `invoice.upcoming` is one to list: its invoice has no
-ID, so it is not in Underlay's.
-
-`receive` commits the event and says what to do:
-
-| Result | Meaning | Then |
-| --- | --- | --- |
-| `New` | First time seen | Run the old handler |
-| `Unfinished` | Stored, not finished. A resend, or a second delivery at the same moment | Run the old handler |
-| `Done` | `applied` or `ignored`. From Switch on, also anything stored with a job to finish it | Answer 200 |
-
-- The old handler's transaction starts with `claim_event`, which locks the row and says no if
-  it is `applied` or `ignored`. It ends with `finish_event`, which marks it `applied`. So two
-  deliveries at once take turns, and the second finds it done.
-- **200 is sent only when the row is `applied` or `ignored`.** Otherwise the answer is 503, and
-  Stripe [sends it again](https://docs.stripe.com/webhooks) for three days.
-- **`receive_with` does all of this** around the product's `EventHandler`: claim, handle,
-  finish and commit in one transaction. An error from the handler undoes its work and
-  answers 503.
-- `finish_event` refuses with `payments.event_not_claimed` unless the same transaction
-  claimed the event. A second delivery waits up to 5 seconds, then gets 503.
-- If an old handler cannot share that transaction, it keeps its own duplicate check, and that
-  product's plan says so.
 
 ### Apply
 
@@ -1004,18 +965,6 @@ Refunds need no special care: the read brings back every one. A product that sen
 itself calls `refresh` first and gives each an idempotency key from its own saved refund row.
 While `is_held` it sends none.
 
-### Import
-
-`import` takes rows a product already has.
-
-- It adds a row only where none exists for that Stripe ID. Otherwise it fills only empty record,
-  person and expected fields, and only if the record is the same or was empty.
-- A live one counts as [asked for](#words-used-here), so nobody is asked again without looking.
-- It never changes what Stripe has told us, and never fills in a person who was cleared.
-- Every imported payment that is live, recent, refunded or disputed is then read from Stripe. The
-  read wins.
-- There is no import for subscriptions. See [Moving](#moving-without-losing-or-repeating).
-
 ## The Seam
 
 | Underlay | Product |
@@ -1059,7 +1008,7 @@ pub trait PaymentProduct: Send + Sync + 'static {
 
 pub struct PaymentChange {
     pub now: PaymentView,
-    pub why: Why, // Event | Restore | Support | Takeover, and CatchUp from step 4
+    pub why: Why, // Event | Restore | Support, and CatchUp from step 4
 }
 
 pub enum Told { Done, Flag(&'static str) }
@@ -1117,28 +1066,18 @@ impl Payments {
     pub async fn start(pool: PgPool, settings: PaymentSettings,
         alerts: Arc<dyn AlertSink>) -> Result<Payments, PaymentSetupError>;
 
-    /// For old code: stores the event and runs its handler once. Ok means 200.
-    pub async fn receive_with(&self, account: &AccountName, signature: &str,
-        body: &[u8], handler: &dyn EventHandler) -> PaymentResult<()>;
+    /// Check and store the event and queue its job together. Ok means 200.
+    pub async fn receive(&self, account: &AccountName, signature: &str,
+        body: &[u8]) -> PaymentResult<()>;
+    pub async fn payment_by_stripe_id(&self, account: &AccountName, stripe_id: &str)
+        -> PaymentResult<Option<PaymentView>>;
     pub async fn list_events(&self, filter: &EventFilter, limit: u32, offset: u64)
         -> PaymentResult<EventPage>;
-    /// For staff, and for the report that compares old code with ours.
+    /// For staff.
     pub async fn list_payments(&self, filter: &PaymentFilter, limit: u32, offset: u64)
         -> PaymentResult<PaymentPage>;
     /// The job handlers. The product also schedules `sweep_task()`.
     pub fn register_jobs(&self, registry: &mut JobRegistry);
-    /// Events unread and unfinished, and payments the hook has not been told of.
-    pub async fn moving(&self, account: &AccountName) -> PaymentResult<Moving>;
-    pub async fn accept_unread(&self, account: &AccountName, events: &[EventId],
-        by: Actor, reason: &str) -> PaymentResult<()>;
-    pub async fn receive(&self, account: &AccountName, signature: &str,
-        body: &[u8]) -> PaymentResult<Received>; // New | Unfinished | Done
-    /// For old code. False means someone else finished it.
-    pub async fn claim_event(&self, conn: &mut PgConnection, event: EventId)
-        -> PaymentResult<bool>;
-    pub async fn finish_event(&self, conn: &mut PgConnection, event: EventId)
-        -> PaymentResult<()>;
-
     pub async fn replay(&self, event: EventId, by: Actor, reason: &str)
         -> PaymentResult<()>;
     pub async fn refresh(&self, id: PaymentId, by: Actor, reason: &str)
@@ -1158,8 +1097,6 @@ impl Payments {
     /// Uses the keep period in settings. Works in batches; run it on a schedule.
     pub async fn remove_old_payments(&self) -> PaymentResult<Removed>;
 
-    pub async fn import(&self, conn: &mut PgConnection, row: ImportedPayment)
-        -> PaymentResult<Imported>;
     pub async fn forget_person(&self, conn: &mut PgConnection, id: ErasureId,
         person: Uuid) -> PaymentResult<ErasureReceipt>;
     pub async fn export_person(&self, conn: &mut PgConnection, person: Uuid)
@@ -1232,9 +1169,8 @@ What this shaped:
 | Setting | Default | Limits |
 | --- | --- | --- |
 | Account must be | None. The product must choose | `must_be_test` or `must_be_live`. [Live-account guard](#start-up) |
-| Stage | None. The product must choose | `Receive`, `Ready` or `Switch`, with the hook and old handler from Ready on. See [Moving](#moving-without-losing-or-repeating) |
+| Product | Required | A `PaymentProduct` that receives the applied views |
 | Restore number | 0 | The same one as [contract 061](061-message-delivery-and-consent.md#settings). Raised at every [restore](#restore-a-backup) |
-| Kinds only the product handles | None | A list of event kinds, none of them Underlay's. They stay with [the product's handler](#while-old-code-finishes-events) |
 | Stripe call time | 10 seconds | Under half the job lease |
 | Applied event history | 1 year | 60 days at least, since Stripe can resend for 30 |
 | Ignored event history | 90 days | 60 days at least |
@@ -1256,54 +1192,9 @@ Underlay change that is safe to adopt alone. Consumers pin the merged commit und
 [temporary commit pin](023-release-and-compatibility-rollout.md#temporary-commit-pin).
 One release follows step 5.
 
-**Proof of adoption** is on the local stack with replayed events: a database filled by
-the previous build with made-up people and payments in every status, and recorded
-events with personal details replaced. A hosted test environment is not needed.
-
-### Moving without losing or repeating
-
-Step 2 is adopted in two builds:
-
-1. **Ready.** Imports old rows. The product calls `expect`, `may_ask` and `attach`, and their
-   refusals count. Underlay reads and records beside the old code, but the hook is off. The old
-   code still decides. A report compares the two.
-2. **Switch.** Starts once Ready has stopped. Runs the import again, then turns the
-   hook on. Every row whose `told_version` is behind is told once, with `why:
-   Takeover`. The old handler no longer runs for what this step moves.
-
-**Subscriptions do not move.** No product that will adopt them has any to bring over, so step 3 has
-no stage of its own, no import and no way back to old code. Once the feature is on, a subscription
-and its payments are read, recorded and told exactly as a payment is. A product turns the feature on
-before it sells one. A payment that belongs to a subscription is told through `payment_changed` as
-well. That is how a product hears of a refund on an earlier renewal.
-
-**Two answers for each event.** In Ready the old code finishes events, as in
-[step 1](#while-old-code-finishes-events), and that sets `status`. Our read is a separate job
-that sets only `settled_at`, and stops if it is set. In Switch one job does both. While a
-step's hook is off, no call of any kind runs it.
-
-**No event is missed between the two.** Starting Ready or Switch queues a read for every event
-of a kind the step owns whose `settled_at` is null, whatever its `status`. Switch leaves the
-hook off until no such `applied` event is left, or staff accept the ones listed, with a reason.
-New events are stored and wait. Otherwise an event that the old code applied, but we failed to
-read, would leave our row saying "paid in full", and the first hook call would give back access
-that a refund took away.
-
-| Case | Why it is applied once |
-| --- | --- |
-| Handled by old code before the step | The hook sees the product's row already agrees and changes nothing, so it sends no email |
-| Received before the step, never finished | Its row is still `received`, so the new code applies it |
-| Finished by old code, never read by us | `settled_at` is null, so it is read before the hook is on |
-| Sent while nothing was running | Stripe retries for three days, and after step 4 catch-up finds it |
-| An old row that differs from Stripe | The import reads Stripe, and the hook is told what is true |
-| Event resent after the switch | The event row is already there |
-
-**The way back** from Switch is to redeploy Ready. Until step 5 the hook also writes the
-rows the old code reads, so the old code sees everything that was applied. Ready fetches
-any event still `received` or `stuck` from Stripe by its ID and gives it to the old code. Never
-go from Switch straight to the previous build. Going from Ready to the previous build is
-safe once no event is `received` or `stuck`. A command reports that. Never go back past step 1
-once a Ready build has run, because those events would never reach our table.
+Use the [adoption guide](../../guides/190-upgrade-compatibility.md#adopting-payment-events)
+to start with an empty database. A move of a running system needs its own design.
+Proof starts with a fresh database and replays events with personal details replaced.
 
 ### Invoice gate
 
@@ -1315,11 +1206,10 @@ once a Ready build has run, because those events would never reach our table.
 4. credit notes after payment: refunded, given as customer credit, and settled outside Stripe
 
 **An app that sells by invoice, issues credit notes, takes invoice payments outside Stripe or
-uses customer credit may not start step 2's Switch** until recorded replies for all four, with
+uses customer credit may not take real money** until recorded replies for all four, with
 personal details replaced, are in Underlay's tests and pass. An app that uses none of these may.
 
-**An app that takes no real money yet** may start Switch before then. It may not take real money
-until the replies it needs are in the tests and pass.
+An app may start and exercise these flows in test mode while the replies are pending.
 
 **For step 3,** everything about subscriptions rests on it: the first payment, a renewal, a failed
 one, a plan change and a cancellation. **No app may take real money for a subscription** until
@@ -1332,53 +1222,29 @@ The planner gets the replies from an empty Stripe sandbox. That is not left to t
 adopt the step. A follow-up Underlay task turns them into tests and fixes any difference. Until
 then, tests that rest on the description have `published_description` in their names.
 
-**Ready's report shows whether the gate applies.** It is `list_payments`. All four cases are
-invoices, so once every event and old row is read, a payment with one always has an invoice in
-`objects`. Its amounts and flags suggest which case it is, but rest on the same description. The
-app must also count what it plans to sell, which no report shows.
-
 ### Steps
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
-| 1. Receive (built) | `underlay-payments` with base tables, types and schema check. Signature, account and mode checks, start-up checks, proving a secret, event store and staff list | The migration, `receive` in front of its old handler with `claim_event` and `finish_event`, the live-account guard | Its signature code, test signer and key checks |
-| 2. Payments (built) | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. Import, `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events |
-| 3. Subscriptions (built) | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Nothing: old subscriptions [do not move](#moving-without-losing-or-repeating) |
+| 1. Receive (built) | `underlay-payments` with base tables, types and schema check. Signature, account and mode checks, start-up checks, proving a secret, event store and staff list | The migration, the receive route, the live-account guard | Its signature code, test signer and key checks |
+| 2. Payments (built) | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events |
+| 3. Subscriptions (built) | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Its subscription handling |
 | 4. Catch up | Hourly catch-up, long-gap read, what is left over, and the holds for a missing event and an old marker | The schedule, and the restore runbook | Its own sync or repair jobs for payment state |
-| 5. Clean up | Clean-up of old events and payments | A last comparison, and the keep period | Old event, receipt and dispute state tables. Double writes |
+| 5. Clean up | Clean-up of old events and payments | The keep period | Redundant housekeeping jobs |
 
 Notes:
 
-- **Step 1** changes no payment state, so it has one build. The event is stored first,
-  then the old handler runs in the same request and marks it applied in its own
-  transaction. See [the rule](#while-old-code-finishes-events). Way back: the previous build,
-  leaving the tables.
-- **Step 1, guard.** Confirm every environment's key first. The guard will stop a
-  development machine that holds a live key, which is the point.
-- **Step 1, catch-up.** `caught_up_to` starts now, so step 4 looks back over everything
-  since, including events refused with a 401 or 413. If more than 29 days pass, it reads
-  objects.
-- **Step 2, old payments.** Checkouts opened before the step have no ID of ours in
-  `metadata`. They are found by the Stripe ID the import copied.
-- **Step 2, Switch.** Not for an app the [invoice gate](#invoice-gate) stops.
-- **Step 2, deletion.** The product calls `forget_person` from Ready on, beside clearing its
-  old tables, and before anything in contract 061.
-- **Step 3** has one build, in Switch. Selling for real money waits for the
-  [invoice gate](#invoice-gate). Grace periods, reminders and access stay with the product, behind
-  the hook.
 - **Step 4** only adds events and reads, so it has one build. Way back: turn off the
   schedule and go back to the step 3 build, which has no hold for an old marker. A held account
   must be released first.
-- **Step 5** needs [Review B](#security-review) closed. Way back: restore the old tables
-  from the final copy, kept for 30 days. Columns a product's own pages use can stay in
-  the product, written by its hook.
+- **Step 5** needs [Review B](#security-review) closed.
 - A record never ships without its clearing and export.
 - The product without subscriptions adopts each step first.
 
 Steps 2 and 3 carry the most risk. Ship each alone, not beside another change to
 payments.
 
-**Watch after each step:** events by status, applied events with no `settled_at`, age of the
+**Watch after each step:** events by status, age of the
 oldest `received`, stuck and unmatched counts, flags by reason, reads thrown away by the ticket,
 and money in our totals against Stripe's for the same days.
 
@@ -1392,8 +1258,8 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 
 **Step 1**
 
-- two deliveries of one event at the same moment: the old handler's work happens once
-- the old handler fails, the event is resent, and it is finished; no 200 before that
+- concurrent deliveries of one event store one event and one job
+- job insertion failure rolls back the event and answers 503
 - a new secret from another account is refused; one from ours is proved once; Stripe down
   while a secret is unproved gives 503
 - `balance.available` and a customer event are stored with no object ID
@@ -1422,7 +1288,7 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
   fails still leaves the refund stored, `not_told` set, and the next good call clears both
 - product flows, deletions and hooks that lock the same rows and queue messages, many times at
   once, with no deadlock left unresolved
-- `expect`, `import` and `match_record` against `forget_person`, each finishing first: no person
+- `expect` and `match_record` against `forget_person`, each finishing first: no person
   is left on any row
 
 **Asking**
@@ -1436,7 +1302,6 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
   found before and after 24 hours
 - a declined payment, cancelled and asked for again
 - the price changes between one tab's `expect` and its `may_ask`: no checkout at the old price
-- an imported open invoice with no ID of ours is found, not ended
 - an open invoice and a bank payment found at Stripe, then matched: `expect` at another price,
   `cancel_expected` and a second match all refuse, and `may_ask` sends the product to look first
 - `cancel_expected` before and after asking, and at the same moment as `may_ask`
@@ -1484,7 +1349,6 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - a lost row that staff accepted does not stop a later hold from lifting
 - a missing event over an hour old holds, even after a crash straight after it is stored, and lifts
   by itself; its receipt is sent
-- an old import after a newer read changes nothing
 
 **Subscriptions**
 
@@ -1496,8 +1360,7 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 
 **Deletion and shape**
 
-- clear a person, then a late refund arrives; repeat the call; import again. No person
-  comes back
+- clear a person, then a late refund arrives and the call is repeated. No person comes back
 - a live subscription refuses clearing, and so does an open subscription checkout
 - deleting a product user deletes no payment row
 - a payment goes seven years after its last refund, flagged or not, and not while it can change
@@ -1505,27 +1368,17 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - without the `subscriptions` feature, no subscription table, setting or hook exists
 - the three apps above as test products
 
-For each product, and for step 2: fill the old build's database, go to Ready, to
-Switch, back to Ready, to Switch again, then back to Ready and the previous build, with
-events waiting at every stage. Each must be applied once, and each email sent once. Include
-these two, each with a refund that must still count at the next Switch:
-
-- in Ready, the old code applies the refund and our read fails for good
-- from Ready back to the previous build, a refund there, then forward again
-
-Include an event `stuck` in Switch that the old code then finishes in Ready.
-
 ## Security Review
 
 A reviewer who did not write the code does both parts. Findings are fixed or accepted by
 Tom. A serious finding stops the next step.
 
 **Review A, before step 1 is merged.** Stored shapes with every `CHECK`, key and index;
-signature, secret, account and mode checks; start-up checks; the three `receive` results and
-the old handler's transaction; the seam; and what is kept from an event. The same reviewer then
+signature, secret, account and mode checks; start-up checks; the atomic event and job
+insert; the seam; and what is kept from an event. The same reviewer then
 checks step 2's change before it is merged: the read ticket, the lock order with contract 061 in
 the same transaction, the applying transaction, one live payment for each record, the ask key,
-moved objects, what is settled and kept, and `settled_at` through a move.
+moved objects, what is settled and kept, and a saved read after a failing hook.
 Step 3's change is checked in the same way before it is merged: the latest payment and what is
 unpaid beside it, one live subscription for each record, and clearing a person.
 
@@ -1535,7 +1388,7 @@ unpaid beside it, one live subscription for each record, and clearing a person.
 - getting something for nothing: wrong amount, wrong currency, someone else's record, a
   test payment against a live record, a failed or refunded payment, a credit note, an `active`
   subscription nobody has paid for
-- keeping something after a refund or dispute, including one that arrives during a move
+- keeping something after a refund or dispute
 - losing something that was paid for: paid twice, paid late, an invoice moved
 - being charged twice, including two tabs, a slow bank payment, a crash, a restore and a
   day-old retry
@@ -1545,7 +1398,8 @@ unpaid beside it, one live subscription for each record, and clearing a person.
 - personal and card data in tables, jobs, logs, errors and backups
 - staff actions: who can replay, match or lift a hold, and the audit row for each
 - flooding the endpoint, and running out of Stripe's request limit
-- the import: totals match Stripe, and nobody gains or loses access
+- a payment discovered by an event on a fresh database is stored, linked by Stripe ID
+  and alerts when unmatched
 - a full restore from backup
 
 Out of scope: Stripe itself, the hosting platform, prices and access rules, and

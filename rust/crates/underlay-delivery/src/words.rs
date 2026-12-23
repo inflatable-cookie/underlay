@@ -41,10 +41,6 @@ stored_words! {
         Skipped => "skipped",
         Cancelled => "cancelled",
         Expired => "expired",
-        /// Waiting for the new queue during a product's move.
-        Takeover => "takeover",
-        /// Being sent by the product's old code during its move.
-        OldSender => "old_sender",
     }
 
     /// How a finished attempt ended. The words match

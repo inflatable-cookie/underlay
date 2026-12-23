@@ -718,7 +718,7 @@ impl Delivery {
             return Ok(Looked::Again);
         };
         let (open, doubt) = earlier(conn, id).await?;
-        let waits = message.is_waiting() || message.status == MessageStatus::Takeover.as_str();
+        let waits = message.is_waiting();
         let over = gave_up.is_some() || message.left <= 0.0;
         // After a restore, only the release can say what became of the rest.
         let kind = message_kind(&message.kind);

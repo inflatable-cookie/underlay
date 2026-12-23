@@ -317,9 +317,8 @@ impl Delivery {
                 erasure: Some(erasure),
                 message: None,
                 stopped_at: None,
-                import_key: None,
             };
-            self.add_stop(conn, &keys, &stop).await?;
+            crate::stops::keep(conn, &keys, &stop).await?;
         } else {
             let both = address.as_ref().zip(canonical.as_ref());
             let (address, canonical) = both.ok_or(DeliveryError::NoAddress)?;

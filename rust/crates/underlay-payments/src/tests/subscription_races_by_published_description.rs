@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::club::{expected, flags, Member, PRICE};
 use super::objects::refund;
-use super::shop::{staff, At, Shop, FAILS, WORKS};
+use super::shop::{staff, Shop, FAILS, WORKS};
 use crate::{PaymentError, SubscriptionStatus};
 
 /// A refund of a month.
@@ -20,7 +20,7 @@ fn refund_of(member: &Member, month: i64) -> Value {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_paused_worker_cannot_write_old_news() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.join("ann").await;
     ann.pays(&shop, 1);
     // One worker is told that it is active, and stops there.
@@ -54,7 +54,7 @@ async fn a_paused_worker_cannot_write_old_news() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_worker_that_stops_anywhere_loses_nothing() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.join("ann").await;
     shop.hook.takes_ms.store(3, Ordering::Relaxed);
     for round in 1..40_i64 {
@@ -95,7 +95,7 @@ async fn a_worker_that_stops_anywhere_loses_nothing() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_hook_that_always_fails_does_not_hide_a_cancellation() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.join("ann").await;
     shop.hook.does.store(FAILS, Ordering::Relaxed);
     shop.happen("customer.subscription.deleted", ann.plan("canceled", 0))
@@ -132,7 +132,7 @@ async fn a_hook_that_always_fails_does_not_hide_a_cancellation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires Postgres"]
 async fn nothing_locks_anything_else_out() {
-    let shop = Arc::new(Shop::open_at(At::Switch).await);
+    let shop = Arc::new(Shop::open().await);
     let mut members = Vec::new();
     for name in ["ann", "bob", "cat"] {
         members.push(shop.join(name).await);

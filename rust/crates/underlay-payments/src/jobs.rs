@@ -18,9 +18,8 @@ use crate::error::{PaymentError, PaymentResult};
 use crate::picture;
 use crate::picture::Seeds;
 use crate::read::Reading;
-use crate::receive::{kind_is_subscription, EventId, StoredEvent};
+use crate::receive::{kind_is_subscription, EventId};
 use crate::rows;
-use crate::settings::AccountName;
 use crate::start::BEGIN;
 use crate::view::{PaymentId, SubscriptionId, Why};
 use crate::words::{Attention, EventStatus};
@@ -37,7 +36,6 @@ const LONGEST_WAIT_MINUTES: i32 = 240;
 const DOWN_WAIT_MINUTES: i32 = 5;
 /// The most jobs one sweep adds, so a long list does not fill the queue.
 const SWEEP_LIMIT: i64 = 1000;
-const HAND_OVER_LIMIT: i64 = 50;
 
 /// Notes left on an event before its last tries, in case one never returns.
 const LAST_TRY: &str = "last_try";
@@ -97,8 +95,7 @@ pub(crate) async fn queue_read(conn: &mut PgConnection, payment: PaymentId) -> P
     queue(conn, PAYMENT, &job, None).await
 }
 
-/// The schedule the product must run from [`Stage::Ready`](crate::Stage::Ready) on. It picks up
-/// whatever a crash left without a job, and hands events back to old code.
+/// The schedule that picks up whatever a crash left without a job.
 pub fn sweep_task() -> ScheduledTaskDefinition {
     ScheduledTaskDefinition {
         name: SWEEP,
@@ -107,44 +104,6 @@ pub fn sweep_task() -> ScheduledTaskDefinition {
         payload: json!({}),
         config: JobConfig::with_retries(1).with_timeout(300),
     }
-}
-
-/// When a stage starts, every event it owns that our rows do not include is
-/// read, whoever finished it. In [`Stage::Switch`](crate::Stage::Switch), so is every event nobody
-/// finished.
-pub(crate) async fn take_over(payments: &Payments) -> PaymentResult<()> {
-    let mut tx = payments.inner.pool.begin_with(BEGIN).await?;
-    let owned = payments.owned();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE payment.provider_event
-         SET next_attempt_at = now(), attempts = 0, updated_at = now()
-         WHERE id IN (SELECT id FROM payment.provider_event
-             WHERE {owned} AND status <> 'ignored'
-                 AND ((settled_at IS NULL AND coalesce(reason, '') <> 'accepted')
-                     OR ($1 AND status = 'received'))
-             FOR NO KEY UPDATE SKIP LOCKED)"
-    )))
-    .bind(payments.switched().is_some())
-    .execute(&mut *tx)
-    .await?;
-    if payments.switched().is_none() {
-        // Old code decides again, so nobody waits for the hook.
-        for table in ["subscription", "payment"] {
-            if table == "subscription" && !payments.takes_subscriptions() {
-                continue;
-            }
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "UPDATE payment.{table} SET attention = array_remove(attention, 'not_told')
-                 WHERE id IN (SELECT id FROM payment.{table} WHERE 'not_told' = ANY(attention)
-                     ORDER BY id FOR NO KEY UPDATE SKIP LOCKED)"
-            )))
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
-    queue(&mut tx, SWEEP, &json!({}), None).await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 /// A try at one event.
@@ -178,7 +137,6 @@ impl Payments {
     }
 
     pub(crate) async fn run_event(&self, id: EventId) -> PaymentResult<()> {
-        self.product()?;
         let Some(this) = self.begin_try(id).await? else {
             return Ok(());
         };
@@ -202,7 +160,6 @@ impl Payments {
             kind: String,
             object_id: Option<String>,
             status: String,
-            is_settled: bool,
             reason: Option<String>,
             attempts: i32,
             is_due: bool,
@@ -212,7 +169,6 @@ impl Payments {
         locks::enter(&mut tx).await?;
         let event: Option<Event> = sqlx::query_as(
             "SELECT account_id, kind, object_id, status, reason, attempts,
-                    settled_at IS NOT NULL AS is_settled,
                     coalesce(next_attempt_at <= now() + interval '1 second', FALSE) AS is_due,
                     received_at <= now() - interval '24 hours' AS is_old
              FROM payment.provider_event WHERE id = $1 FOR NO KEY UPDATE",
@@ -227,17 +183,11 @@ impl Payments {
         let Some(object_id) = event.object_id else {
             return Ok(None);
         };
-        if kind_is_subscription(&event.kind) && !self.takes_subscriptions() {
+        if kind_is_subscription(&event.kind) && !rows::HAS_SUBSCRIPTIONS {
             // Queued while the feature was on. It is read once it is on again.
             return Ok(None);
         }
-        let is_received = event.status == EventStatus::Received.as_str();
-        if self.switched().is_some() && is_received {
-            // New ones wait while an older one is unread. A sweep comes back.
-            if self.hook(&mut tx, event.account_id).await?.is_none() {
-                return Ok(None);
-            }
-        } else if event.is_settled {
+        if event.status != EventStatus::Received.as_str() {
             return Ok(None);
         }
 
@@ -307,21 +257,6 @@ impl Payments {
         self.read(&reading).await.map(drop)
     }
 
-    /// Fetch an event from Stripe and give it to the product's old handler, as
-    /// if Stripe had just sent it.
-    async fn hand_over(&self, event: StoredEvent) -> PaymentResult<()> {
-        let live = self.account(&event.account)?;
-        let (facts, body) = live.stripe.event_body(&event.event_id).await.found()?;
-        let is_same = facts.id == event.event_id
-            && facts.kind == event.kind
-            && facts.object_id == event.object_id;
-        if !is_same {
-            return Err(PaymentError::NotOurs);
-        }
-        self.finish_with(&event, &body, self.product()?.old_handler.as_ref())
-            .await
-    }
-
     async fn end_try(&self, id: EventId, this: &Try, error: &PaymentError) -> PaymentResult<()> {
         // Nobody's fault but Stripe's, or our key's, so it does not count.
         let is_down = matches!(
@@ -375,18 +310,15 @@ impl Payments {
         self.say_if_stuck(id).await
     }
 
-    /// Stop trying. An event that old code finished, or still may, keeps its
-    /// status: that we could not read it is a matter for [`Payments::moving`].
     async fn give_up(&self, conn: &mut PgConnection, id: EventId, code: &str) -> PaymentResult<()> {
         sqlx::query(
             "UPDATE payment.provider_event
              SET reason = $2, next_attempt_at = NULL, updated_at = now(),
-                 status = CASE WHEN $3 AND status = 'received' THEN 'stuck' ELSE status END
-             WHERE id = $1 AND next_attempt_at IS NOT NULL",
+                 status = 'stuck'
+             WHERE id = $1 AND status = 'received' AND next_attempt_at IS NOT NULL",
         )
         .bind(id)
         .bind(code)
-        .bind(self.switched().is_some())
         .execute(conn)
         .await?;
         Ok(())
@@ -397,11 +329,9 @@ impl Payments {
         let stuck: Option<(Uuid, String, String)> = sqlx::query_as(
             "SELECT account_id, event_id, reason FROM payment.provider_event
              WHERE id = $1 AND next_attempt_at IS NULL AND reason IS NOT NULL
-                 AND (settled_at IS NULL OR ($2 AND status = 'stuck'))
-                 AND reason NOT IN ('accepted', 'no_payment')",
+                 AND status = 'stuck'",
         )
         .bind(id)
-        .bind(self.switched().is_some())
         .fetch_optional(&self.inner.pool)
         .await?;
         if let Some((account, event_id, reason)) = stuck {
@@ -414,7 +344,6 @@ impl Payments {
     /// Bring one payment up to date: read it if a read was asked for and never
     /// applied, or just tell the product what it has not been told.
     async fn run_payment(&self, job: &PaymentJob, is_last: bool) -> PaymentResult<()> {
-        self.product()?;
         if job.is_subscription {
             return self.run_subscription(job, is_last).await;
         }
@@ -457,7 +386,7 @@ impl Payments {
     }
 
     async fn run_subscription(&self, job: &PaymentJob, is_last: bool) -> PaymentResult<()> {
-        if !self.takes_subscriptions() {
+        if !rows::HAS_SUBSCRIPTIONS {
             // Queued while the feature was on. A sweep brings it back.
             return Ok(());
         }
@@ -498,21 +427,14 @@ impl Payments {
         locks::enter(&mut tx).await?;
         let mut row = subscriptions::lock_one(&mut tx, id).await?;
         let (_, live) = self.account_by_id(row.account_id)?;
-        let Some(product) = self.hook(&mut tx, row.account_id).await? else {
-            return if again {
-                Err(PaymentError::HookOff)
-            } else {
-                Ok(())
-            };
-        };
         if again {
             // One behind, so the hook runs. Nothing else sees it.
             row.told_version = row.told_version.min(row.version - 1);
         }
-        let why = if again { Why::Support } else { Why::Takeover };
+        let why = if again { Why::Support } else { Why::Event };
         let latest = rows::load(&mut tx, row.latest, rows::Lock::No).await?;
         let latest = latest.values().next();
-        self.tell_subscription(&mut tx, live, product, &mut row, latest, why)
+        self.tell_subscription(&mut tx, live, &mut row, latest, why)
             .await?;
         tx.commit().await?;
         Ok(())
@@ -543,19 +465,12 @@ impl Payments {
         locks::enter(&mut tx).await?;
         let (account, mut row) = self.lock_one(&mut tx, id).await?;
         let (_, live) = self.account_by_id(account)?;
-        let Some(product) = self.hook(&mut tx, account).await? else {
-            return if again {
-                Err(PaymentError::HookOff)
-            } else {
-                Ok(())
-            };
-        };
         if again {
             // One behind, so the hook runs. Nothing else sees it.
             row.told_version = row.told_version.min(row.version - 1);
         }
-        let why = if again { Why::Support } else { Why::Takeover };
-        self.tell(&mut tx, live, product, &mut row, why).await?;
+        let why = if again { Why::Support } else { Why::Event };
+        self.tell(&mut tx, live, &mut row, why).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -578,51 +493,28 @@ impl Payments {
         Ok(())
     }
 
-    /// Queue whatever is due and has no job, and in Ready give old code the
-    /// events it has not finished.
+    /// Queue whatever is due and has no job.
     pub(crate) async fn sweep(&self) -> PaymentResult<()> {
-        self.product()?;
-        for (name, live) in &self.inner.accounts {
-            let mut conn = self.inner.pool.acquire().await?;
-            let is_on = self.hook(&mut conn, live.id).await?.is_some();
-            drop(conn);
-            self.sweep_events(live.id, is_on).await?;
-            self.sweep_behind(live.id, is_on).await?;
-            if self.switched().is_none() {
-                self.hand_back(name, live.id).await?;
-            }
+        for live in self.inner.accounts.values() {
+            self.sweep_events(live.id).await?;
+            self.sweep_behind(live.id).await?;
         }
         Ok(())
     }
 
-    async fn sweep_events(&self, account: Uuid, hook_on: bool) -> PaymentResult<()> {
+    async fn sweep_events(&self, account: Uuid) -> PaymentResult<()> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
-        let owned = self.owned();
-        // An older build, still stopping when this one started, finishes events
-        // without asking for a read.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE payment.provider_event SET next_attempt_at = now(), updated_at = now()
-             WHERE id IN (SELECT id FROM payment.provider_event
-                 WHERE account_id = $1 AND {owned} AND status = 'applied' AND settled_at IS NULL
-                     AND next_attempt_at IS NULL AND attempts = 0 AND reason IS NULL
-                 FOR NO KEY UPDATE SKIP LOCKED)"
-        )))
-        .bind(account)
-        .execute(&mut *tx)
-        .await?;
-        let waits_for_gate = self.switched().is_some() && !hook_on;
         let due: Vec<EventId> = sqlx::query_scalar(
             "SELECT id FROM payment.provider_event e
              WHERE account_id = $1 AND next_attempt_at <= now()
-                 AND (settled_at IS NULL OR ($2 AND status = 'received'))
-                 AND NOT ($3 AND status = 'received')
+                 AND status = 'received'
+                 AND ($2 OR kind NOT LIKE 'customer.subscription.%')
                  AND id::text <> ALL (SELECT payload->>'event' FROM platform.job
-                     WHERE job_type = $4 AND status IN ('pending', 'claimed', 'running'))
-             ORDER BY received_at LIMIT $5",
+                     WHERE job_type = $3 AND status IN ('pending', 'claimed', 'running'))
+             ORDER BY received_at LIMIT $4",
         )
         .bind(account)
-        .bind(hook_on)
-        .bind(waits_for_gate)
+        .bind(rows::HAS_SUBSCRIPTIONS)
         .bind(EVENT)
         .bind(SWEEP_LIMIT)
         .fetch_all(&mut *tx)
@@ -635,10 +527,10 @@ impl Payments {
     }
 
     /// Payments and subscriptions that the product, or our own rows, are behind on.
-    async fn sweep_behind(&self, account: Uuid, hook_on: bool) -> PaymentResult<()> {
+    async fn sweep_behind(&self, account: Uuid) -> PaymentResult<()> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         for is_subscription in [false, true] {
-            if is_subscription && !self.takes_subscriptions() {
+            if is_subscription && !rows::HAS_SUBSCRIPTIONS {
                 continue;
             }
             let table = if is_subscription {
@@ -649,7 +541,7 @@ impl Payments {
             let due: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT id FROM payment.{table}
                  WHERE account_id = $1
-                     AND ((told_version < version AND 'not_told' <> ALL (attention) AND $4)
+                     AND ((told_version < version AND 'not_told' <> ALL (attention))
                          OR (read_ticket > applied_ticket
                              AND updated_at < now() - interval '1 hour'))
                      AND id::text <> ALL (SELECT payload->>'payment' FROM platform.job
@@ -659,7 +551,6 @@ impl Payments {
             .bind(account)
             .bind(PAYMENT)
             .bind(SWEEP_LIMIT)
-            .bind(hook_on)
             .fetch_all(&mut *tx)
             .await?;
             for payment in due {
@@ -672,40 +563,6 @@ impl Payments {
             }
         }
         tx.commit().await?;
-        Ok(())
-    }
-
-    /// Events that Switch left unfinished, or that Stripe stopped sending. A
-    /// few minutes' grace, because Stripe's own delivery is usually under way.
-    async fn hand_back(&self, account: &AccountName, id: Uuid) -> PaymentResult<()> {
-        let owned = self.owned();
-        let left: Vec<(EventId, String, String, Option<String>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT id, event_id, kind, object_id FROM payment.provider_event
-                 WHERE account_id = $1 AND {owned} AND status IN ('received', 'stuck')
-                     AND received_at < now() - interval '10 minutes'
-                 ORDER BY updated_at LIMIT $2"
-            )))
-            .bind(id)
-            .bind(HAND_OVER_LIMIT)
-            .fetch_all(&self.inner.pool)
-            .await?;
-        for (id, event_id, kind, object_id) in left {
-            let event = StoredEvent {
-                id,
-                account: account.clone(),
-                event_id,
-                kind,
-                object_id,
-            };
-            if self.hand_over(event).await.is_err() {
-                // To the back of the line, so one that always fails blocks none.
-                sqlx::query("UPDATE payment.provider_event SET updated_at = now() WHERE id = $1")
-                    .bind(id)
-                    .execute(&self.inner.pool)
-                    .await?;
-            }
-        }
         Ok(())
     }
 }

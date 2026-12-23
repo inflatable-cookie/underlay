@@ -108,7 +108,7 @@ pub(super) async fn history(bench: &Bench, person: Option<Uuid>, to: &str) -> Ve
 
 /// The same product with one more purpose, which needs no yes.
 async fn with_tips(bench: &Bench) -> Delivery {
-    let mut acme = Acme::new(false);
+    let mut acme = Acme::new();
     let rule = PurposeShape::optional(PurposeRule::AllowedUntilStopped, &[Channel::Email]);
     let needs = || PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
     acme.list = PurposeList::new(
@@ -692,7 +692,7 @@ async fn an_answer_holds_under_every_name_of_its_purpose() {
     let at = ago(5);
     let imported = |purpose| choice_at("old", Some(ANN), purpose, Decision::Granted, at);
     assert!(import(&bench, &imported("newsletter")).await.unwrap());
-    let mut acme = Acme::new(false);
+    let mut acme = Acme::new();
     let needs = || PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
     acme.list = PurposeList::new(
         2,
@@ -709,7 +709,7 @@ async fn an_answer_holds_under_every_name_of_its_purpose() {
         held(None),
         Arc::new(Acme {
             list: purposes(1),
-            ..Acme::new(false)
+            ..Acme::new()
         }),
         ProviderStops::NotSupported,
     )

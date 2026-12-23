@@ -16,7 +16,7 @@ use crate::settings::{AccountName, AccountSettings, PaymentSettings};
 use crate::staff::Actor;
 use crate::stripe::{Answer, KeyReading, StripeClient};
 use crate::words::Mode;
-use crate::{jobs, Inner, LiveAccount, Payments, Stage};
+use crate::{Inner, LiveAccount, Payments};
 
 pub(crate) const BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 
@@ -172,18 +172,12 @@ impl Payments {
             inner: Arc::new(Inner {
                 pool,
                 accounts: live,
-                stage: settings.stage,
+                product: settings.product,
                 restore_number: settings.restore_number,
-                product_kinds: settings.product_kinds.into_iter().collect(),
                 audit: settings.audit,
                 alerts,
             }),
         };
-        if !matches!(payments.inner.stage, Stage::Receive) {
-            jobs::take_over(&payments)
-                .await
-                .map_err(PaymentSetupError::TakeOver)?;
-        }
         Ok(payments)
     }
 

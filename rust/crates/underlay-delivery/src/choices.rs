@@ -205,9 +205,8 @@ impl Delivery {
             erasure,
             message: None,
             stopped_at: Some(old.decided_at),
-            import_key: None,
         };
-        let kept = self.add_stop(conn, &keys, &stop).await?;
+        let kept = crate::stops::keep(conn, &keys, &stop).await?;
         Ok(!gone || !kept.repeated)
     }
 }

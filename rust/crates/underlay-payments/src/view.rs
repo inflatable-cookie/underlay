@@ -76,9 +76,6 @@ pub enum Why {
     Restore,
     /// Staff asked.
     Support,
-    /// The first call for a payment recorded while the hook was off. The
-    /// product's rows may already agree.
-    Takeover,
 }
 
 /// What the hook did.

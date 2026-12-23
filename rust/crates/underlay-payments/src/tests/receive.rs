@@ -3,13 +3,9 @@
 use chrono::Utc;
 use serde_json::{json, Value};
 
-use super::{main_account, start, Bench, OldHandler};
+use super::{main_account, start, Bench};
 use crate::testing::{EventSigner, Play, ScriptedStripe};
-use crate::{
-    AccountMustBe, AccountName, EventFilter, EventId, EventStatus, PaymentError, Received,
-    MAX_EVENT_BYTES,
-};
-use uuid::Uuid;
+use crate::{AccountMustBe, AccountName, EventFilter, EventStatus, PaymentError, MAX_EVENT_BYTES};
 
 fn row(kind: &str, object: Option<&str>, status: &str) -> (String, Option<String>, String) {
     (kind.into(), object.map(Into::into), status.into())
@@ -22,24 +18,27 @@ async fn proved(bench: &Bench) -> i32 {
         .unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires Postgres"]
-async fn an_event_is_stored_and_finished_once_however_often_it_is_sent() {
+async fn concurrent_deliveries_store_one_event_and_one_job() {
     let bench = Bench::start().await;
     let body = bench.checkout();
-    for _ in 0..3 {
-        assert_eq!(bench.deliver(&body, &OldHandler::default()).await, 200);
-    }
-    assert_eq!(bench.fulfilled().await, 1);
+    let (a, b, c, d) = tokio::join!(
+        bench.deliver(&body),
+        bench.deliver(&body),
+        bench.deliver(&body),
+        bench.deliver(&body),
+    );
+    assert_eq!([a, b, c, d], [200; 4]);
     assert_eq!(
         bench.events().await,
         [row(
             "checkout.session.completed",
             Some("cs_test_1"),
-            "applied"
+            "received"
         )]
     );
-    // Old code finished it. Our own rows do not include it.
+    assert_eq!(super::count(bench.pool(), "platform.job").await, 1);
     let (source, unsettled, late): (String, bool, i64) = sqlx::query_as(
         "SELECT source, settled_at IS NULL AND payment_id IS NULL,
                 abs(extract(epoch FROM received_at - occurred_at))::bigint
@@ -49,77 +48,14 @@ async fn an_event_is_stored_and_finished_once_however_often_it_is_sent() {
     .await
     .unwrap();
     assert!(source == "webhook" && unsettled && late < 60);
-    assert_eq!(bench.alerts.take(), Vec::<&str>::new());
-    bench.db.cleanup().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Postgres"]
-async fn deliveries_at_the_same_moment_take_turns_and_the_work_happens_once() {
-    let bench = Bench::start().await;
-    let handler = OldHandler {
-        fails: false,
-        takes_ms: 20,
-    };
-    for round in 1..=10 {
-        let body = bench.checkout();
-        let (a, b, c, d) = tokio::join!(
-            bench.deliver(&body, &handler),
-            bench.deliver(&body, &handler),
-            bench.deliver(&body, &handler),
-            bench.deliver(&body, &handler),
-        );
-        assert_eq!([a, b, c, d], [200; 4]);
-        assert_eq!(bench.fulfilled().await, round);
-    }
-    bench.db.cleanup().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires Postgres"]
-async fn when_the_first_of_two_deliveries_fails_the_second_does_the_work() {
-    let bench = Bench::start().await;
-    let fails = OldHandler {
-        fails: true,
-        takes_ms: 300,
-    };
-    let works = OldHandler::default();
-    let body = bench.checkout();
-    let second = async {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        bench.deliver(&body, &works).await
-    };
-    let (first, second) = tokio::join!(bench.deliver(&body, &fails), second);
-    assert_eq!((first, second), (503, 200));
-    assert_eq!(bench.fulfilled().await, 1);
+    assert!(bench.alerts.take().is_empty());
     bench.db.cleanup().await.unwrap();
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_failed_handler_gets_the_event_again_and_never_a_200_before_it_is_done() {
+async fn unsupported_kinds_are_ignored_and_keep_no_object() {
     let bench = Bench::start().await;
-    let body = bench.checkout();
-    let fails = OldHandler {
-        fails: true,
-        takes_ms: 0,
-    };
-    for _ in 0..2 {
-        assert_eq!(bench.deliver(&body, &fails).await, 503);
-        assert_eq!(bench.fulfilled().await, 0);
-        assert_eq!(bench.events().await[0].2, "received");
-    }
-    assert_eq!(bench.deliver(&body, &OldHandler::default()).await, 200);
-    assert_eq!(bench.deliver(&body, &fails).await, 200);
-    assert_eq!(bench.fulfilled().await, 1);
-    bench.db.cleanup().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn kinds_nobody_uses_are_ignored_and_the_products_own_keep_no_object() {
-    let bench = Bench::start().await;
-    let works = OldHandler::default();
     for (kind, object) in [
         ("balance.available", json!({ "object": "balance" })),
         ("customer.updated", json!({ "id": "cus_1" })),
@@ -127,19 +63,26 @@ async fn kinds_nobody_uses_are_ignored_and_the_products_own_keep_no_object() {
         ("customer.subscription.updated", json!({ "id": "sub_1" })),
     ] {
         let body = bench.stripe.make_event(kind, object);
-        assert_eq!(bench.deliver(&body, &works).await, 200);
-        assert_eq!(bench.deliver(&body, &works).await, 200);
+        assert_eq!(bench.deliver(&body).await, 200);
+        assert_eq!(bench.deliver(&body).await, 200);
     }
     assert_eq!(
         bench.events().await,
         [
             row("balance.available", None, "ignored"),
             row("customer.updated", None, "ignored"),
-            row("payout.paid", None, "applied"),
-            row("customer.subscription.updated", Some("sub_1"), "applied"),
+            row("payout.paid", None, "ignored"),
+            if cfg!(feature = "subscriptions") {
+                row("customer.subscription.updated", Some("sub_1"), "received")
+            } else {
+                row("customer.subscription.updated", None, "ignored")
+            },
         ]
     );
-    assert_eq!(bench.fulfilled().await, 2);
+    assert_eq!(
+        super::count(bench.pool(), "platform.job").await,
+        i64::from(cfg!(feature = "subscriptions"))
+    );
     assert_eq!(bench.alerts.take(), Vec::<&str>::new());
     bench.db.cleanup().await.unwrap();
 }
@@ -148,7 +91,6 @@ async fn kinds_nobody_uses_are_ignored_and_the_products_own_keep_no_object() {
 #[ignore = "requires Postgres"]
 async fn signed_events_that_are_not_for_this_account_are_refused_and_alert() {
     let bench = Bench::start().await;
-    let works = OldHandler::default();
     let event = |changes: Value| {
         let mut event: Value = serde_json::from_slice(&bench.checkout()).unwrap();
         event
@@ -169,17 +111,17 @@ async fn signed_events_that_are_not_for_this_account_are_refused_and_alert() {
             "payments.event_unreadable",
         ),
     ] {
-        assert_eq!(bench.deliver(&event(changes), &works).await, 400, "{alert}");
+        assert_eq!(bench.deliver(&event(changes)).await, 400, "{alert}");
         assert_eq!(bench.alerts.take(), [alert]);
     }
     assert_eq!(bench.events().await, []);
     // An event may name our own account.
     let ours = event(json!({ "account": bench.stripe.account_id() }));
-    assert_eq!(bench.deliver(&ours, &works).await, 200);
+    assert_eq!(bench.deliver(&ours).await, 200);
     // Nothing is parsed before the signature passes.
     let unsigned = bench
         .payments
-        .receive_with(&main_account(), "", b"not an event", &works)
+        .receive(&main_account(), "", b"not an event")
         .await;
     assert!(matches!(unsigned, Err(PaymentError::SignatureRefused)));
     assert_eq!(bench.alerts.take(), Vec::<&str>::new());
@@ -190,7 +132,6 @@ async fn signed_events_that_are_not_for_this_account_are_refused_and_alert() {
 #[ignore = "requires Postgres"]
 async fn refused_signatures_and_large_bodies_alert_once() {
     let bench = Bench::start().await;
-    let works = OldHandler::default();
     let body = bench.checkout();
     let old = bench
         .stripe
@@ -199,7 +140,7 @@ async fn refused_signatures_and_large_bodies_alert_once() {
     for turn in 1..=25 {
         let refused = bench
             .payments
-            .receive_with(&main_account(), &old, &body, &works)
+            .receive(&main_account(), &old, &body)
             .await
             .unwrap_err();
         assert_eq!(refused.http_status(), 401);
@@ -207,11 +148,11 @@ async fn refused_signatures_and_large_bodies_alert_once() {
         assert_eq!(alerts.len(), usize::from(turn == 10), "{turn}");
     }
     let full = vec![b' '; MAX_EVENT_BYTES];
-    assert_eq!(bench.deliver(&full, &works).await, 400);
+    assert_eq!(bench.deliver(&full).await, 400);
     assert_eq!(bench.alerts.take(), ["payments.event_unreadable"]);
     let over = vec![b' '; MAX_EVENT_BYTES + 1];
     for _ in 0..3 {
-        assert_eq!(bench.deliver(&over, &works).await, 413);
+        assert_eq!(bench.deliver(&over).await, 413);
     }
     assert_eq!(bench.alerts.take(), ["payments.event_too_large"]);
     assert_eq!(bench.events().await, []);
@@ -222,11 +163,10 @@ async fn refused_signatures_and_large_bodies_alert_once() {
 #[ignore = "requires Postgres"]
 async fn a_secret_is_proved_once_by_an_event_our_key_can_find() {
     let bench = Bench::start().await;
-    let works = OldHandler::default();
     let body = bench.checkout();
     // Stripe cannot be asked, so nothing is stored and Stripe tries again.
     bench.stripe.set_down(true);
-    assert_eq!(bench.deliver(&body, &works).await, 503);
+    assert_eq!(bench.deliver(&body).await, 503);
     assert_eq!((bench.events().await.len(), proved(&bench).await), (0, 0));
     assert_eq!(bench.alerts.take(), Vec::<&str>::new());
     bench.stripe.set_down(false);
@@ -238,12 +178,12 @@ async fn a_secret_is_proved_once_by_an_event_our_key_can_find() {
             .count()
     };
     let before = asked(&bench);
-    assert_eq!(bench.deliver(&body, &works).await, 200);
-    assert_eq!(bench.deliver(&bench.checkout(), &works).await, 200);
+    assert_eq!(bench.deliver(&body).await, 200);
+    assert_eq!(bench.deliver(&bench.checkout()).await, 200);
     assert_eq!((asked(&bench), proved(&bench).await), (before + 1, 1));
     // Once proved, Stripe is not needed.
     bench.stripe.set_down(true);
-    assert_eq!(bench.deliver(&bench.checkout(), &works).await, 200);
+    assert_eq!(bench.deliver(&bench.checkout()).await, 200);
     bench.stripe.set_down(false);
 
     // Starting again finds nothing unproved.
@@ -257,7 +197,6 @@ async fn a_secret_is_proved_once_by_an_event_our_key_can_find() {
 #[ignore = "requires Postgres"]
 async fn a_secret_from_someone_elses_account_is_never_believed() {
     let mut bench = Bench::start().await;
-    let works = OldHandler::default();
     let theirs = ScriptedStripe::start().await;
     let key = "scripted_key_ours";
     bench.stripe.add_key(key);
@@ -271,11 +210,9 @@ async fn a_secret_from_someone_elses_account_is_never_believed() {
     bench.alerts.take();
     let deliver = |body: Vec<u8>| {
         let signature = theirs.signer().sign(&body);
-        let (payments, works) = (&bench.payments, &works);
+        let payments = &bench.payments;
         async move {
-            let result = payments
-                .receive_with(&main_account(), &signature, &body, works)
-                .await;
+            let result = payments.receive(&main_account(), &signature, &body).await;
             result.map_or_else(|error| error.http_status(), |()| 200)
         }
     };
@@ -304,7 +241,7 @@ async fn a_secret_from_someone_elses_account_is_never_believed() {
     assert_eq!((bench.events().await.len(), proved(&bench).await), (0, 0));
 
     // Proving ours says nothing about theirs.
-    assert_eq!(bench.deliver(&bench.checkout(), &works).await, 200);
+    assert_eq!(bench.deliver(&bench.checkout()).await, 200);
     let their_event = theirs.make_event("invoice.paid", json!({ "id": "in_theirs" }));
     assert_eq!(deliver(their_event).await, 400);
     assert_eq!(proved(&bench).await, 1);
@@ -336,7 +273,7 @@ async fn both_secrets_are_proved_when_both_signed() {
     );
     bench
         .payments
-        .receive_with(&main_account(), &header, &body, &OldHandler::default())
+        .receive(&main_account(), &header, &body)
         .await
         .unwrap();
     assert_eq!(proved(&bench).await, 2);
@@ -347,12 +284,8 @@ async fn both_secrets_are_proved_when_both_signed() {
 #[ignore = "requires Postgres"]
 async fn the_same_id_with_another_kind_or_object_changes_nothing_and_alerts() {
     let bench = Bench::start().await;
-    let fails = OldHandler {
-        fails: true,
-        takes_ms: 0,
-    };
     let body = bench.checkout();
-    assert_eq!(bench.deliver(&body, &fails).await, 503);
+    assert_eq!(bench.deliver(&body).await, 200);
     let event: Value = serde_json::from_slice(&body).unwrap();
     for (key, value) in [
         ("type", json!("checkout.session.expired")),
@@ -361,7 +294,7 @@ async fn the_same_id_with_another_kind_or_object_changes_nothing_and_alerts() {
         let mut other = event.clone();
         other[key] = value;
         let other = other.to_string().into_bytes();
-        assert_eq!(bench.deliver(&other, &OldHandler::default()).await, 200);
+        assert_eq!(bench.deliver(&other).await, 200);
         assert_eq!(bench.alerts.take(), ["payments.event_differs"]);
     }
     assert_eq!(
@@ -372,111 +305,9 @@ async fn the_same_id_with_another_kind_or_object_changes_nothing_and_alerts() {
             "received"
         )]
     );
-    assert_eq!(bench.fulfilled().await, 0);
-    // The real one is still waiting, and is finished when it comes again.
-    assert_eq!(bench.deliver(&body, &OldHandler::default()).await, 200);
-    assert_eq!(bench.fulfilled().await, 1);
-    bench.db.cleanup().await.unwrap();
-}
-
-async fn stored(bench: &Bench) -> EventId {
-    let body = bench.checkout();
-    let signature = bench.stripe.signer().sign(&body);
-    let received = bench
-        .payments
-        .receive(&main_account(), &signature, &body)
-        .await;
-    let Ok(Received::New(event)) = received else {
-        panic!("{received:?}");
-    };
-    assert_eq!(event.object_id.as_deref(), Some("cs_test_1"));
-    let again = bench
-        .payments
-        .receive(&main_account(), &signature, &body)
-        .await;
-    assert_eq!(again.unwrap(), Received::Unfinished(event.clone()));
-    event.id
-}
-
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn an_event_is_finished_only_by_the_transaction_that_claimed_it() {
-    let bench = Bench::start().await;
-    let (payments, pool) = (&bench.payments, bench.pool());
-    let (event, other) = (stored(&bench).await, stored(&bench).await);
-    let refused = |result: Result<(), PaymentError>| {
-        assert!(
-            matches!(result, Err(PaymentError::NotClaimed)),
-            "{result:?}"
-        );
-    };
-
-    let mut tx = pool.begin().await.unwrap();
-    refused(payments.finish_event(&mut tx, event).await);
-    assert!(payments.claim_event(&mut tx, event).await.unwrap());
-    refused(payments.finish_event(&mut tx, other).await);
-    // The wait is put back as the product had it.
-    let wait: String = sqlx::query_scalar("SHOW lock_timeout")
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
-    assert_eq!(wait, "0");
-    tx.rollback().await.unwrap();
-
-    // Outside a transaction a claim would hold nothing.
-    let mut conn = pool.acquire().await.unwrap();
-    let loose = payments.claim_event(&mut conn, event).await;
-    assert!(matches!(loose, Err(PaymentError::WrongIsolation)));
-    refused(payments.finish_event(&mut conn, event).await);
-
-    let mut tx = pool.begin().await.unwrap();
-    for event in [event, other] {
-        assert!(payments.claim_event(&mut tx, event).await.unwrap());
-    }
-    for event in [event, other] {
-        payments.finish_event(&mut tx, event).await.unwrap();
-        refused(payments.finish_event(&mut tx, event).await);
-        assert!(!payments.claim_event(&mut tx, event).await.unwrap());
-    }
-    tx.commit().await.unwrap();
-
-    for level in ["REPEATABLE READ", "SERIALIZABLE"] {
-        let mut tx = pool.begin().await.unwrap();
-        let set = format!("SET TRANSACTION ISOLATION LEVEL {level}");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(set))
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        let refused = payments.claim_event(&mut tx, event).await;
-        assert!(matches!(refused, Err(PaymentError::WrongIsolation)));
-    }
-    let nowhere = EventId(Uuid::from_u128(1));
-    drop(conn);
-    let mut tx = pool.begin().await.unwrap();
-    let unknown = payments.claim_event(&mut tx, nowhere).await;
-    assert!(matches!(unknown, Err(PaymentError::EventUnknown)));
-    drop(tx);
-    bench.db.cleanup().await.unwrap();
-}
-
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn a_second_delivery_waits_five_seconds_at_most() {
-    let bench = Bench::start().await;
-    let event = stored(&bench).await;
-    let mut first = bench.pool().begin().await.unwrap();
-    assert!(bench.payments.claim_event(&mut first, event).await.unwrap());
-    let mut second = bench.pool().begin().await.unwrap();
-    let started = std::time::Instant::now();
-    let busy = bench
-        .payments
-        .claim_event(&mut second, event)
-        .await
-        .unwrap_err();
-    assert!(matches!(busy, PaymentError::Busy) && busy.http_status() == 503);
-    let waited = started.elapsed().as_secs();
-    assert!((4..=8).contains(&waited), "{waited}");
-    drop((first, second));
+    // A repeated webhook does not add another job.
+    assert_eq!(bench.deliver(&body).await, 200);
+    assert_eq!(super::count(bench.pool(), "platform.job").await, 1);
     bench.db.cleanup().await.unwrap();
 }
 
@@ -485,23 +316,19 @@ async fn a_second_delivery_waits_five_seconds_at_most() {
 async fn a_status_from_a_later_build_is_not_guessed_at() {
     let bench = Bench::start().await;
     let body = bench.checkout();
-    let fails = OldHandler {
-        fails: true,
-        takes_ms: 0,
-    };
-    bench.deliver(&body, &fails).await;
+    bench.deliver(&body).await;
     sqlx::raw_sql("UPDATE payment.provider_event SET status = 'parked'")
         .execute(bench.pool())
         .await
         .unwrap();
-    assert_eq!(bench.deliver(&body, &OldHandler::default()).await, 503);
-    // One a later step gave up on can still be finished by old code.
+    assert_eq!(bench.deliver(&body).await, 503);
+    // A known stuck status can be acknowledged. Support may replay it.
     sqlx::raw_sql("UPDATE payment.provider_event SET status = 'stuck', reason = 'not_ours'")
         .execute(bench.pool())
         .await
         .unwrap();
-    assert_eq!(bench.deliver(&body, &OldHandler::default()).await, 200);
-    assert_eq!(bench.fulfilled().await, 1);
+    assert_eq!(bench.deliver(&body).await, 200);
+    assert_eq!(super::count(bench.pool(), "platform.job").await, 1);
     bench.db.cleanup().await.unwrap();
 }
 
@@ -509,19 +336,19 @@ async fn a_status_from_a_later_build_is_not_guessed_at() {
 #[ignore = "requires Postgres"]
 async fn staff_can_list_events_newest_first() {
     let bench = Bench::start().await;
-    let (works, fails) = (
-        OldHandler::default(),
-        OldHandler {
-            fails: true,
-            takes_ms: 0,
-        },
-    );
-    bench.deliver(&bench.checkout(), &works).await;
-    bench.deliver(&bench.checkout(), &fails).await;
+    bench.deliver(&bench.checkout()).await;
+    sqlx::query(
+        "UPDATE payment.provider_event
+         SET status = 'applied', settled_at = now(), next_attempt_at = NULL",
+    )
+    .execute(bench.pool())
+    .await
+    .unwrap();
+    bench.deliver(&bench.checkout()).await;
     let payout = bench
         .stripe
         .make_event("payout.paid", json!({ "id": "po_1" }));
-    bench.deliver(&payout, &works).await;
+    bench.deliver(&payout).await;
 
     let kinds = |page: &crate::EventPage| -> Vec<String> {
         page.events.iter().map(|event| event.kind.clone()).collect()
@@ -591,7 +418,8 @@ async fn staff_can_list_events_newest_first() {
     );
 
     let json = serde_json::to_value(&all.events[0]).unwrap();
-    assert_eq!(json["status"], "applied");
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(all.events[2].status, "applied");
     assert!(json["id"].is_string());
     bench.db.cleanup().await.unwrap();
 }

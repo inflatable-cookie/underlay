@@ -18,7 +18,6 @@ use crate::keys::{
 };
 use crate::links::{UnsubscribeSettings, UnsubscribeSettingsError};
 use crate::locks::{enter, lock_addresses, lock_keys_exclusive, lock_people, Isolation};
-use crate::moving::is_copied;
 use crate::product::{DeliveryAlert, DeliveryProduct};
 use crate::purposes::{self, PurposeList, PurposeListError};
 use crate::schema::{check_schema, SchemaCheckError};
@@ -70,22 +69,10 @@ pub struct Delivery {
 pub struct SendSettings {
     /// Raised by whoever restores a database, before any process starts on it.
     pub restore: RestoreNumber,
-    pub build: Build,
     /// Needed only for optional mail.
     pub unsubscribe: Option<UnsubscribeSettings>,
     /// Once signalled, no new attempt starts.
     pub shutdown: ShutdownReceiver,
-}
-
-/// Which half of the move from the product's own outbox this process is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Build {
-    /// New service mail still goes to the product's own outbox. This finishes what
-    /// is queued here, and may send codes.
-    Ready,
-    /// New service mail is queued here. Starts only once
-    /// [`finish_copy`](Delivery::finish_copy) has succeeded.
-    Switch,
 }
 
 impl fmt::Debug for Delivery {
@@ -161,9 +148,6 @@ impl Delivery {
         let entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         LiveKeys::lock(&mut tx, &keys).await?;
         purposes::sync(&mut tx, &purposes).await?;
-        if settings.build == Build::Switch && !is_copied(&mut tx).await? {
-            return Err(StartError::NotCopied);
-        }
         entered.leave(&mut tx, Ok(())).await?;
         tx.commit().await.map_err(DeliveryError::from)?;
         Ok(Self {
@@ -309,10 +293,6 @@ pub enum StartError {
     Purposes(#[from] PurposeListError),
     #[error(transparent)]
     Unsubscribe(#[from] UnsubscribeSettingsError),
-    #[error(
-        "the old tables are not copied: run `finish_copy` once the previous build has stopped"
-    )]
-    NotCopied,
     #[error(transparent)]
     Delivery(DeliveryError),
 }

@@ -71,7 +71,6 @@ impl Payments {
         conn: &mut PgConnection,
         new: ExpectedSubscription,
     ) -> PaymentResult<SubscriptionId> {
-        self.product()?;
         let wait = locks::enter(conn).await?;
         let result = self.expect_subscription_locked(conn, new).await;
         locks::leave(conn, &wait, result).await
@@ -128,7 +127,6 @@ impl Payments {
     /// Each refusal says what to do. [`PaymentError::LookFirst`] means call
     /// [`find_asked_subscription`](Self::find_asked_subscription).
     pub async fn may_ask_subscription(&self, id: SubscriptionId) -> PaymentResult<AskKey> {
-        self.product()?;
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
         let (mut row, others) = lock_with_twins(&mut tx, id).await?;
@@ -167,7 +165,6 @@ impl Payments {
         &self,
         id: SubscriptionId,
     ) -> PaymentResult<Asked<SubscriptionStatus>> {
-        self.product()?;
         let mut conn = self.inner.pool.acquire().await?;
         let row = find(&mut conn, id).await?;
         // The clock starts before the first list.
@@ -259,7 +256,6 @@ impl Payments {
         conn: &mut PgConnection,
         id: SubscriptionId,
     ) -> PaymentResult<()> {
-        self.product()?;
         let wait = locks::enter(conn).await?;
         let result = async {
             let mut row = lock_one(conn, id).await?;
@@ -322,7 +318,6 @@ impl Payments {
         by: Actor,
         reason: &str,
     ) -> PaymentResult<SubscriptionView> {
-        self.product()?;
         let action = "payments.subscription_refreshed";
         let row = self.note_subscription(id, by, action, reason).await?;
         if row.view.provider_id.is_some() {
@@ -349,15 +344,13 @@ impl Payments {
     ///
     /// # Errors
     ///
-    /// Refuses a blank reason, and a hook that is off
-    /// ([`PaymentError::HookOff`]).
+    /// Refuses a blank reason.
     pub async fn tell_subscription_again(
         &self,
         id: SubscriptionId,
         by: Actor,
         reason: &str,
     ) -> PaymentResult<()> {
-        self.product()?;
         let action = "payments.subscription_told_again";
         self.note_subscription(id, by, action, reason).await?;
         self.tell_subscription_now(id, true).await
@@ -378,7 +371,6 @@ impl Payments {
         by: Actor,
         reason: &str,
     ) -> PaymentResult<()> {
-        self.product()?;
         check_reason(reason)?;
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
@@ -473,13 +465,9 @@ impl Payments {
     ) -> PaymentResult<()> {
         row.version += 1;
         save(conn, row).await?;
-        if let Some(product) = self.hook(conn, live.id).await? {
-            let latest = rows::load(conn, row.latest, Lock::No).await?;
-            let latest = latest.values().next();
-            self.tell_subscription(conn, live, product, row, latest, why)
-                .await?;
-        }
-        Ok(())
+        let latest = rows::load(conn, row.latest, Lock::No).await?;
+        let latest = latest.values().next();
+        self.tell_subscription(conn, live, row, latest, why).await
     }
 
     /// Write down who asked before anything is done.

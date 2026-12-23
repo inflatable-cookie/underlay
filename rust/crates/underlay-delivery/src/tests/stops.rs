@@ -1,4 +1,4 @@
-//! Stops, on real Postgres beside the previous build's data.
+//! Stops on real Postgres.
 
 use chrono::{TimeDelta, Utc};
 use underlay_email::MessageKind;
@@ -265,5 +265,50 @@ async fn a_stop_is_never_missed_by_a_check_that_starts_after_it() {
         bench.check(None, "gone@example.com", "sign_in").await,
         StopCheck::Stopped
     );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_imported_stop_commits_with_the_product_and_respects_a_later_lift() {
+    let bench = bench().await;
+    let stop = Stop::operator_block(address(INBOX), true);
+    let at = Utc::now() - TimeDelta::hours(1);
+    let mut tx = bench.pool().begin().await.unwrap();
+    bench
+        .delivery
+        .import_stop(&mut tx, &stop, at)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
+
+    for _ in 0..2 {
+        committed!(bench, |conn| bench.delivery.import_stop(conn, &stop, at)).unwrap();
+    }
+    assert_eq!(
+        bench.check(None, INBOX, "sign_in").await,
+        StopCheck::Stopped
+    );
+    let (id, source, time): (Uuid, String, chrono::DateTime<Utc>) =
+        sqlx::query_as("SELECT id, source, stopped_at FROM delivery.suppression")
+            .fetch_one(bench.pool())
+            .await
+            .unwrap();
+    assert_eq!(source, "import");
+    assert_eq!(time.timestamp_micros(), at.timestamp_micros());
+
+    let lifted = committed!(bench, |conn| bench.delivery.release(
+        conn,
+        &address(INBOX),
+        id,
+        BY,
+        ReleaseReason::Mistake,
+        None
+    ))
+    .unwrap();
+    assert_eq!(lifted.stops, [id]);
+    committed!(bench, |conn| bench.delivery.import_stop(conn, &stop, at)).unwrap();
+    assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
     bench.done().await;
 }

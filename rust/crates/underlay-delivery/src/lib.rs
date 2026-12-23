@@ -6,8 +6,7 @@
 //! secrets behind every stored hash ([`HashKeys`]) and the product's purposes.
 //!
 //! [`Delivery::queue`] adds a service email to the caller's own transaction, and
-//! [`Delivery::send_code`] sends a code from memory. A product that has an outbox of
-//! its own moves in two builds, [`Build::Ready`] and then [`Build::Switch`]. Optional
+//! [`Delivery::send_code`] sends a code from memory. Optional
 //! mail is still the product's to send. It asks [`Delivery::check_stops`] first, then
 //! [`Delivery::unsubscribe_link`]. What people agree to and turn off goes through
 //! [`Delivery::record_consent`] and [`Delivery::unsubscribe`].
@@ -21,7 +20,6 @@ mod address;
 mod choices;
 mod code;
 mod consent;
-mod copy;
 mod delivery;
 mod erasure;
 mod error;
@@ -31,7 +29,6 @@ mod jobs;
 mod keys;
 mod links;
 mod locks;
-mod moving;
 mod product;
 mod purposes;
 mod queue;
@@ -50,18 +47,14 @@ pub use address::{AddressError, CanonicalAddress};
 pub use choices::OldChoice;
 pub use code::{CodeMessage, CodeOutcome};
 pub use consent::{AgreedBy, ConsentChange, ConsentEntry, WithdrawnBy, Wording, WordingRef};
-pub use copy::{CopiedStops, OldStop, StopToCopy, StopsToCopy};
-pub use delivery::{Build, Delivery, Recipient, SendSettings, StartError};
+pub use delivery::{Delivery, Recipient, SendSettings, StartError};
 pub use erasure::{EraseKind, ErasureReceipt, Subject, SubjectAddress, TableReceipt};
 pub use error::{DatabaseError, DeliveryError, DeliveryResult};
 pub use events::EventResult;
 pub use export::{ExportedRow, FoundBy, SubjectExport};
 pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProblem, KeyedHash};
 pub use links::{UnsubscribeLink, UnsubscribeSettings, UnsubscribeSettingsError, Unsubscribed};
-pub use moving::{OldCheck, OldSend, OldState};
-pub use product::{
-    Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageRef, StopAdded, Template,
-};
+pub use product::{Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageRef, Template};
 pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
 pub use recover::{RecoveredStops, UnreadStops};
