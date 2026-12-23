@@ -46,28 +46,43 @@ function collectFiles(dir: string): string[] {
 	return files;
 }
 
-const importPattern = /\b(?:from|import)\s*\(?\s*["']([^"']+)["']/g;
-const errors: string[] = [];
+// Covers ESM import/export-from, dynamic import(), CommonJS require(), and
+// TypeScript import-equals (import x = require(...)), which reaches the same
+// specifier through its require call.
+const importPattern = /\b(?:from|import|require(?:\.resolve)?)\s*\(?\s*["'`]([^"'`]+)["'`]/g;
 
-for (const root of scanRoots) {
-	for (const file of collectFiles(root)) {
-		if (file.startsWith(`${nightfireDir}/`)) continue;
-		const source = fs.readFileSync(path.join(repoRoot, file), "utf8");
-		for (const match of source.matchAll(importPattern)) {
-			const specifier = match[1];
-			if (!isNightfireSpecifier(specifier) && !resolvesIntoNightfire(file, specifier)) continue;
-			const line = source.slice(0, match.index).split("\n").length;
-			errors.push(
-				`${file}:${line} imports Nightfire (${specifier}) outside ${nightfireDir}/. ` +
-					"Move it behind an @inflatable-cookie/underlay/nightfire/* entry point.",
-			);
+export function findNightfireImports(file: string, source: string): string[] {
+	if (file.startsWith(`${nightfireDir}/`)) return [];
+	const errors: string[] = [];
+	for (const match of source.matchAll(importPattern)) {
+		const specifier = match[1];
+		if (!isNightfireSpecifier(specifier) && !resolvesIntoNightfire(file, specifier)) continue;
+		const line = source.slice(0, match.index).split("\n").length;
+		errors.push(
+			`${file}:${line} imports Nightfire (${specifier}) outside ${nightfireDir}/. ` +
+				"Move it behind an @inflatable-cookie/underlay/nightfire/* entry point.",
+		);
+	}
+	return errors;
+}
+
+function main(): void {
+	const errors: string[] = [];
+	for (const root of scanRoots) {
+		for (const file of collectFiles(root)) {
+			const source = fs.readFileSync(path.join(repoRoot, file), "utf8");
+			errors.push(...findNightfireImports(file, source));
 		}
 	}
+
+	if (errors.length > 0) {
+		console.error(errors.join("\n"));
+		process.exit(1);
+	}
+
+	console.log("Nightfire imports are confined to ts/src/nightfire/.");
 }
 
-if (errors.length > 0) {
-	console.error(errors.join("\n"));
-	process.exit(1);
-}
-
-console.log("Nightfire imports are confined to ts/src/nightfire/.");
+const invokedDirectly =
+	process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) main();
