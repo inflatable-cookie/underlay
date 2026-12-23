@@ -238,7 +238,7 @@ async fn nobody_learns_about_an_address_before_the_right_password() {
         for _ in 0..11 {
             let reply = accounts.password_sign_in(me(), &address, "wrong", true);
             let reply = refusal(reply.await);
-            let wait = reply.retry_after.map(|wait| wait.as_secs() / 60);
+            let wait = reply.retry_after.map(|wait| wait.as_secs().div_ceil(60));
             said.push((reply.code, reply.http_status, wait));
         }
         let kept = "auth.rate_limit_counters WHERE key LIKE '%password%'";
@@ -429,11 +429,17 @@ async fn a_try_counts_when_storage_fails_partway() {
         }
     }
     exec(pool, rename("gone", "login_attempt")).await;
-    let after = accounts
-        .password_sign_in(me(), ROBIN, PASSWORD, false)
-        .await;
-    assert_eq!(next(&after), "auth.rate_limited");
+    let right = || accounts.password_sign_in(me(), ROBIN, PASSWORD, false);
+    assert_eq!(next(&right().await), "auth.rate_limited");
     assert_eq!(count(pool, "auth.state").await, 0);
+
+    // The five wrong ones locked the account too, which outlasts the other limits.
+    let locked = "failed_login_count = 5 AND lockout_until > now()";
+    assert!(user(&world, robin.id, locked).await);
+    next_hour(&world).await;
+    assert_eq!(refusal(right().await).reason, "locked_out");
+    let end = "UPDATE auth.users SET failed_login_count = 0, lockout_until = NULL";
+    exec(pool, end.into()).await;
 
     // If nothing can be counted, nothing is compared.
     exec(pool, rename("rate_limit_counters", "gone")).await;
@@ -462,6 +468,63 @@ async fn a_try_counts_when_storage_fails_partway() {
     assert_eq!(count(pool, &tried).await, 1);
     assert_eq!(world.live(robin.id).await, []);
     done(accounts.second_factor(me(), id, &typed).await);
+    world.done().await;
+}
+
+/// The costs here differ by thousands of times, so the bounds can allow for a busy
+/// computer.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_wrong_password_takes_as_long_whatever_hash_is_stored() {
+    let world = World::new().await;
+    for (name, memory, passes) in [
+        ("weaker", 8, 1),
+        ("half", 32_768, 2),
+        ("stronger", 65_536, 2),
+    ] {
+        let who = member(&world, name, &[]).await;
+        let hash = Argon2Hasher::with_params(memory, passes, 1).hash_password(PASSWORD.as_bytes());
+        set_hash(&world, who.id, &hash.unwrap()).await;
+    }
+    let broken = member(&world, "broken", &[]).await;
+    set_hash(&world, broken.id, "$argon2id$v=19$m=65536,t=2,p=1$?$?").await;
+    let none = member(&world, "none", &[]).await;
+    let sql = format!("DELETE FROM auth.credential WHERE user_id = '{}'", none.id);
+    exec(world.pool(), sql).await;
+
+    // The service's own cost is the lowest there is.
+    let (accounts, _) = whole(world.accounts.clone());
+    let names = ["stronger", "half", "weaker", "broken", "none", "nobody"];
+    let mut quickest = [std::time::Duration::MAX; 6];
+    // The first one also reads the costs.
+    for round in 0..4 {
+        for (name, quickest) in names.iter().zip(&mut quickest) {
+            let address = format!("{name}@acme.example");
+            let start = std::time::Instant::now();
+            let reply = accounts.password_sign_in(me(), &address, "wrong", false);
+            assert_eq!(next(&reply.await), WRONG, "{name}");
+            if round > 0 {
+                *quickest = start.elapsed().min(*quickest);
+            }
+        }
+    }
+    println!("{names:?} {quickest:?}");
+    for (name, took) in names.iter().zip(quickest) {
+        assert!(
+            took * 4 > quickest[0] && took < quickest[0] * 4,
+            "{name}: {quickest:?}"
+        );
+    }
+
+    // The right ones still work.
+    for name in ["weaker", "half", "stronger"] {
+        let address = format!("{name}@acme.example");
+        done(
+            accounts
+                .password_sign_in(me(), &address, PASSWORD, false)
+                .await,
+        );
+    }
     world.done().await;
 }
 
@@ -965,7 +1028,14 @@ async fn passwords_and_changes_at_once_never_deadlock() {
         guesses_per_ip: 100_000,
         ..CodeSettings::default()
     };
-    let (accounts, mail) = whole(world.having(AccountSettings::new().with_codes(codes)));
+    let passwords = PasswordSettings {
+        wrong_before_lockout: 10,
+        ..PasswordSettings::default()
+    };
+    let settings = AccountSettings::new()
+        .with_codes(codes)
+        .with_passwords(passwords);
+    let (accounts, mail) = whole(world.having(settings));
     let robin = member(&world, "robin", &["Always/Always", "limited"]).await;
     let phone = std::sync::Arc::new(Phone::add(&world, robin.id).await);
     let mut workers = Vec::new();
@@ -988,7 +1058,12 @@ async fn passwords_and_changes_at_once_never_deadlock() {
                     continue;
                 }
                 let from = stranger(worker);
-                let typed = if turn % 8 == 0 { "wrong" } else { PASSWORD };
+                // Not all at once, which would lock the account.
+                let typed = if (turn + worker) % 8 == 0 {
+                    "wrong"
+                } else {
+                    PASSWORD
+                };
                 let refused = |error: FlowError| match error {
                     FlowError::Refused(_) => {}
                     error => panic!("{error}"),

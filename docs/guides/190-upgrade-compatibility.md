@@ -519,7 +519,9 @@ Then, in one release:
 2. Replace your password sign-in with `password_sign_in`, `second_factor` and
    `second_factor_by_email`. They count, lock out, record each try in `auth.login_attempt`
    and send the codes, so remove your own. Pass the caller's real IP and user agent: a
-   second step works only from the ones that gave the password.
+   second step works only from the ones that gave the password. Every wrong password now
+   takes as long as your strongest stored hash needs, so check that none costs far more
+   than the rest. In your own code that sets passwords, hash with `Argon2Hasher::default()`.
 3. In your code that adds an authenticator or passkey, open the transaction with `begin`
    and call `add_factor_in_session` in place of `may_add_method`. After
    `NeedsFactorSetup`, call `add_factor_at_sign_in`. Check the first code or passkey,

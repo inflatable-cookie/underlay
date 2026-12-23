@@ -1048,8 +1048,10 @@ show that there is one.
 States of the password: `none` → `set` → `changed` or `removed`. States of a
 reset: `requested` → `code proved` (action proof given) → `done`, or `expired`.
 
-- **Sign in.** Always run one hash check, even for unknown addresses. A wrong
-  password is refused the same way whatever the account's state. Outer spaces are
+- **Sign in.** Always do the same hashing work, even for unknown addresses: as much as
+  the strongest stored password hash needs, or a new one if that is more. What the
+  strongest needs is read again every 5 minutes. A wrong password is refused the same way
+  whatever the account's state, and its count towards lockout commits by itself. Outer spaces are
   ignored, but a password stored with them still works. A hash weaker than new ones is
   replaced after the reply, only if it is still the one that was checked.
 - **First password.** Needs a verified address and a fresh sign-in or

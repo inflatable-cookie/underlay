@@ -5,11 +5,12 @@
 //! it allows, with the account locked, so a failure there gives the code back.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use rand::RngExt;
 use sqlx::{Connection, FromRow, PgConnection};
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use underlay_core::secret::HmacSecret;
 use underlay_core::{RawUuid, Uuid};
 
@@ -23,7 +24,7 @@ use super::refusal::{refused, with_retry, Stop};
 use super::service::{refuse_status, Accounts, LockedAccount};
 use super::settings::SettingsError;
 use super::types::{Caller, FlowError, Purpose};
-use crate::hashing::{Argon2Hasher, PasswordHasherExt, PasswordVerifierExt};
+use crate::hashing::{Argon2Hasher, PasswordHasherExt, PasswordVerifierExt, Work};
 use crate::ratelimit::PostgresBackend;
 use crate::AuthError;
 
@@ -39,6 +40,8 @@ pub(super) struct CodeParts {
     decoy: String,
     /// Each hash takes 64 MiB and a core, and anyone can ask for one.
     hashing: Arc<Semaphore>,
+    /// See [`Accounts::password_work`].
+    pub password_work: Mutex<Option<(Instant, Work)>>,
 }
 
 impl CodeParts {
@@ -58,12 +61,13 @@ impl CodeParts {
             hasher,
             decoy,
             hashing: Arc::new(Semaphore::new(cores)),
+            password_work: Mutex::new(None),
         })
     }
 
     /// Hash or compare, off the async threads and a few at a time. The place is
     /// held until the work ends, even if the request has gone.
-    async fn hashing<T: Send + 'static>(
+    pub(super) async fn hashing<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Argon2Hasher) -> Result<T, std::io::Error> + Send + 'static,
     ) -> Result<T, AuthError> {
@@ -101,16 +105,7 @@ impl CodeParts {
         typed: &str,
         hash: Option<String>,
     ) -> Result<bool, AuthError> {
-        self.compare(typed.trim(), hash).await
-    }
-
-    /// [`matches`](Self::matches) for exactly this text.
-    pub(super) async fn compare(
-        &self,
-        typed: &str,
-        hash: Option<String>,
-    ) -> Result<bool, AuthError> {
-        let typed = typed.as_bytes().to_vec();
+        let typed = typed.trim().as_bytes().to_vec();
         let real = hash.is_some();
         let hash = hash.unwrap_or_else(|| self.decoy.clone());
         let same = self

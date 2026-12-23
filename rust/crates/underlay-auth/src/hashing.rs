@@ -70,15 +70,15 @@ impl Argon2Hasher {
         if parsed.algorithm.as_str() != "argon2id" || parsed.version != Some(0x13) {
             return true;
         }
-        let param = |name| -> u64 {
-            parsed
-                .params
-                .get(name)
-                .and_then(|value| value.as_str().parse().ok())
-                .unwrap_or(0)
-        };
-        let work = u64::from(self.memory_cost) * u64::from(self.iterations);
-        param("m").saturating_mul(param("t")) < work
+        Work::of(hash).is_none_or(|work| work.total() < self.work().total())
+    }
+
+    #[cfg(feature = "accounts")]
+    pub(crate) fn work(&self) -> Work {
+        Work {
+            memory: self.memory_cost,
+            passes: self.iterations,
+        }
     }
 
     fn params(&self) -> Result<argon2::Params, io::Error> {
@@ -90,6 +90,56 @@ impl Argon2Hasher {
                 )
             },
         )
+    }
+}
+
+/// What a hash costs to make or compare: memory in KiB, times passes over it.
+#[cfg(feature = "accounts")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Work {
+    memory: u32,
+    passes: u32,
+}
+
+#[cfg(feature = "accounts")]
+impl Work {
+    /// Read it from a hash, or from just the `m=…,t=…` in one.
+    pub(crate) fn of(hash: &str) -> Option<Self> {
+        let param = |name| {
+            hash.split(['$', ','])
+                .find_map(|part| part.strip_prefix(name)?.parse().ok())
+        };
+        Some(Self {
+            memory: param("m=")?,
+            passes: param("t=")?,
+        })
+    }
+
+    pub(crate) fn total(self) -> u64 {
+        u64::from(self.memory) * u64::from(self.passes)
+    }
+
+    /// What is left of it once `done` has been done: whole passes, then part of one.
+    fn after(self, done: u64) -> Vec<Self> {
+        let left = self.total().saturating_sub(done);
+        let memory = u64::from(self.memory.max(1));
+        let part = |memory: u64, passes: u64| Self {
+            memory: u32::try_from(memory).unwrap_or(u32::MAX),
+            passes: u32::try_from(passes).unwrap_or(u32::MAX),
+        };
+        [part(memory, left / memory), part(left % memory, 1)]
+            .into_iter()
+            // Argon2 takes no less memory than this.
+            .filter(|work| work.passes > 0 && work.memory >= argon2::Params::MIN_M_COST)
+            .collect()
+    }
+
+    /// Do what is left of it after `done`, for nothing but the time it takes.
+    pub(crate) fn finish(self, typed: &[u8], done: u64) -> Result<(), io::Error> {
+        for work in self.after(done) {
+            Argon2Hasher::with_params(work.memory, work.passes, 1).hash_password(typed)?;
+        }
+        Ok(())
     }
 }
 

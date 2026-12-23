@@ -4,7 +4,7 @@
 //! reply. What the account is like shows only afterwards.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
@@ -21,7 +21,11 @@ use super::start::NewSession;
 use super::types::{
     AuthOutcome, Caller, FlowError, Method, PendingLogin, Purpose, SignIn, SignInPolicy, SignedIn,
 };
+use crate::hashing::{PasswordVerifierExt, Work};
 use crate::AuthError;
+
+/// How long what [`Accounts::password_work`] read is used for.
+const WORK_READ_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// An account's password, read in one query with the version it belongs to.
 #[derive(sqlx::FromRow)]
@@ -106,10 +110,11 @@ impl<P: AccountProduct> Accounts<P> {
         let address = fold_address(address);
         self.take_public(caller, &self.password_tries(caller, &address)?)
             .await?;
+        let all = self.password_work().await?;
         let stored = self.stored_password(&address).await?;
         let hash = stored.as_ref().and_then(|stored| stored.hash.clone());
         let has_password = hash.is_some();
-        let matched = self.parts()?.right_password(password, hash).await;
+        let matched = self.parts()?.right_password(password, hash, all).await;
         let (stored, typed) = match (stored, matched.map_err(FlowError::Unavailable)?) {
             (Some(stored), Some(typed)) => (stored, typed),
             (stored, _) => {
@@ -118,7 +123,10 @@ impl<P: AccountProduct> Accounts<P> {
                     Some(_) if !has_password => "no_password",
                     Some(_) => "wrong_password",
                 };
-                with_retry!(self.try_count_wrong(caller, stored.as_ref(), reason))?;
+                // Counted by itself, so a failure in what follows does not undo it.
+                with_retry!(self.try_count_wrong(stored.as_ref()))?;
+                let account = stored.as_ref().map(|stored| stored.account);
+                with_retry!(self.try_record_wrong(caller, account, reason))?;
                 self.watch_failures(caller)?;
                 tracing::warn!(
                     request_id = %caller.request_id,
@@ -191,17 +199,41 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(stored)
     }
 
-    /// Count a wrong password towards lockout, and record it. An address with no account
-    /// runs the same statements.
-    async fn try_count_wrong(
-        &self,
-        caller: &Caller,
-        stored: Option<&StoredPassword>,
-        reason: &'static str,
-    ) -> Result<(), Stop> {
+    /// The most work any stored password needs, or a new one. Every wrong password takes
+    /// that much, so the time says nothing about whose hash it was, or if there was one.
+    ///
+    /// It is read again every few minutes, for hashes the product's own code stores.
+    async fn password_work(&self) -> Result<Work, FlowError> {
+        let parts = self.parts()?;
+        let mut known = parts.password_work.lock().await;
+        if let Some((read_at, work)) = *known {
+            if read_at.elapsed() < WORK_READ_AGAIN {
+                return Ok(work);
+            }
+        }
+        let costs: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT substring(secret_encrypted FROM 'm=[0-9]+,t=[0-9]+') AS cost \
+             FROM auth.credential \
+             WHERE type = 'password' AND verified \
+               AND secret_encrypted ~ 'm=[0-9]+,t=[0-9]+'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Stop::from)?;
+        let work = costs
+            .iter()
+            .filter_map(|cost| Work::of(cost))
+            .chain([parts.hasher.work()])
+            .max_by_key(|work| work.total())
+            .unwrap_or_else(|| parts.hasher.work());
+        *known = Some((Instant::now(), work));
+        Ok(work)
+    }
+
+    /// Count a wrong password towards lockout. An address with no account runs the same
+    /// statement.
+    async fn try_count_wrong(&self, stored: Option<&StoredPassword>) -> Result<(), Stop> {
         let settings = self.settings.passwords();
-        let account = stored.map(|stored| stored.account);
-        let mut tx = self.open().await?;
         // The count stays when the wait ends, so the next wrong one locks again. An old
         // version means the password checked is no longer theirs.
         sqlx::query(
@@ -214,14 +246,24 @@ impl<P: AccountProduct> Accounts<P> {
               AND (lockout_until IS NULL OR lockout_until <= clock_timestamp())
             "#,
         )
-        .bind(account)
+        .bind(stored.map(|stored| stored.account))
         .bind(stored.map(|stored| stored.security_version))
         .bind(i32::try_from(settings.wrong_before_lockout).unwrap_or(i32::MAX))
         .bind(settings.lockout.as_secs_f64())
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await?;
-        record(&mut tx, caller, account, Some(reason)).await?;
-        tx.commit().await
+        Ok(())
+    }
+
+    async fn try_record_wrong(
+        &self,
+        caller: &Caller,
+        account: Option<RawUuid>,
+        reason: &'static str,
+    ) -> Result<(), Stop> {
+        let mut conn = self.pool.acquire().await?;
+        record(&mut conn, caller, account, Some(reason)).await?;
+        Ok(())
     }
 
     /// Everything after a correct password, with the account locked.
@@ -352,32 +394,41 @@ impl<P: AccountProduct> Accounts<P> {
 
 impl CodeParts {
     /// The text that matched, or `None`. Spaces around a password are ignored, but one
-    /// stored with them still works. With no hash it does the same work and says no.
+    /// stored with them still works.
+    ///
+    /// Unless it matches, it does `all` the work, whatever the hash and with none.
     async fn right_password(
         &self,
         typed: &str,
         hash: Option<String>,
+        all: Work,
     ) -> Result<Option<String>, AuthError> {
         let trimmed = typed.trim();
         for text in [Some(typed), (trimmed != typed).then_some(trimmed)]
             .into_iter()
             .flatten()
         {
-            let same = match &hash {
-                // An old hash is quicker to compare, which would show that there is one.
-                Some(old) if self.hasher.is_weaker(old) => {
-                    let (same, usual) = tokio::join!(
-                        self.compare(text, Some(old.clone())),
-                        self.compare(text, None)
-                    );
-                    usual?;
-                    same.unwrap_or_else(|_| {
-                        tracing::error!("a stored password hash could not be read");
-                        false
-                    })
-                }
-                hash => self.compare(text, hash.clone()).await?,
-            };
+            let bytes = text.as_bytes().to_vec();
+            let hash = hash.clone();
+            let same = self
+                .hashing(move |hasher| {
+                    let compared = hash.map(|hash| {
+                        let done = Work::of(&hash).map_or(0, Work::total);
+                        (hasher.verify_password(&bytes, &hash), done)
+                    });
+                    let done = match compared {
+                        Some((Ok(true), _)) => return Ok(true),
+                        Some((Ok(false), done)) => done,
+                        Some((Err(_), _)) => {
+                            tracing::error!("a stored password hash could not be read");
+                            0
+                        }
+                        None => 0,
+                    };
+                    all.finish(&bytes, done)?;
+                    Ok(false)
+                })
+                .await?;
             if same {
                 return Ok(Some(text.to_string()));
             }
