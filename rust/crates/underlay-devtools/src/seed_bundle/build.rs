@@ -41,10 +41,8 @@ pub fn seed_bundle_build(
         )));
     }
 
-    let config = OciBundleConfig::local_v1(
-        "syllabus_generator",
-        format!("farmyard-seed-{}", seed_manifest.name),
-    );
+    let config =
+        OciBundleConfig::local_v1("underlay", format!("underlay-seed-{}", seed_manifest.name));
 
     let manifest_layer_payload = serde_json::to_vec(&serde_json::json!({
         "schema_version": config.schema_version(),

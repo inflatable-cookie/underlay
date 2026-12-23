@@ -50,6 +50,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
 
+### Changed
+
+- The compatibility preset constructor was renamed to
+  `RenditionConfig::square_thumbnails_128()` in `underlay-storage`, with no
+  alias for the previous name. The preset values are unchanged (128px square
+  thumbnails, quality 80, rendition name `thumb_128`, previews off). Impact
+  class: `breaking` for callers of the previous name, which must move to the
+  new constructor; no behavior change for other callers.
+
 ## [0.21.5] - 2026-12-21
 
 ### Changed
