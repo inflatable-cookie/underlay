@@ -775,6 +775,7 @@ in the same release as the migration:
 | PurgeSignInStatesJob | `purge_account_states` | Hourly | `purge_auth_states` |
 | PurgeActionProofsJob | `purge_account_action_proofs` | Hourly | `purge_verification_sessions` |
 | PurgeLoginAttemptsJob | `purge_account_login_attempts` | Daily 3 AM | `purge_login_attempts` |
+| SettleSessionsJob (`accounts` feature) | `settle_account_sessions` | Every 15 min | Nothing. Add it when sign-in moves to `Accounts` |
 | SuspendInactiveAccountsJob (`accounts` feature) | `suspend_quiet_accounts` | Daily | `suspend_inactive_accounts` |
 
 ### Example: Full Registration

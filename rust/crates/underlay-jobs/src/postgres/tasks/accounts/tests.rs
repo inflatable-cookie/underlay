@@ -236,3 +236,55 @@ async fn quiet_accounts_are_suspended_only_where_the_product_agrees() {
     assert_eq!(ids(pool, suspended).await, ["quiet", "quiet2", "quiet3"]);
     db.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn sessions_that_are_over_are_marked_ended_and_kept() {
+    let db = database().await;
+    let pool = db.pool();
+    exec(
+        pool,
+        "INSERT INTO auth.users (id, email) VALUES (gen_random_uuid(), 'robin@acme.example');
+         INSERT INTO auth.session (id, user_id, roles, is_active, status, user_agent,
+             access_token_fingerprint, refresh_token_fingerprint, refresh_token_id,
+             refresh_token_version, access_token_expires_at, refresh_token_expires_at, created_at)
+         SELECT gen_random_uuid(), u.id, '[]', TRUE, 'active', v.label, 'a', 'r', u.id, 1, now(),
+                now() + interval '1 day', now() - v.age
+         FROM auth.users u, (VALUES
+             ('live', interval '1 day'), ('held', interval '31 days')
+         ) AS v (label, age);
+         INSERT INTO auth.session (id, user_id, roles, is_active, status, user_agent,
+             access_token_fingerprint, refresh_token_fingerprint, refresh_token_id,
+             refresh_token_version, access_token_expires_at, refresh_token_expires_at, created_at)
+         SELECT gen_random_uuid(), u.id, '[]', TRUE, 'active', 'over', 'a', 'r', u.id, 1, now(),
+                now() + interval '1 day', now() - interval '31 days'
+         FROM auth.users u, generate_series(1, 2100);",
+    )
+    .await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM auth.session WHERE user_agent = 'held' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
+    handle(&SettleSessionsJob::new(pool.clone(), month))
+        .await
+        .unwrap();
+    holder.rollback().await.unwrap();
+
+    assert_eq!(
+        ids(
+            pool,
+            "SELECT concat_ws(' ', user_agent, is_active, status, revocation_reason, count(*)) \
+             FROM auth.session GROUP BY user_agent, is_active, status, revocation_reason \
+             ORDER BY 1",
+        )
+        .await,
+        [
+            "held t active 1",
+            "live t active 1",
+            "over f expired absolute_timeout 2100",
+        ]
+    );
+}

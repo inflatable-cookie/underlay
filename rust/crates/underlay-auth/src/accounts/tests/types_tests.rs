@@ -94,6 +94,10 @@ fn printing_a_sign_in_hides_its_tokens() {
             access_token: "access-value".to_string(),
             refresh_token: "refresh-value".to_string(),
         },
+        access_token_expires_at: Utc::now(),
+        refresh_token_expires_at: Utc::now(),
+        roles: vec!["learner".to_string()],
+        device: DeviceKind::Personal,
         second_factor: SecondFactorState {
             enrolled: false,
             proved_at: None,

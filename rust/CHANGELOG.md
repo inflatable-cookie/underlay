@@ -17,6 +17,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   before copying it. `underlay-jobs` gains `postgres::tasks::accounts`, with clean-up
   jobs for the new names; its `accounts` feature adds the inactive-account job. The older
   jobs are unchanged.
+- **Account sessions, step 2 of the shared sign-in flows (additive).**
+  `underlay_auth::accounts` gains `Accounts`, which starts, refreshes, raises, checks,
+  lists and ends sessions, the `AccountProduct` trait, one policy combined from several
+  roles, and `check_policies`.
+  `underlay-jobs` gains `SettleSessionsJob`. The older session service is unchanged. See
+  the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-sessions).
 - **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
   now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
   shutdown variants for `JobRunner`, the Postgres notification runner, and

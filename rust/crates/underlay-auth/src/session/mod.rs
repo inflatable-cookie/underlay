@@ -22,6 +22,7 @@
 //! here, once.
 
 mod config;
+pub(crate) mod replay;
 mod repository;
 mod service;
 mod types;

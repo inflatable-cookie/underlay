@@ -1,0 +1,267 @@
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use underlay_core::{RawUuid, Uuid};
+
+use super::live::StoredSession;
+use super::policy::policy_for_roles;
+use super::product::AccountProduct;
+use super::refusal::{refused, Stop};
+use super::settings::{AccountSettings, SettingsError};
+use super::types::{DeviceKind, FlowError, SignInPolicy};
+use crate::jwt::JwtService;
+use crate::{AuthError, AuthProvider, AuthResult, Principal, RoleSet};
+
+const READ_COMMITTED: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+/// Whole account flows for one product. Build it once at start-up.
+pub struct Accounts<P> {
+    pub(super) pool: PgPool,
+    pub(super) jwt: JwtService,
+    pub(super) product: Arc<P>,
+    pub(super) settings: AccountSettings,
+}
+
+impl<P> Clone for Accounts<P> {
+    fn clone(&self) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            jwt: self.jwt.clone(),
+            product: Arc::clone(&self.product),
+            settings: self.settings.clone(),
+        }
+    }
+}
+
+/// The transaction a session starts or is raised in, from [`Accounts::begin`].
+///
+/// Use it as a connection for the product's own statements. It rolls back when
+/// dropped. It has its own type so that it is always the outermost transaction,
+/// and Read Committed: tokens leave only after the real commit, and the session
+/// limit counts what other sign-ins have committed.
+#[derive(Debug)]
+pub struct AccountTx(Transaction<'static, Postgres>);
+
+impl AccountTx {
+    pub(super) async fn commit(self) -> Result<(), Stop> {
+        Ok(self.0.commit().await?)
+    }
+}
+
+impl Deref for AccountTx {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &PgConnection {
+        &self.0
+    }
+}
+
+impl DerefMut for AccountTx {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        &mut self.0
+    }
+}
+
+/// A live session, as an access token leads to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountSession {
+    pub account: Uuid,
+    pub session: Uuid,
+    /// From the session row, so a change picked up by a refresh reaches every tab.
+    pub roles: Vec<String>,
+    pub device: DeviceKind,
+    /// The last full sign-in or raise.
+    pub authenticated_at: DateTime<Utc>,
+}
+
+/// An account row, locked.
+pub(super) struct LockedAccount {
+    status: String,
+    pub security_version: i32,
+    /// Folded.
+    pub address: String,
+    /// The database's clock, after the lock was held.
+    pub now: DateTime<Utc>,
+}
+
+/// Lock accounts in ID order, and return those that exist.
+///
+/// Call it first in a transaction that will claim a challenge and then start or
+/// raise a session, or that changes an account, before touching any other row.
+///
+/// # Errors
+///
+/// [`AuthError::Internal`] if storage fails.
+pub async fn lock_accounts(conn: &mut PgConnection, accounts: &[Uuid]) -> AuthResult<Vec<Uuid>> {
+    lock_rows(conn, accounts)
+        .await
+        .map_err(|e| AuthError::Internal(format!("could not lock accounts: {e}")))
+}
+
+/// [`lock_accounts`] with the storage error kept, so a flow can tell a deadlock.
+pub(super) async fn lock_rows(
+    conn: &mut PgConnection,
+    accounts: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    let ids: Vec<RawUuid> = accounts.iter().copied().map(Uuid::into_inner).collect();
+    let locked: Vec<RawUuid> = sqlx::query_scalar(
+        "SELECT id FROM auth.users WHERE id = ANY ($1) ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(ids)
+    .fetch_all(conn)
+    .await?;
+    Ok(locked.into_iter().map(Uuid::from).collect())
+}
+
+impl<P: AccountProduct> Accounts<P> {
+    /// # Errors
+    ///
+    /// [`SettingsError`] if a setting is outside its limits. Stop start-up on it.
+    pub fn new(
+        pool: PgPool,
+        jwt: JwtService,
+        product: P,
+        settings: AccountSettings,
+    ) -> Result<Self, SettingsError> {
+        settings.check(jwt.config().access_token_lifetime())?;
+        Ok(Self {
+            pool,
+            jwt,
+            product: Arc::new(product),
+            settings,
+        })
+    }
+
+    pub fn product(&self) -> &P {
+        &self.product
+    }
+
+    /// Open a transaction for [`start_session`](Self::start_session) or
+    /// [`raise_session`](Self::raise_session).
+    ///
+    /// # Errors
+    ///
+    /// [`FlowError::Unavailable`] if storage fails.
+    pub async fn begin(&self) -> Result<AccountTx, FlowError> {
+        self.open().await.map_err(FlowError::from)
+    }
+
+    pub(super) async fn open(&self) -> Result<AccountTx, Stop> {
+        Ok(AccountTx(self.pool.begin_with(READ_COMMITTED).await?))
+    }
+
+    /// Check an access token against its stored session.
+    ///
+    /// It works until it expires or the session is no longer live. A later
+    /// refresh does not end it.
+    ///
+    /// # Errors
+    ///
+    /// The session and token refusals, or [`FlowError::Unavailable`].
+    pub async fn authenticate(&self, access_token: &str) -> Result<AccountSession, FlowError> {
+        self.access(access_token)
+            .await
+            .map_err(|error| FlowError::from(Stop::from(error)))
+    }
+
+    async fn access(&self, access_token: &str) -> AuthResult<AccountSession> {
+        let claims = self.jwt.verify_access_token(access_token)?;
+        let storage = |e: sqlx::Error| AuthError::Internal(format!("session read failed: {e}"));
+        let mut conn = self.pool.acquire().await.map_err(storage)?;
+        let session = StoredSession::read(&mut conn, claims.session_id, &self.settings)
+            .await
+            .map_err(storage)?
+            .ok_or(AuthError::SessionRevoked)?;
+        session.check_live(claims.common.subject)?;
+        Ok(AccountSession {
+            account: session.account(),
+            session: session.id(),
+            device: session.device(),
+            authenticated_at: session.authenticated_at,
+            roles: session.roles.0,
+        })
+    }
+
+    /// The product's roles for an account, and the policy they combine to.
+    pub(super) async fn policy(
+        &self,
+        conn: &mut PgConnection,
+        account: Uuid,
+    ) -> Result<(Vec<String>, SignInPolicy), FlowError> {
+        let roles = self
+            .product
+            .roles(conn, account)
+            .await
+            .map_err(FlowError::Unavailable)?;
+        let policy = self.policy_of(&roles);
+        Ok((roles, policy))
+    }
+
+    pub(super) fn policy_of(&self, roles: &[String]) -> SignInPolicy {
+        policy_for_roles(&*self.product, roles)
+    }
+}
+
+/// Lets the shared extractors use these sessions.
+#[async_trait]
+impl<P: AccountProduct> AuthProvider for Accounts<P> {
+    async fn authenticate_bearer(&self, bearer_token: &str) -> AuthResult<Principal> {
+        let session = self.access(bearer_token).await?;
+        Ok(Principal {
+            user_id: session.account,
+            roles: RoleSet::new(session.roles),
+        })
+    }
+}
+
+impl LockedAccount {
+    pub(super) async fn lock(
+        conn: &mut PgConnection,
+        account: Uuid,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        let found: Option<i32> =
+            sqlx::query_scalar("SELECT 1 FROM auth.users WHERE id = $1 FOR NO KEY UPDATE")
+                .bind(account.into_inner())
+                .fetch_optional(&mut *conn)
+                .await?;
+        if found.is_none() {
+            return Ok(None);
+        }
+        let (status, security_version, address, now) = sqlx::query_as(
+            r#"
+            SELECT status, security_version, lower(btrim(email) COLLATE "C"), clock_timestamp()
+            FROM auth.users WHERE id = $1
+            "#,
+        )
+        .bind(account.into_inner())
+        .fetch_one(&mut *conn)
+        .await?;
+        Ok(Some(Self {
+            status,
+            security_version,
+            address,
+            now,
+        }))
+    }
+
+    pub(super) fn check_status(&self) -> Result<(), (&'static str, &'static str)> {
+        account_status(&self.status)
+    }
+}
+
+/// Only `active` may sign in or stay signed in. The refusal's code and reason.
+pub(super) fn account_status(status: &str) -> Result<(), (&'static str, &'static str)> {
+    match status {
+        "active" => Ok(()),
+        "suspended" => Err(("auth.account_suspended", "account_suspended")),
+        "deleted" => Err(("auth.account_deleted", "account_deleted")),
+        _ => Err(("auth.unauthorized", "account_status_unknown")),
+    }
+}
+
+pub(super) fn refuse_status((code, reason): (&'static str, &'static str)) -> FlowError {
+    refused(code, reason)
+}

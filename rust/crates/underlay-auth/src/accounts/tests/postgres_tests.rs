@@ -70,7 +70,7 @@ async fn database(shape: &[&'static str]) -> TestDatabase {
         .expect("database")
 }
 
-async fn migrated() -> TestDatabase {
+pub(super) async fn migrated() -> TestDatabase {
     database(&[STORED_SHAPES]).await
 }
 
@@ -105,14 +105,14 @@ async fn assert_second_run_changes_nothing(pool: &PgPool) {
     assert_eq!(before, snapshot(pool).await);
 }
 
-async fn count(pool: &PgPool, sql: &str) -> i64 {
+pub(super) async fn count(pool: &PgPool, sql: &str) -> i64 {
     sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {sql}")))
         .fetch_one(pool)
         .await
         .unwrap()
 }
 
-async fn add_user(pool: &PgPool, email: &str) -> Uuid {
+pub(super) async fn add_user(pool: &PgPool, email: &str) -> Uuid {
     let id = Uuid::new_v7();
     sqlx::query("INSERT INTO auth.users (id, email) VALUES ($1, $2)")
         .bind(id.into_inner())
@@ -339,7 +339,7 @@ async fn previous_build(pool: &PgPool, names: &Names, tag: &str) -> Uuid {
     kept
 }
 
-async fn exec(pool: &PgPool, sql: String) {
+pub(super) async fn exec(pool: &PgPool, sql: String) {
     if let Err(error) = sqlx::query(AssertSqlSafe(sql.clone())).execute(pool).await {
         panic!("{sql}: {error}");
     }

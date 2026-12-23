@@ -1,7 +1,7 @@
 //! JWT issuance and token verification.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
 use underlay_core::Uuid;
 
@@ -78,8 +78,21 @@ impl JwtService {
         session_id: Uuid,
         roles: Vec<String>,
     ) -> JwtResult<(String, AccessTokenClaims)> {
+        let expires_at = Utc::now() + self.config.access_token_lifetime();
+        self.issue_access_token_until(user_id, session_id, roles, expires_at)
+    }
+
+    /// Issue an access token that ends at `expires_at`, which the caller keeps
+    /// within the configured lifetime.
+    pub(crate) fn issue_access_token_until(
+        &self,
+        user_id: Uuid,
+        session_id: Uuid,
+        roles: Vec<String>,
+        expires_at: DateTime<Utc>,
+    ) -> JwtResult<(String, AccessTokenClaims)> {
         let now = Utc::now().timestamp() as u64;
-        let exp = (Utc::now() + self.config.access_token_lifetime()).timestamp() as u64;
+        let exp = u64::try_from(expires_at.timestamp()).unwrap_or(0);
 
         let claims = AccessTokenClaims {
             common: CommonClaims {

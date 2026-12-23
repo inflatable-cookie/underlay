@@ -4,6 +4,7 @@ use chrono::Utc;
 use underlay_core::Uuid;
 
 use crate::session::config::SessionServiceConfig;
+use crate::session::replay::classify_previous_refresh_token;
 use crate::session::repository::{AccountProvider, AccountStatus, SessionRepository};
 use crate::session::types::{SessionFingerprint, SessionRecord, Tokens};
 
@@ -327,90 +328,19 @@ where
         }
     }
 
-    /// Rebuild the stored current refresh token from the session record.
-    ///
-    /// EdDSA signing is deterministic, so the stored token can be
-    /// reconstructed from its persisted id/version/expiry and configured
-    /// lifetime. Tokens are issued with two clock reads, so the issued-at time
-    /// can be one second before `expiry - lifetime` when a second boundary is
-    /// crossed; both candidates are checked.
-    fn rebuild_current_refresh_token(
-        &self,
-        session: &SessionRecord,
-        previous_token_id: Uuid,
-    ) -> AuthResult<Option<(String, chrono::DateTime<Utc>)>> {
-        let Ok(version) = u32::try_from(session.refresh_token_version) else {
-            return Ok(None);
-        };
-        let Ok(expires_at) = u64::try_from(session.refresh_token_expires_at.timestamp()) else {
-            return Ok(None);
-        };
-        let lifetime_secs =
-            u64::try_from(self.jwt.config().refresh_token_lifetime().num_seconds()).unwrap_or(0);
-        let estimate = expires_at.saturating_sub(lifetime_secs);
-
-        let mut candidates = Vec::with_capacity(2);
-        candidates.push(estimate);
-        if estimate > 0 {
-            candidates.push(estimate - 1);
-        }
-
-        for issued_at in candidates {
-            let encoded = self
-                .jwt
-                .encode_refresh_token_with_values(
-                    session.user_id,
-                    session.id,
-                    session.refresh_token_id,
-                    Some(previous_token_id),
-                    version,
-                    issued_at,
-                    expires_at,
-                )
-                .map_err(AuthError::from)?;
-            if token_fingerprint(&encoded) == session.refresh_token_fingerprint {
-                let issued_at = chrono::DateTime::from_timestamp(issued_at as i64, 0)
-                    .ok_or(AuthError::TokenInvalid)?;
-                return Ok(Some((encoded, issued_at)));
-            }
-        }
-
-        Ok(None)
-    }
-
-    /// Classify the immediately previous refresh token using the same window
-    /// and fingerprint checks for refresh and logout.
     fn classify_previous_refresh_token(
         &self,
         session: &SessionRecord,
         claims: &crate::jwt::RefreshTokenClaims,
         expected_version: i32,
     ) -> AuthResult<Option<String>> {
-        if expected_version.checked_add(1) != Some(session.refresh_token_version) {
-            return Ok(None);
-        }
-
-        let window = self.config.refresh_replay_window();
-        if window.is_zero() {
-            return Err(AuthError::TokenInvalid);
-        }
-
-        // Rebuild the current token from the stored session. If the
-        // fingerprint does not match (key or lifetime change), refuse without
-        // ending the session.
-        let Some((current_refresh_token, issued_at)) =
-            self.rebuild_current_refresh_token(session, claims.common.token_id)?
-        else {
-            return Err(AuthError::TokenFingerprintMismatch);
-        };
-
-        let replay_window =
-            chrono::Duration::from_std(window).unwrap_or_else(|_| chrono::Duration::zero());
-        if Utc::now() - issued_at > replay_window {
-            return Err(AuthError::TokenInvalid);
-        }
-
-        Ok(Some(current_refresh_token))
+        classify_previous_refresh_token(
+            &self.jwt,
+            self.config.refresh_replay_window(),
+            &session.into(),
+            claims,
+            expected_version,
+        )
     }
 
     /// Verify an access token against the live session.
