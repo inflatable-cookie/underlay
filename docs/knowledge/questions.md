@@ -41,3 +41,21 @@ Answer: consent records are deleted with the person, unless a product's lawyer s
 it needs them for a set period. Stops stay for as long as the product sends mail.
 [Deleting a person](contracts/061-message-delivery-and-consent.md#deleting-a-person)
 owns the rule.
+
+## Q-007 — How long do we keep payment records?
+
+Payments, refunds and disputes stay after someone is deleted, with the link to them
+removed. Each product must set how long. Recommendation: seven years from the last
+payment, refund or dispute, which covers the usual UK six years after the financial
+year ends, and clear the link to the person as soon as they are deleted. Ask the
+accountant to confirm before step 5 of
+[contract 062](contracts/062-payment-event-intake.md#build-steps). Nothing before that
+waits on the answer.
+
+## Q-008 — Does each product get its own Stripe account?
+
+Recommendation: yes, one live and one test account per product. A shared account sends
+every product the others' events, makes a missing match look normal, and lets one
+product's key read another's customers. Sharing works through a setting in
+[contract 062](contracts/062-payment-event-intake.md#settings), but alerts less. Decide
+before live keys are made.
