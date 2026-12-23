@@ -100,7 +100,7 @@ impl SubscriptionRow {
     pub(crate) fn is_live(&self) -> bool {
         let is_unread = self.source == PaymentSource::Import
             && self.applied_ticket == 0
-            && self.read_ticket > 0;
+            && self.view.ended_at.is_none();
         is_unread || !self.view.status.is_final()
     }
 
@@ -457,13 +457,16 @@ pub(crate) fn bill(
 pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &[&Row]) {
     let read = (row.view.provider_id.as_ref()).and_then(|id| picture.subscriptions.get(id));
     let Some(read) = read else {
-        // Only its checkout can say anything.
+        // Only its checkout can say anything, or that another row has what it
+        // was for: an import can be first.
         let expired = |session: &&Session| session.status == "expired";
         let mut starts = picture.starts_of(row.view.id.0).peekable();
-        if row.view.status == SubscriptionStatus::Expected
-            && starts.peek().is_some()
-            && starts.all(|session| expired(&session))
-        {
+        let is_over = if starts.peek().is_some() {
+            starts.all(|session| expired(&session))
+        } else {
+            picture.has_made(row.view.id.0)
+        };
+        if row.view.status == SubscriptionStatus::Expected && is_over {
             row.set_status(SubscriptionStatus::NeverStarted);
         }
         return;
@@ -487,13 +490,37 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &
     view.items = read.items();
     view.collection_method = (read.collection_method.as_deref()).and_then(CollectionMethod::parse);
     view.cancel_at = read.cancel_at();
-    // The latest may be for a small change, made after a renewal that failed or
-    // was given back.
-    view.earlier_unpaid = (payments.iter().skip(1))
-        .any(|other| other.view.status != PaymentStatus::Ended && !other.view.is_kept_in_full());
+    view.earlier_unpaid = if payments.is_empty() {
+        // Nothing is owed before Stripe has billed for anything.
+        read.latest_invoice.is_some()
+    } else {
+        is_earlier_unpaid(payments)
+    };
     row.latest = payments.first().map(|payment| payment.view.id.0);
     row.set_flag(Attention::GoesBackwards, undoes);
     row.set_flag(Attention::UnknownStatus, status.is_none());
+}
+
+/// The latest may be for a small change, made after a renewal that failed, was
+/// given back, or was made void and not replaced.
+fn is_earlier_unpaid(payments: &[&Row]) -> bool {
+    let facts = |row: &Row| (row.link.as_ref()).map(|link| (link.reason, link.period_end));
+    (1..payments.len()).any(|at| {
+        let (later, other) = (&payments[..at], payments[at]);
+        let Some((reason, end)) = facts(other) else {
+            return false;
+        };
+        let is_replaced = || {
+            later.iter().any(|row| {
+                let same = |(reason, until)| reason != BillingReason::Change && until == end;
+                row.view.is_kept_in_full() && facts(row).is_some_and(same)
+            })
+        };
+        match other.view.status {
+            PaymentStatus::Ended => reason != BillingReason::Change && !is_replaced(),
+            _ => !other.view.is_kept_in_full(),
+        }
+    })
 }
 
 /// Stripe's word, unless it is free text or one of ours.

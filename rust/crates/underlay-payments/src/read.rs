@@ -747,9 +747,8 @@ fn involved(picture: &Picture, known: &Known) -> Involved {
     let owners = payments
         .iter()
         .filter_map(|id| known.owners.get(id).copied());
-    let starts =
-        (known.unmade.iter().copied()).filter(|id| picture.starts_of(*id).next().is_some());
-    let subscriptions = homes.chain(owners).chain(starts).collect();
+    let named = known.unmade.iter().copied();
+    let subscriptions = homes.chain(owners).chain(named).collect();
     Involved {
         subscriptions,
         payments,
@@ -846,7 +845,7 @@ struct Settling<'a> {
     subscription: Option<&'a SubscriptionRow>,
     hook_on: bool,
     /// The hook is about to come on, or old code is about to be given the event,
-    /// so one nobody finished keeps its job.
+    /// so one nobody finished keeps its job, or gets one.
     waits: bool,
 }
 
@@ -868,10 +867,12 @@ impl Settling<'_> {
             "UPDATE payment.provider_event SET
                  settled_at = coalesce(settled_at, now()),
                  payment_id = $3, {}
-                 status = CASE WHEN NOT $5 THEN status WHEN $6 THEN 'applied' ELSE 'stuck' END,
+                 status = CASE WHEN $5 AND $6 THEN 'applied' WHEN $5 THEN 'stuck'
+                     WHEN $7 AND status = 'stuck' THEN 'received' ELSE status END,
                  reason = CASE WHEN $5 AND $6 THEN NULL WHEN $5 THEN 'hook_failed'
                      WHEN status = 'stuck' THEN reason END,
-                 next_attempt_at = CASE WHEN $7 AND status = 'received' THEN next_attempt_at END,
+                 next_attempt_at = CASE WHEN $7 AND status = 'received' THEN next_attempt_at
+                     WHEN $7 AND status = 'stuck' THEN now() END,
                  updated_at = now()
              WHERE id IN (SELECT id FROM payment.provider_event
                  WHERE account_id = $1 AND object_id = ANY($2) AND received_at <= $4
@@ -910,9 +911,11 @@ async fn settle_without_payment(
     sqlx::query(
         "UPDATE payment.provider_event SET
              settled_at = coalesce(settled_at, now()),
-             status = CASE WHEN $2 THEN 'applied' ELSE status END,
+             status = CASE WHEN $2 THEN 'applied' WHEN $3 AND status = 'stuck' THEN 'received'
+                 ELSE status END,
              reason = CASE WHEN $2 OR status <> 'stuck' THEN 'no_payment' ELSE reason END,
-             next_attempt_at = CASE WHEN $3 AND status = 'received' THEN next_attempt_at END,
+             next_attempt_at = CASE WHEN $3 AND status = 'received' THEN next_attempt_at
+                 WHEN $3 AND status = 'stuck' THEN now() END,
              updated_at = now()
          WHERE id = $1",
     )

@@ -278,16 +278,11 @@ impl Picture {
         let latest = subscription.latest_invoice.as_ref();
         queue.extend(latest.map(|id| object(ObjectKind::Invoice, &id.0)));
         // The latest may be for a small change, made after a renewal failed.
-        if let Some(since) = subscription.since() {
-            let since = (since - chrono::Duration::days(1)).timestamp();
-            let filter = format!("{filter}&created[gte]={since}");
-            let bills: Vec<ListedInvoice> = stripe.list("/v1/invoices", &filter).await?;
-            let bills = bills.into_iter().filter(|bill| {
-                let ends = bill.lines.period().map(|(_, end)| end);
-                bill.lines.has_more || subscription.is_for_now(bill.created, ends)
-            });
-            queue.extend(bills.map(|bill| object(ObjectKind::Invoice, &bill.id.0)));
-        }
+        let bills: Vec<ListedInvoice> = stripe.list("/v1/invoices", &filter).await?;
+        let bills = bills.into_iter().filter(|bill| {
+            bill.lines.has_more || subscription.is_for_now(&bill.status, bill.created, &bill.lines)
+        });
+        queue.extend(bills.map(|bill| object(ObjectKind::Invoice, &bill.id.0)));
         self.subscriptions.insert(id, subscription);
         Ok(())
     }
@@ -510,6 +505,12 @@ impl Picture {
             .filter_map(|metadata| metadata?.subscription())
     }
 
+    /// Has Stripe made one that names this subscription of ours?
+    pub(crate) fn has_made(&self, id: Uuid) -> bool {
+        let mut made = self.subscriptions.keys();
+        made.any(|made| self.subscription_names(made).any(|name| name == id))
+    }
+
     /// Every subscription ID of ours in the picture.
     pub(crate) fn all_subscription_names(&self) -> Vec<Uuid> {
         let own = (self.subscriptions.values()).map(|read| read.metadata.as_ref());
@@ -536,11 +537,7 @@ impl Picture {
         let all = self.invoices.values().map(|read| &read.invoice);
         let mut bills: Vec<_> = all
             .filter(|bill| bill.subscription().is_some_and(|of| of.0 == id))
-            .filter(|bill| {
-                let ends = bill.period().map(|(_, end)| end);
-                is_latest(bill) || subscription.is_for_now(bill.created, ends)
-            })
-            .filter(|bill| !subscription.has_not_made(bill))
+            .filter(|bill| subscription.counts(bill) && !subscription.has_not_made(bill))
             .collect();
         bills.sort_by_key(|bill| std::cmp::Reverse((is_latest(bill), bill.created.0)));
         bills

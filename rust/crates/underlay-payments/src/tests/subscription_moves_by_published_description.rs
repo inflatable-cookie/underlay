@@ -376,10 +376,33 @@ async fn what_old_code_gave_up_on_is_finished_by_the_switch() {
         shop.run_later().await;
     }
     assert_eq!(moving(&shop).await, (0, 1));
+    // The same, and we had yet to read it. The gate is shut when we do.
+    shop.happen("customer.subscription.updated", ann.plan("active", 0))
+        .await;
+    shop.sql(
+        "UPDATE payment.provider_event SET status = 'stuck', reason = 'old_code:unread'
+             WHERE status = 'received'",
+    )
+    .await;
+    let gone = Member::stranger("gone");
+    shop.happen("invoice.voided", gone.bill("void", 0)).await;
+    shop.sql("UPDATE payment.provider_event SET status = 'applied' WHERE status = 'received'")
+        .await;
     shop.old.fails.store(WORKS, Ordering::Relaxed);
     let before = handled(&shop).await;
     shop.restart(At::All).await;
     shop.run_jobs().await;
+    assert_eq!(moving(&shop).await, (1, 2));
+    let unread: Vec<crate::EventId> =
+        sqlx::query_scalar("SELECT id FROM payment.provider_event WHERE settled_at IS NULL")
+            .fetch_all(shop.pool())
+            .await
+            .unwrap();
+    shop.payments
+        .accept_unread(&main_account(), &unread, staff(), "it was void")
+        .await
+        .unwrap();
+    shop.sweep().await;
     assert_eq!(moving(&shop).await, (0, 0));
     shop.happen("customer.subscription.deleted", ann.plan("canceled", 0))
         .await;

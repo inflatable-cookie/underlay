@@ -334,7 +334,7 @@ pub struct SubscriptionView {
     /// The payment for its latest invoice, which may be for a small change. Not
     /// for a change that Stripe has not made because nobody paid for it.
     pub latest_payment: Option<PaymentView>,
-    /// Another payment for the same time is not paid, or not kept in full.
+    /// Something else for the time it is in now is not paid, or not kept in full.
     pub earlier_unpaid: bool,
     pub cancel_at: Option<DateTime<Utc>>,
     pub ended_at: Option<DateTime<Utc>>,
@@ -351,11 +351,13 @@ impl SubscriptionView {
     /// the money, and this is false until it has. For one paid by invoice, that
     /// is until the customer pays.
     pub fn is_paid_up(&self) -> bool {
-        use SubscriptionStatus::{Paused, Unknown};
-        let latest = self.latest_payment.as_ref();
-        !matches!(self.status, Paused | Unknown)
-            && !self.earlier_unpaid
-            && latest.is_some_and(PaymentView::is_kept_in_full)
+        use SubscriptionStatus::{Active, Paused, Trialing, Unknown};
+        let is_latest_paid = match &self.latest_payment {
+            Some(latest) => latest.is_kept_in_full(),
+            // Stripe bills some plans only after the first period.
+            None => matches!(self.status, Active | Trialing),
+        };
+        !matches!(self.status, Paused | Unknown) && !self.earlier_unpaid && is_latest_paid
     }
 }
 

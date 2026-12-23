@@ -877,12 +877,11 @@ impl Try {
     }
 }
 
-/// SQL for a new reason. An event found to be about a subscription, and never
-/// read, still says so. Otherwise a failed read of one would keep the hook off
+/// SQL for a new reason. An event found to be about a subscription still says so. Otherwise a failed read of one would keep the hook off
 /// for payments that have nothing to do with it.
 fn reason_of(new: &str) -> String {
     format!(
-        "CASE WHEN settled_at IS NULL AND starts_with(coalesce(reason, ''), 'old_code')
+        "CASE WHEN starts_with(coalesce(reason, ''), 'old_code')
              THEN 'old_code:' || {new} ELSE {new} END"
     )
 }

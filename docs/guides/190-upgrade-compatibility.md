@@ -214,7 +214,7 @@ passed.
 2. Give a restricted key `subscription_read`.
 3. Keep `Stage::Switch` and `old_subscriptions: true`. Implement `subscription_changed`; it is not
    called yet.
-4. `import_subscription` every one you have, then compare `list_subscriptions` with your own rows.
+4. `import_subscription` every one that Stripe has, then compare `list_subscriptions` with your own rows.
    One your old code sells later shows as `unmatched` and alerts until you import again.
 5. For a new one, call `expect_subscription` and `may_ask_subscription` as you do for a payment. Put
    its ID under `SUBSCRIPTION_ID_METADATA` in the checkout's `metadata` **and** in
@@ -242,6 +242,16 @@ subscriptions. Stop every Ready process first, and ship nothing else with it.
   collection. If you want to keep access then, decide from `latest_payment`.
 - It says nothing of whether the subscription is over. Check `status` and `ended_at` too.
 - One record can have had several. News of one that is over must not take away what another gives.
+
+**When you change a plan at Stripe:**
+
+- Use `payment_behavior: pending_if_incomplete`, so a declined upgrade leaves the old plan paid up.
+  With Stripe's default the change is made and owed, and access stops.
+- Use `proration_behavior: always_invoice` for an upgrade, or it is used before it is billed.
+- If the current invoice is unpaid, use `proration_behavior: none` and void that invoice. Otherwise
+  Stripe credits time nobody paid for.
+- If you void a renewal and collect the money outside the subscription, access stays off until the
+  next renewal. Give it yourself.
 - `payment_changed` is also called for each of its payments. A refund on an earlier renewal arrives
   only there.
 

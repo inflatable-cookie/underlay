@@ -235,6 +235,7 @@ pub(crate) struct Lines {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ListedInvoice {
     pub id: Id,
+    pub status: String,
     pub created: Time,
     pub lines: Lines,
 }
@@ -274,6 +275,11 @@ impl LineParent {
 }
 
 impl Lines {
+    fn has_plan(&self) -> bool {
+        let parents = self.data.iter().filter_map(|line| line.parent.as_ref());
+        parents.into_iter().any(LineParent::is_plan)
+    }
+
     /// What these pay for, in time. A line for the plan says it best, and one
     /// that also settles an earlier change is for the later time.
     pub(crate) fn period(&self) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
@@ -555,20 +561,33 @@ struct Price {
 }
 
 impl Subscription {
-    /// When the first of its items began the period it is in.
-    pub(crate) fn since(&self) -> Option<DateTime<Utc>> {
-        let starts = self.items.data.iter().map(|item| item.current_period_start);
-        starts.map(|time| time.0).min()
+    /// Does an invoice say whether the time it is in now is paid for? It was made
+    /// since then began, or ends when that does.
+    ///
+    /// Money back for a plan they have left is not about now. An invoice for one
+    /// that they still owe is: Stripe gives credit for it even so. A small change
+    /// that was paid says nothing, and a busy plan has many.
+    pub(crate) fn is_for_now(&self, status: &str, made: Time, lines: &Lines) -> bool {
+        let is_owed = !matches!(status, "paid" | "void");
+        if status == "paid" && !lines.has_plan() {
+            return false;
+        }
+        let items = &self.items.data;
+        let starts = || items.iter().map(|item| item.current_period_start.0);
+        let ends = lines.period().map(|(_, end)| end);
+        starts().max().is_some_and(|began| made.0 >= began)
+            || (items.iter()).any(|item| Some(item.current_period_end.0) == ends)
+            || (is_owed
+                && ends
+                    .zip(starts().min())
+                    .is_some_and(|(end, start)| end > start))
     }
 
-    /// Is an invoice about the time that is paid for now? It was made since then
-    /// began, or it ends when that does. One for a yearly plan they have left is
-    /// neither.
-    pub(crate) fn is_for_now(&self, made: Time, ends: Option<DateTime<Utc>>) -> bool {
-        let items = &self.items.data;
-        let began = items.iter().map(|item| item.current_period_start.0).max();
-        began.is_some_and(|began| made.0 >= began)
-            || (items.iter()).any(|item| Some(item.current_period_end.0) == ends)
+    /// The same, for one that was read whole.
+    pub(crate) fn counts(&self, bill: &Invoice) -> bool {
+        let lines = bill.lines.as_ref();
+        self.latest_invoice.as_ref() == Some(&bill.id)
+            || lines.is_some_and(|lines| self.is_for_now(&bill.status, bill.created, lines))
     }
 
     /// Is this invoice for a change that Stripe has not made, and may never?

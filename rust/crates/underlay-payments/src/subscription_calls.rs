@@ -501,6 +501,8 @@ impl Payments {
                 // from Stripe is told when it is.
                 row.version += i64::from(row.applied_ticket > 0);
                 save(conn, &row).await?;
+                // The record may have another, which the read tells staff of.
+                jobs::queue_subscription(conn, id).await?;
             }
             return Ok(id);
         }
@@ -512,6 +514,8 @@ impl Payments {
         fill(&mut row, import.record, person);
         // Even one that is over. If it is not, someone is still being charged.
         row.read_ticket = 1;
+        // Nothing is known to be paid.
+        row.view.earlier_unpaid = true;
         save(conn, &row).await?;
         jobs::queue_subscription(conn, row.view.id).await?;
         Ok(row.view.id)

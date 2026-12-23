@@ -286,8 +286,6 @@ async fn someone_deleted_while_buying_is_on_no_row() {
     }
 }
 
-/// So that a new one cannot be missed: every column that could hold a person is
-/// named here, and is cleared and exported above.
 /// The way back from subscriptions is this build without the feature. Their rows
 /// are still there.
 #[cfg(not(feature = "subscriptions"))]
@@ -318,6 +316,8 @@ async fn a_subscription_row_is_cleared_with_the_feature_off() {
     shop.close().await;
 }
 
+/// So that a new one cannot be missed: every column that could hold a person is
+/// named here, and is cleared and exported above.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn only_one_column_holds_a_person() {

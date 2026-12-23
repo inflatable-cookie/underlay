@@ -486,6 +486,93 @@ async fn money_back_for_a_plan_they_left_is_not_about_the_new_one() {
     shop.close().await;
 }
 
+/// Stripe credits them for the rest of a year they never paid for, and marks the
+/// first month as paid with it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn leaving_a_plan_they_owe_for_is_not_paying_for_it() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.join("ann").await;
+    let year = ("in_year", "open", "subscription_cycle");
+    billed(&shop, &ann, year, (starts(1), starts(13)), json!({})).await;
+    assert!(!shop.plan("ann").await.0);
+    let part = 86_400 * 5;
+    let month = (starts(1) + part, starts(2) + part);
+    let change = ("in_month", "paid", "subscription_update");
+    billed(&shop, &ann, change, month, json!({})).await;
+    let view = shop.member(&ann).await;
+    assert!(view.earlier_unpaid && view.latest_payment.unwrap().is_settled());
+    assert!(!shop.plan("ann").await.0);
+    // Staff write the year off.
+    let void = with(
+        ann.bill("void", 0),
+        json!({ "id": "in_year", "created": starts(1), "billing_reason": "subscription_cycle",
+            "lines": { "data": [with(line(1), json!({ "period":
+                { "start": starts(1), "end": starts(13) } }))] } }),
+    );
+    shop.happen("invoice.voided", void).await;
+    shop.run_jobs().await;
+    assert!(shop.plan("ann").await.0);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_void_renewal_is_unpaid_until_another_replaces_it() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.join("ann").await;
+    shop.happen("invoice.voided", ann.bill("void", 1)).await;
+    let small = with(
+        ann.bill("paid", 1),
+        json!({ "id": "in_small", "total": 50, "billing_reason": "subscription_update",
+            "created": starts(1) + 600, "lines": { "data": [{ "id": "il_s",
+                "period": { "start": starts(1) + 600, "end": starts(2) },
+                "parent": { "type": "invoice_item_details" } }] } }),
+    );
+    let again = with(
+        ann.bill("paid", 1),
+        json!({ "id": "in_again", "billing_reason": "manual", "created": starts(1) + 300 }),
+    );
+    for (bill, access) in [(small, false), (again, true)] {
+        let id = bill["id"].as_str().unwrap().to_owned();
+        let taken = bill["total"].as_i64().unwrap();
+        let pi = format!("pi_{id}");
+        shop.stripe.put(intent(&pi, "succeeded", taken));
+        shop.stripe.put(applied(&id, &pi, "paid"));
+        let latest = json!({ "latest_invoice": "in_small" });
+        shop.stripe.put(with(ann.plan("active", 1), latest));
+        shop.happen("invoice.paid", bill).await;
+        shop.run_jobs().await;
+        assert_eq!(shop.member(&ann).await.is_paid_up(), access, "{id}");
+        assert_eq!(shop.plan("ann").await.0, access, "{id}");
+    }
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+/// Stripe bills some plans only after the first period, and makes no invoice
+/// before that.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn one_not_billed_yet_owes_nothing() {
+    let shop = Shop::open_at(At::All).await;
+    let ann = shop.invite("ann", None).await;
+    for (status, access) in [("incomplete", false), ("active", true)] {
+        let none = json!({ "latest_invoice": null });
+        let now = with(ann.plan(status, 0), none);
+        shop.happen("customer.subscription.updated", now).await;
+        shop.run_jobs().await;
+        assert_eq!(shop.member(&ann).await.is_paid_up(), access);
+        assert_eq!(shop.plan("ann").await.0, access);
+    }
+    shop.happen("invoice.finalized", ann.bill("open", 1)).await;
+    shop.happen("customer.subscription.updated", ann.plan("active", 1))
+        .await;
+    shop.run_jobs().await;
+    assert!(!shop.plan("ann").await.0);
+    shop.close().await;
+}
+
 /// An import is of one we have heard nothing about, so all that counts is read.
 #[tokio::test]
 #[ignore = "requires Postgres"]

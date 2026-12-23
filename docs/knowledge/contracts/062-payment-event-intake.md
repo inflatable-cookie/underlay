@@ -333,19 +333,23 @@ paid](https://docs.stripe.com/billing/subscriptions/overview), and so is one pai
 bank method. A product gives access on what is [kept](#settled-owed-and-kept) of the latest
 payment, not on `active`.
 
-**The latest invoice alone can mislead too,** so a read covers every invoice for the time that is
-paid for now: those made since it began, and those that end when it does.
+**The latest invoice alone can mislead too.** A small charge for a plan change can be paid after the
+renewal failed or was refunded. So a read covers every invoice for the time that is paid for now,
+and `attention` holds `earlier_unpaid` if one of the others is not kept in full.
 
-- A small charge for a plan change can be paid after the renewal failed or was refunded.
-  `attention` then holds `earlier_unpaid`: another of these payments is not `ended`, and not kept in
-  full. One for a plan they have left is not among them.
-- A change that nobody paid for never happens: Stripe [voids its
-  invoice](https://docs.stripe.com/billing/subscriptions/pending-updates) and keeps the old plan. While
-  it waits, and once it is void, `latest_payment` is the one before it. A void renewal still counts
-  as unpaid.
+| Invoice | Counts for now |
+| --- | --- |
+| Stripe's latest | Yes |
+| Made since the current period began, or ends when that does | Yes |
+| Older, and still owed for time past the period's start | Yes. Stripe [credits unused time even if nobody paid for it](https://docs.stripe.com/billing/subscriptions/prorations), so leaving a plan is not paying for it |
+| Older, and paid or refunded, for a plan they have left | No |
+| A small change that was paid, once a later invoice exists | No. The product hears of its refund through `payment_changed` |
+| A plan change, now void or [waiting to be paid](https://docs.stripe.com/billing/subscriptions/pending-updates) | No, not even as the latest. `latest_payment` is the one before it |
+| A void renewal | As unpaid, unless a later paid invoice for the plan ends when it did |
 
 `is_paid_up()` is true when the latest payment is kept in full, `earlier_unpaid` is not set, and the
-status is not `paused` or unknown. It does not say whether the subscription is over. Stripe leaves a
+status is not `paused` or unknown. An `active` or `trialing` one that Stripe has made no invoice for
+yet owes nothing, so it is true for that too. It does not say whether the subscription is over. Stripe leaves a
 renewal's invoice a draft for [about an
 hour](https://docs.stripe.com/billing/subscriptions/webhooks), and it is false until the money is
 taken, so a product allows for that. One paid by invoice takes as long as the customer does.
@@ -1008,6 +1012,8 @@ While `is_held` it sends none.
 - Every imported payment that is live, recent, refunded or disputed, and every subscription, is
   then read from Stripe. The read wins. Until it is read, a subscription counts as not over,
   whatever the product says: one that Stripe still charges for must stop a second, and a deletion.
+- If a subscription we asked for is imported before we hear that it started, the import keeps it and
+  the asked-for row becomes `never_started`.
 
 ## The Seam
 
@@ -1312,7 +1318,7 @@ itself. If we cannot read the subscription, the old handler still gets the event
 our own read is tried again. Step 2's gate skips events marked `old_code`. Step 3's does not, so
 each is read before its hook is on.
 
-**An event the old code gave up on** is finished by Switch, if our rows include it. Otherwise going
+**An event the old code gave up on** is finished by Switch once our rows include it. Otherwise going
 back would give the old code old news.
 
 **The way back** from Switch is to redeploy Ready. Until step 5 the hook also writes the
@@ -1341,7 +1347,9 @@ personal details replaced, are in Underlay's tests and pass. An app that uses no
 **For step 3,** everything about subscriptions rests on it: the first payment, a renewal, a failed
 one, a plan change and a cancellation. **No app may start step 3's Switch** until recorded replies
 for those pass too, and the four above if its subscriptions can meet them. A plan change that leaves
-the customer in credit is one that can.
+the customer in credit is one that can. The replies must also show what `latest_invoice` and each
+line's `parent` and period are after a change of interval, and after a renewal is made void and
+billed again.
 
 The planner gets the replies from an empty Stripe sandbox. That is not left to the first app to
 adopt the step. A follow-up Underlay task turns them into tests and fixes any difference. Until

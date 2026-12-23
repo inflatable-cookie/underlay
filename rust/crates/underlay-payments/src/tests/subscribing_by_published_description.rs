@@ -340,6 +340,43 @@ async fn an_import_is_not_over_because_the_product_says_so() {
             .unwrap();
     }
     assert!(flags(&shop.sub(twin_id).await).is_empty());
+
+    // An event found this one before the product said whose it is.
+    let late = Member::stranger("late");
+    late.joined(&shop).await;
+    let mut row = old_plan("late", SubscriptionStatus::Active);
+    row.record = Some(plan("ann"));
+    let late_id = import(&shop, row).await.unwrap();
+    shop.run_jobs().await;
+    assert_eq!(flags(&shop.sub(late_id).await), ["paid_twice"]);
+    shop.close().await;
+}
+
+/// The product imports what it was just asked for, before we heard that it
+/// started.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_import_can_be_first_with_what_was_asked_for() {
+    let shop = Shop::open_at(At::All).await;
+    let person = shop.new_person().await;
+    let ann = shop.invite("ann", Some(person)).await;
+    ann.pays(&shop, 0);
+    let mut row = old_plan("ann", SubscriptionStatus::Active);
+    row.person = Some(person);
+    let id = import(&shop, row).await.unwrap();
+    ann.joined(&shop).await;
+    let view = shop.sub(id).await;
+    assert!(view.is_paid_up() && view.flags.is_empty());
+    assert_eq!(shop.member(&ann).await.status, NEVER);
+    assert!(shop.plan("ann").await.0);
+
+    shop.happen("customer.subscription.deleted", ann.plan("canceled", 0))
+        .await;
+    shop.run_jobs().await;
+    let next = shop.sign_up(expected("ann", None)).await.unwrap();
+    cancel(&shop, next).await.unwrap();
+    let receipt = forget(&shop, ErasureId(Uuid::now_v7()), person).await;
+    assert_eq!(receipt.unwrap().subscriptions.len(), 2);
     shop.close().await;
 }
 
