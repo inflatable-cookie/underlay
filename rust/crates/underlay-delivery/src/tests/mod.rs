@@ -1,7 +1,13 @@
 mod address;
+mod copy;
 mod database;
+mod erasure;
+mod events;
 mod keys;
+mod locks;
+mod product;
 mod refusals;
+mod stops;
 mod words;
 
 use underlay_email::EmailAddress;

@@ -1,0 +1,5 @@
+# Allowed direct third-party normal dependencies.
+[features]
+no-default-features = ["sqlx", "thiserror"]
+default = ["sqlx", "thiserror"]
+cli = ["sqlx", "thiserror", "tokio"]

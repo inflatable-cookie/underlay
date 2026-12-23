@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// The migrations a product already has from the previous build.
-const PREVIOUS: [&str; 7] = [
+pub(super) const PREVIOUS: [&str; 7] = [
     include_str!("../../../underlay-auth/migrations/0001_create_auth_tables.sql"),
     include_str!("../../../underlay-auth/migrations/0002_create_account_user_profile.sql"),
     include_str!("../../../underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql"),
@@ -50,7 +50,7 @@ fn migrator(files: &[&'static str]) -> Migrator {
     )
 }
 
-async fn database(files: &[&'static str]) -> TestDatabase {
+pub(super) async fn database(files: &[&'static str]) -> TestDatabase {
     let server = TestDbServer::new().await.expect("start Postgres");
     server
         .create_database(&migrator(files))

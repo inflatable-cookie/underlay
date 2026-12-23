@@ -76,6 +76,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   sends through the tables yet, and `send` is unchanged. Impact class:
   `additive`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-1).
+- **Stops and provider events (additive).** Step 2a of
+  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
+  `underlay-delivery` gains `Delivery`: stops with an owner, provider events applied once,
+  storing and changing hash keys, the purpose list, erasure, `forget_person` and export for
+  messages and stops, and copying stops to and from a product's own table.
+  `underlay-email` gains `PostmarkEvents`, `SesEvents` and `ResendEvents` (`resend`
+  feature), which check and translate webhooks, and `EmailAdapter::stops_since`. Nothing
+  queues or sends yet. Impact class: `additive`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2a-stops-and-events).
 - **Payment events, received and stored once (additive).** Step 1 of
   [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The new
   `underlay-payments` crate holds the `payment` tables, a schema check, start-up checks
@@ -93,6 +102,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   restore. `PaymentSettings` gains a required `stage`; `Stage::Receive` keeps step 1's
   behaviour. A signing secret that is not proved is reported once, not at every start. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-2).
+- **A register of personal data, checked against the database (additive).** Step 1 of
+  [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+  The new `underlay-privacy` crate holds the `privacy` tables, the register for every
+  Underlay table, a check for a product's tests and its start-up, and a command that writes
+  a first draft. Nothing deletes, holds or exports yet. Impact class: `additive`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-the-privacy-register-step-1).
 
 ### Breaking
 
@@ -106,6 +121,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Changed
 
+- `MailStreams::start` compares senders as they are sent, so two that differ only in
+  spaces or case count as one. The SES adapter blames the sender for "not verified" only
+  if SES names it. The Postmark adapter accepts a 404 or 422 only when it checks a stream.
 - The config contract moves from 3.0 to 3.1 because only sample values in the
   `origin-rewrite` config fixture changed; no config keys, bindings, or loader
   behaviour changed, and consumers need do nothing. Impact class: `additive`.

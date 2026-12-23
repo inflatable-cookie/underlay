@@ -7,11 +7,15 @@
 //! [`EmailAdapter::deliver`] sends one message to one recipient and reports one
 //! of five outcomes. [`MailStreams`] keeps service and optional mail apart and
 //! checks each provider account before anything is sent.
+//!
+//! `PostmarkEvents`, `SesEvents` and `ResendEvents` check that a webhook is
+//! genuine and translate it into [`ProviderEvent`]s.
 
 mod adapter;
 pub mod adapters;
 mod deliver;
 mod error;
+mod events;
 mod manager;
 #[cfg(feature = "config")]
 mod section;
@@ -31,6 +35,9 @@ pub use deliver::{
     PROVIDER_CALL_TIME,
 };
 pub use error::{EmailError, EmailResult};
+pub use events::{
+    EventKind, EventRefused, ProviderEvent, ProviderStop, ProviderStopReason, ProviderStops,
+};
 pub use manager::{AdapterType, EmailManager, EmailManagerConfig, SesConfig, SmtpConfig, TlsMode};
 pub use streams::{
     AccountCheck, MailAlert, MailProblem, MailSetupError, MailStream, MailStreams, StartedMail,
@@ -42,10 +49,13 @@ pub use types::{Email, EmailAddress, EmailBuilder, SendResult};
 pub use adapters::SmtpAdapter;
 
 #[cfg(feature = "ses")]
-pub use adapters::SesAdapter;
+pub use adapters::{SesAdapter, SesEvents, SesNotice, SnsSubscription};
 
 #[cfg(feature = "postmark")]
-pub use adapters::{PostmarkAdapter, PostmarkConfig, DEFAULT_POSTMARK_TIMEOUT};
+pub use adapters::{PostmarkAdapter, PostmarkConfig, PostmarkEvents, DEFAULT_POSTMARK_TIMEOUT};
+
+#[cfg(feature = "resend")]
+pub use adapters::ResendEvents;
 
 #[cfg(feature = "templates")]
 pub use templates::{EmailContext, EmailTemplateEngine};

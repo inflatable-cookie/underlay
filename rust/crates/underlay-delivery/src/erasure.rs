@@ -1,0 +1,681 @@
+//! Deleting a person's delivery records, one kind at a time.
+//!
+//! See [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#deleting-a-person).
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::PgConnection;
+use underlay_email::EmailAddress;
+use uuid::Uuid;
+
+use crate::address::CanonicalAddress;
+use crate::delivery::{canonical_all, Delivery};
+use crate::error::{DeliveryError, DeliveryResult};
+use crate::events::message_kind;
+use crate::keys::LiveKeys;
+use crate::locks::{enter, lock_addresses, lock_people, Isolation};
+use crate::product::MessageChange;
+use crate::stops::MERGED;
+use crate::words::{ErasureKind, MessageStatus};
+
+const ERASED: &str = "erased";
+
+/// A person, their addresses or both. It cannot be printed.
+#[derive(Clone)]
+pub struct Subject {
+    pub(crate) person: Option<Uuid>,
+    pub(crate) addresses: Vec<SubjectAddress>,
+}
+
+/// An address, and when it was theirs. It cannot be printed.
+///
+/// A mailbox can have earlier and later owners. So on its own an address finds no
+/// row that names nobody, such as a message to someone with no account. With a
+/// time, it finds those written in it.
+#[derive(Clone)]
+pub struct SubjectAddress {
+    address: EmailAddress,
+    theirs: Option<(DateTime<Utc>, DateTime<Utc>)>,
+}
+
+impl SubjectAddress {
+    /// Theirs, but nobody has confirmed since when.
+    pub fn new(address: EmailAddress) -> Self {
+        Self {
+            address,
+            theirs: None,
+        }
+    }
+
+    /// Staff confirmed, with evidence, that this person alone held the address from
+    /// `from` until just before `to`. Never for a shared mailbox.
+    pub fn theirs(mut self, from: DateTime<Utc>, to: DateTime<Utc>) -> Self {
+        self.theirs = Some((from, to));
+        self
+    }
+}
+
+impl From<EmailAddress> for SubjectAddress {
+    fn from(address: EmailAddress) -> Self {
+        Self::new(address)
+    }
+}
+
+impl fmt::Debug for SubjectAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SubjectAddress([REDACTED])")
+    }
+}
+
+/// Every address of a subject under every key, with its time, as arrays for
+/// `unnest`. No time is null, which matches nothing.
+#[derive(Default)]
+pub(crate) struct Given {
+    pub(crate) keys: Vec<String>,
+    pub(crate) hashes: Vec<Vec<u8>>,
+    pub(crate) from: Vec<Option<DateTime<Utc>>>,
+    pub(crate) to: Vec<Option<DateTime<Utc>>>,
+}
+
+impl Subject {
+    /// Someone with an account. Add every address the product knows is theirs.
+    pub fn person(person: Uuid) -> Self {
+        Self {
+            person: Some(person),
+            addresses: Vec::new(),
+        }
+    }
+
+    /// Someone known only by an address.
+    pub fn contact(address: impl Into<SubjectAddress>) -> Self {
+        Self {
+            person: None,
+            addresses: vec![address.into()],
+        }
+    }
+
+    /// Another address that is certainly theirs.
+    pub fn with_address(mut self, address: impl Into<SubjectAddress>) -> Self {
+        self.addresses.push(address.into());
+        self
+    }
+
+    fn canonical(&self) -> DeliveryResult<Vec<CanonicalAddress>> {
+        canonical_all(self.addresses.iter().map(|given| &given.address))
+    }
+
+    pub(crate) fn given(&self, keys: &LiveKeys<'_>) -> DeliveryResult<Given> {
+        let mut all = Given::default();
+        for SubjectAddress { address, theirs } in &self.addresses {
+            let lookup = keys.address_lookup([&CanonicalAddress::new(address)?]);
+            let count = lookup.keys.len();
+            all.keys.extend(lookup.keys);
+            all.hashes.extend(lookup.hashes);
+            all.from
+                .extend(std::iter::repeat_n(theirs.map(|(from, _)| from), count));
+            all.to
+                .extend(std::iter::repeat_n(theirs.map(|(_, to)| to), count));
+        }
+        Ok(all)
+    }
+}
+
+impl fmt::Debug for Subject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Subject([REDACTED])")
+    }
+}
+
+/// A kind of record that can be cleared now. Later steps add the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum EraseKind {
+    /// Messages, their attempts and provider events.
+    Messages,
+    /// Stops. A live one stays as a hash, or we would mail someone who said stop.
+    Stops,
+}
+
+impl EraseKind {
+    /// Every kind that can be cleared now.
+    pub const ALL: &'static [Self] = &[Self::Messages, Self::Stops];
+
+    fn stored(self) -> ErasureKind {
+        match self {
+            Self::Messages => ErasureKind::Messages,
+            Self::Stops => ErasureKind::Stops,
+        }
+    }
+}
+
+/// Proof of one step of an erasure. Save it in the same transaction. It holds
+/// row IDs and nothing about the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[must_use = "save the receipt in the same transaction"]
+pub struct ErasureReceipt {
+    pub erasure_id: Uuid,
+    /// The kind cleared, by its stored word. `None` for the start.
+    pub kind: Option<&'static str>,
+    /// When it was first done.
+    pub at: DateTime<Utc>,
+    /// It was done before, so nothing changed now.
+    pub repeated: bool,
+    pub tables: Vec<TableReceipt>,
+}
+
+/// The rows of one table that changed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct TableReceipt {
+    pub table: &'static str,
+    /// Messages that will not be sent.
+    pub cancelled: Vec<Uuid>,
+    /// Rows that are now part of the erasure.
+    pub marked: Vec<Uuid>,
+    pub added: Vec<Uuid>,
+    /// Rows kept without anything about the person.
+    pub cleared: Vec<Uuid>,
+    pub deleted: Vec<Uuid>,
+}
+
+impl TableReceipt {
+    fn of(table: &'static str) -> Self {
+        Self {
+            table,
+            ..Self::default()
+        }
+    }
+}
+
+impl Delivery {
+    /// The addresses on this person's own rows. Call before starting an erasure,
+    /// and pass on those that are certainly theirs. One may be a typing mistake.
+    pub async fn subject_addresses(
+        &self,
+        conn: &mut PgConnection,
+        person: Uuid,
+    ) -> DeliveryResult<Vec<EmailAddress>> {
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT address FROM delivery.message WHERE person_id = $1 AND address IS NOT NULL
+             UNION
+             SELECT a.address FROM delivery.attempt a
+             JOIN delivery.message m ON m.id = a.message_id
+             WHERE m.person_id = $1 AND a.address IS NOT NULL
+             UNION
+             SELECT address FROM delivery.suppression
+             WHERE person_id = $1 AND address IS NOT NULL
+             UNION
+             SELECT s.address FROM delivery.suppression s
+             JOIN delivery.message m ON m.id = s.message_id
+             WHERE m.person_id = $1 AND s.person_id IS NULL AND s.address IS NOT NULL
+             ORDER BY 1",
+        )
+        .bind(person)
+        .fetch_all(conn)
+        .await?;
+        let mut seen = BTreeSet::new();
+        let mut addresses = Vec::new();
+        for address in stored {
+            let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
+            if seen.insert(CanonicalAddress::new(&address)?) {
+                addresses.push(address);
+            }
+        }
+        Ok(addresses)
+    }
+
+    /// Mark everything of this person's and cancel what is waiting. Nothing kept
+    /// about them can send from then on. Must come before [`erase`](Self::erase).
+    ///
+    /// `id` is a new random ID. The same one again changes nothing, whatever times
+    /// it gives: the rows were marked the first time.
+    ///
+    /// Until consent lives here, also turn each withdrawal in the product's own
+    /// tables into a stop with [`suppress`](Self::suppress), naming the erasure.
+    /// Call [`lock_recipients`](Self::lock_recipients) before this one, with the
+    /// person and every one of those addresses.
+    pub async fn start_erasure(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        subject: &Subject,
+    ) -> DeliveryResult<ErasureReceipt> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self.start_erasure_in(conn, id, subject).await;
+        entered.leave(conn, result).await
+    }
+
+    /// Clear one kind. Kinds can go in any order, years apart.
+    pub async fn erase(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        kind: EraseKind,
+    ) -> DeliveryResult<ErasureReceipt> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self.erase_in(conn, id, kind).await;
+        entered.leave(conn, result).await
+    }
+
+    /// [`start_erasure`](Self::start_erasure), then [`erase`](Self::erase) for
+    /// every kind built so far. The product still deletes the rest itself.
+    pub async fn forget_person(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        subject: &Subject,
+    ) -> DeliveryResult<Vec<ErasureReceipt>> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = async {
+            let mut receipts = vec![self.start_erasure_in(conn, id, subject).await?];
+            for kind in EraseKind::ALL {
+                receipts.push(self.erase_in(conn, id, *kind).await?);
+            }
+            Ok(receipts)
+        }
+        .await;
+        entered.leave(conn, result).await
+    }
+
+    async fn start_erasure_in(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        subject: &Subject,
+    ) -> DeliveryResult<ErasureReceipt> {
+        let addresses = subject.canonical()?;
+        let keys = self.live_keys(conn).await?;
+        lock_people(conn, subject.person).await?;
+        lock_addresses(conn, &addresses).await?;
+
+        let receipt = |at, repeated, tables| ErasureReceipt {
+            erasure_id: id,
+            kind: None,
+            at,
+            repeated,
+            tables,
+        };
+        if let Some(at) = started_before(conn, &keys, id, subject.person, &addresses).await? {
+            return Ok(receipt(at, true, Vec::new()));
+        }
+        let at: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "INSERT INTO delivery.erasure (id, person_id, started_at)
+             VALUES ($1, $2, clock_timestamp())
+             ON CONFLICT (id) DO NOTHING RETURNING started_at",
+        )
+        .bind(id)
+        .bind(subject.person)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some(at) = at else {
+            // Someone else used this ID while we looked. The person lock was not
+            // shared, so it was for another person.
+            return match started_before(conn, &keys, id, subject.person, &addresses).await? {
+                Some(at) => Ok(receipt(at, true, Vec::new())),
+                None => Err(DeliveryError::Busy),
+            };
+        };
+        for address in &addresses {
+            let hash = keys.address(address)?;
+            sqlx::query(
+                "INSERT INTO delivery.erasure_address (erasure_id, address_key_id, address_hash)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(id)
+            .bind(hash.key_id())
+            .bind(hash.hash().as_slice())
+            .execute(&mut *conn)
+            .await?;
+        }
+
+        let given = subject.given(&keys)?;
+        let messages = self.mark_messages(conn, id, subject.person, &given).await?;
+        let events = mark_events(conn, id, &messages.marked, &given).await?;
+        let stops = mark_stops(conn, id, subject.person, &messages.marked, &given).await?;
+        Ok(receipt(at, false, vec![messages, events, stops]))
+    }
+
+    async fn mark_messages(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        person: Option<Uuid>,
+        given: &Given,
+    ) -> DeliveryResult<TableReceipt> {
+        let marked: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM delivery.message m
+             WHERE erasure_id IS NULL AND (person_id = $1 OR (person_id IS NULL AND EXISTS (
+                 SELECT FROM unnest($2::text[], $3::bytea[], $4::timestamptz[],
+                     $5::timestamptz[]) AS g (key, hash, since, until)
+                 WHERE g.key = m.address_key_id AND g.hash = m.address_hash
+                     AND m.created_at >= g.since AND m.created_at < g.until)))
+             ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(person)
+        .bind(&given.keys)
+        .bind(&given.hashes)
+        .bind(&given.from)
+        .bind(&given.to)
+        .fetch_all(&mut *conn)
+        .await?;
+        sqlx::query("UPDATE delivery.message SET erasure_id = $1 WHERE id = ANY($2)")
+            .bind(id)
+            .bind(&marked)
+            .execute(&mut *conn)
+            .await?;
+        let cancelled: Vec<(Uuid, String, String)> = sqlx::query_as(
+            "UPDATE delivery.message
+             SET status = $2, reason = $3, status_at = clock_timestamp()
+             WHERE id = ANY($1) AND status IN ('queued', 'takeover')
+             RETURNING id, kind, purpose",
+        )
+        .bind(&marked)
+        .bind(MessageStatus::Cancelled.as_str())
+        .bind(ERASED)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut receipt = TableReceipt {
+            marked,
+            ..TableReceipt::of("message")
+        };
+        for (message_id, kind, purpose) in cancelled {
+            receipt.cancelled.push(message_id);
+            let change = MessageChange {
+                message_id,
+                purpose,
+                kind: message_kind(&kind),
+                person_id: None,
+                address: None,
+                status: Some(MessageStatus::Cancelled),
+                status_changed: true,
+                event: None,
+            };
+            self.product.changed(conn, &change).await?;
+        }
+        receipt.cancelled.sort_unstable();
+        Ok(receipt)
+    }
+
+    async fn erase_in(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        kind: EraseKind,
+    ) -> DeliveryResult<ErasureReceipt> {
+        self.live_keys(conn).await?;
+        let person: Option<Uuid> =
+            sqlx::query_scalar("SELECT person_id FROM delivery.erasure WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or(DeliveryError::ErasureNotStarted)?;
+        lock_people(conn, person).await?;
+        sqlx::query("SELECT FROM delivery.erasure WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+        let word = kind.stored().as_str();
+        let first: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "INSERT INTO delivery.erasure_kind (erasure_id, kind, cleared_at)
+             VALUES ($1, $2, clock_timestamp())
+             ON CONFLICT DO NOTHING RETURNING cleared_at",
+        )
+        .bind(id)
+        .bind(word)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let (at, tables) = match (first, kind) {
+            (Some(at), EraseKind::Messages) => (at, clear_messages(conn, id).await?),
+            (Some(at), EraseKind::Stops) => (at, vec![clear_stops(conn, id).await?]),
+            (None, _) => {
+                let at = sqlx::query_scalar(
+                    "SELECT cleared_at FROM delivery.erasure_kind
+                     WHERE erasure_id = $1 AND kind = $2",
+                )
+                .bind(id)
+                .bind(word)
+                .fetch_one(conn)
+                .await?;
+                (at, Vec::new())
+            }
+        };
+        Ok(ErasureReceipt {
+            erasure_id: id,
+            kind: Some(word),
+            at,
+            repeated: first.is_none(),
+            tables,
+        })
+    }
+}
+
+/// When this erasure was started, if it was. Refuses a second one for the same
+/// person, and the same ID for somebody else.
+async fn started_before(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    id: Uuid,
+    person: Option<Uuid>,
+    addresses: &[CanonicalAddress],
+) -> DeliveryResult<Option<DateTime<Utc>>> {
+    if let Some(person) = person {
+        let first: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM delivery.erasure WHERE person_id = $1 AND id <> $2")
+                .bind(person)
+                .bind(id)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if let Some(first) = first {
+            return Err(DeliveryError::ErasureExists { first });
+        }
+    }
+    let found: Option<(Option<Uuid>, DateTime<Utc>, bool)> = sqlx::query_as(
+        "SELECT person_id, started_at, subject_cleared_at IS NOT NULL
+         FROM delivery.erasure WHERE id = $1 FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((stored_person, started_at, cleared)) = found else {
+        return Ok(None);
+    };
+    if cleared {
+        return Ok(Some(started_at));
+    }
+    let stored: Vec<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT address_key_id, address_hash FROM delivery.erasure_address WHERE erasure_id = $1",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    // The key may have changed since, so compare under every key.
+    let given: Vec<_> = addresses
+        .iter()
+        .map(|address| keys.address_lookup([address]))
+        .collect();
+    let all_stored_given = stored
+        .iter()
+        .all(|(key, hash)| given.iter().any(|lookup| lookup.holds(key, hash)));
+    let all_given_stored = given
+        .iter()
+        .all(|lookup| stored.iter().any(|(key, hash)| lookup.holds(key, hash)));
+    if stored_person == person && all_stored_given && all_given_stored {
+        Ok(Some(started_at))
+    } else {
+        Err(DeliveryError::ErasureDiffers)
+    }
+}
+
+/// Events follow their message. One with no message is found by its hash and time.
+async fn mark_events(
+    conn: &mut PgConnection,
+    id: Uuid,
+    messages: &[Uuid],
+    given: &Given,
+) -> DeliveryResult<TableReceipt> {
+    let mut marked: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.provider_event v SET erasure_id = $1
+         WHERE erasure_id IS NULL AND (message_id = ANY($2) OR (message_id IS NULL AND EXISTS (
+             SELECT FROM unnest($3::text[], $4::bytea[], $5::timestamptz[],
+                 $6::timestamptz[]) AS g (key, hash, since, until)
+             WHERE g.key = v.address_key_id AND g.hash = v.address_hash
+                 AND v.received_at >= g.since AND v.received_at < g.until)))
+         RETURNING id",
+    )
+    .bind(id)
+    .bind(messages)
+    .bind(&given.keys)
+    .bind(&given.hashes)
+    .bind(&given.from)
+    .bind(&given.to)
+    .fetch_all(conn)
+    .await?;
+    marked.sort_unstable();
+    Ok(TableReceipt {
+        marked,
+        ..TableReceipt::of("provider_event")
+    })
+}
+
+/// A stop that one of their messages caused follows it. Any other that names
+/// nobody is found by its hash and time.
+async fn mark_stops(
+    conn: &mut PgConnection,
+    id: Uuid,
+    person: Option<Uuid>,
+    messages: &[Uuid],
+    given: &Given,
+) -> DeliveryResult<TableReceipt> {
+    let marked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM delivery.suppression s
+         WHERE erasure_id IS NULL AND (person_id = $1 OR (person_id IS NULL AND (
+             message_id = ANY($2) OR EXISTS (
+                 SELECT FROM unnest($3::text[], $4::bytea[], $5::timestamptz[],
+                     $6::timestamptz[]) AS g (key, hash, since, until)
+                 WHERE g.key = s.address_key_id AND g.hash = s.address_hash
+                     AND s.created_at >= g.since AND s.created_at < g.until))))
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(person)
+    .bind(messages)
+    .bind(&given.keys)
+    .bind(&given.hashes)
+    .bind(&given.from)
+    .bind(&given.to)
+    .fetch_all(&mut *conn)
+    .await?;
+    // Their own unsubscribe and one that named nobody now have the same owner,
+    // and an owner has one live stop. Keep one, with the later time.
+    sqlx::query(
+        "WITH live AS (
+             SELECT id,
+                 first_value(id) OVER same AS kept,
+                 max(stopped_at) OVER (
+                     PARTITION BY address_key_id, address_hash, scope) AS latest
+             FROM delivery.suppression
+             WHERE id = ANY($1) AND released_at IS NULL AND reason = 'unsubscribed'
+             WINDOW same AS (PARTITION BY address_key_id, address_hash, scope ORDER BY id)
+         )
+         UPDATE delivery.suppression s
+         SET stopped_at = CASE WHEN live.id = live.kept THEN live.latest ELSE s.stopped_at END,
+             released_at = CASE WHEN live.id <> live.kept THEN clock_timestamp() END,
+             release_reason = CASE WHEN live.id <> live.kept THEN $2 END
+         FROM live WHERE s.id = live.id",
+    )
+    .bind(&marked)
+    .bind(MERGED)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE delivery.suppression SET erasure_id = $1 WHERE id = ANY($2)")
+        .bind(id)
+        .bind(&marked)
+        .execute(conn)
+        .await?;
+    Ok(TableReceipt {
+        marked,
+        ..TableReceipt::of("suppression")
+    })
+}
+
+/// Messages, attempts and events are one kind, because a late result or event
+/// could put an address back. In-app messages are a kind of their own.
+async fn clear_messages(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec<TableReceipt>> {
+    let messages: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM delivery.message
+         WHERE erasure_id = $1 AND forgotten_at IS NULL AND channel <> 'in_app'
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE delivery.message
+         SET forgotten_at = clock_timestamp(), person_id = NULL, address = NULL, inputs = NULL
+         WHERE id = ANY($1)",
+    )
+    .bind(&messages)
+    .execute(&mut *conn)
+    .await?;
+    let mut attempts: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.attempt
+         SET address = NULL, address_hash = NULL, address_key_id = NULL, content_hash = NULL,
+             content_key_id = NULL, provider_message_id = NULL
+         WHERE message_id = ANY($1) RETURNING id",
+    )
+    .bind(&messages)
+    .fetch_all(&mut *conn)
+    .await?;
+    attempts.sort_unstable();
+    let mut events: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.provider_event
+         SET provider_message_id = NULL, address_hash = NULL, address_key_id = NULL
+         WHERE erasure_id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    events.sort_unstable();
+    Ok([
+        ("message", messages),
+        ("attempt", attempts),
+        ("provider_event", events),
+    ]
+    .into_iter()
+    .map(|(table, cleared)| TableReceipt {
+        cleared,
+        ..TableReceipt::of(table)
+    })
+    .collect())
+}
+
+async fn clear_stops(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {
+    let stops: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT id, released_at IS NOT NULL FROM delivery.suppression
+         WHERE erasure_id = $1 ORDER BY id FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let (lifted, live): (Vec<_>, Vec<_>) = stops.into_iter().partition(|(_, lifted)| *lifted);
+    let ids = |rows: Vec<(Uuid, bool)>| rows.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let (deleted, cleared) = (ids(lifted), ids(live));
+    sqlx::query("DELETE FROM delivery.suppression WHERE id = ANY($1)")
+        .bind(&deleted)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(
+        "UPDATE delivery.suppression
+         SET address = NULL, person_id = NULL, message_id = NULL, import_key = NULL
+         WHERE id = ANY($1)",
+    )
+    .bind(&cleared)
+    .execute(conn)
+    .await?;
+    Ok(TableReceipt {
+        cleared,
+        deleted,
+        ..TableReceipt::of("suppression")
+    })
+}

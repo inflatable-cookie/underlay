@@ -1,0 +1,153 @@
+check export_file_built_whole on export_file
+check hold_cleared_leads_to_nobody on hold
+check hold_ended_by_someone on hold
+check hold_on_somebody on hold
+check hold_scope_known on hold
+check request_approved on request
+check request_asked_by_known on request
+check request_checked on request
+check request_closed_when_finished on request
+check request_cooling_off on request
+check request_kind_known on request
+check request_known_as_list on request
+check request_logged on request
+check request_rule_when_scheduled on request
+check request_started_when_running on request
+check request_state_known on request
+check request_subject_cleared on request
+check restore_mark_number_not_negative on restore_mark
+check restore_mark_only_row on restore_mark
+check schedule_run_confirmed_when_readable on schedule_run
+check schedule_run_counts_not_negative on schedule_run
+check schedule_run_finished_with_result on schedule_run
+check schedule_run_result_known on schedule_run
+check step_action_known on step
+check step_cleared_with_proof on step
+check step_counts_object on step
+check step_done_holds_no_ids on step
+check step_kept_with_reason on step
+check step_state_known on step
+column export_file.bytes bigint
+column export_file.created_at timestamp with time zone not null default
+column export_file.deleted_at timestamp with time zone
+column export_file.expires_at timestamp with time zone
+column export_file.id uuid not null default
+column export_file.reader_id uuid
+column export_file.ready_at timestamp with time zone
+column export_file.request_id uuid not null
+column export_file.sha256 bytea
+column export_file.storage_key text not null
+column file_removal.attempts integer not null default
+column file_removal.created_at timestamp with time zone not null default
+column file_removal.last_error text
+column file_removal.removing_at timestamp with time zone
+column file_removal.request_id uuid
+column file_removal.storage_key text not null
+column file_removal.store text not null
+column hold.case_ref text
+column hold.class text not null
+column hold.created_at timestamp with time zone not null default
+column hold.end_reason text
+column hold.ended_at timestamp with time zone
+column hold.ended_by uuid
+column hold.id uuid not null default
+column hold.logged_at timestamp with time zone
+column hold.person_cleared_at timestamp with time zone
+column hold.person_id uuid
+column hold.placed_at timestamp with time zone not null
+column hold.placed_by uuid not null
+column hold.reason text not null
+column hold.review_on date not null
+column hold.scope text not null
+column hold.tables text[] not null
+column request.approved_at timestamp with time zone
+column request.approved_by uuid
+column request.asked_by text not null
+column request.check_method text
+column request.checked_at timestamp with time zone
+column request.close_reason text
+column request.closed_at timestamp with time zone
+column request.created_at timestamp with time zone not null default
+column request.due_at timestamp with time zone not null
+column request.erasure_id uuid
+column request.id uuid not null default
+column request.kind text not null
+column request.known_as jsonb
+column request.log_parts integer not null default
+column request.logged_at timestamp with time zone
+column request.notice_ids uuid[]
+column request.person_id uuid
+column request.prepared_at timestamp with time zone
+column request.received_at timestamp with time zone not null
+column request.register_hash bytea
+column request.rule text
+column request.start_after timestamp with time zone
+column request.started_at timestamp with time zone
+column request.state text not null default
+column request.subject_cleared_at timestamp with time zone
+column request.version integer not null default
+column restore_mark.created_at timestamp with time zone not null default
+column restore_mark.number integer not null default
+column restore_mark.only_row boolean not null default
+column restore_mark.ready_at timestamp with time zone
+column restore_mark.seen_at timestamp with time zone
+column schedule_run.blocked bigint not null default
+column schedule_run.class text not null
+column schedule_run.confirmed_at timestamp with time zone
+column schedule_run.confirmed_by uuid
+column schedule_run.created_at timestamp with time zone not null default
+column schedule_run.cutoff timestamp with time zone not null
+column schedule_run.deleted bigint not null default
+column schedule_run.dry_run boolean not null
+column schedule_run.finished_at timestamp with time zone
+column schedule_run.found bigint not null default
+column schedule_run.held bigint not null default
+column schedule_run.id uuid not null default
+column schedule_run.result text
+column schedule_run.rule text not null
+column schedule_run.started_at timestamp with time zone not null
+column schedule_run.total bigint not null default
+column schedule_run.undated bigint not null default
+column schedule_run.uses_run uuid
+column step.action text
+column step.attempts integer not null default
+column step.calling_at timestamp with time zone
+column step.class text not null
+column step.cleared_at timestamp with time zone
+column step.counts jsonb
+column step.created_at timestamp with time zone not null default
+column step.done_at timestamp with time zone
+column step.kept_reason text
+column step.last_error text
+column step.outside_ids jsonb
+column step.register_hash bytea
+column step.request_id uuid not null
+column step.state text not null default
+foreign key export_file (request_id) to privacy.request (id) on delete cascade
+foreign key file_removal (request_id) to privacy.request (id) on delete restrict
+foreign key schedule_run (uses_run) to privacy.schedule_run (id) on delete set null
+foreign key step (request_id) to privacy.request (id) on delete cascade
+index export_file (expires_at) partial
+index file_removal (request_id)
+index hold (class) partial
+index hold (person_id) partial
+index hold (placed_at) partial
+index request (due_at) partial
+index request (person_id)
+index request (started_at) partial
+index request (state) partial
+index schedule_run (class, started_at)
+index step (class) partial
+primary key export_file (id)
+primary key file_removal (store, storage_key)
+primary key hold (id)
+primary key request (id)
+primary key restore_mark (only_row)
+primary key schedule_run (id)
+primary key step (request_id, class)
+unique index export_file (request_id) partial
+unique index export_file (storage_key)
+unique index request (erasure_id)
+unique index request (person_id, kind) partial
+unique index schedule_run (class) partial
+unique index schedule_run (uses_run)

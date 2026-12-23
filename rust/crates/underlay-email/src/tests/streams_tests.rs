@@ -156,6 +156,24 @@ async fn service_and_optional_mail_stay_apart() {
         stream(Fake::new(None, MailAccount::Live), "mail@example.com", live),
     );
     assert_eq!(unnamed.await.unwrap_err().code(), "mail_sender_shared");
+    // The fields are public, so an address can still hold spaces. It is compared
+    // as it is sent.
+    for (one, two) in [
+        ("mail@example.com", " mail@example.com "),
+        ("mail@b\u{fc}cher.example", "mail@xn--bcher-kva.example"),
+    ] {
+        let mut spaced = stream(Fake::new(None, MailAccount::Live), "mail@example.com", live);
+        spaced.from.email = two.into();
+        let same = pair(
+            stream(Fake::new(None, MailAccount::Live), one, live),
+            spaced,
+        );
+        assert_eq!(
+            same.await.unwrap_err().code(),
+            "mail_sender_shared",
+            "{two}"
+        );
+    }
 
     let differ = pair(
         stream(fake("codes"), "codes@example.com", live),

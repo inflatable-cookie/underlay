@@ -8,6 +8,7 @@ use std::future::Future;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use thiserror::Error;
 use uuid::Uuid;
@@ -17,6 +18,7 @@ use crate::deliver::{
     plain_sender, AdapterSupport, DeliveryOutcome, MailAccount, MessageKind, MessageLookup,
     OutcomeReason, OutgoingEmail, StreamCheck, PROVIDER_CALL_TIME,
 };
+use crate::events::ProviderStops;
 use crate::types::EmailAddress;
 
 /// What the product says a provider's account must be. There is no default.
@@ -173,6 +175,24 @@ impl MailStreams {
         }
     }
 
+    /// Ask each stream's provider for the addresses it has stopped since `since`.
+    ///
+    /// For recovering stops after a restore. One entry for each stream, with the
+    /// name it is recorded under.
+    pub async fn stops_since(
+        &self,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, ProviderStops)> {
+        let mut answers = Vec::new();
+        for kind in [MessageKind::Service, MessageKind::Optional] {
+            if let Some(stream) = self.get(kind) {
+                let stops = stream.adapter.stops_since(since).await;
+                answers.push((stream.adapter.name(), stream.name(kind), stops));
+            }
+        }
+        answers
+    }
+
     /// Make one call for one message, on the stream for its kind.
     pub async fn deliver(&self, message: &OutgoingEmail) -> DeliveryOutcome {
         match self.get(message.kind()) {
@@ -196,12 +216,11 @@ fn keep_apart(service: &MailStream, optional: &MailStream) -> Result<(), MailSet
     }
     // Without a stream on each side, only the sender tells the two apart.
     let named = service.adapter.stream().is_some() && optional.adapter.stream().is_some();
-    if !named
-        && service
-            .from
-            .email
-            .eq_ignore_ascii_case(&optional.from.email)
-    {
+    // Compare what is sent, not what was typed.
+    let sent_as = |stream: &MailStream| {
+        plain_sender(&stream.from).map(|from| from.email.to_ascii_lowercase())
+    };
+    if !named && sent_as(service).ok() == sent_as(optional).ok() {
         return Err(MailSetupError::SharedSender { provider });
     }
     Ok(())

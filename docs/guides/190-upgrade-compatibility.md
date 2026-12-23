@@ -42,6 +42,47 @@ Check with `effigy rust:test:db -- -p underlay-delivery`. Way back: the previous
 leaving the empty tables. Rules:
 [contract 061](../knowledge/contracts/061-message-delivery-and-consent.md).
 
+## Adopting message delivery, step 2a: stops and events
+
+Additive, and not yet in a release. It sends nothing: your own senders stay. Adopt all of
+it in one build, so that no stop lives in one place only.
+
+1. Make three secrets of at least 32 random bytes, for `address`, `dedupe` and `event`
+   hashes. Keep each for as long as a backup could need it. Losing one turns off old stops.
+2. Implement `DeliveryProduct`: your purpose list, `changed`, `stop_added` to write your
+   own stop table in the same transaction, and `alert`.
+3. Call `Delivery::start` after `MailStreams::start` and before any worker runs. It makes
+   the `check_schema` and `check_keys` calls for you.
+4. Next, at every start, pass all your own stop rows to `copy_stops`, lifted ones included.
+   Then run `stops_to_copy_back` and `stop_copied` until nothing new comes back, passing
+   the last lift's time as the next `lifted_since`.
+5. In every sender, call `check_stops` in the transaction that claims the message, and
+   check your own table too. A stop in either place counts. Do not send after an error.
+6. Replace every write to your stop table: `suppress` to add, `release` for support, and
+   `agreed_again` when someone turns mail on again. In the same transaction, lift the
+   `old_keys` they return in your own table.
+7. Check webhooks with `PostmarkEvents`, `ResendEvents` or `SesEvents`. SNS topics must
+   use `SignatureVersion` 2. Keep your own matching and your own record of events seen, and
+   call `suppress` for a new hard bounce, complaint or unsubscribe. Do not call
+   `record_event` yet: it matches messages stored here, and there are none until step 2b.
+8. On deletion, call `subject_addresses`, then `forget_person`, and save its receipts. Give
+   an address its time with `SubjectAddress::theirs` only when staff have confirmed when
+   this person alone held it. Without one, rows that name nobody are left alone. Turn
+   each withdrawal in your own tables into a stop with `suppress`, naming the erasure. Clear
+   your own tables in the same transaction. Add `export_subject` to your export, with the
+   same times. Its `others` flag tells staff that something was left out.
+
+After restoring a backup, run lost erasures again and then `recover_stops`, before your own
+senders start. The restore hold comes with step 2b.
+
+**Locks.** Take your account row before any of these calls. If one transaction covers
+several people or addresses, call `lock_recipients` with all of them first.
+
+Way back: the previous build, once `stops_to_copy_back` lists nothing and its `only_here`
+is 0. That counts stops kept only as a hash, which the previous build would not see.
+
+Check with `effigy rust:test:db -- -p underlay-delivery`.
+
 ## Adopting payment events, step 1
 
 Additive, and not yet in a release. Do not pin it before Review A in
@@ -143,6 +184,54 @@ once `moving()` says `unfinished` is 0.
 **After a restore,** raise the restore number before any process starts. `expect` and `may_ask`
 refuse until staff call `lift_hold`. Send no refunds while `is_held`. Until step 4 there is no
 catch-up, so resend missed events from Stripe's dashboard before lifting it.
+
+## Adopting the privacy register, step 1
+
+Additive, and not yet in a release. Do not pin it before Review A of
+[contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md) has
+closed. Nothing deletes, holds or exports yet, so keep your own clean-up and deletion code.
+
+1. Copy
+   [`0001_create_privacy_tables.sql`](../../rust/crates/underlay-privacy/migrations/0001_create_privacy_tables.sql)
+   into your migrations. First make sure the build you would roll back to accepts a migration
+   it does not know (`set_ignore_missing(true)` in SQLx).
+2. In an Underlay checkout at the commit you pin, write the first draft from a local
+   database with your full schema:
+
+   ```bash
+   DATABASE_URL=postgres://... oxide run -p underlay-privacy --features cli \
+     --bin underlay-privacy-draft
+   ```
+
+   It lists what Underlay does not, with nothing decided. Tables Underlay owns appear only if
+   you added columns to them.
+3. Decide each one, table by table, with whoever answers for privacy. The database cannot tell
+   you what is true, so read [what the check cannot
+   see](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#what-the-check-cannot-see).
+   Move tables with nothing personal to `plain`. Add columns to `joined` if the owner deletes
+   the row, and keep them in a class of your own with `columns_only` if the row stays. For each
+   table you blank, test that clearing a real row works.
+4. Register `auth.users.role`, your audit table and any captured mail table yourself. Say
+   `CanHold::No` everywhere until step 2.
+5. Fail your database tests unless the check finds nothing:
+
+   ```rust
+   let register = Register::new(vec![
+       parts::sqlx_migrations(),
+       parts::sign_in(Period::Days(90)),
+       parts::profile(),
+       acme_tables(),
+   ]);
+   let found = register.check(&mut conn).await?;
+   assert!(found.is_empty(), "{found:#?}");
+   ```
+
+   Leave out a part whose tables you do not have.
+6. Call `Privacy::start` when the app starts, with an `AlertSink` that reaches staff. A
+   register that differs alerts and never stops the app. A missing `privacy` migration does.
+
+To rename, split or move a class later, give its old name with `Register::renamed` before any
+row is copied. Way back: the previous build, leaving the empty tables.
 
 ## Unreleased: account stored shapes
 

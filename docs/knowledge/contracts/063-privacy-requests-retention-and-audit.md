@@ -1,7 +1,8 @@
 # Contract: Privacy Requests, Retention and Audit
 
-Status: decided 2026-12-23, not built. [Build steps](#build-steps) gives the
-order. Until a step lands, products keep running their own.
+Status: decided 2026-12-23. Step 1 of the [build steps](#build-steps) is built: the tables,
+the register and its check. Nothing deletes, holds or exports yet. Until a step lands,
+products keep running their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -44,8 +45,9 @@ kept with that product, not in this public file.
 ## Stored Shapes
 
 These are the hardest to change after launch, so they come first. Step 1 creates all of them,
-in a `privacy` schema. The [growth rules in contract
-030](030-auth-and-session-systems.md#stored-shapes) apply.
+in a `privacy` schema, in [the
+migration](../../../rust/crates/underlay-privacy/migrations/0001_create_privacy_tables.sql).
+The [growth rules in contract 030](030-auth-and-session-systems.md#stored-shapes) apply.
 
 Times are `TIMESTAMPTZ`. Every table has `created_at` (not null, default `now()`) and, unless
 another primary key is named, `id UUID` with a default of `gen_random_uuid()`. Person and staff
@@ -87,6 +89,7 @@ unless a `CHECK` is named.
 | `register_hash`, `notice_ids`, `start_after` and `prepared_at` are null for an export. `start_after` is set once started | A start with no cooling-off |
 | `rule` is set exactly when `asked_by` is `schedule` | A scheduled request nobody can test again |
 | `subject_cleared_at` is set exactly when `person_id` and `known_as` are both null, and needs `closed_at` | An open request about nobody |
+| `known_as` is a JSON list with something in it, when set | An empty list or JSON null that passes for a person |
 
 Unique: `(person_id, kind)` where `closed_at` is null; `(erasure_id)`. Other indexes:
 `(person_id)`; `(due_at)` and `(state)` where `closed_at` is null; `(started_at)` where it is
@@ -117,6 +120,7 @@ class)`.
 | --- | --- |
 | `action`, `counts`, `register_hash` and `cleared_at` are all null or all set, and set when `cleared` or `done` | A deletion with no proof |
 | `done_at` is set exactly when `done`. `outside_ids` and `calling_at` are then null | Provider IDs kept for no reason |
+| `counts` is a JSON object, when set | JSON null that passes for proof |
 
 Other index: `(class)` where `state` is not `done`. `held` is only for show. Whether a hold
 applies is always read from `privacy.hold`.
@@ -240,8 +244,8 @@ for a shared library's classes too.
 
 | Each class states | Choices |
 | --- | --- |
-| Tables, and how a row leads to a person | Every column by name, with a [type](#column-types). A table may serve several classes of one part if a condition sends each row to exactly one |
-| On deletion | `Delete`. `Blank` named columns and keep the row. `Keep`, with a reason shown to the person |
+| Tables, and how a row leads to a person | Every column by name, with a [type](#column-types). A table may serve several classes of one part, or be listed twice by one class, if a condition sends each row to exactly one |
+| On deletion | `Delete`. `Blank` named columns and keep the row, except in tables it says are deleted, such as a message's clicks or a lifted stop. `Keep`, with a reason shown to the person |
 | Time limit | A period and the column it counts from. `WithRow`: it goes with the row it hangs on. Or a stated reason for having none |
 | Export | Which columns, or a reason to leave them out |
 | Order | Which classes must go before it |
@@ -249,7 +253,8 @@ for a shared library's classes too.
 
 **A renamed or moved class lists its old names,** given by the product, before any row is
 copied. Holds, locks and steps under an old name count for every class that lists it, so a move
-cannot drop a legal hold. A hold also follows a table that has left its class.
+cannot drop a legal hold. If the old name had old names of its own, those count too. A hold
+also follows a table that has left its class.
 
 ### Rows that name nobody
 
@@ -276,8 +281,8 @@ erasure ID at the start and counted by it, never by address.
 **The part whose migration makes a table owns its rows, and only that part deletes them.** A
 product lists the columns it adds:
 
-- **On a row that is kept and blanked,** such as `auth.users`, they are a class of the
-  product's own, blanked before the account class. It can be held or kept by itself.
+- **On a row that stays,** kept whole or blanked, such as `auth.users`, they are a class of the
+  product's own, blanked before the owner's class. It can be held or kept by itself.
 - **On a row that is deleted,** such as `auth.session`, they join the owner's class, and go or
   are held with the row. The product gives their type and whether they are exported.
 
@@ -293,6 +298,11 @@ product lists the columns it adds:
 | `MayLose` | A link that empties when the row it points at goes, even under a hold |
 | `Plain` | Not personal |
 
+Each column also says if it is exported and, in a `Blank` class, if it is cleared, cleared by
+the part's own code, or stays on purpose. A key says if the row it points at is always the
+same person's or, where classes share a table, always in the same class. Where the database
+ties a cleared column to another, such as a date that says it was cleared, both are marked.
+
 **The check cannot see inside JSON or text.** Blanking a JSON column keeps only keys listed as
 `Plain`, an export writes only listed keys, and a daily run alerts on unlisted ones.
 
@@ -306,7 +316,11 @@ It compares the register with the real database. In a product's tests it fails i
 - a class lacks a rule, or a `Keep` has neither a time limit nor a reason for having none
 - `Blank` would fail: a column with neither null nor a default, or a unique rule that two
   blanked rows would break. A class with its own code for that column passes
-- the order has a loop, or two parts claim one column or one table's rows
+- a personal column on a `Blank` row is neither cleared nor said to stay
+- a class that is cleared has a table that leads to nobody, a table in no class has a personal
+  column or points at a class, or a type that is never exported is marked for export
+- the order has a loop or names a class nobody has, or two parts claim one column or one
+  table's rows
 - a foreign key from a class to another class, or to a table in none, breaks this table. A
   target that is only ever blanked, such as `auth.users`, always passes:
 
@@ -315,6 +329,17 @@ It compares the register with the real database. In a product's tests it fails i
 | `ON DELETE CASCADE` | Refused, because A's held rows would go without asking |
 | `SET NULL`, `SET DEFAULT` | Refused unless the column is `MayLose`, because it edits a held row |
 | Any other, if B deletes rows | B lists A in its order. A deletes its rows or blanks the key, so it is not `Keep`. Both rows lead to one person, or B is `Blank`; otherwise one person's reply stops another's deletion for ever. If A can be held, so can B |
+
+Within one class, a row may point at another person's, such as a reply to a post. The same
+table applies unless the row hangs on the one it points at, or the key says it is always the
+same person's. It applies even then if the class deletes the target and keeps A's row.
+
+- **If classes share B's table, each is judged by itself,** unless the key says its row is
+  always in A's own class.
+- **One exception, for a class that goes by time only,** names nobody and cannot be held: a key
+  between its own rows may stop a delete. No person's deletion waits for it and no hold is on
+  it. The older row counts as [`blocked`](#timed-deletion) until the newer one goes. Cascades
+  and `SET NULL` follow the table as usual.
 
 **A hold on A also covers B** for the same people, and whatever B depends on, unless B's row is
 only blanked. So a hold on sign-in methods or records does not hold the account. The plan and
@@ -327,8 +352,21 @@ does the same. A deletion already started clears the classes it knows but cannot
 delete that meets a hold on a class it does not know stops, because a newer build may have
 placed it.
 
-A command writes the first draft, with everything `Unsorted`, which fails until someone
-decides.
+A command, `underlay-privacy-draft`, writes the first draft, with everything `Unsorted`, which
+fails until someone decides. A finding names a table, column or class, never what a row holds.
+
+#### What the check cannot see
+
+People must look for these when they review a register:
+
+- whether a type, a reason, "always the same person's" or "always in the same class" is true
+- anything inside JSON or text, and data outside the database
+- a `CHECK` that a blanked row would break, or an update trigger that copies the old values.
+  Underlay's tests clear a real row in each table it blanks; a product should do the same
+- whether the conditions on a shared table send each row to exactly one class
+- a link to a person with no foreign key, and who uses it
+- a delete that does not [ask first](#asking-before-a-delete)
+- an ordinary view, which stores nothing but may show personal data
 
 ### What Underlay registers
 
@@ -340,7 +378,18 @@ decides.
 | Payments | Payment link | `forget_person`, `export_person` |
 | Jobs, events, errors, captured mail | The `platform` tables, by time only | Kept for days. Free text, such as an error message, is `OthersText` |
 | Audit | The product's audit table | IP and the person's own details blanked. The row stays for its period |
-| This crate | Requests, holds, files | This crate |
+| This crate | Requests with their steps and export files, holds, files to remove. Scheduled runs, by time only | This crate |
+
+- **The register is in**
+  [`parts.rs`](../../../rust/crates/underlay-privacy/src/parts.rs), one function for each part.
+  A test runs every migration in this repository against it. **A migration that adds a table or
+  column fails that test until it is added there.**
+- **No class can be held yet,** because no delete asks first until step 2.
+- **The product registers** its captured mail and audit tables, because no migration here makes
+  them, and `auth.users.role`, because the role is the product's own.
+- **Consent** has no limit and is deleted. A product that sets a keep date changes it to
+  `Blank` and marks the columns, `forgotten_at` and `keep_until` included.
+- **A live hold keeps its person.** Only an ended one is cleared.
 
 **A stolen passkey can be removed under a hold.** Removing or replacing a method moves it to
 [`removed_credential`](030-auth-and-session-systems.md#removed-methods-authremoved_credential)
@@ -764,13 +813,20 @@ Names may be tidied while building; the split may not.
 ```rust
 pub struct Class {
     pub name: &'static str,
-    pub tables: Vec<Table>,          // every column it owns, with its type
-    pub on_delete: OnDelete,         // Delete | Blank(columns) | Keep { reason }
-    pub limit: Limit,                // After { period, from } | WithRow(class) | None { why }
+    pub tables: Vec<Table>,          // every column it owns, with its type and marks
+    pub views: Vec<&'static str>,    // materialised views to refresh after clearing
+    pub on_delete: OnDelete,         // Delete | Blank, for the marked columns | Keep { reason }
+    pub limit: Limit,                // After(period), from each table's date | WithRow(class)
+                                     //   | None { why }
+    pub export: Export,              // Marked, for the marked columns | LeftOut { why }
     pub after: Vec<&'static str>,    // classes that must be cleared first
     pub hold: CanHold,               // Yes: every delete asks first | No { why }
 }
 ```
+
+Each choice also has `Unsorted`, which the check refuses. `Register::new` adds the parts
+together, and `renamed` gives a class an old name. `Privacy::start` makes the start-up check,
+and `paused_by` says why work must wait.
 
 A **`Part`** owns some classes. `Tables` does all of it from `Class` alone; a product writes
 its own only when order or a provider matters.
@@ -841,7 +897,7 @@ person is told when. Adoption is proved on the local stack, with made-up people.
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
-| 1. Register | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Nothing |
+| 1. Register (built) | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Nothing |
 | 2. Time and holds | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
 | 3. Export | Requests, identity checks, the file. [030's export](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
 | 4. Deletion | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |

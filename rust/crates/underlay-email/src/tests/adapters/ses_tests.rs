@@ -315,18 +315,90 @@ mod deliver {
 
     #[tokio::test]
     async fn an_unverified_sender_is_a_settings_fault() {
-        let text = "Email address is not verified. The following identities failed the check in \
-                    region EU-WEST-2: sender@example.com";
-        let play = Play::Raw(format!(
-            "HTTP/1.1 400 X\r\nx-amzn-ErrorType: MessageRejected\r\nContent-Type: \
-             application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            json!({ "message": text }).to_string().len(),
-            json!({ "message": text })
-        ));
+        // In its sandbox SES says the same about a recipient.
+        for (identities, reason) in [
+            ("sender@example.com", OutcomeReason::Sender),
+            (
+                "receiver@example.com, Sender@Example.com",
+                OutcomeReason::Sender,
+            ),
+            ("example.com", OutcomeReason::Sender),
+            ("receiver@example.com", OutcomeReason::Account),
+            ("another-sender@example.com", OutcomeReason::Account),
+        ] {
+            let text = format!(
+                "Email address is not verified. The following identities failed the check in \
+                 region EU-WEST-2: {identities}"
+            );
+            let body = json!({ "message": text }).to_string();
+            let play = Play::Raw(format!(
+                "HTTP/1.1 400 X\r\nx-amzn-ErrorType: MessageRejected\r\nContent-Type: \
+                 application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            ));
+            assert_eq!(
+                deliver(play).await.0,
+                DeliveryOutcome::not_ready(reason),
+                "{identities}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_accounts_list_is_read_with_its_dates_or_not_at_all() {
+        let listed = |address: &str, reason: &str| json!({ "EmailAddress": address, "LastUpdateTime": 1_700_000_000, "Reason": reason });
+        let page =
+            |rows: serde_json::Value| json!({ "SuppressedDestinationSummaries": rows }).to_string();
+        let since = "2023-11-14T00:00:00Z".parse().unwrap();
+        let (url, seen) = provider(Play::Reply(
+            200,
+            page(json!([
+                listed("bounced@example.com", "BOUNCE"),
+                listed("annoyed@example.com", "COMPLAINT")
+            ])),
+        ))
+        .await;
+        let ProviderStops::Listed(stops) = adapter(&url).await.stops_since(since).await else {
+            panic!("expected a list");
+        };
+        let found: Vec<_> = stops
+            .iter()
+            .map(|stop| {
+                (
+                    stop.address.email.as_str(),
+                    stop.reason,
+                    stop.at.timestamp(),
+                )
+            })
+            .collect();
         assert_eq!(
-            deliver(play).await.0,
-            DeliveryOutcome::not_ready(OutcomeReason::Sender)
+            found,
+            [
+                (
+                    "bounced@example.com",
+                    ProviderStopReason::HardBounce,
+                    1_700_000_000
+                ),
+                (
+                    "annoyed@example.com",
+                    ProviderStopReason::Complaint,
+                    1_700_000_000
+                ),
+            ]
         );
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.contains("StartDate=2023-11-14"), "{request}");
+
+        for play in [
+            Play::Reply(400, "{}".into()),
+            Play::Reply(200, page(json!([listed("not an address", "BOUNCE")]))),
+        ] {
+            let (url, _) = provider(play).await;
+            assert_eq!(
+                adapter(&url).await.stops_since(since).await,
+                ProviderStops::Unavailable
+            );
+        }
     }
 
     /// The SDK prints whole requests at trace level.

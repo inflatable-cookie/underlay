@@ -85,3 +85,10 @@ Clearing payment records at the end of their seven years stays off until this is
 because it would lose the Stripe IDs that redaction needs. Nothing needs that clean-up
 before then. If the answer is yes, contract 062 must hand those IDs over before it deletes
 them, and contract 063 gains a step that asks Stripe to redact first.
+
+## Q-013 — May a product go back to its previous build with stops kept only as a hash?
+
+The previous build reads only its own table of addresses, so it would mail those people.
+Recommendation: no, once the count is above zero, unless that build is changed to call
+`check_stops` as well. Decide before step 2b of
+[contract 061](contracts/061-message-delivery-and-consent.md#build-steps).

@@ -471,18 +471,6 @@ pub enum StreamCheck {
     Unread,
 }
 
-/// A provider's ID, if it is one we can safely store and log.
-#[cfg(any(feature = "ses", feature = "postmark"))]
-pub(crate) fn clean_provider_id(id: Option<String>) -> Option<String> {
-    id.filter(|id| {
-        !id.is_empty()
-            && id.len() <= 200
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.@".contains(&byte))
-    })
-}
-
 #[cfg(test)]
 #[path = "tests/deliver_tests.rs"]
 mod tests;

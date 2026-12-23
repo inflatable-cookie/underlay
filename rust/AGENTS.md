@@ -25,6 +25,9 @@ for the crate and feature layout.
 - `Debug` must not render credentials, bearer tokens, or other protected data.
   Write a manual `Debug` that redacts the secret field, as `DbConfig`,
   `JwtConfig`, and `GoogleOAuthConfig` already do.
+- A migration that adds a table or column also adds it to
+  `crates/underlay-privacy/src/parts.rs`, or that crate's database tests fail. See
+  [Contract 021](../docs/knowledge/contracts/021-database-migration-and-schema-workflow.md#personal-data-rule).
 - Public API changes are consumer changes. Check
   `docs/knowledge/contracts/122-rust-public-api-inventory.md` for the crate's
   classification before altering a signature, trait, or visibility.
