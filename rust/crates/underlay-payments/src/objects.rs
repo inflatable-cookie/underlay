@@ -1,7 +1,7 @@
 //! The few fields read from each Stripe object. There is none for a card, a
 //! name, an address or free text, so none can be stored.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -88,26 +88,13 @@ pub(crate) struct Session {
     pub payment_intent: Option<Id>,
     pub invoice: Option<Id>,
     pub subscription: Option<Id>,
-    pub recovered_from: Option<Id>,
     total_details: Option<TotalDetails>,
-    after_expiration: Option<AfterExpiration>,
     pub metadata: Option<Metadata>,
 }
 
 #[derive(Debug, Deserialize)]
 struct TotalDetails {
     amount_discount: Amount,
-}
-
-#[derive(Debug, Deserialize)]
-struct AfterExpiration {
-    recovery: Option<Recovery>,
-}
-
-#[derive(Debug, Deserialize)]
-struct Recovery {
-    enabled: bool,
-    expires_at: Option<Time>,
 }
 
 impl Session {
@@ -117,21 +104,10 @@ impl Session {
             .map_or(0, |details| details.amount_discount.0)
     }
 
-    /// Until when an expired checkout can still lead to a new one. A checkout
-    /// started at the last moment gets a day more.
-    pub(crate) fn recovery_until(&self) -> Option<DateTime<Utc>> {
-        let recovery = self.after_expiration.as_ref()?.recovery.as_ref()?;
-        let expires = recovery.expires_at.filter(|_| recovery.enabled)?;
-        (self.status == "expired").then(|| expires.0 + Duration::days(1))
-    }
-
     /// `intent` is the status of its payment intent, if it has one.
-    pub(crate) fn status(&self, intent: Option<&str>, now: DateTime<Utc>) -> PaymentStatus {
+    pub(crate) fn status(&self, intent: Option<&str>) -> PaymentStatus {
         match (self.status.as_str(), self.payment_status.as_str()) {
             ("open", _) => PaymentStatus::Open,
-            ("expired", _) if self.recovery_until().is_some_and(|until| now < until) => {
-                PaymentStatus::Open
-            }
             ("expired", _) => PaymentStatus::Ended,
             ("complete", "paid" | "no_payment_required") => PaymentStatus::Paid,
             // A finished checkout whose payment failed cannot be paid again.

@@ -18,7 +18,7 @@ use crate::settings::{AccountName, Product};
 use crate::start::BEGIN;
 use crate::view::{Money, PaymentChange, StripeObject, Told, Why};
 use crate::words::{Attention, EventStatus, PaymentSource, PaymentStatus};
-use crate::{jobs, locks, LiveAccount, Payments};
+use crate::{locks, LiveAccount, Payments};
 
 /// How often a read starts again because something changed under it.
 const ROUNDS: usize = 8;
@@ -200,9 +200,6 @@ impl Payments {
             let row = now.get_mut(id).ok_or(PaymentError::PaymentUnknown)?;
             let had_objects = !row.view.objects.is_empty();
             let this = figures::work_out(row, picture, objects, started);
-            if let Some(until) = this.look_again {
-                jobs::queue_read(&mut tx, *id, Some(until)).await?;
-            }
             if reading.payment.is_none_or(|payment| payment == *id) {
                 found = this;
             }

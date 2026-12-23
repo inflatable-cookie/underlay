@@ -65,14 +65,14 @@ impl<'a> Parts<'a> {
         money.find(|money| money.object.id == intent.0).copied()
     }
 
-    fn say(&self, now: DateTime<Utc>) -> Vec<Says<'a>> {
+    fn say(&self) -> Vec<Says<'a>> {
         let mut says = Vec::new();
         for session in &self.sessions {
             let money = self.money_of(session);
             says.push(Says {
                 object: &session.id.0,
                 kind: ObjectKind::CheckoutSession,
-                status: session.status(money.map(|money| money.status.as_str()), now),
+                status: session.status(money.map(|money| money.status.as_str())),
                 paid_at: money.and_then(|money| money.taken_at),
                 discount: session.discount(),
                 currency: session
@@ -126,8 +126,6 @@ impl<'a> Parts<'a> {
 pub(crate) struct Found {
     /// Something that can still take money. Send the customer back to it.
     pub live: Option<StripeObject>,
-    /// When a checkout's recovery link runs out. No event says so.
-    pub look_again: Option<DateTime<Utc>>,
 }
 
 /// Write on `row` what Stripe says about `objects`, which are all of the
@@ -139,7 +137,7 @@ pub(crate) fn work_out(
     read_at: DateTime<Utc>,
 ) -> Found {
     let parts = Parts::of(picture, objects);
-    let says = parts.say(read_at);
+    let says = parts.say();
     let status = ORDER
         .into_iter()
         .find(|status| says.iter().any(|says| says.status == *status))
@@ -287,23 +285,12 @@ pub(crate) fn work_out(
     // Finished off by `flag_all`, which knows the refunds' currency too.
     row.set_flag(Attention::CurrencyDiffers, mixed);
 
-    // A recovery link makes another checkout, so one that is open comes first.
-    let recovering = |says: &&Says<'_>| {
-        let mut sessions = parts.sessions.iter();
-        sessions.any(|session| session.id.0 == says.object && session.recovery_until().is_some())
-    };
-    let open = (says.iter())
-        .filter(|says| says.status == PaymentStatus::Open)
-        .min_by_key(recovering);
+    let open = says.iter().find(|says| says.status == PaymentStatus::Open);
     Found {
         live: open.map(|says| StripeObject {
             kind: says.kind,
             id: says.object.to_owned(),
         }),
-        look_again: (parts.sessions.iter())
-            .filter_map(|session| session.recovery_until())
-            .filter(|until| *until > read_at)
-            .max(),
     }
 }
 

@@ -191,7 +191,6 @@ impl Picture {
             return Ok(());
         }
         let joined = [
-            (ObjectKind::CheckoutSession, &session.recovered_from),
             (ObjectKind::Invoice, &session.invoice),
             (ObjectKind::PaymentIntent, &session.payment_intent),
         ];
@@ -416,8 +415,7 @@ impl Picture {
     /// The payment `object` belongs to.
     ///
     /// Money belongs with the invoice it is applied to, then with our ID, then
-    /// with its checkout. A checkout made from a recovery link belongs with the
-    /// one it came from.
+    /// with its checkout.
     pub(crate) fn home(&self, object: &StripeObject, known: &Known) -> Home {
         let named = |object: &StripeObject| {
             self.metadata(object)
@@ -429,7 +427,6 @@ impl Picture {
         match object.kind {
             ObjectKind::CheckoutSession => named(object)
                 .or_else(|| linked(&object.id).map(Home::Payment))
-                .or_else(|| self.home_of_original(&object.id, known))
                 .unwrap_or_else(new),
             ObjectKind::Invoice => named(object)
                 .or_else(|| linked(&object.id).map(Home::Payment))
@@ -478,14 +475,6 @@ impl Picture {
         linked
             .filter(|id| money.received == 0 || !known.invoiced.contains(id))
             .map(Home::Payment)
-    }
-
-    fn home_of_original(&self, session: &str, known: &Known) -> Option<Home> {
-        let original = self.sessions.get(session)?.recovered_from.as_ref()?;
-        // Each came before the one made from it, so this ends.
-        self.sessions
-            .contains_key(&original.0)
-            .then(|| self.home(&object(ObjectKind::CheckoutSession, &original.0), known))
     }
 
     pub(crate) fn session_of_money(&self, money: &str) -> Option<StripeObject> {

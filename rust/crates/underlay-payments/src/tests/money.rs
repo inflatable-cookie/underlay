@@ -423,79 +423,53 @@ async fn a_final_state_never_goes_back_and_a_lost_refund_is_kept() {
 #[ignore = "requires Postgres"]
 async fn each_checkout_status_means_what_the_contract_says() {
     let shop = Shop::open().await;
-    let recovery = |days: i64| {
-        let expires = chrono::Utc::now().timestamp() + days * 86_400;
-        json!({ "recovery": { "enabled": true, "expires_at": expires, "url": "https://example.com" } })
-    };
-    for (number, (status, paid, pi, extra, ours)) in [
+    for (number, (status, paid, pi, ours)) in [
         (
             "open",
             "unpaid",
             "requires_payment_method",
-            json!(null),
             PaymentStatus::Open,
         ),
         (
             "complete",
             "unpaid",
             "processing",
-            json!(null),
             PaymentStatus::Processing,
         ),
         (
             "complete",
             "unpaid",
             "requires_capture",
-            json!(null),
             PaymentStatus::Processing,
         ),
         (
             "complete",
             "unpaid",
             "requires_payment_method",
-            json!(null),
             PaymentStatus::Ended,
         ),
         (
             "complete",
             "unpaid",
             "canceled",
-            json!(null),
             PaymentStatus::Ended,
         ),
         (
             "complete",
             "unpaid",
             "invented",
-            json!(null),
             PaymentStatus::Unknown,
         ),
         (
             "invented",
             "unpaid",
             "processing",
-            json!(null),
             PaymentStatus::Unknown,
         ),
         (
             "expired",
             "unpaid",
             "canceled",
-            json!(null),
-            PaymentStatus::Ended,
-        ),
-        (
-            "expired",
-            "unpaid",
-            "canceled",
-            recovery(3),
-            PaymentStatus::Open,
-        ),
-        (
-            "expired",
-            "unpaid",
-            "canceled",
-            recovery(-2),
             PaymentStatus::Ended,
         ),
     ]
@@ -511,8 +485,7 @@ async fn each_checkout_status_means_what_the_contract_says() {
         shop.stripe.put(intent(&pi_id, pi, 0));
         let changed = with(
             session(&cs, Some(&id.to_string())),
-            json!({ "status": status, "payment_status": paid, "payment_intent": pi_id,
-                "after_expiration": extra }),
+            json!({ "status": status, "payment_status": paid, "payment_intent": pi_id }),
         );
         shop.happen("checkout.session.completed", changed).await;
         shop.run_jobs().await;
