@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::club::{expected, flags, plan, Member};
 use super::objects::{invoice, with};
-use super::shop::{restored, staff, At, Shop};
+use super::shop::{restored, staff, Shop};
 use super::{count, main_account};
 use crate::{
     Asked, ErasureId, ErasureReceipt, ObjectKind, PaymentResult, StripeObject, SubscriptionFilter,
@@ -53,7 +53,7 @@ async fn forget(shop: &Shop, id: ErasureId, person: Uuid) -> PaymentResult<Erasu
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_plan_has_one_subscription_at_a_time() {
-    let shop = std::sync::Arc::new(Shop::open_at(At::Switch).await);
+    let shop = std::sync::Arc::new(Shop::open().await);
     // Many tabs at once.
     let tabs: Vec<_> = (0..8)
         .map(|_| {
@@ -129,7 +129,7 @@ async fn one_plan_has_one_subscription_at_a_time() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_ask_that_was_cut_off_is_looked_for_first() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let id = shop.sign_up(expected("ann", None)).await.unwrap();
     let find = || shop.payments.find_asked_subscription(id);
     let expected_still = Asked::Now(SubscriptionStatus::Expected);
@@ -181,7 +181,7 @@ fn member(name: &str, id: SubscriptionId) -> Member {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_already_cancelled_is_found_by_published_description() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.invite("ann", None).await;
     ann.pays(&shop, 0);
     shop.stripe.put(ann.plan("canceled", 0));
@@ -202,7 +202,7 @@ async fn one_already_cancelled_is_found_by_published_description() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_checkout_alone_can_name_us() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.invite("ann", None).await;
     let bare = Member::stranger("ann");
     bare.pays(&shop, 0);
@@ -233,7 +233,7 @@ async fn a_checkout_alone_can_name_us() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_heard_of_before_its_checkout_can_be_matched() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.invite("ann", None).await;
     let bare = Member::stranger("ann");
     bare.pays(&shop, 0);
@@ -262,7 +262,7 @@ async fn one_heard_of_before_its_checkout_can_be_matched() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn staff_can_list_read_again_and_tell_again() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.join("ann").await;
     shop.join("bob").await;
     let id = ann.id.unwrap();
@@ -329,12 +329,12 @@ async fn staff_can_list_read_again_and_tell_again() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn after_a_restore_nobody_is_offered_one_until_staff_say_so() {
-    let mut shop = Shop::open_at(At::Switch).await;
+    let mut shop = Shop::open().await;
     let ann = shop.join("ann").await;
     // The backup is from before anyone was asked for this one.
     let bob = member("bob", shop.sign_up(expected("bob", None)).await.unwrap());
     shop.stripe.put(bob.checkout());
-    let settings = restored(shop.settings_at(At::Switch));
+    let settings = restored(shop.settings());
     shop.restart_with(settings).await;
     let id = bob.id.unwrap();
     for refused in [
@@ -369,7 +369,7 @@ async fn after_a_restore_nobody_is_offered_one_until_staff_say_so() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn someone_with_a_live_subscription_cannot_be_forgotten() {
-    let mut shop = Shop::open_at(At::Switch).await;
+    let mut shop = Shop::open().await;
     let (person, other) = (shop.new_person().await, shop.new_person().await);
     let ann = shop.invite("ann", Some(person)).await;
     let kept = shop.sign_up(expected("bob", Some(other))).await.unwrap();
@@ -426,7 +426,7 @@ async fn someone_with_a_live_subscription_cannot_be_forgotten() {
     }
 
     // After a restore we may have forgotten that one was asked for.
-    let settings = restored(shop.settings_at(At::Switch));
+    let settings = restored(shop.settings());
     shop.restart_with(settings).await;
     let refused = forget(&shop, ErasureId(Uuid::now_v7()), other).await;
     assert_eq!(code(refused), "payments.subscription_live");
@@ -436,7 +436,7 @@ async fn someone_with_a_live_subscription_cannot_be_forgotten() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_account_with_a_live_subscription_is_not_retired() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.join("ann").await;
     let bob = shop.sign_up(expected("bob", None)).await.unwrap();
     let audit = underlay_db::audit::AuditTable::parse("product.audit_log").unwrap();
@@ -457,7 +457,7 @@ async fn an_account_with_a_live_subscription_is_not_retired() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn subscriptions_leave_no_personal_details_behind() {
-    let shop = Shop::open_at(At::Switch).await;
+    let shop = Shop::open().await;
     let ann = shop.join("ann").await;
     shop.happen(
         "customer.subscription.updated",

@@ -15,8 +15,8 @@ use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
     Channel, CodeMessage, Decision, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
-    HashKey, HashKeys, KeyUse, OldSend, OldState, Purpose, PurposeList, PurposeRule, PurposeShape,
-    Recipient, StartError, Stop, StopCheck, StopOwner, Subject,
+    HashKey, HashKeys, KeyUse, Purpose, PurposeList, PurposeRule, PurposeShape, Recipient,
+    StartError, Stop, StopCheck, StopOwner, Subject,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -26,7 +26,7 @@ fn next_key() -> HashKey {
 }
 
 async fn start(bench: &Bench, keys: HashKeys, list: PurposeList) -> Result<Delivery, StartError> {
-    let mut acme = Acme::new(false);
+    let mut acme = Acme::new();
     acme.list = list;
     started(
         bench.pool(),
@@ -216,7 +216,7 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
-const CALLS: usize = 16;
+const CALLS: usize = 15;
 
 /// The link in an email Ann got. The same email always has the same one.
 static ANNS_LINK: OnceLock<String> = OnceLock::new();
@@ -249,9 +249,9 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             committed!(bench, |conn| delivery.forget_person(conn, id, &who, None)).map(drop)
         }
         6 => {
-            let old =
-                crate::OldStop::new("old", off(StopOwner::Contact, "offers"), chrono::Utc::now());
-            delivery.copy_stops(&[old]).await.map(drop)
+            let stop = off(StopOwner::Contact, "offers");
+            let at = chrono::Utc::now();
+            committed!(bench, |conn| delivery.import_stop(conn, &stop, at))
         }
         7 => {
             let who = Recipient::person(ANN, Some(address(INBOX)));
@@ -275,12 +275,12 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             }
         }
         10 => delivery.sweep().await,
-        12 => withdraw(bench, Some(ANN), INBOX, "offers").await,
-        13 => delivery
+        11 => withdraw(bench, Some(ANN), INBOX, "offers").await,
+        12 => delivery
             .unsubscribe(ANNS_LINK.get().unwrap())
             .await
             .map(drop),
-        14 => {
+        13 => {
             let who = Recipient::person(ANN, Some(address(INBOX)));
             let id = Uuid::now_v7();
             match committed!(bench, |conn| delivery
@@ -290,16 +290,11 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
                 result => result.map(drop),
             }
         }
-        15 => {
+        14 => {
             let old = choice(&key, Some(ANN), "offers", Decision::Withdrawn, 5);
             import(bench, &old).await.map(drop)
         }
-        _ => {
-            let who = Recipient::person(ANN, Some(address(INBOX)));
-            let (at, state) = (chrono::Utc::now(), OldState::Refused);
-            let old = OldSend::new(&key, "sign_in", who, at, state);
-            committed!(bench, |conn| delivery.check_old_send(conn, &old)).map(drop)
-        }
+        _ => unreachable!(),
     }
 }
 

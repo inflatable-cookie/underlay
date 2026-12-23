@@ -270,7 +270,6 @@ fn stop() -> Table {
     .columns("scope reason created_at stopped_at", Plain.exported())
     .columns("person_id", Person.blanked_by_own_code())
     .columns("address", Personal.exported().blanked_by_own_code())
-    .columns("import_key", Personal.blanked_by_own_code())
     .columns("address_hash erasure_id released_by", Personal.stays())
     .columns("message_id", MayLose.blanked_by_own_code())
 }
@@ -423,7 +422,7 @@ pub fn messages(history: Period) -> Tables {
                 .columns("id address_key_id state", Plain)
                 .columns("throttle_key reserved_at ends_at", Plain.exported())
                 .columns("person_id", Person)
-                .columns("address_hash import_key erasure_id", Personal)
+                .columns("address_hash erasure_id", Personal)
                 .columns("message_id", MayLose)],
                 on_delete: OnDelete::Delete,
                 limit: Limit::None {

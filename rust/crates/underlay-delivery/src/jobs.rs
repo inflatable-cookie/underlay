@@ -139,7 +139,7 @@ impl Delivery {
         let late: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message m
              WHERE expires_at <= clock_timestamp()
-                 AND (status IN ('takeover', 'queued') OR (status = 'sending' AND is_code))
+                 AND (status = 'queued' OR (status = 'sending' AND is_code))
                  AND NOT EXISTS (
                      SELECT FROM delivery.attempt a
                      WHERE a.message_id = m.id AND a.outcome IS NULL)

@@ -104,74 +104,23 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   change nothing until they adopt the new entry points. See
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
-- **Message delivery tables and checked mail adapters (additive).** Step 1 of
-  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
-  The new `underlay-delivery` crate holds the `delivery` tables, a schema check,
-  keyed address hashes and a key check. `underlay-email` gains a Postmark
-  adapter (`postmark` feature), `EmailAdapter::deliver` with five outcomes for
-  SMTP, SES and Postmark, `EmailAddress::with_ascii_domain`, and `MailStreams`,
-  which refuses to start on a mail account of the wrong kind. Nothing queues or
-  sends through the tables yet, and `send` is unchanged. Impact class:
-  `additive`. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-1).
-- **Stops and provider events (additive).** Step 2a of
-  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
-  `underlay-delivery` gains `Delivery`: stops with an owner, provider events applied once,
-  storing and changing hash keys, the purpose list, erasure, `forget_person` and export for
-  messages and stops, and copying stops to and from a product's own table.
-  `underlay-email` gains `PostmarkEvents`, `SesEvents` and `ResendEvents` (`resend`
-  feature), which check and translate webhooks, and `EmailAdapter::stops_since`. Nothing
-  queues or sends yet. Impact class: `additive`. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2a-stops-and-events).
-- **Service mail, queued and sent (additive to the last release).** Step 2b of
-  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
-  `Delivery` gains `queue`, `send_code`, retries, a minute sweep, the restore hold with
-  `release_after_restore`, and the calls that move a product's own outbox across and back.
-  Its `accounts` feature adds `CodeMailer`, which sends the codes of
-  `underlay_auth::accounts`.
-  A product that already pins step 2a must change: `Delivery::start` takes
-  `SendSettings`, `DeliveryProduct` needs `has_template`, `render` and `check`, and
-  `StopCheck` gains `Held`. `underlay-email` gains
-  `SmtpConfig::with_resend_refusing_duplicates`, off by default. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2b-service-mail).
-- **Consent and unsubscribing (additive to the last release).** Step 3 of
-  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
-  `Delivery` gains published wording, `record_consent`, `consent_history`, unsubscribe links
-  and `import_choice`, for choices from an older system. Its `axum` feature adds `one_click`, which
-  follows RFC 8058. Erasure and export cover consent and tokens. `check_stops` answers
-  `NoConsent` until someone has agreed. A product that already pins step 2a or 2b
-  must change: `agreed_again` and `EraseKind::ALL` are gone, and `SendSettings` and
-  `forget_person` take more. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-3-consent-and-unsubscribe).
-- **Payment events, received and stored once (additive).** Step 1 of
-  [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The new
-  `underlay-payments` crate holds the `payment` tables, a schema check, start-up checks
-  for each Stripe account, signature and account checks, the event store and a staff
-  list. The product's own handler still decides what happens to a payment.
-  `underlay-core` gains a `secret` feature for keyed hashes, and `underlay-db` gains
-  `RestoreNumber`; `underlay-delivery` now uses both, with no change for its callers.
-  Impact class: `additive`. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-1).
-- **Payments, refunds and disputes (additive once step 1 is adopted).** Step 2 of
-  [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md).
-  `underlay-payments` now reads each payment from Stripe, records it with its refunds and
-  disputes, and tells the product through `PaymentProduct`. It adds the calls that ask for
-  money once, support actions, import, clearing and exporting a person, and the hold after a
-  restore. `PaymentSettings` gains a required `stage`; `Stage::Receive` keeps step 1's
-  behaviour. A signing secret that is not proved is reported once, not at every start. Apps that
-  use invoices, credit notes or customer credit may not start `Stage::Switch` until the
-  [invoice gate](../docs/knowledge/contracts/062-payment-event-intake.md#invoice-gate) opens. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-2).
-- **Subscriptions (behind a feature).** Step 3 of
-  [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The `subscriptions`
-  feature of `underlay-payments` keeps each subscription as Stripe has it, with its payments, and
-  tells the product through `subscription_changed`. It has its own migration, and the same calls,
-  hold, clearing and export as payments. `underlay-privacy` gains `payments_with_subscriptions`.
-  It brings over no old subscriptions, so `Product::old_subscriptions` is gone: without the feature,
-  a subscription's payment is recorded as unmatched. No app may take real money for a subscription
-  until the invoice gate opens for them. Underlay no longer follows checkout recovery links, so leave
-  them off. Impact class: `additive`, but remove that field. See the
-  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-3).
+- **Message delivery and consent (additive to the last release).**
+  `underlay-delivery` starts on a fresh schema with a versioned purpose list, key rotation,
+  stops and provider events, queued service mail, codes, retries, and a restore hold.
+  It records consent and historical choices and stops, with erasure and export.
+  The `accounts` feature adds `CodeMailer` and `axum` adds RFC 8058 one-click unsubscribe.
+  `underlay-email` adds checked streams, a Postmark adapter and provider event adapters.
+  See the [adoption guide](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery).
+- **Payment events and subscriptions (additive to the last release).**
+  `underlay-payments` verifies and queues Stripe events and applies the current Stripe state
+  through `PaymentProduct`. It provides the payment asking flow, Stripe ID lookup, refunds,
+  disputes, support actions, the restore hold, erasure and export. The optional
+  `subscriptions` feature adds the subscription migration and hook.
+  `underlay-core` adds the `secret` feature, `underlay-db` adds `RestoreNumber`, and
+  `underlay-privacy` adds `payments_with_subscriptions`. Leave Checkout recovery links off.
+  Check the [invoice gate](../docs/knowledge/contracts/062-payment-event-intake.md#invoice-gate)
+  before taking real payments. See the
+  [adoption guide](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events).
 - **A register of personal data, checked against the database (additive).** Step 1 of
   [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
   The new `underlay-privacy` crate holds the `privacy` tables, the register for every
@@ -180,6 +129,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-the-privacy-register-step-1).
 
 ### Breaking
+
+- **Delivery and payments drop the unreleased cutover APIs.** Remove the build and stage
+  settings and supply `PaymentSettings::product`. The original delivery and payment
+  migrations changed in place. Early commit-pin adopters replace those copies and rebuild
+  their disposable databases. See the adoption steps for
+  [delivery](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery) and
+  [payments](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events).
 
 - The compatibility preset constructor was renamed to
   `RenditionConfig::square_thumbnails_128()` in `underlay-storage`, with no

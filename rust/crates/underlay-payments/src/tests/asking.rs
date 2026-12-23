@@ -5,7 +5,7 @@ use serde_json::json;
 
 use super::main_account;
 use super::objects::{applied, intent, invoice, session, with};
-use super::shop::{expected, flags, gbp, kept, order, paid_session, restored, staff, At, Shop};
+use super::shop::{expected, flags, gbp, kept, order, paid_session, restored, staff, Shop};
 use crate::{
     AmountRule, Asked, ObjectKind, PaymentError, PaymentId, PaymentStatus, RecordRef, StripeObject,
 };
@@ -438,7 +438,7 @@ async fn attach_refuses_what_belongs_to_another() {
 
     let other = crate::testing::ScriptedStripe::start().await;
     let name = crate::AccountName::new("other").unwrap();
-    let mut settings = shop.settings_at(At::Switch);
+    let mut settings = shop.settings();
     settings.accounts.push(other.settings(name.clone()));
     shop.restart_with(settings).await;
     let mut tx = shop.pool().begin().await.unwrap();
@@ -467,7 +467,7 @@ async fn attach_refuses_what_belongs_to_another() {
     let body = other.make_event("checkout.session.completed", forged);
     let signature = other.signer().sign(&body);
     shop.payments
-        .receive_with(&name, &signature, &body, shop.old.as_ref())
+        .receive(&name, &signature, &body)
         .await
         .unwrap();
     shop.run_jobs().await;
@@ -492,7 +492,7 @@ async fn after_a_restore_nobody_is_asked_until_staff_say_so() {
         session("cs_1", Some(&forgotten.to_string())),
         json!({ "created": Utc::now().timestamp() }),
     ));
-    let settings = restored(shop.settings_at(At::Switch));
+    let settings = restored(shop.settings());
     shop.restart_with(settings).await;
     shop.run_jobs().await;
     let account = main_account();
@@ -548,7 +548,7 @@ async fn after_a_restore_nobody_is_asked_until_staff_say_so() {
 async fn a_restore_ends_what_was_never_asked_for_at_once() {
     let mut shop = Shop::open().await;
     let id = shop.expect("o1").await;
-    let settings = restored(shop.settings_at(At::Switch));
+    let settings = restored(shop.settings());
     shop.restart_with(settings).await;
     assert_eq!(shop.find_asked(id).await, Asked::Now(PaymentStatus::Ended));
 
@@ -580,5 +580,46 @@ async fn an_invoice_with_no_id_of_ours_is_found_by_its_link() {
         .await;
     shop.run_jobs().await;
     assert_eq!(shop.order("o1").await, (true, 1));
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_empty_shop_records_its_first_payment_and_alerts_on_unmatched_money() {
+    let shop = Shop::open().await;
+    assert!(shop.all().await.is_empty());
+    assert_eq!(super::count(shop.pool(), "platform.job").await, 0);
+
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.pay(id, "cs_1", "pi_1").await;
+    let account = main_account();
+    let find = |stripe_id| shop.payments.payment_by_stripe_id(&account, stripe_id);
+    assert_eq!(find("cs_1").await.unwrap().unwrap().id, id);
+    assert_eq!(find("pi_1").await.unwrap().unwrap().id, id);
+    assert!(find("pi_unknown").await.unwrap().is_none());
+
+    assert_eq!(
+        shop.happen(
+            "payment_intent.succeeded",
+            intent("pi_unknown", "succeeded", 5000)
+        )
+        .await,
+        200,
+    );
+    shop.run_jobs().await;
+    let unmatched = find("pi_unknown").await.unwrap().unwrap();
+    assert_eq!(kept(&unmatched), 5000);
+    assert_eq!(flags(&unmatched), ["unmatched"]);
+    assert_eq!(shop.alerts.take(), ["payments.unmatched"]);
+    let events = shop
+        .payments
+        .list_events(&crate::EventFilter::default(), 10, 0)
+        .await
+        .unwrap();
+    assert!(events.events.iter().any(|event| {
+        event.object_id.as_deref() == Some("pi_unknown")
+            && event.payment_id == Some(unmatched.id.0)
+            && event.status == "applied"
+    }));
     shop.close().await;
 }

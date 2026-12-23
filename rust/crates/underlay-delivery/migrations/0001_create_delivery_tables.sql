@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS delivery.message (
             kind = 'service'
             AND channel = 'email'
             AND inputs IS NULL
-            AND status NOT IN ('queued', 'takeover')
+            AND status <> 'queued'
         )
     ),
     CONSTRAINT message_dedupe_unless_code CHECK (
@@ -260,7 +260,6 @@ CREATE TABLE IF NOT EXISTS delivery.suppression (
     released_at TIMESTAMPTZ,
     released_by UUID,
     release_reason TEXT,
-    import_key TEXT UNIQUE,
     erasure_id UUID REFERENCES delivery.erasure (id),
     CONSTRAINT suppression_person_with_address CHECK (person_id IS NULL OR address IS NOT NULL),
     CONSTRAINT suppression_release_reason CHECK (
@@ -527,7 +526,6 @@ CREATE TABLE IF NOT EXISTS delivery.throttle_claim (
     state TEXT NOT NULL,
     reserved_at TIMESTAMPTZ NOT NULL,
     ends_at TIMESTAMPTZ,
-    import_key TEXT UNIQUE,
     erasure_id UUID REFERENCES delivery.erasure (id),
     CONSTRAINT throttle_claim_hash_pair CHECK (
         (address_hash IS NULL) = (address_key_id IS NULL)

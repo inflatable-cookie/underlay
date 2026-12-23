@@ -179,14 +179,6 @@ async fn a_missing_key_or_secret_fails_before_stripe_is_asked() {
     ] {
         desk.fails(accounts, code, case).await;
     }
-    for kind in ["invoice.paid", "Payout Paid", ""] {
-        let mut settings = settings(vec![with("main", &[SECRET])]);
-        settings.product_kinds.push(kind.into());
-        let error = Payments::start(desk.pool().clone(), settings, desk.alerts.clone())
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), "payments.settings_invalid", "{kind}");
-    }
     assert_eq!(stripe.seen(), Vec::<String>::new());
 
     sqlx::raw_sql("DROP TABLE payment.dispute")

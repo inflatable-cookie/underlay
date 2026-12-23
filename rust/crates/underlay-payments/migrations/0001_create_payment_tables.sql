@@ -200,8 +200,7 @@ CREATE INDEX IF NOT EXISTS dispute_payment_idx ON payment.dispute (payment_id);
 CREATE INDEX IF NOT EXISTS dispute_open_idx
     ON payment.dispute (account_id) WHERE status = 'open';
 
--- `status` says the event is finished, by whichever code handled it.
--- `settled_at` says our own rows include it.
+-- `settled_at` records when our rows include the event, even if the product hook failed.
 CREATE TABLE IF NOT EXISTS payment.provider_event (
     id UUID PRIMARY KEY,
     account_id UUID NOT NULL REFERENCES payment.account (id) ON DELETE RESTRICT,
@@ -237,7 +236,5 @@ CREATE INDEX IF NOT EXISTS provider_event_payment_idx
     ON payment.provider_event (payment_id);
 CREATE INDEX IF NOT EXISTS provider_event_next_idx
     ON payment.provider_event (next_attempt_at) WHERE status = 'received';
-CREATE INDEX IF NOT EXISTS provider_event_unsettled_idx
-    ON payment.provider_event (received_at) WHERE settled_at IS NULL AND status <> 'ignored';
 CREATE INDEX IF NOT EXISTS provider_event_status_idx
     ON payment.provider_event (status, received_at);

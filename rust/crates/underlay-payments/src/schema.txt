@@ -137,7 +137,6 @@ index payment_object (payment_id)
 index provider_event (account_id, object_id)
 index provider_event (next_attempt_at) partial
 index provider_event (payment_id)
-index provider_event (received_at) partial
 index provider_event (status, received_at)
 index refund (account_id) partial
 index refund (payment_id)

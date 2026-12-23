@@ -24,7 +24,7 @@ stored_words! {
         Restore => "restore",
     }
 
-    /// Where an event has got to, whoever handled it.
+    /// Where an event has got to.
     EventStatus {
         Received => "received",
         Applied => "applied",
@@ -38,7 +38,6 @@ stored_words! {
     PaymentSource {
         Expected => "expected",
         Found => "found",
-        Import => "import",
     }
 
     /// Where a payment has got to.

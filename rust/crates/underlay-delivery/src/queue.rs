@@ -10,13 +10,13 @@ use underlay_email::MessageKind;
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
-use crate::delivery::{canonical_all, Build, Delivery, Recipient};
+use crate::delivery::{canonical_all, Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::MAX_LOOKS;
 use crate::jobs::enqueue;
 use crate::keys::LiveKeys;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
-use crate::product::{MessageRef, Template};
+use crate::product::Template;
 use crate::purposes::StoredPurposes;
 use crate::restore::is_forgotten;
 use crate::stops::{erasure_of, lock_erasures, Erasures};
@@ -108,16 +108,6 @@ pub struct Queued {
     pub new: bool,
 }
 
-/// A message found by its key.
-#[derive(sqlx::FromRow)]
-pub(crate) struct Keyed {
-    pub(crate) id: Uuid,
-    pub(crate) status: String,
-    /// Whether it was queued here, and not only copied or claimed by the old code.
-    pub(crate) ours: bool,
-    pub(crate) erasure_id: Option<Uuid>,
-}
-
 impl Delivery {
     /// Queue a service email. It commits or rolls back with the caller's own
     /// change, and is sent once however often the same event is handled.
@@ -132,9 +122,6 @@ impl Delivery {
         conn: &mut PgConnection,
         message: &ServiceMessage,
     ) -> DeliveryResult<Queued> {
-        if self.settings.build == Build::Ready {
-            return Err(DeliveryError::NotSwitched);
-        }
         let entered = enter(conn, Isolation::ReadCommitted).await?;
         let result = self.queue_in(conn, message).await;
         entered.leave(conn, result).await
@@ -155,58 +142,29 @@ impl Delivery {
         }
         let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
         for _ in 0..MAX_LOOKS {
-            let id = match find(conn, &keys, key).await? {
-                Some(known) => {
-                    if !take_over(
-                        conn,
-                        &keys,
-                        known.id,
-                        message,
-                        canonical.as_ref(),
-                        &erasures,
-                    )
-                    .await?
-                    {
-                        return Ok(Queued {
-                            id: known.id,
-                            new: false,
-                        });
-                    }
-                    known.id
-                }
-                None => {
-                    if !erasures.is_empty() {
-                        return Err(DeliveryError::PersonErased);
-                    }
-                    if self.is_too_late(conn, sent).await? {
-                        return Err(DeliveryError::Expired);
-                    }
-                    let status = MessageStatus::Queued;
-                    let new = NewMessage {
-                        key: Some(key),
-                        sent,
-                        canonical: canonical.as_ref(),
-                        template: Some(template),
-                        status,
-                        reason: None,
-                        erasure: None,
-                    };
-                    match new.insert(conn, &keys).await? {
-                        Some(id) => id,
-                        // Another recipient has the same key, and was first.
-                        None => continue,
-                    }
-                }
+            if let Some(id) = find(conn, &keys, key).await? {
+                return Ok(Queued { id, new: false });
+            }
+            if !erasures.is_empty() {
+                return Err(DeliveryError::PersonErased);
+            }
+            if self.is_too_late(conn, sent).await? {
+                return Err(DeliveryError::Expired);
+            }
+            let new = NewMessage {
+                key: Some(key),
+                sent,
+                canonical: canonical.as_ref(),
+                template: Some(template),
+                status: MessageStatus::Queued,
+                reason: None,
+                erasure: None,
+            };
+            // Another recipient may have used the same key first.
+            let Some(id) = new.insert(conn, &keys).await? else {
+                continue;
             };
             enqueue(conn, id, None).await?;
-            let queued = MessageRef {
-                id,
-                purpose: sent.purpose.clone(),
-                person_id: sent.who.person,
-                address: sent.who.address.clone(),
-                template: Some(template.clone()),
-            };
-            self.product.queued(conn, key, &queued).await?;
             return Ok(Queued { id, new: true });
         }
         Err(DeliveryError::Busy)
@@ -264,14 +222,14 @@ pub(crate) async fn erasures_of(
 }
 
 /// Find and lock the message with this key, stored under any hash key.
-pub(crate) async fn find(
+async fn find(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
     key: &str,
-) -> DeliveryResult<Option<Keyed>> {
+) -> DeliveryResult<Option<Uuid>> {
     let lookup = keys.dedupe_lookup(key);
-    Ok(sqlx::query_as(
-        "SELECT id, status, template_key IS NOT NULL AS ours, erasure_id FROM delivery.message
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM delivery.message
          WHERE (dedupe_key_id, dedupe_hash) IN (SELECT * FROM unnest($1::text[], $2::bytea[]))
          ORDER BY id LIMIT 1 FOR NO KEY UPDATE",
     )
@@ -279,43 +237,6 @@ pub(crate) async fn find(
     .bind(&lookup.hashes)
     .fetch_optional(conn)
     .await?)
-}
-
-/// Queue a message that the old code gave up between tries. Its own retry makes the
-/// opposite change to the same row, so only one of them sends.
-async fn take_over(
-    conn: &mut PgConnection,
-    keys: &LiveKeys<'_>,
-    id: Uuid,
-    message: &ServiceMessage,
-    canonical: Option<&CanonicalAddress>,
-    erasures: &[Uuid],
-) -> DeliveryResult<bool> {
-    let ServiceMessage { sent, template, .. } = message;
-    let address = canonical.map(|address| keys.address(address)).transpose()?;
-    let taken = sqlx::query(
-        "UPDATE delivery.message
-         SET status = 'queued', reason = NULL, status_at = clock_timestamp(), not_before = NULL,
-             template_key = $2, template_version = $3, inputs = $4, address = $6,
-             address_hash = $7, address_key_id = $8, expires_at = least(expires_at, $9)
-         WHERE id = $1 AND status = 'takeover' AND erasure_id IS NULL
-             AND person_id IS NOT DISTINCT FROM $5 AND expires_at > clock_timestamp()
-             AND ($10 OR address IS NOT DISTINCT FROM $6)",
-    )
-    .bind(id)
-    .bind(&template.key)
-    .bind(&template.version)
-    .bind(&template.inputs)
-    .bind(sent.who.person)
-    .bind(sent.who.address.as_ref().map(|address| &address.email))
-    .bind(address.as_ref().map(|address| address.hash().as_slice()))
-    .bind(address.as_ref().map(|address| address.key_id()))
-    .bind(sent.expires_at)
-    // An address that was erased since may not come back in another's row.
-    .bind(erasures.is_empty())
-    .execute(conn)
-    .await?;
-    Ok(taken.rows_affected() == 1)
 }
 
 /// A row about to be added.

@@ -8,13 +8,11 @@ mod asking;
 mod checks;
 #[cfg(feature = "subscriptions")]
 mod club;
-mod crashes;
 mod database;
 mod event;
 mod messages;
 mod money;
 mod moves;
-mod moving;
 mod objects;
 mod people;
 mod privacy;
@@ -35,7 +33,6 @@ mod web;
 
 use std::sync::{Arc, Mutex};
 
-use async_trait::async_trait;
 use serde_json::{json, Value};
 use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::{PgConnection, PgPool, SqlSafeStr};
@@ -44,8 +41,8 @@ use underlay_testing::{TestDatabase, TestDbServer};
 
 use crate::testing::ScriptedStripe;
 use crate::{
-    AccountName, AccountSettings, AlertSink, EventHandler, HookError, PaymentAlert,
-    PaymentSettings, PaymentSetupError, Payments, RestoreNumber, Stage, StoredEvent,
+    AccountName, AccountSettings, AlertSink, PaymentAlert, PaymentSettings, PaymentSetupError,
+    Payments, RestoreNumber,
 };
 
 /// Every migration this build needs.
@@ -65,8 +62,7 @@ const PRODUCT_TABLES: &str = "
         occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         user_id UUID, action TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id UUID NOT NULL,
         details JSONB NOT NULL DEFAULT '{}', correlation_id TEXT, ip_address TEXT
-    );
-    CREATE TABLE product.fulfilled (event_id TEXT NOT NULL, kind TEXT NOT NULL);";
+    );";
 
 fn migrator(files: &[&'static str]) -> Migrator {
     let files = files.iter().zip(1..).map(|(sql, version)| {
@@ -96,9 +92,8 @@ fn main_account() -> AccountName {
 fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
     PaymentSettings {
         accounts,
-        stage: Stage::Receive,
+        product: Arc::new(shop::Hook::default()),
         restore_number: RestoreNumber::default(),
-        product_kinds: vec!["payout.paid".into()],
         audit: AuditTable::parse("product.audit_log").unwrap(),
     }
 }
@@ -131,7 +126,9 @@ struct Bench {
 
 impl Bench {
     async fn start() -> Self {
-        let db = database(&[PRODUCT_TABLES, TABLES]).await;
+        let mut files = vec![PRODUCT_TABLES, TABLES];
+        files.extend(shop::JOB_TABLES);
+        let db = database(&files).await;
         let stripe = ScriptedStripe::start().await;
         let alerts = Arc::new(Alerts::default());
         let payments = start(&db, &alerts, vec![stripe.settings(main_account())])
@@ -156,10 +153,10 @@ impl Bench {
     }
 
     /// Deliver a body signed as Stripe signs it.
-    async fn deliver(&self, body: &[u8], handler: &dyn EventHandler) -> u16 {
+    async fn deliver(&self, body: &[u8]) -> u16 {
         let signature = self.stripe.signer().sign(body);
         self.payments
-            .receive_with(&main_account(), &signature, body, handler)
+            .receive(&main_account(), &signature, body)
             .await
             .map_or_else(|error| error.http_status(), |()| 200)
     }
@@ -172,11 +169,6 @@ impl Bench {
         .fetch_all(self.pool())
         .await
         .unwrap()
-    }
-
-    /// How many times the product did its work.
-    async fn fulfilled(&self) -> i64 {
-        count(self.pool(), "product.fulfilled").await
     }
 }
 
@@ -215,37 +207,6 @@ async fn everything_stored(pool: &PgPool) -> Vec<String> {
         rows.extend(found);
     }
     rows
-}
-
-/// The product's old handler. It notes that it did its work.
-#[derive(Default)]
-struct OldHandler {
-    /// Fail after the work, with the customer's details in the cause.
-    fails: bool,
-    /// How long the work takes.
-    takes_ms: u64,
-}
-
-#[async_trait]
-impl EventHandler for OldHandler {
-    async fn handle(
-        &self,
-        conn: &mut PgConnection,
-        event: &StoredEvent,
-        body: &[u8],
-    ) -> Result<(), HookError> {
-        sqlx::query("INSERT INTO product.fulfilled VALUES ($1, $2)")
-            .bind(&event.event_id)
-            .bind(&event.kind)
-            .execute(conn)
-            .await?;
-        tokio::time::sleep(std::time::Duration::from_millis(self.takes_ms)).await;
-        if self.fails {
-            let body = String::from_utf8_lossy(body).into_owned();
-            return Err(HookError::new("stock_unavailable").with_source(body));
-        }
-        Ok(())
-    }
 }
 
 /// Insert a JSON object, so columns left out take their defaults.

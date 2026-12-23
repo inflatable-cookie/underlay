@@ -474,3 +474,57 @@ async fn each_checkout_status_means_what_the_contract_says() {
     }
     shop.close().await;
 }
+
+#[cfg(not(feature = "subscriptions"))]
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn without_the_feature_a_subscriptions_payment_is_unmatched() {
+    let shop = Shop::open().await;
+    shop.stripe.put(intent("pi_1", "succeeded", 900));
+    shop.stripe.put(applied("in_1", "pi_1", "paid"));
+    let bill = with(
+        invoice("in_1", "paid", None),
+        json!({ "parent": { "type": "subscription_details",
+            "subscription_details": { "subscription": "sub_1" } } }),
+    );
+    assert_eq!(shop.happen("invoice.paid", bill).await, 200);
+    shop.run_jobs().await;
+    let first = shop.all().await;
+    assert_eq!(first.len(), 1);
+    let id = first[0].id;
+    assert_eq!(flags(&first[0]), ["unmatched"]);
+
+    assert_eq!(
+        shop.happen("refund.created", refund("re_1", "pi_1", 900, "succeeded"))
+            .await,
+        200
+    );
+    assert_eq!(
+        shop.send("customer.subscription.updated", json!({ "id": "sub_1" }))
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    let after = shop.all().await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, id);
+    assert_eq!(flags(&after[0]), ["unmatched"]);
+    assert_eq!(kept(&after[0]), 0);
+
+    let events = shop.events().await;
+    assert_eq!(events.len(), 3);
+    for event in events {
+        match event.kind.as_str() {
+            "invoice.paid" | "refund.created" => {
+                assert_eq!(event.status, "applied");
+                assert_eq!(event.payment_id, Some(id.0));
+            }
+            "customer.subscription.updated" => {
+                assert_eq!(event.status, "ignored");
+                assert!(event.object_id.is_none() && event.payment_id.is_none());
+            }
+            kind => panic!("unexpected event kind {kind}"),
+        }
+    }
+    shop.close().await;
+}

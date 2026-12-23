@@ -85,9 +85,3 @@ Clearing payment records at the end of their seven years stays off until this is
 because it would lose the Stripe IDs that redaction needs. Nothing needs that clean-up
 before then. If the answer is yes, contract 062 must hand those IDs over before it deletes
 them, and contract 063 gains a step that asks Stripe to redact first.
-
-## Q-013 — May a product go back to its previous build with stops kept only as a hash?
-
-Answer: no. It may go back from Switch to Ready, but not from Ready to the build before it.
-[Moving without losing or repeating](contracts/061-message-delivery-and-consent.md#moving-without-losing-or-repeating)
-owns the rule.

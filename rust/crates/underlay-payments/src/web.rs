@@ -7,7 +7,6 @@ use http_body_util::{BodyExt, Limited};
 
 use crate::error::{PaymentError, PaymentResult};
 use crate::event::MAX_EVENT_BYTES;
-use crate::receive::EventHandler;
 use crate::settings::AccountName;
 use crate::Payments;
 
@@ -19,12 +18,11 @@ use crate::Payments;
 ///
 /// # Errors
 ///
-/// As [`Payments::receive_with`].
+/// As [`Payments::receive`].
 pub async fn receive_request(
     payments: &Payments,
     account: &AccountName,
     request: Request,
-    handler: &dyn EventHandler,
 ) -> PaymentResult<()> {
     let (parts, body) = request.into_parts();
     let mut signatures = parts.headers.get_all("stripe-signature").iter();
@@ -41,9 +39,7 @@ pub async fn receive_request(
         // The connection failed part-way. Stripe sends it again.
         Err(_) => return Err(PaymentError::Unreadable),
     };
-    payments
-        .receive_with(account, signature, &body, handler)
-        .await
+    payments.receive(account, signature, &body).await
 }
 
 impl IntoResponse for PaymentError {

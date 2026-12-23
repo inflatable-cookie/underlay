@@ -3,7 +3,6 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 use underlay_email::{EmailAddress, EmailContent, EventKind, MessageKind};
@@ -11,7 +10,7 @@ use uuid::Uuid;
 
 use crate::error::DeliveryResult;
 use crate::purposes::PurposeList;
-use crate::words::{MessageStatus, SuppressionReason, SuppressionScope, SuppressionSource};
+use crate::words::MessageStatus;
 
 /// What the product supplies. `conn` is the open transaction: do not commit it
 /// or call the network. Add rows, and update only rows the product never locks
@@ -33,27 +32,10 @@ pub trait DeliveryProduct: Send + Sync + 'static {
 
     /// Is it still wanted, and at what address? Reads only; takes no lock.
     ///
-    /// While the product still has a stop table of its own, skip an address that is
-    /// stopped there. The previous build may still be adding to it.
-    ///
     /// Asked just before each attempt, codes included. If `message.address`
     /// is set, answer with that or skip, even for someone with an account: a code may go
     /// to an address they are changing to.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check>;
-
-    /// A message was queued under this key.
-    ///
-    /// While the product still has an outbox of its own, write the key there as
-    /// already sent, over whatever is there, or going back to the previous build
-    /// could repeat the message.
-    async fn queued(
-        &self,
-        _conn: &mut PgConnection,
-        _key: &str,
-        _message: &MessageRef,
-    ) -> DeliveryResult<()> {
-        Ok(())
-    }
 
     /// A provider told us about a message, or a message came to an end.
     ///
@@ -67,20 +49,6 @@ pub trait DeliveryProduct: Send + Sync + 'static {
         _change: &MessageChange,
     ) -> DeliveryResult<()> {
         Ok(())
-    }
-
-    /// A stop was added, or asked for again. While the product still has a stop
-    /// table of its own, write it there too and return that row's key.
-    ///
-    /// Keep one old row for each stop. If the row belongs to another live stop, the
-    /// stop is still added here, and staff are alerted. The same key given to [`Delivery::copy_stops`](crate::Delivery::copy_stops)
-    /// is then known. Return `None` to write nothing.
-    async fn stop_added(
-        &self,
-        _conn: &mut PgConnection,
-        _stop: &StopAdded,
-    ) -> DeliveryResult<Option<String>> {
-        Ok(None)
     }
 
     /// Something staff should look at. It names nobody.
@@ -199,38 +167,6 @@ impl fmt::Debug for MessageChange {
     }
 }
 
-/// A stop that was just added, or moved forward because it was asked for again.
-#[derive(Clone)]
-#[non_exhaustive]
-pub struct StopAdded {
-    pub id: Uuid,
-    /// `None` if the stop may be kept only as a hash, because the person may have
-    /// been deleted. Do not store an address for it from anywhere else.
-    pub address: Option<EmailAddress>,
-    pub scope: SuppressionScope,
-    pub reason: SuppressionReason,
-    pub source: SuppressionSource,
-    pub person_id: Option<Uuid>,
-    pub stopped_at: DateTime<Utc>,
-    /// The product's own row for this stop, if it is known. Move that one forward
-    /// instead of adding another.
-    pub old_key: Option<String>,
-    /// It was already there, and was asked for again.
-    pub repeated: bool,
-}
-
-impl fmt::Debug for StopAdded {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StopAdded")
-            .field("id", &self.id)
-            .field("scope", &self.scope)
-            .field("reason", &self.reason)
-            .field("source", &self.source)
-            .field("repeated", &self.repeated)
-            .finish_non_exhaustive()
-    }
-}
-
 /// Something staff should look at.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -241,10 +177,6 @@ pub enum DeliveryAlert {
     /// The same event came twice with different content. The second was ignored.
     #[error("{provider} sent an event again with different content")]
     EventConflict { provider: &'static str },
-    /// The product's old table has one row for two stops, so lifting one of them
-    /// there may leave the wrong one. Staff should compare the two tables.
-    #[error("stop {stop} shares its row in the old table with another stop")]
-    OldRowShared { stop: Uuid },
     /// The provider refuses our credentials or settings. Nothing is lost: messages
     /// wait, and one a minute goes through as a test. Codes fail until it passes.
     #[error("{provider} stream {stream:?} is paused: {reason}")]
@@ -264,7 +196,6 @@ impl DeliveryAlert {
         match self {
             Self::KeysWrong { .. } => "delivery.keys_wrong",
             Self::EventConflict { .. } => "delivery.event_conflict",
-            Self::OldRowShared { .. } => "delivery.old_row_shared",
             Self::StreamPaused { .. } => "delivery.stream_paused",
             Self::ProviderBlocked { .. } => "delivery.provider_blocked",
         }

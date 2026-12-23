@@ -7,7 +7,7 @@ use crate::address::CanonicalAddress;
 use crate::delivery::{begin, once_more, Delivery};
 use crate::error::DeliveryResult;
 use crate::locks::{enter, lock_addresses, Isolation};
-use crate::stops::{keep, lifted_since, lock_erasures, At, Erasures, LiftOf, NewStop, MERGED};
+use crate::stops::{keep, lifted_since, lock_erasures, At, Erasures, LiftOf, NewStop};
 use crate::words::{SuppressionReason, SuppressionScope, SuppressionSource};
 
 /// How far before the backup to look, in case a stop was on its way.
@@ -97,17 +97,7 @@ impl Delivery {
         lock_addresses(&mut tx, [address]).await?;
         let lookup = keys.address_lookup([address]);
         let scopes = [scope.to_string()];
-        if lifted_since(
-            &mut tx,
-            &lookup,
-            &scopes,
-            reason,
-            LiftOf::Anyone,
-            stop.at,
-            &[MERGED],
-        )
-        .await?
-        {
+        if lifted_since(&mut tx, &lookup, &scopes, reason, LiftOf::Anyone, stop.at).await? {
             return Ok(false);
         }
         let erased = Erasures::given(&mut tx, &lookup).await?;
@@ -125,7 +115,6 @@ impl Delivery {
                 erasure: erased.owner(reason),
                 message: None,
                 stopped_at: Some(stop.at),
-                import_key: None,
             },
         )
         .await?;

@@ -140,7 +140,7 @@ impl Delivery {
         }
         if let Some((address, canonical)) = &recipient {
             if let Some(stop) = stop_for(event, address, canonical, message.as_ref(), &erased) {
-                self.add_stop(conn, &keys, &stop).await?;
+                crate::stops::keep(conn, &keys, &stop).await?;
             }
         }
         let mut alert = None;
@@ -521,7 +521,6 @@ fn stop_for<'a>(
         erasure,
         message: live.map(|live| live.id),
         stopped_at: None,
-        import_key: None,
     })
 }
 
@@ -531,7 +530,7 @@ fn next(from: MessageStatus, event: EventKind) -> Option<MessageStatus> {
     // An event before the send is recorded settles the message, and cancels a
     // retry that was waiting.
     let place = match from {
-        S::Queued | S::Sending | S::Takeover | S::OldSender | S::Unknown | S::Failed => 0,
+        S::Queued | S::Sending | S::Unknown | S::Failed => 0,
         S::Sent => 1,
         S::Delivered => 2,
         S::Bounced => 3,

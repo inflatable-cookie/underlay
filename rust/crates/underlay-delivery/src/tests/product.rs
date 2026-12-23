@@ -1,5 +1,4 @@
-//! An invented product, with the previous build's tables and a stop table of its
-//! own beside the new schema.
+//! An invented product and provider for the delivery tests.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,24 +24,17 @@ use super::consent::publish;
 use super::database::{database, insert, PREVIOUS};
 use super::{canonical, held};
 use crate::{
-    Build, Channel, Check, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult,
+    Channel, Check, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult,
     EventKind, HashKeys, MessageChange, MessageRef, Purpose, PurposeList, PurposeRule,
-    PurposeShape, RestoreNumber, SendSettings, StopAdded, StopCheck, Template, UnsubscribeSettings,
+    PurposeShape, RestoreNumber, SendSettings, StopCheck, Template, UnsubscribeSettings,
     DELIVERY_TABLES_SQL,
 };
 
-/// Made-up rows from before the new schema existed.
-const OLD_DATA: &str = "
+/// Accounts for the delivery fixtures.
+const PEOPLE: &str = "
     INSERT INTO auth.users (id, email)
     VALUES ('00000000-0000-0000-0000-0000000000a1', 'ann@example.com'),
-           ('00000000-0000-0000-0000-0000000000b0', 'bo@example.com');
-    CREATE TABLE public.acme_stop (
-        id TEXT PRIMARY KEY DEFAULT gen_random_uuid()::text,
-        address TEXT NOT NULL, scope TEXT NOT NULL, reason TEXT NOT NULL, person_id UUID,
-        stopped_at TIMESTAMPTZ NOT NULL, lifted_at TIMESTAMPTZ);
-    CREATE TABLE public.acme_outbox (
-        key TEXT PRIMARY KEY, person_id UUID NOT NULL, state TEXT NOT NULL,
-        happened_at TIMESTAMPTZ NOT NULL DEFAULT now());";
+           ('00000000-0000-0000-0000-0000000000b0', 'bo@example.com');";
 
 /// Where the links in optional mail go.
 pub(super) const LINK: &str = "https://acme.example/unsubscribe/";
@@ -52,10 +44,7 @@ pub(super) const BO: Uuid = Uuid::from_u128(0xb0);
 
 pub(super) struct Acme {
     pub(super) list: PurposeList,
-    pub(super) writes_old_table: bool,
     pub(super) fails: AtomicBool,
-    /// The old table has one row for each address.
-    pub(super) one_row: bool,
     /// Why nothing is wanted any more.
     pub(super) unwanted: Mutex<Option<&'static str>>,
     pub(super) no_template: AtomicBool,
@@ -68,12 +57,10 @@ pub(super) struct Acme {
 }
 
 impl Acme {
-    pub(super) fn new(writes_old_table: bool) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             list: purposes(1),
-            writes_old_table,
             fails: AtomicBool::new(false),
-            one_row: false,
             unwanted: Mutex::default(),
             no_template: AtomicBool::new(false),
             slow: Mutex::default(),
@@ -133,26 +120,6 @@ impl DeliveryProduct for Acme {
         })
     }
 
-    async fn queued(
-        &self,
-        conn: &mut PgConnection,
-        key: &str,
-        _: &MessageRef,
-    ) -> DeliveryResult<()> {
-        sqlx::query("UPDATE public.acme_outbox SET state = 'sent' WHERE key = $1")
-            .bind(key)
-            .execute(&mut *conn)
-            .await?;
-        sqlx::query(
-            "INSERT INTO public.acme_outbox (key, person_id, state)
-             VALUES ($1, gen_random_uuid(), 'sent') ON CONFLICT DO NOTHING",
-        )
-        .bind(key)
-        .execute(conn)
-        .await?;
-        Ok(())
-    }
-
     async fn changed(&self, _: &mut PgConnection, change: &MessageChange) -> DeliveryResult<()> {
         if self.fails.load(Ordering::Relaxed) {
             return Err(DeliveryError::product("the campaign screen is broken"));
@@ -161,36 +128,6 @@ impl DeliveryProduct for Acme {
         assert_ne!(says, "panic", "no such message");
         self.changes.lock().unwrap().push(change.clone());
         Ok(())
-    }
-
-    async fn stop_added(
-        &self,
-        conn: &mut PgConnection,
-        stop: &StopAdded,
-    ) -> DeliveryResult<Option<String>> {
-        let Some(address) = stop.address.as_ref().filter(|_| self.writes_old_table) else {
-            return Ok(None);
-        };
-        Ok(Some(
-            sqlx::query_scalar(
-                "INSERT INTO public.acme_stop (id, address, scope, reason, person_id, stopped_at)
-                 VALUES (coalesce($1, gen_random_uuid()::text), $2, $3, $4, $5, $6)
-                 ON CONFLICT (id) DO UPDATE SET stopped_at = excluded.stopped_at
-                 RETURNING id",
-            )
-            .bind(
-                stop.old_key
-                    .clone()
-                    .or(self.one_row.then(|| address.email.clone())),
-            )
-            .bind(&address.email)
-            .bind(stop.scope.to_string())
-            .bind(stop.reason.as_str())
-            .bind(stop.person_id)
-            .bind(stop.stopped_at)
-            .fetch_one(conn)
-            .await?,
-        ))
     }
 
     fn alert(&self, alert: &DeliveryAlert) {
@@ -299,16 +236,15 @@ pub(super) struct Bench {
     pub(super) delivery: Delivery,
 }
 
-pub(super) fn settings(build: Build, restore: i32) -> SendSettings {
+pub(super) fn settings(restore: i32) -> SendSettings {
     SendSettings {
         restore: RestoreNumber::new(restore).unwrap(),
-        build,
         unsubscribe: Some(UnsubscribeSettings::new(vec![b'u'; 32], LINK).unwrap()),
         shutdown: ShutdownController::new().receiver(),
     }
 }
 
-/// A process that has not switched, with a provider of its own.
+/// A process with a provider of its own.
 pub(super) async fn started(
     pool: &PgPool,
     keys: HashKeys,
@@ -319,7 +255,7 @@ pub(super) async fn started(
         stops: Some(stops),
         ..Provider::default()
     });
-    started_with(pool, keys, acme, provider, settings(Build::Ready, 0)).await
+    started_with(pool, keys, acme, provider, settings(0)).await
 }
 
 pub(super) async fn started_with(
@@ -335,39 +271,28 @@ pub(super) async fn started_with(
     Delivery::start(pool.clone(), keys, mail.streams, acme, settings).await
 }
 
-/// The previous build's data, then the new schema, then a started process.
+/// A fresh delivery schema, with accounts to send to.
 pub(super) async fn bench() -> Bench {
-    bench_with(Acme::new(false)).await
+    bench_with(Acme::new()).await
 }
 
 pub(super) async fn bench_with(acme: Acme) -> Bench {
-    let bench = unmoved(acme, Build::Ready).await;
-    bench
-        .run("INSERT INTO delivery.marker VALUES ('copied:2b', '', now())")
-        .await;
-    let delivery = bench.process(Build::Switch, 0).await;
+    let bench = fresh(acme, settings(0)).await;
     publish(&bench, "news", 1).await;
     publish(&bench, "offers", 1).await;
-    Bench { delivery, ..bench }
+    bench
 }
 
-/// The same before the final copy.
-pub(super) async fn unmoved(acme: Acme, build: Build) -> Bench {
+pub(super) async fn fresh(acme: Acme, how: SendSettings) -> Bench {
     let files: Vec<_> = PREVIOUS
         .into_iter()
-        .chain([OLD_DATA, DELIVERY_TABLES_SQL])
+        .chain([PEOPLE, DELIVERY_TABLES_SQL])
         .collect();
     let db = database(&files).await;
     let (acme, provider) = (Arc::new(acme), Arc::new(Provider::default()));
-    let delivery = started_with(
-        db.pool(),
-        held(None),
-        acme.clone(),
-        provider.clone(),
-        settings(build, 0),
-    )
-    .await
-    .unwrap();
+    let delivery = started_with(db.pool(), held(None), acme.clone(), provider.clone(), how)
+        .await
+        .unwrap();
     Bench {
         db,
         acme,
@@ -378,13 +303,13 @@ pub(super) async fn unmoved(acme: Acme, build: Build) -> Bench {
 
 impl Bench {
     /// Another process of the same product, with the same provider.
-    pub(super) async fn process(&self, build: Build, restore: i32) -> Delivery {
+    pub(super) async fn process(&self, restore: i32) -> Delivery {
         started_with(
             self.pool(),
             held(None),
             self.acme.clone(),
             self.provider.clone(),
-            settings(build, restore),
+            settings(restore),
         )
         .await
         .unwrap()
