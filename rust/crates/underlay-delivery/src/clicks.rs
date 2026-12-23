@@ -232,8 +232,8 @@ impl Delivery {
 
     async fn count(&self, message: Uuid, link: &str) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
-        // Postgres must stop waiting too, or the connection stays busy.
-        sqlx::query("SELECT set_config('lock_timeout', $1, TRUE)")
+        // Postgres must stop too, or the connection stays busy.
+        sqlx::query("SELECT set_config('statement_timeout', $1, TRUE)")
             .bind(format!("{}ms", COUNT_TIME.as_millis()))
             .execute(&mut *tx)
             .await?;

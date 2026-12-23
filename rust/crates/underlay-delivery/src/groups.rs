@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection};
-use underlay_email::{DeliveryOutcome, EmailAddress, MessageKind};
+use underlay_email::{DeliveryOutcome, EmailAddress, MessageKind, OutcomeReason};
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
@@ -32,6 +32,9 @@ const SLICE_ROWS: i64 = 100;
 /// How long a group waits after `try_later`, unless the provider says.
 const SLOW_DOWN: Duration = Duration::from_secs(30);
 const LONGEST_SLOW_DOWN: Duration = Duration::from_secs(60);
+/// One mailbox can answer `try_later` for itself alone. This many in a row is the
+/// provider.
+const BUSY_IN_A_ROW: u32 = 3;
 
 /// An optional email to queue as part of a group. A service message is another type,
 /// and does not fit:
@@ -160,6 +163,9 @@ impl Delivery {
     /// `group` is the product's own ID for it, such as the campaign's. Who may be sent
     /// this, and at what address, is checked again just before each message goes.
     ///
+    /// Queue one part in a transaction, before any other call here, `lock_recipients`
+    /// too. It takes those locks itself, in an order that keeps nobody waiting.
+    ///
     /// # Errors
     ///
     /// Nothing was queued. `GroupCancelled`: queue no more parts. `Expired`: the
@@ -203,6 +209,9 @@ impl Delivery {
         }
 
         let keys = self.live_keys(conn).await?;
+        // Before the people. Waiting here for another part must not hold up a code to
+        // anyone in this one.
+        let cancelled = lock_group(conn, group).await?;
         lock_people(conn, usable.iter().filter_map(|(m, _)| m.sent.who.person)).await?;
         lock_addresses(conn, usable.iter().filter_map(|(_, a)| a.as_ref())).await?;
         let purposes = StoredPurposes::read(conn).await?;
@@ -210,7 +219,7 @@ impl Delivery {
             self.purposes
                 .for_email(&purposes, &message.sent.purpose, kind)?;
         }
-        if lock_group(conn, group).await? {
+        if cancelled {
             return Err(DeliveryError::GroupCancelled);
         }
         for (message, canonical) in &usable {
@@ -363,6 +372,7 @@ impl Delivery {
         .await?;
         let mut tried = Vec::new();
         let mut wait = Duration::ZERO;
+        let mut busy = 0;
         for id in due {
             // The first always gets its turn, or a busy queue would stop the group.
             let over = !tried.is_empty()
@@ -372,14 +382,23 @@ impl Delivery {
             }
             tried.push(id);
             match caught(self.send_queued(id)).await {
-                Ok(Some(DeliveryOutcome::TryLater { wait: asked, .. })) => {
-                    wait = asked.unwrap_or(SLOW_DOWN).min(LONGEST_SLOW_DOWN);
-                    break;
+                Ok(Some(DeliveryOutcome::TryLater {
+                    reason,
+                    wait: asked,
+                })) => {
+                    busy += 1;
+                    if asked.is_some()
+                        || reason == OutcomeReason::RateLimited
+                        || busy == BUSY_IN_A_ROW
+                    {
+                        wait = asked.unwrap_or(SLOW_DOWN).min(LONGEST_SLOW_DOWN);
+                        break;
+                    }
                 }
                 // The sweep sends one message a minute to test a paused stream.
                 Ok(Some(DeliveryOutcome::NotReady { .. })) => return Ok(()),
                 Ok(None) if self.optional_is_paused().await? => return Ok(()),
-                Ok(_) => {}
+                Ok(_) => busy = 0,
                 Err(error) => {
                     // It stays queued. One message must not keep the others back.
                     tracing::warn!(message_id = %id, %error, "a message was not sent");

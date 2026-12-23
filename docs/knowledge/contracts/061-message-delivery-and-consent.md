@@ -377,10 +377,11 @@ app would add `on_behalf_of`.
 | `created_at`, `expires_at`, `first_used_at` | time | No; no; yes | |
 | `erasure_id` | `UUID` | Yes | |
 
-The token is derived from a secret, the message ID, the person, the purpose and the
-address, so rendering again gives the same link and only the hash is stored. It is looked
-up by that hash, so changing the secret leaves links already sent working. The row names the person and the address it was
-sent to, so it still works after they change address. It can stop one purpose and
+Only the token's hash is stored, and it is looked up by that, so changing the secret leaves
+links already sent working. For a queued message the token comes from the secret and the
+message ID, so every try has the same link. `unsubscribe_link` also uses the person, the
+purpose and the address. The row names the person and the address of the latest try, so it
+still works after they change address. It can stop one purpose and
 do nothing else.
 
 Grows by: a wider choice, such as "stop everything", is a new `purpose` value.
@@ -430,11 +431,12 @@ each other for good. Take locks in this order, and skip what a call does not nee
    Then [contract 062's locks](062-payment-event-intake.md#locks), if payments are in the
    same transaction.
 2. The key lock, shared.
-3. Person locks.
-4. Address locks.
-5. The erasure or group row.
-6. Message rows, by ID.
-7. Rows that belong to those.
+3. A group's row.
+4. Person locks.
+5. Address locks.
+6. The erasure row.
+7. Message rows, by ID.
+8. Rows that belong to those.
 
 - Key, person and address locks are transaction-level advisory locks. Several of one sort
   are taken in order of lock number.
@@ -465,8 +467,11 @@ each other for good. Take locks in this order, and skip what a call does not nee
   It may repeat one stored under another key. Agreeing, releasing and rehashing handle
   every match under every key.
 - **Several people or addresses in one transaction.** The product calls `lock_recipients`
-  with all of them before the first other call. It takes the key lock and every person and address lock. A group takes at most 200 messages a transaction,
-  which keeps its locks few and short.
+  with all of them before the first other call. It takes the key lock and every person and address lock.
+- **Groups.** `queue_group` takes at most 200 messages, which keeps its locks few and short.
+  It waits for the group's row before it takes any person, so a part that waits holds up no
+  code. So it is the first call here in its transaction, once, and not after
+  `lock_recipients`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
   add rows, and update only rows the product never locks before calling Underlay.
 - **Waiting is limited** to 5 seconds. A queued message then stays queued and is tried
@@ -666,10 +671,12 @@ message ID. A group has one lower-priority job. It works through due messages fo
 seconds, stops early if a single message's job is waiting, and then queues its successor.
 A large campaign therefore cannot hold up a receipt. Codes use no job at all.
 
-A group's job also stops when the provider says `try_later`. Its successor waits as long
-as the provider asked, or 30 seconds, and never more than a minute. If nothing it tried
+A group's job also stops when the provider names a wait or a rate limit, or says
+`try_later` three times in a row. Once or twice may be one full mailbox. Its successor waits
+as long as the provider asked, or 30 seconds, and never more than a minute. If nothing it tried
 could be sent, it queues no successor. The sweep makes a job for any group that has a due
-message and no job, so a lost one costs about a minute.
+message and no job, so a lost one costs about a minute. If its worker died in the middle, it
+costs up to six, because only then is it known not to be running.
 
 **Whose clock.** Everything that is due, expires or is compared with a stop uses the
 database's clock, including when a job may be claimed. Click links end by the server's
@@ -1006,11 +1013,12 @@ still accepted.
 3. Look at what [cannot be recovered](#what-is-lost) and decide.
 
 **Releasing** is per kind, so codes can start before newsletters. `release_after_restore`
-sets the marker, under the exclusive [key lock](#locks) so that no `queue` is half-way
-through. In the same transaction every message of that kind in `queued` or `sending`
-becomes `unknown` with reason `restored`, because it may have
-gone out already. That includes messages queued during the hold, so keep it short. From
-then on `queue` refuses anything of that kind that happened before the marker's `set_at`
+ends every message of that kind in `queued` or `sending` as `unknown` with reason
+`restored`, because it may have gone out already. That includes messages queued during the
+hold, so keep it short. One call ends at most 200, and the product commits and calls again
+until it says `finished`. Only the last call takes the exclusive [key lock](#locks), so that
+no `queue` is half-way through, and sets the marker. Until then that kind stays held. So a
+large campaign's release does not keep codes waiting. From then on `queue` refuses anything of that kind that happened before the marker's `set_at`
 with `expired`, so replayed events cannot send again either. At restore number 0 nothing
 has been restored, so there is no such limit. Staff can send a new message with a new key.
 
@@ -1173,7 +1181,7 @@ impl Delivery {
     /// Optional mail needs `accepted`: what `recover_stops` could not read.
     pub async fn release_after_restore(&self, conn: &mut PgConnection,
         kind: MessageKind, accepted: Option<&RecoveredStops>)
-        -> DeliveryResult<u64>;
+        -> DeliveryResult<RestoreRelease>; // how many it closed, and whether it finished
 
     /// The jobs that send, and the task that sweeps every minute.
     pub fn register_jobs(&self, registry: &mut JobRegistry);

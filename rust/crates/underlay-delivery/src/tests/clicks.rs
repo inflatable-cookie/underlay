@@ -18,6 +18,8 @@ use crate::{
 
 const NEWS: &str = "newsletter";
 const GROUP: Uuid = Uuid::from_u128(0x90);
+const SLOW: &str = "pg_stat_activity WHERE datname = current_database()
+    AND wait_event = 'PgSleep'";
 
 fn secret(letter: u8) -> ClickSettings {
     ClickSettings::new(vec![letter; 32], CLICK).unwrap()
@@ -251,6 +253,13 @@ async fn a_link_still_works_when_counting_fails() {
     let started = Instant::now();
     assert_eq!(bench.delivery.click(&link).await.unwrap(), SHOP);
     assert!(started.elapsed() < Duration::from_secs(2));
+    // Postgres gives up as well, though the message is still held.
+    let busy = "pg_stat_activity WHERE datname = current_database() AND state = 'active'
+        AND query LIKE 'INSERT INTO delivery.click%'";
+    while bench.count(busy).await > 0 {
+        assert!(started.elapsed() < Duration::from_secs(4), "still busy");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     tx.rollback().await.unwrap();
 
     bench.run("ALTER TABLE delivery.click RENAME TO away").await;
@@ -316,16 +325,42 @@ async fn a_deleted_persons_clicks_go_and_none_comes_back() {
         .iter()
         .all(|row| row.table != "click"));
 
+    // A click that has read the message, and is not stored yet, when they are deleted.
+    clear(&bench).await;
+    bench.run(FORGET_CONSENT).await;
+    let forget_all = "DELETE FROM delivery.unsubscribe_token; DELETE FROM delivery.erasure_kind;
+        DELETE FROM delivery.erasure";
+    bench.run(forget_all).await;
+    let [(_, link), _] = sent(&bench).await;
+    bench
+        .run(
+            "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$;
+             CREATE TRIGGER slow BEFORE INSERT ON delivery.click
+                 FOR EACH ROW EXECUTE FUNCTION slow()",
+        )
+        .await;
+    let forget = async {
+        while bench.count(SLOW).await == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let _ = committed!(bench, |conn| bench
+            .delivery
+            .forget_person(conn, id, &who, None))
+        .unwrap();
+    };
+    let (clicked, ()) = tokio::join!(bench.delivery.click(&link), forget);
+    assert_eq!(clicked.unwrap(), SHOP);
+    assert_eq!(stored(&bench).await, []);
+    bench
+        .run("DROP TRIGGER slow ON delivery.click; DROP FUNCTION slow()")
+        .await;
+
     // Clicks that meet a deletion.
     for round in 0..20_u32 {
         clear(&bench).await;
         bench.run(FORGET_CONSENT).await;
-        bench
-            .run(
-                "DELETE FROM delivery.unsubscribe_token; DELETE FROM delivery.erasure_kind;
-                  DELETE FROM delivery.erasure",
-            )
-            .await;
+        bench.run(forget_all).await;
         let [(_, link), _] = sent(&bench).await;
         let forget = async {
             tokio::time::sleep(Duration::from_micros(u64::from(round) * 200)).await;

@@ -109,7 +109,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   sends it with the consent, stop and unsubscribe rules. `SendSettings::clicks` and
   `MessageLinks::click` make signed click links, which `click` and `follow_click` count and
   follow. Clicks are part of erasure and export. `DeliveryProduct::render` takes the
-  message's links, and `SendSettings` has a new field. There is no new migration. See the
+  message's links, and `SendSettings` has a new field. `release_after_restore` ends at most
+  200 messages a call: repeat it until `finished`. There is no new migration. See the
   [adoption steps](../docs/guides/190-upgrade-compatibility.md#campaigns).
 - **Message delivery and consent (additive to the last release).**
   `underlay-delivery` starts on a fresh schema with a versioned purpose list, key rotation,
@@ -155,7 +156,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 ### Changed
 
 - `underlay-jobs` claims a job when it is due by the database's clock, and dates claims and
-  retries by it too. A worker whose clock ran behind used to leave due jobs waiting, and one
+  retries by it too. The scheduler decides by it as well. A worker whose clock ran behind used to leave due jobs waiting, and one
   ahead ran them early.
 - `MailStreams::start` compares senders as they are sent, so two that differ only in
   spaces or case count as one. The SES adapter blames the sender for "not verified" only

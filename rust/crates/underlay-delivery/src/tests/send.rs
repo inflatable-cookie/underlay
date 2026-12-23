@@ -77,7 +77,7 @@ pub(super) async fn queue(bench: &Bench, key: &str) -> Uuid {
     queued.unwrap().id
 }
 
-fn code(person: Option<Uuid>, to: &str) -> CodeMessage {
+pub(super) fn code(person: Option<Uuid>, to: &str) -> CodeMessage {
     let content = EmailContent::new("Your code", format!("Your code is {CODE}")).unwrap();
     let ends_at = Utc::now() + TimeDelta::minutes(10);
     CodeMessage::new("sign_in", person, address(to), content, ends_at)
@@ -1057,7 +1057,9 @@ async fn an_unclear_answer_is_repeated_only_where_the_provider_refuses_a_second_
 
 async fn release(conn: &mut PgConnection, delivery: &Delivery) -> DeliveryResult<u64> {
     let kind = MessageKind::Service;
-    delivery.release_after_restore(conn, kind, None).await
+    let released = delivery.release_after_restore(conn, kind, None).await?;
+    assert!(released.finished);
+    Ok(released.closed)
 }
 
 #[tokio::test]
@@ -1148,12 +1150,12 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
     .unwrap_err();
     assert_eq!(error.code(), "delivery.losses_not_accepted");
     let lost = restored.recover_stops(Utc::now()).await.unwrap();
-    committed!(bench, |conn| restored.release_after_restore(
+    let released = committed!(bench, |conn| restored.release_after_restore(
         conn,
         optional,
         Some(&lost)
-    ))
-    .unwrap();
+    ));
+    assert!(released.unwrap().finished);
     let check = committed!(bench, |conn| restored.check_stops(conn, &who, "offers")).unwrap();
     assert_eq!(check, crate::StopCheck::Clear);
     bench.done().await;

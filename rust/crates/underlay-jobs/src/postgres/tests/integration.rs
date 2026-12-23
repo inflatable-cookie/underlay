@@ -267,9 +267,94 @@ async fn the_databases_clock_says_what_is_due() {
                 .await
                 .expect("clear");
         }
+        if wait == "0 minutes" {
+            retries_heartbeats_and_schedules_use_it(&pool, &repo, skew).await;
+        }
         pool.close().await;
         db.cleanup().await.expect("drop");
     }
+}
+
+async fn retries_heartbeats_and_schedules_use_it(pool: &PgPool, repo: &JobRepository, skew: &str) {
+    // A retry is due after its delay, and not before.
+    let config = JobConfig::new().with_max_attempts(3).with_fixed_backoff(60);
+    let id = repo
+        .create("due", json!({}), &config)
+        .await
+        .expect("create");
+    let types = ["due".to_string()];
+    let job = repo.fetch_next(&types).await.expect("claim").expect("job");
+    repo.mark_failed(&job, "no", &config, false)
+        .await
+        .expect("fail");
+    let wait: f64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM scheduled_for - clock_timestamp())::float8 FROM platform.job",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("wait");
+    assert!((40.0..=80.0).contains(&wait), "{skew} ahead: {wait}");
+
+    // Recovery leaves a worker that is alive, and frees the job of one that is not.
+    for (age, status) in [("0 seconds", "running"), ("1 minute", "pending")] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE platform.job SET status = 'running', attempts = 1, claimed_by = 'w',
+                 claimed_at = clock_timestamp(), last_error = $1,
+                 heartbeat_at = clock_timestamp() - interval '{age}'"
+        )))
+        .bind("timed worker claim; recoverable if interrupted")
+        .execute(pool)
+        .await
+        .expect("beat");
+        repo.reset_stalled(id).await.expect("reset");
+        let found: String = sqlx::query_scalar("SELECT status FROM platform.job")
+            .fetch_one(pool)
+            .await
+            .expect("status");
+        assert_eq!(found, status, "{skew} ahead, heartbeat {age} old");
+    }
+
+    // A task that has just been scheduled is not scheduled again, and one that is due is.
+    let scheduler = Scheduler::new(
+        JobRepository::new(pool.clone()),
+        ScheduledTaskRepository::new(pool.clone()),
+    );
+    scheduler
+        .register_tasks(&[ScheduledTaskDefinition {
+            name: "often",
+            job_type: "often",
+            schedule: "0 0 0 * * *",
+            payload: json!({}),
+            config: JobConfig::new(),
+        }])
+        .await
+        .expect("register");
+    for (last, jobs) in [("6 minutes", 1_i64), ("0 minutes", 0)] {
+        // Its only time each day is three minutes ago by the database's clock.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE platform.scheduled_task SET
+                 schedule = to_char((clock_timestamp() - interval '3 minutes') AT TIME ZONE 'UTC',
+                     'FMSS FMMI FMHH24') || ' * * *',
+                 last_scheduled_at = clock_timestamp() - interval '{last}'"
+        )))
+        .execute(pool)
+        .await
+        .expect("due");
+        sqlx::query("DELETE FROM platform.job")
+            .execute(pool)
+            .await
+            .expect("clear");
+        scheduler.tick().await.expect("tick");
+        let made: i64 = sqlx::query_scalar("SELECT count(*) FROM platform.job")
+            .fetch_one(pool)
+            .await
+            .expect("count");
+        assert_eq!(made, jobs, "{skew} ahead, last scheduled {last} ago");
+    }
+    sqlx::query("DELETE FROM platform.job")
+        .execute(pool)
+        .await
+        .expect("clear");
 }
 
 async fn outbox_timeout_leaves_event_available(pool: &PgPool) {

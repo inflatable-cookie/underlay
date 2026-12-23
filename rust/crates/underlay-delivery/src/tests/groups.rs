@@ -16,11 +16,12 @@ use super::held;
 use super::product::{
     accepted, address, bench, committed, settings, started_with, Act, Bench, ANN, BO, LINK,
 };
-use super::send::{clear, not_ready, receipt, refused, try_later, unknown};
+use super::send::{clear, code, not_ready, receipt, refused, try_later, unknown};
 use super::stops::suppress;
 use crate::{
-    Delivery, DeliveryError, DeliveryResult, GroupCounts, GroupQueued, MessageKind, MessageStatus,
-    OptionalMessage, Recipient, Stop, StopOwner, Subject, SuppressionSource, Template,
+    CodeOutcome, Delivery, DeliveryError, DeliveryResult, GroupCounts, GroupQueued, MessageKind,
+    MessageStatus, OptionalMessage, Recipient, Stop, StopOwner, Subject, SuppressionSource,
+    Template,
 };
 
 const NEWS: &str = "newsletter";
@@ -548,6 +549,23 @@ async fn a_campaign_lets_a_receipt_go_first_and_slows_down_when_asked() {
         assert_eq!(bench.provider.sent(), 9);
     }
 
+    // One full mailbox does not hold the others back. Three in a row is the provider.
+    let busy = || DeliveryOutcome::TryLater {
+        reason: OutcomeReason::ProviderBusy,
+        wait: None,
+    };
+    let fine = || accepted("fine");
+    for (answers, sent) in [
+        (vec![busy(), busy(), fine(), busy(), busy()], 8),
+        (vec![fine(), busy(), busy(), busy()], 4),
+    ] {
+        clear(&bench).await;
+        queue(&bench, &who).await;
+        bench.provider.will(answers);
+        bench.delivery.send_group(GROUP, Uuid::nil()).await.unwrap();
+        assert_eq!(bench.provider.sent(), sent);
+    }
+
     // A broken newsletter sender stops no receipt, and gets one test a minute.
     clear(&bench).await;
     queue(&bench, &who).await;
@@ -708,7 +726,8 @@ async fn a_restore_holds_a_campaign_and_repeats_none_of_it() {
         kind,
         Some(&found)
     ));
-    assert_eq!(closed.unwrap(), 3);
+    let closed = closed.unwrap();
+    assert_eq!((closed.closed, closed.finished), (3, true));
     assert_eq!(counts(&bench).await.of(MessageStatus::Unknown), 3);
     // The same campaign queued again, as if its rows had been lost.
     let part = OptionalMessage::new(
@@ -722,6 +741,93 @@ async fn a_restore_holds_a_campaign_and_repeats_none_of_it() {
     assert_eq!(error.unwrap_err().code(), "delivery.expired");
     bench.work_as(&restored).await;
     assert_eq!(bench.provider.sent(), 0);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_part_that_waits_and_a_large_release_keep_no_code_waiting() {
+    let bench = bench().await;
+    agreed(&bench, Some(ANN), ANNS, NEWS, None).await;
+    let who = readers(&bench, 1).await;
+    let quick = Duration::from_secs(1);
+
+    // Another part of the group is not committed yet.
+    let mut first = bench.pool().begin().await.unwrap();
+    let part = [news(who[0].clone())];
+    let queued = bench.delivery.queue_group(&mut first, GROUP, &part).await;
+    assert_eq!(queued.unwrap().queued, 1);
+    let second = tokio::spawn({
+        let (delivery, pool) = (bench.delivery.clone(), bench.pool().clone());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            let queued = delivery.queue_group(&mut tx, GROUP, &[news(ann())]).await;
+            tx.commit().await.unwrap();
+            queued
+        }
+    });
+    let waits = "pg_stat_activity WHERE datname = current_database()
+        AND wait_event_type = 'Lock'";
+    while bench.count(waits).await == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let started = Instant::now();
+    let sent = bench.delivery.send_code(code(Some(ANN), ANNS)).await;
+    assert_eq!(sent.unwrap(), CodeOutcome::Accepted);
+    assert!(started.elapsed() < quick, "{:?}", started.elapsed());
+    first.commit().await.unwrap();
+    assert_eq!(second.await.unwrap().unwrap().queued, 1);
+
+    // A restore, with more waiting than one call ends.
+    bench
+        .run(
+            "INSERT INTO delivery.message
+             SELECT (jsonb_populate_record(m, jsonb_build_object(
+                 'id', gen_random_uuid(), 'dedupe_hash', '\\x' || encode(sha256(n::text::bytea), 'hex')))).*
+             FROM delivery.message m, generate_series(1, 400) AS n
+             WHERE m.person_id IS NOT NULL AND m.kind = 'optional'",
+        )
+        .await;
+    let restored = bench.process(1).await;
+    let found = restored.recover_stops(Utc::now()).await.unwrap();
+    let service = MessageKind::Service;
+    let ready = committed!(bench, |conn| restored
+        .release_after_restore(conn, service, None))
+    .unwrap();
+    assert!(ready.finished);
+    let kind = MessageKind::Optional;
+    let mut tx = bench.pool().begin().await.unwrap();
+    let part = restored.release_after_restore(&mut tx, kind, Some(&found));
+    let part = part.await.unwrap();
+    assert_eq!((part.closed, part.finished), (200, false));
+    let started = Instant::now();
+    let sent = restored.send_code(code(Some(ANN), ANNS)).await;
+    assert_eq!(sent.unwrap(), CodeOutcome::Accepted);
+    assert!(started.elapsed() < quick, "{:?}", started.elapsed());
+    tx.commit().await.unwrap();
+
+    // It is held until the last call.
+    let mail = bench.provider.sent();
+    restored.sweep().await.unwrap();
+    bench.work_as(&restored).await;
+    assert_eq!(bench.provider.sent(), mail);
+    let mut closed = Vec::new();
+    loop {
+        let part = committed!(bench, |conn| restored.release_after_restore(
+            conn,
+            kind,
+            Some(&found)
+        ))
+        .unwrap();
+        closed.push(part.closed);
+        if part.finished {
+            break;
+        }
+    }
+    assert_eq!(closed, [200, 2]);
+    restored.sweep().await.unwrap();
+    bench.work_as(&restored).await;
+    assert_eq!(bench.provider.sent(), mail, "none of it goes afterwards");
     bench.done().await;
 }
 

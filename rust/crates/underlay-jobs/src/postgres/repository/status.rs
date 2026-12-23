@@ -1,4 +1,3 @@
-use chrono::Utc;
 use sqlx::PgConnection;
 use tracing::instrument;
 
@@ -13,19 +12,16 @@ impl JobRepository {
     /// Mark a job as running (called when execution starts).
     #[instrument(skip(self))]
     pub async fn mark_running(&self, job_id: Uuid) -> Result<()> {
-        let now = Utc::now();
-
         let result = sqlx::query(
             r#"
             UPDATE platform.job
             SET status = 'running',
-                started_at = $2,
-                heartbeat_at = $2
+                started_at = clock_timestamp(),
+                heartbeat_at = clock_timestamp()
             WHERE id = $1 AND status = 'claimed'
             "#,
         )
         .bind(to_raw(job_id))
-        .bind(now)
         .execute(&self.pool)
         .await?;
 
@@ -153,25 +149,22 @@ impl JobRepository {
             )));
         }
 
-        let now = Utc::now();
-
         sqlx::query(
             r#"
             WITH updated_job AS (
                 UPDATE platform.job
                 SET status = 'succeeded',
-                    finished_at = $2,
-                    last_error = CASE WHEN last_error = $4 THEN NULL ELSE last_error END
-                WHERE id = $1 AND status = 'running' AND attempts = $3
+                    finished_at = clock_timestamp(),
+                    last_error = CASE WHEN last_error = $3 THEN NULL ELSE last_error END
+                WHERE id = $1 AND status = 'running' AND attempts = $2
                 RETURNING job_type
             )
             UPDATE platform.scheduled_task
-            SET last_completed_at = $2
+            SET last_completed_at = clock_timestamp()
             WHERE job_type = (SELECT job_type FROM updated_job)
             "#,
         )
         .bind(to_raw(job_id))
-        .bind(now)
         .bind(expected_attempts)
         .bind(SHUTDOWN_DRAIN_MARKER)
         .execute(conn)
@@ -663,18 +656,15 @@ impl JobRepository {
     /// Returns [`RepoError::NotFound`] if the job is missing or cannot be cancelled,
     /// or a database error if the update fails.
     pub async fn cancel_in_tx(conn: &mut PgConnection, job_id: Uuid) -> Result<()> {
-        let now = Utc::now();
-
         let result = sqlx::query(
             r#"
             UPDATE platform.job
             SET status = 'cancelled',
-                finished_at = $2
+                finished_at = clock_timestamp()
             WHERE id = $1 AND status IN ('pending', 'claimed')
             "#,
         )
         .bind(to_raw(job_id))
-        .bind(now)
         .execute(conn)
         .await?;
 

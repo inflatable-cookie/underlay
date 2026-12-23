@@ -63,6 +63,7 @@ pub use product::{Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageR
 pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
 pub use recover::{RecoveredStops, UnreadStops};
+pub use restore::RestoreRelease;
 pub use schema::{check_schema, SchemaCheckError, DELIVERY_TABLES_SQL};
 pub use stops::{AddressProof, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner};
 pub use underlay_db::RestoreNumber;
