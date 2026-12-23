@@ -25,6 +25,7 @@ const PLURAL_SHAPE: &[&str] = &[
 const PLURAL_EXTRAS: &str = include_str!("fixtures/plural_extras.sql");
 const SINGULAR_SHAPE: &str = include_str!("fixtures/singular_shape.sql");
 const STORED_SHAPES: &str = include_str!("../../../migrations/0004_account_stored_shapes.sql");
+const PASSWORD_COST: &str = include_str!("../../../migrations/0005_password_cost_index.sql");
 
 /// Everything a migration could change, as text to compare.
 const SNAPSHOT: &str = r#"
@@ -71,7 +72,7 @@ async fn database(shape: &[&'static str]) -> TestDatabase {
 }
 
 pub(super) async fn migrated() -> TestDatabase {
-    database(&[STORED_SHAPES]).await
+    database(&[STORED_SHAPES, PASSWORD_COST]).await
 }
 
 async fn run(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
@@ -83,7 +84,8 @@ async fn run(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
 }
 
 async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
-    run(pool, STORED_SHAPES).await
+    run(pool, STORED_SHAPES).await?;
+    run(pool, PASSWORD_COST).await
 }
 
 async fn snapshot(pool: &PgPool) -> String {
@@ -349,8 +351,8 @@ pub(super) async fn exec(pool: &PgPool, sql: String) {
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn an_empty_database_gets_the_stored_shapes_with_or_without_the_history() {
     let mut history = PLURAL_SHAPE.to_vec();
-    history.push(STORED_SHAPES);
-    for shape in [vec![STORED_SHAPES], history] {
+    history.extend([STORED_SHAPES, PASSWORD_COST]);
+    for shape in [vec![STORED_SHAPES, PASSWORD_COST], history] {
         let db = database(&shape).await;
         assert_schema(db.pool()).await;
         assert_second_run_changes_nothing(db.pool()).await;

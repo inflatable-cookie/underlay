@@ -17,7 +17,12 @@ fn http_status(code: &str) -> u16 {
         | "auth.token_fingerprint_mismatch"
         | "auth.missing_refresh_token"
         | "auth.unauthorized" => 401,
-        "auth.forbidden" | "auth.mfa_required" | "auth.mfa_enrolment_required" => 403,
+        "auth.forbidden"
+        | "auth.recent_sign_in_required"
+        | "auth.email_not_verified"
+        | "auth.mfa_required"
+        | "auth.mfa_enrolment_required"
+        | "auth.mfa_enrolment_closed" => 403,
         "auth.session_not_found" => 404,
         "auth.internal" => 500,
         _ => 400,
@@ -26,9 +31,14 @@ fn http_status(code: &str) -> u16 {
 
 /// Over a limit, and how long until it lets someone in again.
 pub(super) fn limited(retry_after: Duration) -> FlowError {
+    limited_by("hourly_limit", retry_after)
+}
+
+/// [`limited`], by something other than an hourly count.
+pub(super) fn limited_by(reason: &'static str, retry_after: Duration) -> FlowError {
     FlowError::Refused(Refusal {
         code: "auth.rate_limited",
-        reason: "hourly_limit",
+        reason,
         http_status: http_status("auth.rate_limited"),
         retry_after: Some(retry_after),
     })

@@ -59,6 +59,28 @@ impl Argon2Hasher {
         }
     }
 
+    /// Whether a hash is weaker than this hasher makes. Unlike
+    /// [`needs_rehash`](PasswordHasherExt::needs_rehash), it is false for a stronger one,
+    /// so nothing is made weaker by rehashing.
+    #[cfg(feature = "accounts")]
+    pub(crate) fn is_weaker(&self, hash: &str) -> bool {
+        let Ok(parsed) = PasswordHash::new(hash) else {
+            return true;
+        };
+        if parsed.algorithm.as_str() != "argon2id" || parsed.version != Some(0x13) {
+            return true;
+        }
+        Work::of(hash).is_none_or(|work| work.total() < self.work().total())
+    }
+
+    #[cfg(feature = "accounts")]
+    pub(crate) fn work(&self) -> Work {
+        Work {
+            memory: self.memory_cost,
+            passes: self.iterations,
+        }
+    }
+
     fn params(&self) -> Result<argon2::Params, io::Error> {
         argon2::Params::new(self.memory_cost, self.iterations, self.parallelism, None).map_err(
             |e| {
@@ -68,6 +90,72 @@ impl Argon2Hasher {
                 )
             },
         )
+    }
+}
+
+/// What a hash costs to make or compare: memory in KiB, times passes over it.
+#[cfg(feature = "accounts")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Work {
+    memory: u32,
+    passes: u32,
+}
+
+#[cfg(feature = "accounts")]
+impl Work {
+    pub(crate) fn new(memory: i64, passes: i64) -> Self {
+        Self {
+            memory: u32::try_from(memory).unwrap_or(u32::MAX),
+            passes: u32::try_from(passes).unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The one that takes longer.
+    pub(crate) fn max(self, other: Self) -> Self {
+        if self.total() < other.total() {
+            other
+        } else {
+            self
+        }
+    }
+
+    /// Read it from a hash.
+    pub(crate) fn of(hash: &str) -> Option<Self> {
+        let param = |name| {
+            hash.split(['$', ','])
+                .find_map(|part| part.strip_prefix(name)?.parse().ok())
+        };
+        Some(Self {
+            memory: param("m=")?,
+            passes: param("t=")?,
+        })
+    }
+
+    pub(crate) fn total(self) -> u64 {
+        u64::from(self.memory) * u64::from(self.passes)
+    }
+
+    /// What is left of it once `done` has been done: whole passes, then part of one.
+    fn after(self, done: u64) -> Vec<Self> {
+        let left = self.total().saturating_sub(done);
+        let memory = u64::from(self.memory.max(1));
+        let part = |memory: u64, passes: u64| Self {
+            memory: u32::try_from(memory).unwrap_or(u32::MAX),
+            passes: u32::try_from(passes).unwrap_or(u32::MAX),
+        };
+        [part(memory, left / memory), part(left % memory, 1)]
+            .into_iter()
+            // Argon2 takes no less memory than this.
+            .filter(|work| work.passes > 0 && work.memory >= argon2::Params::MIN_M_COST)
+            .collect()
+    }
+
+    /// Do what is left of it after `done`, for nothing but the time it takes.
+    pub(crate) fn finish(self, typed: &[u8], done: u64) -> Result<(), io::Error> {
+        for work in self.after(done) {
+            Argon2Hasher::with_params(work.memory, work.passes, 1).hash_password(typed)?;
+        }
+        Ok(())
     }
 }
 

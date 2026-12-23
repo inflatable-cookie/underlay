@@ -28,6 +28,14 @@ pub(super) struct Count {
 impl Limits {
     /// `what` names the count. Every part of `whose` is hashed.
     pub(super) fn count(&self, what: &str, whose: &[&str], most: u32) -> Count {
+        Count {
+            key: format!("accounts:{what}:{}", self.hash(what, whose)),
+            most,
+        }
+    }
+
+    /// A keyed hash, as hex.
+    pub(super) fn hash(&self, what: &str, whose: &[&str]) -> String {
         let lengths: Vec<[u8; 8]> = std::iter::once(&what)
             .chain(whose)
             .map(|part| (part.len() as u64).to_be_bytes())
@@ -38,11 +46,7 @@ impl Limits {
             .zip(&lengths)
             .flat_map(|(part, length)| [length.as_slice(), part.as_bytes()])
             .collect();
-        let hash = self.secret.sign(&parts);
-        Count {
-            key: format!("accounts:{what}:{}", RawHex(&hash)),
-            most,
-        }
+        RawHex(&self.secret.sign(&parts)).to_string()
     }
 
     /// Take one place in each count, in the order given. The first that is full
@@ -97,7 +101,6 @@ pub(super) fn source(caller: &Caller) -> String {
             format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
         }
         None => {
-            // Build step 5, which brings alerts, raises one here too.
             tracing::warn!(
                 request_id = %caller.request_id,
                 "a public request has no IP address, so it shares one limit with all others like it"

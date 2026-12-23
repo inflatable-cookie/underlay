@@ -19,6 +19,10 @@ Use `underlay_jobs::postgres` auth maintenance to:
 
 ## Shared crate
 
+Apps that sign people in through `Accounts::password_sign_in` need none of this module. It
+raises its own alerts; see
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-lockout).
+
 Module: `underlay_db::security_alerts` (feature `security-alerts` on `underlay-db`)
 
 Primary API:

@@ -69,6 +69,8 @@ pub enum MessageContent {
     /// Someone signed in proved this address with a code. Name every method, so that
     /// a person who does not recognise one can act. There is one entry for each.
     AddressVerified { methods: Vec<Method> },
+    /// This method was added to the account. If it was not them, they need to act now.
+    MethodAdded { method: Method },
 }
 
 impl MessageContent {
@@ -77,6 +79,7 @@ impl MessageContent {
         match self {
             Self::Code { purpose, .. } => purpose.as_str(),
             Self::AddressVerified { .. } => "address_verified",
+            Self::MethodAdded { .. } => "method_added",
         }
     }
 }

@@ -40,6 +40,18 @@ impl SignInPolicy {
         }
     }
 
+    /// Whether a first second factor can be added only while the set-up window is open.
+    /// Under `WhenEnrolled` a second factor opens nothing, so there is nothing to guard.
+    pub(super) fn keeps_window(&self) -> bool {
+        self.second_factor != SecondFactor::WhenEnrolled
+            && self.factor_setup == FactorSetup::WhileOpen
+    }
+
+    /// Whether an account with this policy has to have a second factor.
+    pub(super) fn needs_second_factor(&self) -> bool {
+        self.second_factor == SecondFactor::Always || self.keeps_window()
+    }
+
     /// Whether some methods could together satisfy this policy. Google cannot
     /// carry a second factor. Everything else can, or needs none.
     fn has_way_in(&self) -> bool {

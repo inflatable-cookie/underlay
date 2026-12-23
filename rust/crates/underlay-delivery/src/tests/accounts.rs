@@ -82,6 +82,10 @@ fn render(message: &AccountMessage) -> Result<EmailContent, DeliveryError> {
             "Your address is verified",
             format!("Methods on your account: {}", methods.len()),
         ),
+        MessageContent::MethodAdded { method } => EmailContent::new(
+            "Something was added to your account",
+            format!("Added: {}", method.as_str()),
+        ),
     }
     .map_err(DeliveryError::product)
 }
@@ -272,8 +276,16 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
     }
     assert_eq!(bench.provider.sent(), 3);
     // A notice for an address that was never an account's goes to nobody by name.
-    assert_eq!(mailer.send(notice("new@example.com")).await, Ok(()));
+    let added = AccountMessage {
+        content: MessageContent::MethodAdded {
+            method: Method::Passkey,
+        },
+        ..notice("new@example.com")
+    };
+    assert_eq!(mailer.send(added).await, Ok(()));
     assert_eq!(bench.provider.sent(), 4);
+    let (_, to_new, said) = bench.provider.calls.lock().unwrap()[3].clone();
+    assert_eq!((&*to_new, &*said), ("new@example.com", "Added: passkey"));
 
     // A stop on the address keeps it from going, as it keeps a code.
     suppress(&bench, Stop::hard_bounce(address(to)))

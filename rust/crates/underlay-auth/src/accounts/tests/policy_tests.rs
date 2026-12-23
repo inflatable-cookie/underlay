@@ -215,7 +215,31 @@ async fn settings_outside_their_limits_stop_start_up() {
         change(&mut codes);
         settings().with_codes(codes)
     };
+    let passwords = |change: &dyn Fn(&mut PasswordSettings)| {
+        let mut passwords = PasswordSettings::default();
+        change(&mut passwords);
+        settings().with_passwords(passwords)
+    };
+    let window =
+        |minutes: u64| settings().with_factor_setup_window(Duration::from_secs(minutes * 60));
     for (ok, settings) in [
+        (true, passwords(&|p| p.wrong_before_lockout = 3)),
+        (false, passwords(&|p| p.wrong_before_lockout = 2)),
+        (true, passwords(&|p| p.wrong_before_lockout = 10)),
+        (false, passwords(&|p| p.wrong_before_lockout = 11)),
+        (true, passwords(&|p| p.lockout = minutes(5))),
+        (false, passwords(&|p| p.lockout = minutes(4))),
+        (true, passwords(&|p| p.lockout = minutes(60))),
+        (false, passwords(&|p| p.lockout = minutes(61))),
+        (false, passwords(&|p| p.tries_per_ip_and_address = 0)),
+        // One source could use up all of someone's tries.
+        (false, passwords(&|p| p.tries_per_ip_and_address = 30)),
+        (false, passwords(&|p| p.alert_failures = 0)),
+        (false, passwords(&|p| p.alert_accounts = 0)),
+        (true, window(60)),
+        (false, window(59)),
+        (true, window(14 * 24 * 60)),
+        (false, window(14 * 24 * 60 + 1)),
         (true, settings()),
         // Twice the access-token life of 15 minutes.
         (true, settings().with_idle_time(Some(minutes(30)))),

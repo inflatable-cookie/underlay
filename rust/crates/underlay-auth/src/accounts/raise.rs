@@ -35,8 +35,8 @@ impl<P: AccountProduct> Accounts<P> {
     /// the session's older one stops working after the replay window. An action
     /// proof cannot raise a session.
     ///
-    /// A product that adds a second factor calls this in the same transaction, to
-    /// raise the session it was added in.
+    /// To raise the session that a second factor was added in, finish with
+    /// [`second_factor_added`](Self::second_factor_added) instead.
     ///
     /// Until build step 9 it trusts `raise.proof`. State only what was checked.
     ///
@@ -48,12 +48,17 @@ impl<P: AccountProduct> Accounts<P> {
         mut tx: AccountTx,
         raise: Raise,
     ) -> Result<RenewedSession, FlowError> {
+        tx.check_not_adding()?;
         let renewed = self.raise(&mut tx, raise).await?;
         tx.commit().await?;
         Ok(renewed)
     }
 
-    async fn raise(&self, tx: &mut PgConnection, raise: Raise) -> Result<RenewedSession, Stop> {
+    pub(super) async fn raise(
+        &self,
+        tx: &mut PgConnection,
+        raise: Raise,
+    ) -> Result<RenewedSession, Stop> {
         let Raise {
             caller,
             account,
@@ -126,8 +131,10 @@ impl<P: AccountProduct> Accounts<P> {
     /// # Errors
     ///
     /// `auth.mfa_required` if a second factor is enrolled and has to be proved,
-    /// `auth.mfa_enrolment_required` if none is, the session refusals, those for an
-    /// account that is no longer active, or [`FlowError::Unavailable`].
+    /// `auth.mfa_enrolment_required` if none is and one can be now,
+    /// `auth.mfa_enrolment_closed` if the set-up window has to be opened first, the
+    /// session refusals, those for an account that is no longer active, or
+    /// [`FlowError::Unavailable`].
     pub async fn require_second_factor(
         &self,
         account: Uuid,
@@ -148,11 +155,14 @@ impl<P: AccountProduct> Accounts<P> {
             .await?
             .ok_or(AuthError::SessionRevoked)?;
         stored.check_live(account)?;
-        let status: String = sqlx::query_scalar("SELECT status FROM auth.users WHERE id = $1")
-            .bind(account.into_inner())
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or(AuthError::SessionRevoked)?;
+        let (status, setup_open): (String, bool) = sqlx::query_as(
+            "SELECT status, COALESCE(factor_setup_until > clock_timestamp(), FALSE) \
+             FROM auth.users WHERE id = $1",
+        )
+        .bind(account.into_inner())
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(AuthError::SessionRevoked)?;
         account_status(&status).map_err(refuse_status)?;
         let (_, policy) = self.policy(&mut conn, account).await?;
         let enrolled = Enrolled::read(&mut conn, account).await?;
@@ -167,9 +177,10 @@ impl<P: AccountProduct> Accounts<P> {
             Ok(state)
         } else if state.enrolled {
             Err(refused("auth.mfa_required", "session_is_basic").into())
-        } else {
-            // Build step 5 tells an open set-up window from a closed one here.
+        } else if setup_open || !policy.keeps_window() {
             Err(refused("auth.mfa_enrolment_required", "no_second_factor").into())
+        } else {
+            Err(refused("auth.mfa_enrolment_closed", "setup_window_closed").into())
         }
     }
 }

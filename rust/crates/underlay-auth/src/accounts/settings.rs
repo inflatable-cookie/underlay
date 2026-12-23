@@ -38,7 +38,7 @@ pub struct CodeSettings {
     /// Public sends per hour from one IP, to any address. Default 60. Raise it if
     /// many people share one office's IP.
     pub sends_per_ip: u32,
-    /// Public guesses per hour from one IP. Default 120.
+    /// Public guesses per hour from one IP, at codes and passwords. Default 120.
     pub guesses_per_ip: u32,
     /// Authenticator and recovery codes one account may try in an hour, wherever they
     /// are asked for. Default 10, from 5 to 30.
@@ -102,6 +102,62 @@ impl CodeSettings {
     }
 }
 
+/// Settings for password sign-in. Start from the default and change what differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PasswordSettings {
+    /// Wrong passwords before lockout. Default 5, from 3 to 10.
+    pub wrong_before_lockout: u32,
+    /// How long lockout lasts. Default 15 minutes, from 5 to 60.
+    pub lockout: Duration,
+    /// Tries per hour at one address, whether or not it has an account. Default 30.
+    pub tries_per_address: u32,
+    /// The same from one IP. Default 10. It must be lower, so that one source cannot use
+    /// up someone's tries.
+    pub tries_per_ip_and_address: u32,
+    /// Failed sign-ins from one IP in ten minutes that raise an alert. Default 20.
+    pub alert_failures: u32,
+    /// Accounts with a failed sign-in from one IP in ten minutes that raise an alert.
+    /// Default 5.
+    pub alert_accounts: u32,
+}
+
+impl Default for PasswordSettings {
+    fn default() -> Self {
+        Self {
+            wrong_before_lockout: 5,
+            lockout: HOUR / 4,
+            tries_per_address: 30,
+            tries_per_ip_and_address: 10,
+            alert_failures: 20,
+            alert_accounts: 5,
+        }
+    }
+}
+
+impl PasswordSettings {
+    fn check(&self) -> Result<(), SettingsError> {
+        let fail = |message: &str| Err(SettingsError(message.into()));
+        if !(3..=10).contains(&self.wrong_before_lockout) {
+            return fail("lockout must take 3 to 10 wrong passwords");
+        }
+        if !(HOUR / 12..=HOUR).contains(&self.lockout) {
+            return fail("lockout must last between 5 minutes and an hour");
+        }
+        if self.tries_per_ip_and_address == 0
+            || self.tries_per_ip_and_address >= self.tries_per_address
+        {
+            return fail(
+                "an address must allow fewer password tries an hour, but at least 1, from one IP",
+            );
+        }
+        if self.alert_failures == 0 || self.alert_accounts == 0 {
+            return fail("a security alert must take at least 1 failure");
+        }
+        Ok(())
+    }
+}
+
 /// Settings for [`Accounts`](super::Accounts). [`Accounts::new`](super::Accounts::new)
 /// checks them.
 #[derive(Debug, Clone)]
@@ -112,6 +168,8 @@ pub struct AccountSettings {
     shared_idle_time: Option<Duration>,
     raise_lifetime: Duration,
     codes: CodeSettings,
+    passwords: PasswordSettings,
+    factor_setup_window: Duration,
 }
 
 impl Default for AccountSettings {
@@ -123,6 +181,8 @@ impl Default for AccountSettings {
             shared_idle_time: None,
             raise_lifetime: 12 * HOUR,
             codes: CodeSettings::default(),
+            passwords: PasswordSettings::default(),
+            factor_setup_window: 7 * 24 * HOUR,
         }
     }
 }
@@ -168,6 +228,29 @@ impl AccountSettings {
     pub fn with_codes(mut self, codes: CodeSettings) -> Self {
         self.codes = codes;
         self
+    }
+
+    /// Password sign-in, lockout and alerts.
+    #[must_use]
+    pub fn with_passwords(mut self, passwords: PasswordSettings) -> Self {
+        self.passwords = passwords;
+        self
+    }
+
+    /// How long [`open_factor_setup`](super::Accounts::open_factor_setup) leaves the
+    /// set-up window open. Default: 7 days, from 1 hour to 14 days.
+    #[must_use]
+    pub fn with_factor_setup_window(mut self, window: Duration) -> Self {
+        self.factor_setup_window = window;
+        self
+    }
+
+    pub(super) fn passwords(&self) -> &PasswordSettings {
+        &self.passwords
+    }
+
+    pub(super) fn factor_setup_window(&self) -> Duration {
+        self.factor_setup_window
     }
 
     pub(super) fn codes(&self) -> &CodeSettings {
@@ -232,6 +315,10 @@ impl AccountSettings {
         if self.raise_lifetime < HOUR / 4 || self.raise_lifetime > 24 * HOUR {
             return fail("a raise must last between 15 minutes and 24 hours".into());
         }
+        if !(HOUR..=14 * 24 * HOUR).contains(&self.factor_setup_window) {
+            return fail("the set-up window must be open between 1 hour and 14 days".into());
+        }
+        self.passwords.check()?;
         self.codes.check()
     }
 }

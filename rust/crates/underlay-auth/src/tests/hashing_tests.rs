@@ -49,3 +49,22 @@ fn verifies_argon2_05_hashes_and_preserves_new_hash_parameters() {
     assert!(hash.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
     assert!(!verifier.needs_rehash(&hash));
 }
+
+#[cfg(feature = "accounts")]
+#[test]
+fn what_is_left_of_the_work_adds_up_to_all_of_it() {
+    let hash = "$argon2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaA";
+    let all = Work::of(hash).unwrap();
+    assert_eq!(all, Argon2Hasher::new().work());
+    assert_eq!(Work::new(65_536, 3), all);
+    assert_eq!(all.max(Work::new(65_536, 4)), Work::new(65_536, 4));
+    assert_eq!(all.max(Work::new(8, 1)), all);
+    assert_eq!(Work::of("changed"), None);
+
+    let total = |parts: Vec<Work>| parts.into_iter().map(Work::total).sum::<u64>();
+    for done in [0, 8, 19_456 * 2, 65_536, 65_536 * 2 + 100] {
+        assert_eq!(total(all.after(done)) + done, all.total(), "{done}");
+    }
+    assert_eq!(all.after(all.total()), []);
+    assert_eq!(all.after(u64::MAX), []);
+}

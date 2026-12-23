@@ -3,7 +3,9 @@ use serde::de::DeserializeOwned;
 use sqlx::PgConnection;
 use underlay_core::Uuid;
 
-use super::types::{AccountEvent, ProductRefusal, ProvedIdentity, SignInPolicy, SignedInEvent};
+use super::types::{
+    AccountEvent, ProductRefusal, ProvedIdentity, SecurityAlert, SignInPolicy, SignedInEvent,
+};
 use crate::AuthResult;
 
 /// What the product supplies. `conn` is the flow's open transaction: use it for
@@ -59,6 +61,17 @@ pub trait AccountProduct: Send + Sync + 'static {
     /// sessions ended by their owner. For audit rows. An error undoes the change.
     async fn changed(&self, conn: &mut PgConnection, event: &AccountEvent) -> AuthResult<()> {
         let _ = (conn, event);
+        Ok(())
+    }
+
+    /// A security alert was stored. For audit rows, and rows that tell staff. It runs
+    /// after the reply. An error undoes what this wrote and is logged. The alert stays.
+    async fn security_alert(
+        &self,
+        conn: &mut PgConnection,
+        alert: &SecurityAlert,
+    ) -> AuthResult<()> {
+        let _ = (conn, alert);
         Ok(())
     }
 }

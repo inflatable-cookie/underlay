@@ -1,24 +1,27 @@
 //! Whole sign-in and account flows, built in steps.
 //!
-//! These are steps 1 to 4 of the build steps in
+//! These are steps 1 to 5 of the build steps in
 //! `docs/knowledge/contracts/030-auth-and-session-systems.md`: the stored
-//! shapes (migration `0004`), [`check_schema`] for start-up, [`security_changed`],
-//! sessions, emailed codes with the action proofs they earn, and email entry.
-//! [`Accounts`] starts, refreshes, raises, checks, lists and ends sessions. With a
-//! mailer it also sends and checks codes, and signs people in with them, creating
-//! accounts for new addresses. The flows that check the other proofs follow. Until they do, the
+//! shapes (migrations `0004` and `0005`), [`check_schema`] for start-up, [`security_changed`],
+//! sessions, emailed codes with the action proofs they earn, email entry, and password
+//! sign-in with its second step. [`Accounts`] starts, refreshes, raises, checks, lists
+//! and ends sessions. With a mailer it also sends and checks codes, signs people in with
+//! them or with a password, and creates accounts for new addresses. The flows that check the other proofs follow. Until they do, the
 //! product checks them and states each as [`SignInProofs`], [`RaiseProof`] or
 //! [`StatedProof`].
 
 mod action_proofs;
 mod address;
+mod alerts;
 mod authenticator;
 mod codes;
 mod email_entry;
 mod ending;
+mod factor_setup;
 mod limits;
 mod live;
 mod mailer;
+mod password;
 mod policy;
 mod product;
 mod proofs;
@@ -27,6 +30,7 @@ mod raise;
 mod refresh;
 mod refusal;
 mod schema;
+mod second_step;
 mod security;
 mod service;
 mod settings;
@@ -37,6 +41,7 @@ pub use action_proofs::{Action, ActionProof, ProvedReset, StatedProof};
 pub use address::{address_is_free, AddressProof, AddressProved};
 pub use codes::{claim_code, CheckedCode, CodeSent, Delivery};
 pub use ending::{settle_ended_sessions, EndedSession, SessionSummary};
+pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor};
 pub use mailer::{AccountMailer, AccountMessage, MailError, MessageContent, SecretCode};
 pub use policy::{check_policies, PolicyCheckError, PolicyProblem};
 pub use product::AccountProduct;
@@ -49,13 +54,14 @@ pub use refresh::RenewedSession;
 pub use schema::{check_schema, SchemaCheckError, SchemaProblem};
 pub use security::{security_changed, SecurityChange, SessionEffect};
 pub use service::{lock_accounts, AccountSession, AccountTx, Accounts};
-pub use settings::{AccountSettings, CodeSettings, SettingsError};
+pub use settings::{AccountSettings, CodeSettings, PasswordSettings, SettingsError};
 pub use start::NewSession;
 pub use types::{
     AccountChange, AccountEvent, AuthOutcome, Caller, DeviceKind, EmailFactor, FactorSetup,
-    FirstProof, FlowError, Method, PendingCode, PendingLogin, ProductPurpose, ProductRefusal,
-    ProvedIdentity, Purpose, Refusal, SecondFactor, SecondFactorState, SessionProof, SignIn,
-    SignInPolicy, SignedIn, SignedInEvent, UnknownStoredValue,
+    FirstProof, FlowError, Method, PendingCode, PendingLogin, PendingSetup, ProductPurpose,
+    ProductRefusal, ProvedIdentity, Purpose, Refusal, SecondFactor, SecondFactorState,
+    SecurityAlert, SecurityAlertKind, SessionProof, SignIn, SignInPolicy, SignedIn, SignedInEvent,
+    UnknownStoredValue,
 };
 
 #[cfg(test)]
@@ -93,3 +99,11 @@ mod email_entry_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/address_tests.rs"]
 mod address_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/password_tests.rs"]
+mod password_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/factor_setup_tests.rs"]
+mod factor_setup_tests;

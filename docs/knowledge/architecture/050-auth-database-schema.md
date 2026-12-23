@@ -10,6 +10,7 @@ The canonical source of truth is the auth migration set:
 - [rust/crates/underlay-auth/migrations/0001_create_auth_tables.sql](../../../rust/crates/underlay-auth/migrations/0001_create_auth_tables.sql)
 - [rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql](../../../rust/crates/underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql)
 - [rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
+- [rust/crates/underlay-auth/migrations/0005_password_cost_index.sql](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 
 The shared Rust type surface in
 [rust/crates/underlay-auth/src/types.rs](../../../rust/crates/underlay-auth/src/types.rs)
