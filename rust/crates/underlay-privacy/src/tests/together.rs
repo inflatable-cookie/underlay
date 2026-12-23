@@ -286,7 +286,11 @@ async fn a_build_leaves_a_run_that_another_build_began() {
     let register = bench.privacy.register();
     let class = register.class("acme.answers").unwrap();
     let rows = crate::rows::Rows::new(register, &catalog, class);
-    assert!(!bench.privacy.delete_batch(class, &rows, &mut crate::tree::Position::default()).await.unwrap());
+    assert!(!bench
+        .privacy
+        .delete_batch(class, &rows, &mut crate::tree::Position::default())
+        .await
+        .unwrap());
     assert_eq!(bench.count("acme.answer").await, 5);
     let still = "privacy.schedule_run WHERE finished_at IS NULL";
     assert_eq!(bench.count(still).await, 1);
@@ -365,9 +369,12 @@ async fn a_thread_goes_with_its_answer_or_stays_whole_for_one_held_reply() {
     let mut register = acme(answers_with_a_thread());
     for n in 0..60 {
         let name: &'static str = format!("acme.other_{n}").leak();
-        register.parts.last_mut().unwrap().plain.push(
-            Table::new(name, LeadsTo::Nobody).columns("id", Kind::Plain),
-        );
+        register
+            .parts
+            .last_mut()
+            .unwrap()
+            .plain
+            .push(Table::new(name, LeadsTo::Nobody).columns("id", Kind::Plain));
     }
     let others = (0..60).map(|n| format!("CREATE TABLE acme.other_{n} (id INT);"));
     let sql = THREAD.to_owned() + &others.collect::<String>();
@@ -413,7 +420,9 @@ async fn a_row_goes_only_with_the_one_it_hangs_on() {
     assert_eq!(bench.count("acme.answer").await, 2);
     assert_eq!(bench.count("acme.comment").await, 41);
     bench
-        .run(format!("UPDATE acme.answer SET written_at = '2020-01-01' WHERE id = '{BOB}'"))
+        .run(format!(
+            "UPDATE acme.answer SET written_at = '2020-01-01' WHERE id = '{BOB}'"
+        ))
         .await;
     assert_eq!(run(&bench).await, None);
     assert_eq!(bench.count("acme.answer").await, 0);
@@ -474,7 +483,11 @@ async fn a_held_row_saved_while_a_batch_waits_is_never_deleted() {
     batch.await.unwrap().unwrap();
     assert_eq!(bench.count("acme.answer").await, 0);
     let late = format!("acme.tag WHERE id = '{BOB}'");
-    assert_eq!(bench.count(&late).await, 1, "nobody checked it, so it stays");
+    assert_eq!(
+        bench.count(&late).await,
+        1,
+        "nobody checked it, so it stays"
+    );
     bench.done().await;
 }
 
@@ -493,8 +506,8 @@ async fn a_row_belongs_to_whoever_its_owner_says() {
         key: "answer_id",
         table: "acme.answer",
     };
-    all[1].tables[0] = Table::new("acme.note", hangs)
-        .columns("id person_id answer_id", Kind::Plain);
+    all[1].tables[0] =
+        Table::new("acme.note", hangs).columns("id person_id answer_id", Kind::Plain);
     all.insert(0, checks);
     let bench = trusted(acme(all), &tables("")).await;
     chain(&bench, None).await;

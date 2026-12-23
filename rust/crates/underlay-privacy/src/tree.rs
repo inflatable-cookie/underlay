@@ -80,7 +80,9 @@ impl<'a> Rows<'a> {
         let literal = format!("'{}'::timestamptz", cutoff.to_rfc3339());
         let old = self.old_rows(entry, date, &literal, held);
         let cursor = format!("DECLARE old_rows CURSOR FOR SELECT {} {old}", place("t"));
-        sqlx::raw_sql(AssertSqlSafe(cursor)).execute(&mut *conn).await?;
+        sqlx::raw_sql(AssertSqlSafe(cursor))
+            .execute(&mut *conn)
+            .await?;
         let mut blocked = 0;
         loop {
             let page = format!("FETCH {COUNTED} FROM old_rows");
@@ -213,7 +215,9 @@ impl<'a> Rows<'a> {
                     let Some(&parent) = known.get(&(link.to, parent)) else {
                         continue;
                     };
-                    let child = *known.entry((link.from, place.clone())).or_insert(rows.len());
+                    let child = *known
+                        .entry((link.from, place.clone()))
+                        .or_insert(rows.len());
                     if child == rows.len() {
                         rows.push(new(link.from, place, along, due));
                     }

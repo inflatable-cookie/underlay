@@ -287,9 +287,7 @@ impl Privacy {
                 let deleted = own.remove(&mut tx, run.cutoff, &held, at_most).await?;
                 (deleted > 0).then_some(deleted)
             }
-            None => {
-                { rows.delete_old(&mut tx, run.cutoff, &held, at_most, position) }.await?
-            }
+            None => { rows.delete_old(&mut tx, run.cutoff, &held, at_most, position) }.await?,
         };
         if let Some(deleted) = deleted {
             sqlx::query("UPDATE privacy.schedule_run SET deleted = deleted + $2 WHERE id = $1")

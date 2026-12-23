@@ -129,7 +129,13 @@ impl<'a> Rows<'a> {
                 if hangs || matches!(fk.on_delete.as_str(), "a" | "r" | "c") {
                     let targets = fk.target_columns.iter().map(String::as_str).collect();
                     let from = &fk.table_name;
-                    links.push(Link { from, columns, to, targets, hangs });
+                    links.push(Link {
+                        from,
+                        columns,
+                        to,
+                        targets,
+                        hangs,
+                    });
                 }
             }
             for entry in self.entries.iter().filter(|e| self.goes_along(e)) {
@@ -143,7 +149,13 @@ impl<'a> Rows<'a> {
                 // There may be no foreign key.
                 if table == to && hangs(from, &[key]) && !links.iter().any(known) {
                     let (columns, targets) = (vec![key], vec!["id"]);
-                    links.push(Link { from, columns, to, targets, hangs: true });
+                    links.push(Link {
+                        from,
+                        columns,
+                        to,
+                        targets,
+                        hangs: true,
+                    });
                 }
             }
         }
@@ -173,7 +185,12 @@ impl<'a> Rows<'a> {
             rule += &format!("; {}.{date} where {}", table.name, condition(table));
         }
         let hung = self.links.iter().filter(|link| link.hangs).map(|link| {
-            format!("; {} goes with {} by {}", link.from, link.to, link.columns.join(", "))
+            format!(
+                "; {} goes with {} by {}",
+                link.from,
+                link.to,
+                link.columns.join(", ")
+            )
         });
         let along = { self.entries.iter().filter(|e| self.goes_along(e)) }
             .map(|e| format!("; {} where {}", e.table.name, condition(e.table)));

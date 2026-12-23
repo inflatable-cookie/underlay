@@ -131,7 +131,8 @@ pub(crate) fn leads_to_person(entries: &[Entry<'_>], table: &Table) -> bool {
             LeadsTo::Person(_) | LeadsTo::PersonOrAddress { .. } => return true,
             LeadsTo::Nobody | LeadsTo::Unsorted => return false,
             LeadsTo::Row { table, .. } => {
-                let Some(next) = { entries.iter() }.find(|e| e.table.owns_rows && e.table.name == table)
+                let Some(next) =
+                    { entries.iter() }.find(|e| e.table.owns_rows && e.table.name == table)
                 else {
                     return false;
                 };

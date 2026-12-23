@@ -91,7 +91,10 @@ async fn every_way_of_deleting_records_at_once_keeps_a_held_one() {
                         "attempts": 1, "max_attempts": 1, "priority": 0,
                         "created_at": now, "updated_at": now,
                     }));
-                    old.with_delete_guard(guard).handle(job.unwrap()).await.unwrap();
+                    old.with_delete_guard(guard)
+                        .handle(job.unwrap())
+                        .await
+                        .unwrap();
                 }
                 1 => privacy.run_schedule().await.unwrap(),
                 2 => privacy.watch().await.unwrap(),

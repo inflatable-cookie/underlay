@@ -182,7 +182,12 @@ impl Register {
 
     /// Should its rows go with another's, and do they not point at any? They would stay
     /// for ever.
-    fn points_at_nothing(&self, entries: &[Entry<'_>], entry: &Entry<'_>, catalog: &Catalog) -> bool {
+    fn points_at_nothing(
+        &self,
+        entries: &[Entry<'_>],
+        entry: &Entry<'_>,
+        catalog: &Catalog,
+    ) -> bool {
         let table = entry.table;
         let known = |class: &Class| {
             matches!(class.limit, Limit::WithRow(name) if self.class(name).is_some())

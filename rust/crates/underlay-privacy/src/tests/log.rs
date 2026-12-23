@@ -229,12 +229,10 @@ async fn an_entry_that_expires_after_a_restore_is_not_missed() {
     bench
         .run("UPDATE privacy.hold SET placed_at = now() - interval '38 days'")
         .await;
-    let body: serde_json::Value = sqlx::query_scalar(
-        "SELECT to_jsonb(h) FROM privacy.hold h",
-    )
-    .fetch_one(bench.pool())
-    .await
-    .unwrap();
+    let body: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(h) FROM privacy.hold h")
+        .fetch_one(bench.pool())
+        .await
+        .unwrap();
     let written = chrono::Utc::now() - chrono::Duration::days(38);
     let entry = serde_json::json!({ "written_at": written, "row": body });
     let sealed = bench.privacy.settings().log.seal(&name(hold), &entry);
