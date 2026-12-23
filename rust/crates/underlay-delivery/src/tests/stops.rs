@@ -142,6 +142,10 @@ async fn asking_again_moves_one_stop_and_each_owner_keeps_their_own() {
     let owners: Vec<_> = live.iter().map(|stop| stop.person_id).collect();
     assert_eq!(owners, [Some(BO), None]);
 
+    // The database's clock may be a little ahead of ours.
+    bench
+        .run("UPDATE delivery.suppression SET stopped_at = stopped_at - interval '1 minute'")
+        .await;
     // A contact needs a proof from after the stop, for this address.
     for (proof, lifts) in [(proof(-5), false), (proof(5), false), (proof(0), true)] {
         let agreed = Agreeing::Contact(proof);
@@ -201,6 +205,10 @@ async fn support_lifts_facts_and_not_a_persons_own_choice() {
     suppress(&bench, off(StopOwner::Contact, "offers"))
         .await
         .unwrap();
+    // The database's clock may be a little ahead of ours.
+    bench
+        .run("UPDATE delivery.suppression SET stopped_at = stopped_at - interval '1 minute'")
+        .await;
     let stops = committed!(bench, |conn| bench.delivery.stops_at(conn, &inbox)).unwrap();
     let id = |reason: &str, person| {
         let found = |stop: &&crate::HeldStop| stop.reason == reason && stop.person_id == person;

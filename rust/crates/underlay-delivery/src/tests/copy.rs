@@ -363,7 +363,7 @@ async fn a_copy_respects_an_erasure_and_never_loses_the_stop() {
     assert_eq!(copy(&bench, &old).await, [0, 0, 0, 3]);
     assert_eq!(bench.check(None, INBOX, "sign_in").await, StopCheck::Clear);
     // A stop from after the start belongs to someone who came back.
-    let new = OldStop::new("new", off(StopOwner::Contact), Utc::now());
+    let new = OldStop::new("new", off(StopOwner::Contact), ago(-1));
     assert_eq!(copy(&bench, &[new]).await, [1, 0, 0, 0]);
     assert_eq!(live(&bench).await, 2);
     // Which stop was made first is known, whenever it was copied.
@@ -612,6 +612,10 @@ async fn support_lifts_a_renamed_purpose_with_its_older_rows() {
     committed!(bench, |conn| new.suppress(conn, &stop)).unwrap();
     let old = [OldStop::new("1", off(StopOwner::Contact), ago(5))];
     assert_eq!(counts(new.copy_stops(&old).await.unwrap()), [0, 1, 0, 0]);
+    // The database's clock may be a little ahead of ours.
+    bench
+        .run("UPDATE delivery.suppression SET stopped_at = stopped_at - interval '1 minute'")
+        .await;
     let id = committed!(bench, |conn| new.stops_at(conn, &to)).unwrap()[0].id;
     let proof = AddressProof {
         address: to.clone(),
