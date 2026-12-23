@@ -31,7 +31,8 @@ not in this public file.
 | Service message | Needed to run the service: codes, receipts, account notices |
 | Optional message | Anything a person can turn off: news, offers, nudges |
 | Purpose | What a message is for, such as `newsletter`. Optional purposes have a consent rule |
-| Suppression | A stop on an address |
+| Contact | Someone known only by an address, with no account |
+| Suppression, or stop | A stop on an address |
 | Group | Messages that belong together, such as one campaign |
 | Unknown | We called the provider and cannot tell whether it took the message |
 | Erasure | One request to delete someone's delivery records. It may take several calls |
@@ -57,45 +58,153 @@ not in this public file.
 8. **A GET changes nothing** except a click count.
 9. **Held data never sends.** Once an erasure starts, nothing kept about that
    person can cause or allow a message. A stop still stops.
-10. **Unknown means stop.** An unregistered purpose, an unreadable check or a
-    missing sender setting does not send.
+10. **Unknown means stop.** An unregistered purpose, an unreadable check, a key this
+    process does not hold or a missing sender setting does not send. A live stop with
+    an unknown scope or reason stops every optional message, and codes too if its
+    scope is unknown.
+11. **One [lock order](#locks),** in every transaction.
 
 ## Stored Shapes
 
 These are the hardest to change after launch, so they come first. They live in a
-new `delivery` schema, so they can sit beside tables a product already has. The [growth rules in contract 030](030-auth-and-session-systems.md#stored-shapes)
-apply: new columns are nullable or defaulted, growing lists are text checked in
-Rust, and products copy numbered migrations.
+new `delivery` schema, so they can sit beside tables a product already has. Step 1
+creates all of them. The [growth rules in contract
+030](030-auth-and-session-systems.md#stored-shapes) apply: new columns are nullable or
+defaulted, growing lists are text checked in Rust, and products copy numbered
+migrations.
 
-**Addresses.** Live rows hold the address and `address_hash`, a keyed hash of the
-address folded as contract 030 folds it. Every `address_hash` has an
-`address_key_id` beside it, naming the key used. Deleting a person clears the address
-and keeps the hash.
+In the tables below:
 
-**Row IDs.** Every table below has a UUID `id`, so a receipt can name a row without
-naming a person.
+- Times are `TIMESTAMPTZ` and hashes `BYTEA`. "Now" is a default of `now()`,
+  which every `created_at` and `recorded_at` has.
+- Every table whose rows a receipt can name has `id UUID` as its primary key.
+- **Hash pair** means `address_hash` and `address_key_id`. Both are set or both are
+  null, by a `CHECK`. An `address` always has its pair. Every `*_key_id` is a foreign
+  key to `delivery.hash_key`.
+- `erasure_id` is a nullable foreign key to `delivery.erasure`, set when the erasure
+  starts, even if the row is held.
+- A `person_id` has no foreign key, because the account is the product's.
+- Each hash pair, `person_id` and `erasure_id` has an index, unless a listed one starts
+  with it.
 
-**Changing the hash key.** Every lookup by address tries the hash under each kept key,
-not only the current one. A job rehashes rows that still hold an address. Forgotten
-rows cannot be rehashed, so a key is kept for as long as any row names it.
+### Keys: `delivery.hash_key`
+
+Three secrets make keyed hashes: `address`, `dedupe` and `event`. They are separate, so
+a leak of one says nothing about the others. All three are stored, checked and changed
+the same way.
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `TEXT` | No | Primary key. Names the secret in settings, never the secret itself |
+| `use` | `TEXT` | No | `CHECK`: `address`, `dedupe`, `event` |
+| `method` | `TEXT` | No | `hmac-sha-256` |
+| `check_value` | `BYTEA` | No | Keyed hash of a fixed string that includes the ID and use |
+| `is_current` | `BOOLEAN` | No | Default false. New hashes use this key. Unique on `use` where true |
+| `created_at` | time | No | Now |
+
+- Each secret is at least 32 random bytes. Start-up refuses the same bytes under two IDs.
+- **Lookups try every key of that use,** not only the current one.
+- **Start-up fails** if settings lack any key in the table, or hold one that does not
+  match its `check_value` or `use`. Otherwise an old stop would silently turn off. An
+  empty table takes the first key of each use from settings.
+- **Every transaction that reads or writes a hash** takes the shared
+  [key lock](#locks), then reads this table. A key it does not hold, or an unknown
+  `method`, ends the call and raises an alert. Nothing is sent.
+- **Changing a key** takes two deploys. First, add the new key to settings everywhere.
+  It is not in the table yet, so nothing changes. Then, once no process runs without it,
+  `promote_key` adds its row and makes it current under the exclusive key lock. There is
+  never a moment with two current keys, so two processes cannot store the same message
+  under different keys. A build put back later needs the new key in its settings too.
+- **Removing a key** deletes its row, under the exclusive key lock. The foreign keys
+  refuse while anything names it. Keep its secret for as long as a backup could name it.
+- **Rehashing.** A job rehashes rows that still hold an address, one address at a time
+  under its lock. If that makes two live stops the same, it keeps the older one, with
+  the later `stopped_at`, and marks the other `merged`.
+
+**What a change of key does not do.** Rows without an address cannot be rehashed. Their
+key stays, and someone who has stolen it can test guessed addresses against them for as
+long as they are kept. Every hash here is still personal data.
+
+Grows by: a new `method`. Wrapping old hashes under a new key adds a nullable
+`wraps_key_id`, and then the stolen key alone tests nothing.
+
+**What is hashed.** For an address: trimmed, `A`–`Z` folded as contract 030 does, then
+the domain in its ASCII form, so both spellings of an international domain match. An
+address whose domain has no ASCII form is refused. `address` keeps what was given.
+
+### Purposes: `delivery.purpose`
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `key` | `TEXT` | No | Primary key |
+| `kind` | `TEXT` | No | `CHECK`: `service`, `optional` |
+| `rule` | `TEXT` | Yes | `needs_consent` or `allowed_until_stopped`. `CHECK`: null exactly when `service` |
+| `channels` | `TEXT[]` | No | Channels it covers. `CHECK`: not empty |
+| `replaces` | `TEXT` | Yes | Foreign key to `key`, unique. The purpose this one renames |
+| `created_at`, `retired_at` | time | No; yes | A retired purpose cannot be queued |
+
+The product's list has a version number, which goes up with every change. The highest
+one seen is kept in [`delivery.marker`](#markers-deliverymarker). At start-up:
+
+| The list | Result |
+| --- | --- |
+| Same version | Must match the table, or start-up fails |
+| Newer | Must account for every key in the table: listed, renamed or marked retired. Otherwise start-up fails. The table is then updated |
+| Older, such as a build put back | Starts and changes nothing. It sends only purposes it knows, under the stricter of its own rule and the stored one |
+
+- **Loosening is said out loud.** From `optional` to `service`, from `needs_consent` to
+  `allowed_until_stopped`, adding a channel, or bringing back a retired key, fails
+  start-up unless the entry states exactly what it was before. The same applies between
+  a purpose and the one it replaces.
+- **A rename is the same purpose.** Stops, answers and links under any key in the chain
+  count for all of them, in old and new builds. If the meaning changes, it is a new
+  purpose, not a rename.
+- A purpose covers every channel it names, so turning it off covers them all. A product
+  that wants separate switches registers separate purposes.
+
+### Markers: `delivery.marker`
+
+`name TEXT` (primary key), `value TEXT`, `set_at` time (the database clock when set). All not null. One row each for
+the purpose list version, the finished [copy](#moving-without-losing-or-repeating) of a
+step, and the [restore release](#restoring-a-backup) of each kind.
+
+### Group: `delivery.message_group`
+
+`id UUID` (primary key, chosen by the product), `created_at` time (now), `cancelled_at`
+time (null). Whichever of `queue_group` and `cancel_group` comes first creates it. It is
+kept as long as message history.
 
 ### Message: `delivery.message`
 
-| Column | Use |
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Primary key. Also sent to the provider, so its events find their way back |
+| `dedupe_hash` | `BYTEA` | Codes | Keyed hash of the product's name for "this message to this person". The name itself is never stored, because it holds the person's ID |
+| `dedupe_key_id` | `TEXT` | Codes | |
+| `channel` | `TEXT` | No | `email` or `in_app` |
+| `kind` | `TEXT` | No | `CHECK`: `service`, `optional` |
+| `purpose` | `TEXT` | No | Foreign key to `delivery.purpose` |
+| `template_key`, `template_version` | `TEXT` | Yes | What to render |
+| `inputs` | `JSONB` | Yes | |
+| `is_code` | `BOOLEAN` | No | Default false. The message exists only in memory |
+| `person_id` | `UUID` | Yes | Null for a contact. For a code, see [Code messages](#code-messages) |
+| `address`, hash pair | `TEXT` | Yes | Filled only when fixed at queueing. Otherwise looked up when sending |
+| `group_id` | `UUID` | Yes | Foreign key. Set only by `queue_group` |
+| `not_before`, `expires_at` | time | Yes; no | When it may go, and when it is no longer worth sending |
+| `status`, `reason`, `status_at` | `TEXT`, `TEXT`, time | No; yes; no | See below. `reason` is a short fixed word |
+| `read_at` | time | Yes | In-app only |
+| `created_at` | time | No | Now |
+| `erasure_id`, `forgotten_at` | | Yes | `forgotten_at` is set when the row is cleared. Nothing may put an address back |
+
+Unique: `(dedupe_key_id, dedupe_hash)`. Other indexes: `(not_before)` where `queued`;
+`(status_at)` where `sending`; `(group_id, status)`.
+
+| `CHECK` | Stops |
 | --- | --- |
-| `id` | Also sent to the provider, so its events find their way back |
-| `dedupe_key` | Unique. The product's name for "this message to this person". IDs only, never a name or address |
-| `channel` | `email` or `in_app` |
-| `kind`, `purpose` | `service` or `optional`, and which one |
-| `template_key`, `template_version`, `inputs` | What to render. `inputs` is null for code messages |
-| `is_code` | The message exists only in memory. The database refuses `queued` for these rows |
-| `person_id`, `address`, `address_hash` | Who. `person_id` is null for someone with no account. `address` is filled only when it is fixed at queueing; otherwise it is looked up when sending |
-| `group_id` | Campaign or automation run. Null for single messages |
-| `not_before`, `expires_at` | When it may go, and when it is no longer worth sending |
-| `status`, `reason`, `status_at` | See below |
-| `read_at`, `created_at` | In-app read time; creation |
-| `erasure_id` | The [erasure](#deleting-a-person) this row is part of. Set when it starts, even if the row is held |
-| `forgotten_at` | Set when the row is cleared. Nothing may put an address back |
+| `is_code` needs `service`, `email`, no `inputs`, and a status other than `queued` or `takeover` | The queue picking up a code it cannot send |
+| The dedupe pair is null exactly when `is_code` | A message that could be sent twice |
+| Not forgotten: `person_id` or `address`. In-app: `person_id` and no `address` | A message for nobody |
+| Forgotten: an `erasure_id`, and no `person_id`, `address` or `inputs` | A half-cleared row |
 
 | Status | Meaning |
 | --- | --- |
@@ -107,85 +216,153 @@ rows cannot be rehashed, so a key is kept for as long as any row names it.
 | `failed` | Definitely not accepted, and no tries left |
 | `skipped` | A check said no. `reason` says which |
 | `cancelled`, `expired` | Stopped, or too late |
+| `takeover`, `old_sender` | Only during a [move](#moving-without-losing-or-repeating). The queue and the sweep never send these |
 
-Grows by: a new purpose or status needs no migration. Text messages would be a new
-`channel` and a phone number held in `address`.
+Grows by: a new status needs no migration. Text messages would be a new `channel` and a
+phone number held in `address`.
 
 ### Attempt: `delivery.attempt`
 
-`message_id`, `number`, `provider`, `address`, `address_hash`, `content_hash`,
-`started_at`, `lease_until`, `finished_at`, `outcome`, `provider_message_id`,
-`reason`.
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id`, `message_id` | `UUID` | No | `id` is the primary key. `message_id` is a foreign key, `ON DELETE CASCADE` |
+| `number` | `INTEGER` | No | Unique with `message_id` |
+| `provider`, `stream` | `TEXT` | No | |
+| `address`, hash pair | `TEXT` | Yes | Cleared by an erasure |
+| `content_hash`, `content_key_id` | `BYTEA`, `TEXT` | Yes | Under the event key. Proves a safe repeat carries the same content. Null for codes |
+| `started_at`, `lease_until` | time | No | |
+| `finished_at`, `outcome` | time, `TEXT` | Yes | `CHECK`: null together. Then `accepted`, `refused`, `try_later`, `not_ready` or `unknown` |
+| `provider_message_id` | `TEXT` | Yes | |
+| `reason` | `TEXT` | Yes | A short fixed word, never the provider's raw text |
 
-- `outcome` is null while open, then `accepted`, `refused`, `try_later`,
-  `not_ready` or `unknown`. A unique index allows one open attempt per message.
-- `content_hash` proves a safe repeat carries the same content. It is null for
-  code messages, because a short code can be guessed from a hash.
-- `reason` is a short fixed word, never the provider's raw text.
+Unique: `(message_id)` where `outcome` is null, so one attempt is open at a time. Other
+indexes: `(provider, provider_message_id)`; `(lease_until)` where `outcome` is null.
 
 Grows by: nullable columns, such as cost or a provider region.
 
 ### Provider event: `delivery.provider_event`
 
-`provider`, `event_key` (unique together), `content_hash`, `kind`, `message_id`,
-`provider_message_id`, `address_hash`, `occurred_at`, `received_at`, `applied_at`,
-`erasure_id`.
-The raw body is not stored, because it holds addresses and sometimes text.
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Primary key |
+| `provider`, `kind` | `TEXT` | No | |
+| `event_hash`, `content_hash`, `event_key_id` | `BYTEA`, `BYTEA`, `TEXT` | No | Keyed hashes of the provider's event key and of the body. Both can hold an address, so neither is stored as it came |
+| `message_id` | `UUID` | Yes | Foreign key, `ON DELETE CASCADE`. Null when nothing matched |
+| `provider_message_id` | `TEXT` | Yes | |
+| hash pair | | Yes | No `address` column |
+| `occurred_at`, `received_at`, `applied_at` | time | Yes; no; yes | |
+| `erasure_id` | `UUID` | Yes | |
+
+Unique: `(provider, event_key_id, event_hash)`. Other index: `(provider,
+provider_message_id)` where `message_id` is null.
 
 Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 
 ### Suppression: `delivery.suppression`
 
-`id`, `address`, `address_hash`, `scope`, `reason`, `source`, `person_id`,
-`message_id`, `created_at`, `released_at`, `released_by`, `release_reason`,
-`erasure_id`. A row in an erasure still stops messages.
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Primary key |
+| `address` | `TEXT` | Yes | |
+| hash pair | | No | |
+| `scope` | `TEXT` | No | `all`, `optional` or `purpose:<key>` |
+| `reason` | `TEXT` | No | See below |
+| `source` | `TEXT` | No | `event`, `link`, `preferences`, `staff`, `erasure`, `import` or `restore` |
+| `person_id` | `UUID` | Yes | `CHECK`: only with an `address` |
+| `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL` |
+| `created_at`, `stopped_at` | time | No | First time, and the latest time it was asked for |
+| `released_at`, `released_by`, `release_reason` | time, `UUID`, `TEXT` | Yes | `CHECK`: a reason exactly when released. It is a fixed word. Notes go in the product's audit row |
+| `import_key` | `TEXT` | Yes | Unique. The old row this came from, or was also written to |
+| `erasure_id` | `UUID` | Yes | A row in an erasure still stops messages |
 
 | Reason | Scope | Lifted by |
 | --- | --- | --- |
 | `hard_bounce` | `all` | Support, with a reason |
 | `complaint` | `optional` | Support, with a reason |
 | `operator_block` | `all` or `optional` | Support, with a reason |
-| `unsubscribed` | `purpose:<key>` or `optional` | The same person agreeing again |
+| `unsubscribed` | `purpose:<key>` or `optional` | Its owner agreeing again. Support, with a reason, if it names nobody and the person has proved the address since. See [Coming back](#coming-back) |
 
-One live row per address, scope and reason, so a later bounce does not overwrite a
-complaint. A unique index covers `address_key_id`, `address_hash`, `scope` and
-`reason` on live rows. It cannot see the same address under another key, so a new stop
-first takes the address lock and looks under every kept key. The lock comes from the
-folded address itself, so it does not change with the key. Rows are released, not
-deleted.
+- **Bounces, complaints and operator blocks are facts about an address.** One live row
+  each: unique on `(address_key_id, address_hash, scope, reason)` where live and not
+  `unsubscribed`.
+- **An `unsubscribed` stop has an owner:** its erasure if it is in one, otherwise its
+  person, otherwise nobody, meaning the contact at that address. One live row per
+  owner: unique on `(address_key_id, address_hash, scope, coalesce(erasure_id,
+  person_id, <zero UUID>))` where live and `unsubscribed`. Two people sharing an inbox
+  therefore have a stop each, and lifting or deleting one leaves the other.
+- **"Already stopped" means that owner's own stop.** Someone else's stop, a bounce or a
+  complaint does not count. Asking again moves `stopped_at` forward.
+- Contacts sharing one address cannot be told apart, so they share one stop.
 
-Grows by: a new scope or reason is text.
+Released rows stay as history until an erasure covers them.
+
+Grows by: a new scope or reason is text. Older builds treat it under rule 10.
 
 ### Consent: `delivery.consent_wording` and `delivery.consent_record`
 
-`consent_wording` holds each text exactly as shown: `key`, `version`, `locale`,
-`text`, `published_at`. It cannot be changed or deleted while a record points to it.
+`consent_wording` holds each text exactly as shown: `key TEXT`, `version INTEGER`,
+`locale TEXT` (primary key together), `text TEXT`, `published_at` time. All not null,
+except `published_at`, which is null for a draft. Only published wording is shown or agreed to. Once `published_at` is set, a
+trigger refuses any change or delete, so the words cannot change between someone reading
+them and agreeing.
 
-| `consent_record` column | Answers |
+| `consent_record` column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Primary key |
+| `sequence` | `BIGINT` | No | Identity, unique. Order written |
+| `person_id` | `UUID` | Yes | Null for a contact |
+| `address`, hash pair | `TEXT` | Yes | The address it was about |
+| `address_proved_at` | time | Yes | When the person last proved that address |
+| `purpose` | `TEXT` | No | Foreign key |
+| `decision` | `TEXT` | No | `CHECK`: `granted`, `withdrawn` |
+| `wording_key`, `wording_version`, `locale` | | Yes | Foreign key to the wording. `CHECK`: all or none |
+| `decided_at`, `recorded_at` | time | No | They differ only for an import |
+| `place` | `TEXT` | No | Such as `web:sign_up` or `email:one_click` |
+| `action` | `TEXT` | No | Such as `ticked`, `switched_on`, `one_click` or `operator` |
+| `actor`, `evidence` | `UUID`, `TEXT` | Yes | Who did it, if not the person. `evidence` is a message or import ID, never free text |
+| `imported` | `BOOLEAN` | No | Default false. The other columns keep the original evidence |
+| `import_key` | `TEXT` | Yes | Unique. As for a stop |
+| `erasure_id`, `forgotten_at`, `keep_until` | | Yes | `forgotten_at` when cleared but kept as evidence, and `keep_until` when it then goes |
+
+Indexes for the current answer, both where `erasure_id` is null: `(person_id, purpose,
+decided_at, sequence)`; `(address_key_id, address_hash, purpose, decided_at, sequence)`
+where `person_id` is null.
+
+| `CHECK` | Stops |
 | --- | --- |
-| `id`, `sequence` | Order written |
-| `person_id`, `address`, `address_hash` | Who. A person with an account, or an address without one |
-| `purpose`, `decision` | What: `granted` or `withdrawn` |
-| `wording_key`, `wording_version`, `locale` | To which words. Null for a withdrawal with none |
-| `decided_at`, `recorded_at` | When. They differ only for an import |
-| `place` | Where, such as `web:sign_up` or `email:one_click` |
-| `action` | How, such as `ticked`, `switched_off`, `one_click`, `operator` or `import` |
-| `actor`, `evidence` | Who did it, if not the person. `evidence` is a message or import ID, never free text |
-| `erasure_id` | The erasure this row is part of. Set when it starts, even if the row is held |
-| `forgotten_at`, `keep_until` | Set when the row is cleared but kept as evidence, and when it then goes |
+| Not forgotten: `person_id` or `address` | An answer from nobody |
+| `granted` has wording, unless imported | Consent to unknown words |
+| `granted` without a person has `address_proved_at`, unless imported or forgotten | [Consent for someone else's address](#consent-change) |
+| A hash pair, unless an imported `granted` | A withdrawal that could not become a stop |
+| Forgotten: `erasure_id` and `keep_until`, and no `person_id`, `address`, `actor`, `evidence` or `import_key` | A half-cleared row |
 
-The latest row by `sequence` with no `erasure_id` is the current answer. That is what
-separates a deleted person's row from a live contact who never had an account: both
-have no `person_id`. The database refuses updates and deletes, except through the
-[erasure functions](#deleting-a-person) and the clean-up of rows past `keep_until`.
+**The current answer** is the row with no `erasure_id` and the latest `decided_at`, then
+the highest `sequence`. For a person, that is among rows naming them. For a contact, rows
+naming nobody at that address. So a kept row from a deleted person never answers for
+anyone.
+
+A live `decided_at` is the database clock read after taking the lock, and never earlier
+than the row it follows, in case the clock was set back.
+
+A trigger refuses updates and deletes, except by the erasure, rehash and clean-up
+functions.
 
 Grows by: nullable columns. Consent given to one employer rather than the whole
 app would add `on_behalf_of`.
 
 ### Unsubscribe token: `delivery.unsubscribe_token`
 
-`token_hash` (unique), `message_id`, `person_id`, `address`, `address_hash`,
-`purpose`, `created_at`, `expires_at`, `first_used_at`, `erasure_id`.
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Primary key |
+| `token_hash` | `BYTEA` | No | Unique |
+| `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL`, because a token outlives its message |
+| `person_id` | `UUID` | Yes | |
+| `address` | `TEXT` | Yes | |
+| hash pair | | No | |
+| `purpose` | `TEXT` | No | Foreign key |
+| `created_at`, `expires_at`, `first_used_at` | time | No; no; yes | |
+| `erasure_id` | `UUID` | Yes | |
 
 The token is derived from a secret and the message ID, so rendering again gives the
 same link and only the hash is stored. It names the person and the address it was
@@ -196,41 +373,107 @@ Grows by: a wider choice, such as "stop everything", is a new `purpose` value.
 
 ### Clicks and throttles
 
-| Table | Holds |
+`delivery.click`: `id UUID` (primary key), `message_id UUID` (foreign key, `ON DELETE CASCADE`), `link
+TEXT`, `first_at` and `last_at` times, `count INTEGER`. All not null. Unique:
+`(message_id, link)`. Clicks are noisy because scanners follow links. They are never
+proof of consent, reading or identity. There is no open tracking.
+
+`delivery.throttle_claim`:
+
+| Column | Type | Null | Notes |
+| --- | --- | --- | --- |
+| `id` | `UUID` | No | Primary key |
+| `person_id`, hash pair | | Yes | `CHECK`: one or the other |
+| `throttle_key` | `TEXT` | No | |
+| `message_id` | `UUID` | Yes | Foreign key, `ON DELETE SET NULL` |
+| `state` | `TEXT` | No | `CHECK`: `reserved`, `used`, `released` |
+| `reserved_at`, `ends_at` | time | No; yes | Null `ends_at` means once ever |
+| `import_key` | `TEXT` | Yes | Unique |
+| `erasure_id` | `UUID` | Yes | |
+
+Indexes: `(person_id, throttle_key)`; `(address_key_id, address_hash, throttle_key)`.
+
+### Erasure: `delivery.erasure`, `erasure_address` and `erasure_kind`
+
+| Table | Columns |
 | --- | --- |
-| `delivery.click` | One row per message and link: first time, last time, count |
-| `delivery.throttle_claim` | Person or address hash, throttle key, message, `reserved`, `used` or `released`, end time, `erasure_id` |
-
-Clicks are noisy because scanners follow links. They are never proof of consent,
-reading or identity. There is no open tracking.
-
-### Erasure: `delivery.erasure` and `delivery.erasure_address`
-
-`erasure` holds `id`, `person_id` (unique, null for someone with no account),
-`started_at`, and each kind cleared with its time. `erasure_address` holds
-`erasure_id`, `address_hash` and `address_key_id` for each address given.
+| `erasure` | `id UUID` (primary key, a new random ID from the product), `person_id UUID` (null for a contact, unique), `started_at` time, `subject_cleared_at` time (null) |
+| `erasure_address` | `erasure_id UUID`, hash pair (not null). Primary key: all three. One row per address given |
+| `erasure_kind` | `erasure_id UUID`, `kind TEXT`, `cleared_at` time. All not null. Primary key: the first two |
 
 The person and hashes stay until every kind is cleared and the message history time
-has passed since the last one. Then only the ID, kinds and times stay, so a very late
-repeat still does nothing.
+has passed since the last one. Then `subject_cleared_at` is set, and only the ID, kinds
+and times stay. A repeat of that ID returns empty lists without comparing the person.
 
 Grows by: a new kind is text.
 
-### Deleting a person
+## Locks
+
+Checks, consent, stops and erasures for one person must take turns, without stopping
+each other for good. Take locks in this order, and skip what a call does not need:
+
+1. The product's account row, and anything else
+   [contract 030](030-auth-and-session-systems.md) locks after it. Nothing here locks those.
+2. The key lock, shared.
+3. Person locks.
+4. Address locks.
+5. The erasure or group row.
+6. Message rows, by ID.
+7. Rows that belong to those.
+
+- Key, person and address locks are transaction-level advisory locks. Several of one sort
+  are taken in order of lock number.
+- **The key lock** comes before any person lock in every call that takes one, including
+  `lock_recipients` and the check, even if the hash is needed only later. Taken later, it
+  could wait behind a key change that is itself waiting for someone who needs that person.
+- **Its exclusive form** is for changing keys and for a [restore
+  release](#restoring-a-backup). `promote_key` takes no other lock in this list. Each waits
+  at most half a second for it, then lets go and tries again, so calls behind it are held up
+  only briefly and it gives up before Postgres looks for a deadlock.
+- **The address lock** comes from the address in the form that is
+  [hashed](#keys-deliveryhash_key), with an ASCII domain, but not from the hash. So both
+  spellings of a domain share one lock, and it does not change with the key. Every comparison
+  of two addresses uses that form too.
+- Row locks are `FOR NO KEY UPDATE`, so adding a row that points at a locked one does not
+  wait. Clean-up and the sweep skip locked rows.
+- **Look, lock, look again.** A call reads without a lock to learn whose locks it needs.
+  After taking them it reads everything it decides on again. If the person or address has
+  changed, it starts again.
+- **Read committed only.** Any other isolation would read data from before the lock. A
+  call that changes something refuses it with `wrong_isolation`.
+- **Who takes them.** Everything that queues, checks, records a result or an event, or
+  changes consent, stops or an erasure takes the person lock if there is a person, and the
+  address lock for each address it uses. That includes the addresses on a person's own
+  live stops when they agree, and on their consent records when an erasure starts. Both
+  are read once the person lock is held, and cannot change under it.
+- **The exception.** A stop added by hash alone has no address to lock, so it takes none.
+  It may repeat one stored under another key. Agreeing, releasing and rehashing handle
+  every match under every key.
+- **Several people in one transaction.** The product calls `lock_recipients` with all of
+  them before the first other call. It takes the key lock and every person and address lock. A group takes at most 200 messages a transaction,
+  which keeps its locks few and short.
+- **Product code inside our transaction.** `check` may read but not lock. `changed` may
+  add rows, and update only rows the product never locks before calling Underlay.
+- **Waiting is limited** to 5 seconds. A queued message then stays queued and is tried
+  again soon. A code counts it as `try_later`. If Postgres stops a transaction to break a
+  deadlock, Underlay runs its own once more. In a product's transaction the product gets
+  the error and runs the whole of it again.
+
+## Deleting a Person
 
 The product decides when to delete, which kinds to hold and how long legal periods
 are. Underlay does the work inside the product's transaction and returns proof. The
 privacy design relies on this section.
 
 **1. Start.** `start_erasure` takes an erasure ID chosen by the product, the person and
-their addresses. In one transaction, under the same locks as the
-[check](#check), it:
+their addresses. In one transaction it:
 
 - marks all of their rows with the erasure ID, so later calls need only that ID
-- cancels queued messages; a code between tries stops at its next check
-- adds an `unsubscribed` stop, by hash, for every purpose whose current answer is
-  `withdrawn` and which has none. It covers each address given and any on the consent
-  row
+- cancels messages in `queued` or `takeover`; a code between tries stops at its next check
+- adds an `unsubscribed` stop, by hash and owned by the erasure, for every purpose whose
+  current answer is `withdrawn`, unless the person's own stop is already there. It covers
+  each address given and the one on the consent row. An address known only from a consent
+  row gets the stop and nothing else
 
 **2. Clear.** `erase` clears one kind. Kinds can go in any order and in separate
 transactions, days or years apart. It refuses with `erasure_not_started` if step 1 has
@@ -242,7 +485,7 @@ one transaction. It has no rules of its own.
 An erasure cannot be undone. A product with a cooling-off period waits before starting
 one. Someone who comes back is a new person or contact, with new consent.
 
-#### Whose rows
+### Whose rows
 
 A row belongs to the erasure if it names the person, or if it names nobody and its
 address or hash matches one given, under any kept key. Attempts, clicks and matched
@@ -250,21 +493,23 @@ events follow their message. A row that names someone else is never touched, eve
 the same address. A row already in another erasure stays with that one.
 
 The product passes every address it knows is theirs. `subject_addresses` lists those
-on the person's own rows, so call it before starting. They are not added automatically,
-because one may be a typing mistake that belongs to someone else.
+on the person's own rows, including codes sent to an address they were changing to, so
+call it before starting. They are not added automatically, because one may be a typing
+mistake that belongs to someone else.
 
-#### Kinds
+### Kinds
 
 | Kind | Record | What happens when it is cleared |
 | --- | --- | --- |
-| `Messages` | Message | `forgotten_at` set. `person_id`, `address` and `inputs` cleared. Hash, dedupe key, kind, purpose, status and times stay until normal clean-up |
+| `Messages` | Message | `forgotten_at` set. `person_id`, `address` and `inputs` cleared. Hashes, kind, purpose, status and times stay until normal clean-up |
 | | Attempt | Address, both hashes and provider ID cleared |
 | | Open attempt | The call cannot be recalled. Its result is still recorded, without an address or provider ID |
-| | Provider event | Provider message ID and address hash cleared. The event key stays, so a repeat is still a repeat |
+| | Provider event | Provider message ID and address hash cleared. The event hash stays, so a repeat is still a repeat |
 | | Click | Deleted |
 | `InApp` | In-app message and its clicks | Deleted |
-| `Stops` | Suppression | Person, address and message link cleared. Hash, scope and reason stay for as long as the product sends mail, or we would mail someone who told us to stop |
-| `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address and evidence cleared. Hash, purpose, wording, time, place and action stay until that date, then the row goes |
+| `Stops` | Live stop | Person, address, message link and import key cleared. Hash, scope, reason and times stay for as long as the product sends mail, or we would mail someone who told us to stop |
+| | Lifted stop | Deleted |
+| `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address, `actor`, evidence and import key cleared. The rest stays until that date, then the row goes |
 | `Tokens` | Unsubscribe token | Person and address cleared. Hashes stay, so an old email's link still works |
 | `Throttles` | Throttle claim | Deleted. A "once ever" throttle does not outlive the person |
 
@@ -276,36 +521,35 @@ What must go together, and how that is enforced:
 | Together | Why |
 | --- | --- |
 | The start, before any kind | Otherwise a half-deleted person could still be sent to |
-| A withdrawal and its stop | For an `AllowedUntilStopped` purpose, no record means yes. The start writes the stop first, so clearing `Consent` cannot lose it |
+| A withdrawal and its stop | For an `allowed_until_stopped` purpose, no record means yes. The start writes the stop first, so clearing `Consent` cannot lose it |
 | A message, its attempts, events and clicks | They are found through the message, and a late result or event could put an address back. They are one kind and cannot be split |
 
 A stop covers the address, so it also stops someone else sharing that inbox. We accept
 that rather than lose it.
 
-#### While a kind is held
+### While a kind is held
 
 - **Nothing sends.** The check stops any message that is part of an erasure. An open
   attempt that ends in `try_later` or `not_ready` becomes `cancelled`, not `queued`.
-- **Nothing new starts.** `queue` and agreeing to a purpose refuse the person with
-  `person_erased`. Using an erased message's dedupe key again returns that message and
-  queues nothing. Someone with no account cannot be told from a contact who came back,
-  so for them the product's own check decides.
+- **Nothing new starts.** `queue`, `send_code` and agreeing to a purpose refuse the
+  person with `person_erased`. Using an erased message's dedupe key again returns that
+  message and queues nothing.
 - **Consent does not count.** A held `granted` never allows a message, and never
   answers for a new account or contact at the same address.
 - **Stops still work.** Held or cleared, a suppression stops messages to that address.
 - **Late news adds only a stop.** A bounce, complaint or unsubscribe adds its stop by
-  hash, with no person, address or consent record, whichever kinds are held. If
-  `Messages` is already cleared, the late event is stored without its provider message
-  ID or hash.
+  hash, owned by the erasure if it is an `unsubscribed` one, with no person, address or
+  consent record, whichever kinds are held. If `Messages` is already cleared, the late
+  event is stored without its provider message ID or hash.
 - **Held rows stay.** Normal clean-up skips them until their kind is cleared.
 
-**A message queued in another transaction** may commit just after the start. The minute
-sweep and the check both look for the person's erasure, or, for a message with no
-person, one for that address which started at or after the message's `created_at`. They
-cancel the message and mark it. If its kind is already cleared, they clear it too, and
-`changed` gets a receipt for it. The product's own check is the second guard.
+**Queueing at the same moment.** Both calls take the same [lock](#locks), so either the
+start sees the message and cancels it, or `queue` sees the erasure and refuses. A
+contact cannot be told from one who came back, so a message queued for that address
+after the start is treated as new. The product may have decided on it from data read
+before the deletion. For a contact, the product's own `check` is therefore the guarantee.
 
-#### Receipt
+### Receipt
 
 Each call returns one receipt per kind; the start returns its own. It holds the
 erasure ID, the kind, the time and, for each table, how many rows were cancelled,
@@ -315,16 +559,42 @@ deletion commit together. A held kind has no receipt.
 
 **A repeat is safe.** Calls for one erasure wait for each other. The same ID and kind
 changes nothing and returns empty lists with the time it was first done. The same ID
-never reaches rows made by someone who came back later. If the first call rolled back, the repeat does the whole job. The same ID with a
-different person or addresses is refused with `erasure_differs`. A second ID for the
-same person is refused with `erasure_exists`, which names the first. An address found
-later gets its own erasure.
+never reaches rows made by someone who came back later. If the first call rolled back,
+the repeat does the whole job. The same ID with a different person or addresses is
+refused with `erasure_differs`, until the person has been cleared from the erasure. A
+second ID for the same person is refused with `erasure_exists`, which names the first. An
+address found later gets its own erasure.
 
-A keyed hash is still personal data: anyone with the key and an address can test
-it. Copies at the provider are outside these functions and belong to the privacy
-design.
+Copies at the provider are outside these functions and belong to the privacy design.
 
-### Exporting what is held
+### Coming back
+
+Someone deleted may return and ask for mail again. Lifting the old stop would remove it
+for everyone at a shared inbox. So it stays, and the check passes over it for that one
+person.
+
+An `unsubscribed` stop that names nobody, or is part of an erasure, is passed over only
+when all of these are true:
+
+- The message names a person, and their current answer for that purpose is `granted`.
+- They gave it themselves, signed in, by a clear action. The `action` is on a fixed list
+  in Rust and `actor` is null. An import, a staff action, a pre-ticked box or "no record
+  means yes" does not count.
+- The record is for the address being used, compared as [Locks](#locks) says, and its `address_proved_at` is later than the
+  stop's `stopped_at` and the start of its erasure, if it has one.
+- The stop is for that purpose. A stop on `optional` is never passed over.
+
+A bounce, complaint or operator block is never passed over. Nor is another live person's
+stop.
+
+An address can change hands, so an old proof is not enough. A later stop, such as someone
+using a link in an old email, needs a new agreement with a newer proof. The preferences
+page therefore offers everyone a way to confirm their address again with a code. It says
+the same to everyone, so it does not show that somebody else used the address.
+
+A contact who was deleted stays stopped until support helps, or they open an account.
+
+## Exporting What Is Held
 
 `export_subject` takes a person, addresses or both, and returns everything held about
 them in every delivery table. It changes nothing, and needs a repeatable-read
@@ -335,19 +605,21 @@ returns what is still held.
   erasure. Rows with only a hash are found by hashing each address given under every
   kept key. This includes stops, events with no message, and rows kept from a deleted
   account.
-- **How each was found.** Every row says `person`, `address` or `hash`. An address can
-  change hands, so a row found only by address or hash may be about someone else. The
-  product decides whether to pass it on.
+- **How each was found.** Every row says `person`, `address` or `hash`. A row in the
+  person's own erasure says `person`, even once cleared. An address can change hands, so a
+  row found only by address or hash may be about someone else. The product decides
+  whether to pass it on.
 - **Other people.** Rows that name someone else are left out. A flag tells staff that
   there are some. It is not for the person asking.
 - **Consent** comes with the exact words shown.
-- **Left out:** tokens, every hash, key IDs, link signatures and staff IDs. A row that
-  has a hash says "kept as a hash", and a staff action says "support".
+- **Left out:** tokens, every hash, key and import IDs, link signatures and staff IDs. A
+  row that has a hash says "kept as a hash", and a staff action says "support".
 
 A code message shows that a code was sent, never the code. `inputs` are returned as
 stored, so the product checks them for other people's details. The result cannot be
 printed or logged. The product proves who is asking, chooses the format and adds its
-own tables, including old delivery tables during a [move](#moving-without-losing-or-repeating).
+own tables, including old delivery tables during a
+[move](#moving-without-losing-or-repeating).
 
 ## Flows
 
@@ -364,64 +636,101 @@ therefore cannot hold up a receipt.
 
 | | |
 | --- | --- |
-| States | None → `queued` |
-| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`. A group leaves out an erased person and counts them. The same `dedupe_key` returns the first message and queues nothing |
+| States | None → `queued`, or `takeover` → `queued` |
+| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group leaves out an erased person and counts them. The same dedupe key returns the first message and queues nothing |
 | Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one. Code messages are never `queued`, so it never picks one up |
 
-**Code messages** are not queued. `send_code` takes the finished message in memory and
+**Old events.** `queue` takes the time the thing happened. More than 30 days ago is
+`expired`. Message history is kept for at least 30 days, so a replayed event either finds
+its key or is refused. A time in the future counts as now. A campaign's time is when it
+was started.
+
+#### Code messages
+
+Codes are not queued. `send_code` takes the finished message in memory and
 writes a row with `is_code` set, no inputs and status `sending`. It makes the same
 checks and attempts. It is what a product's
-[`AccountMailer`](030-auth-and-session-systems.md#the-seam) calls for a code. The row never
-becomes `queued` and has no job:
+[`AccountMailer`](030-auth-and-session-systems.md#the-seam) calls for a code. The row
+never becomes `queued` and has no job:
 
 | Outcome | Row | `send_code` returns |
 | --- | --- | --- |
 | `accepted` | `sent` | `Accepted` |
 | `refused`, or a check says no | `failed`, or the check's own status | `NotSent` |
 | `try_later` | Stays `sending` for up to two more tries in memory, a few seconds apart, never past `ends_at`. Then `failed` | `NotSent` |
-| `not_ready`, or the provider is paused | `failed` at once. The provider still pauses and staff are alerted | `NotSent` |
+| `not_ready`, or the stream is paused | `failed` at once. The stream still pauses and staff are alerted | `NotSent` |
 | `unknown` | `unknown` | `Unknown` |
 
 After a crash the code is gone and the person asks for another. The sweep only closes
 the row: `unknown` if an attempt was left open past its lease, otherwise `failed` once
 `ends_at` has passed. It never sends.
 
+**Public pages do not wait.** Waiting for the provider would show which addresses have an
+account. A public handler replies without waiting for `send_code`, and does the same work
+before replying for every address. The send counts as work in hand at shutdown.
+
+A code names the person when the flow that asks for it is for a known account. Export and
+erasure then find it even when it goes to an address they are changing to. An `entry` or
+`google_confirm` code names nobody, because
+[contract 030](030-auth-and-session-systems.md#flow-one-time-codes) stores no account with
+it. It is found by its address.
+
 ### Check
 
 Render first; nothing has been sent, so this can be repeated freely. Then, in one
-transaction with the message row locked:
+transaction:
+
+1. Read the message without a lock to learn who it is for.
+2. Take the shared key lock, then the person lock. For a contact, take the address lock.
+3. Ask the product: does the person still exist, at what address, and does this still
+   matter?
+4. Take that address's lock, then lock the message row.
+5. Read everything below again, in this order.
 
 | Order | Check | If it fails |
 | --- | --- | --- |
-| 1 | Still `queued`, or a code this process holds; not part of an [erasure](#while-a-kind-is-held), group not cancelled, no open attempt | Stop. Someone else has it |
-| 2 | Past `expires_at` | `expired` |
-| 3 | The product: does the person still exist, at what address, and does this still matter? | `skipped`, with the product's reason |
-| 4 | Suppression for this address and kind | `skipped: suppressed` |
-| 5 | Optional only: consent | `skipped: no_consent` or `unsubscribed` |
-| 6 | Optional only: quiet hours, in the recipient's time zone | Stays `queued` with a later `not_before`. `expired` if that is too late |
-| 7 | Optional only: throttle | `skipped: throttled`, or the throttle is reserved |
+| 1 | Sending is [released](#restoring-a-backup), and this process knows the purpose | Left as it is, for later or another process. A code is `failed` |
+| 2 | Still `queued`, or a code this process holds; no open attempt | Stop. Someone else has it |
+| 3 | Not part of an [erasure](#while-a-kind-is-held); group not cancelled | `cancelled` |
+| 4 | Not past `expires_at` | `expired` |
+| 5 | The product's answer, and the purpose still has the message's kind | `skipped`, with the reason |
+| 6 | Suppression for this address, kind and purpose, except one [passed over](#coming-back) | `skipped: suppressed` |
+| 7 | Optional only: consent | `skipped: no_consent` or `unsubscribed` |
+| 8 | Optional only: quiet hours, in the recipient's time zone | Stays `queued` with a later `not_before`. `expired` if that is too late |
+| 9 | Optional only: throttle. A claim held by this same message passes | `skipped: throttled`, or the throttle is reserved |
 
 If all pass, the attempt and unsubscribe token are written, the message becomes
 `sending`, and the transaction commits.
 
-A consent or suppression change takes the same per-person or per-address lock. It
-lands before the check and stops the message, or after it, when that one message
-may already be on its way.
+A consent, stop or erasure change takes the same locks. It lands before the check and
+stops the message, or after it, when that one message may already be on its way.
 
 A crash before commit leaves the message as it was. After commit it is an
 [uncertain outcome](#uncertain-outcome), even if the call never started.
 
 ### Send and retry
 
-This table is for queued messages. Codes follow [their own](#queue).
+**Just before connecting,** the process checks that more than one call time is left on the
+lease and that the message has not expired. It measures this on a clock that keeps
+running while the process or machine is paused. If either fails it makes no call, and
+closes the attempt as `try_later` if it is still open. Without this, a process that froze
+could send hours later, after a stop or an erasure. A pause after this check can still
+delay one call. That is the limit of what we can promise.
+
+This table is for queued messages. Codes follow [their own](#code-messages).
 
 | Adapter says | Message | Next |
 | --- | --- | --- |
 | `accepted` | `sent` | Throttle becomes used |
 | `refused` | `failed` | Never retried. Throttle released |
-| `try_later` | `queued` | Definitely not accepted. Retry after the provider's wait or 1, 5, then 30 minutes, up to 4 attempts, never past `expires_at`. Then `failed` |
-| `not_ready` | `queued` | Our credentials or settings are wrong. Uses no attempt. Sending for that provider pauses and staff are alerted |
+| `try_later` | `queued`, or `cancelled` in an erasure or a cancelled group | Definitely not accepted. Retry after the provider's wait or 1, 5, then 30 minutes, up to 4 attempts, never past `expires_at`. Then `failed` |
+| `not_ready` | The same | Our credentials or settings are wrong. Uses no attempt. Sending on that stream pauses and staff are alerted |
 | `unknown` | `unknown` | See below. Throttle stays reserved |
+
+A pause covers one provider and stream, so a broken newsletter sender never stops codes.
+Once a minute one message, or a code if that comes first, goes through as a test. Any
+other answer ends the pause. A throttle is released whenever its message ends without
+being accepted, unless it ends `unknown`.
 
 The job runner's own retries do not decide this. A job that runs twice finds the
 attempt row and stops. At shutdown no new attempt starts, and an open call gets
@@ -460,25 +769,28 @@ again.
 
 ### Provider event
 
-1. The adapter checks the signature or shared secret, then the age where the
-   provider signs one, before anything is parsed.
-2. The event is inserted by `event_key`. The same key and content is acknowledged
-   and ignored. The same key with other content changes nothing and raises an alert.
-3. It is matched by our message ID, then by provider message ID. It is never matched
-   by address and time.
+1. The adapter [checks it is genuine](#adapters), then the age where the provider signs
+   one, before anything else is parsed.
+2. It is matched by our message ID, then by provider message ID, and matched again once
+   the [locks](#locks) are held. It is never matched by address and time.
+3. It is inserted by its event key, looked up under every kept key. The same key and
+   content is acknowledged and ignored. The same key with other content changes nothing
+   and raises an alert.
 4. The message and any suppression change in the same transaction.
 
 | | |
 | --- | --- |
-| States | A message moves only up this list: `unknown`, `sent`, `delivered`, `bounced`, `complained`. An event also corrects `failed` |
-| Refusals | 401 for a bad signature or secret. 200 for repeats, conflicts and kinds we ignore, since retrying cannot help. 503 if we could not store it |
+| States | A message moves only up this list: `unknown`, `sent`, `delivered`, `bounced`, `complained`. An event also corrects `failed`. `provider_blocked` moves `unknown` or `sent` to `failed` |
+| Refusals | 401 for one that is not genuine. 200 for repeats, conflicts and kinds we ignore, since retrying cannot help. 503 if we could not store it |
 | Too early | An event for an open attempt settles it. One for a message waiting to retry settles it and cancels the retry. One with no match is kept, and applied when an attempt records that provider message ID |
 | Crash | Nothing was committed and the provider sends it again, or everything was |
 
-An event with no match still suppresses its address after a hard bounce or
-complaint. Only the hash is stored, because the person may have been deleted. The same
-holds for an event that matches a message in an erasure: it adds the stop by hash, with
-no person or address, and no consent record. A provider lifting its own block is recorded but never renews consent or lifts ours.
+**No match.** The event still stops its address, by hash only, because the person may have
+been deleted: `all` after a hard bounce, `optional` after a complaint or an unsubscribe.
+An event that matches a message in an erasure also adds only [a stop by
+hash](#while-a-kind-is-held).
+
+A provider lifting its own block is recorded but never renews consent or lifts ours.
 
 ### Bounce and complaint
 
@@ -487,9 +799,17 @@ no person or address, and no consent record. A provider lifting its own block is
 | Hard bounce | `bounced` | Stops everything, including codes |
 | Soft bounce | Status unchanged; the event is stored | Nothing |
 | Complaint | `complained` | Stops optional messages and, for an optional message, adds a `withdrawn` consent record for its purpose |
+| Held by the provider's own list | `failed`, reason `provider_blocked` | Nothing. Staff are alerted |
 
 A complaint never stops a service message, such as a code or receipt, even when the
 complaint was about one. (Tom, 2026-12-22.)
+
+**The provider's own list.** Some providers keep a list of addresses they will not send
+to. A message held by it is not a new bounce or complaint, and treating it as one would
+turn a newsletter complaint into a stop on codes. Lifting our stop does not lift theirs,
+so staff do that at the provider. Where a provider never lifts a complaint, as on a
+Postmark stream, codes to that address stay blocked there, and the person needs
+another address or way in.
 
 A blocked code gets the same public answer as any other. Support sees the reason
 and can lift it. A person who is signed in can change address instead.
@@ -505,7 +825,7 @@ is missing. The provider's DKIM signature must cover both headers
 | Request | Result |
 | --- | --- |
 | `GET` or `HEAD` | Shows the product's page. Changes nothing |
-| `POST` with `List-Unsubscribe=One-Click` | Unsubscribes. No cookies, no sign-in, no redirect |
+| `POST` with `List-Unsubscribe=One-Click`, as `multipart/form-data` or URL-encoded | Unsubscribes. No cookies, no sign-in, no redirect |
 | `POST` from the page's button | The same. The page must not send it by itself, because some scanners run scripts |
 | Any other `POST` | 400, nothing changes |
 
@@ -515,7 +835,7 @@ hash.
 
 | | |
 | --- | --- |
-| States | Unused → used. Using it again gives the same success and adds nothing |
+| Repeats | Judged by the current answer and stop, not by `first_used_at`. If the person has agreed since, it withdraws again. If they are already stopped, it only moves `stopped_at` forward |
 | Refusals | `token_unknown` (404), `token_expired` (410, with a way to manage preferences) |
 | Crash | All or nothing. The person or mail client can press again |
 | Limits | Only failed tokens count towards a limit, since mail providers send many good ones from one IP |
@@ -528,17 +848,36 @@ supplies a checker for its old signed ones until the last has expired.
 
 | | |
 | --- | --- |
-| Input | Purpose, decision, place, action. The server fills in the wording it offered, and refuses a version that is not current |
+| Input | Purpose, decision, address, place, action, and proof of the address if there is one. The server fills in the wording it offered, and refuses a version that is not current |
 | States | No record, `granted`, `withdrawn` |
-| Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional`, `person_erased` |
-| Same answer again | Agreeing to new wording adds a row. An exact repeat adds nothing |
-| Agreeing | Lifts an `unsubscribed` stop made by the same person for that purpose. Never a bounce, complaint or operator block |
-| Withdrawing | Always works, whatever the wording version. During an erasure it adds only the stop, by hash |
+| Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional`, `person_erased`, `address_not_proved` |
+| Same answer again | Agreeing to new wording, or with a newer proof, adds a row. An exact repeat adds nothing |
+| Agreeing | Lifts the owner's own `unsubscribed` stops for that purpose, at every address. Never one on `optional`, a bounce, a complaint or an operator block |
+| Withdrawing | Always works, whatever the wording version. Adds the owner's own stop at that address. During an erasure it adds only the stop, by hash |
 | Crash | All or nothing |
 
-Each optional purpose has one rule, chosen by the product: `NeedsConsent`, or
-`AllowedUntilStopped` for a purpose the law lets it send without asking. For the
+**Proof of the address.** Otherwise anyone could type someone's address into a form, sign
+them up and undo their stop.
+
+- **A contact** needs proof that they control the address, such as a code used there in
+  the last 15 minutes and after any stop it would lift. Without it the answer is
+  `address_not_proved`: nothing is recorded and no stop is lifted. The product sends the
+  code with `send_code` and limits sends and guesses as
+  [contract 030](030-auth-and-session-systems.md#flow-one-time-codes) does.
+- **Someone signed in** can agree without it. The product passes `email_verified_at`, or
+  the time of a later emailed code they used, if there is one. It is needed only for
+  [coming back](#coming-back).
+- **A public form** gives the same reply whether the address is new, agreed, stopped or
+  deleted. Agreeing gives the same reply whether or not a stop exists.
+
+Each optional purpose has one rule, chosen by the product: `needs_consent`, or
+`allowed_until_stopped` for a purpose the law lets it send without asking. For the
 second, no record means yes and `withdrawn` means no.
+
+**Imports** keep the original time, place, action and wording, and are marked `imported`.
+They need no new proof. An import adds nothing if its `import_key` is there, never lifts a
+stop, and adds one if the current answer is then `withdrawn`. One dated later than the
+import came from a wrong clock. The copy skips it and reports it for staff to settle.
 
 Cookie choices and acceptance of terms are not message consent and stay where they
 are. Permission to share data with another service is not message consent either.
@@ -547,23 +886,71 @@ Neither one implies the other, and it is never stored as a delivery purpose.
 ### Clicks
 
 A signed link names the message and the target, so it cannot be turned into an open
-redirect. `GET` counts and redirects; `HEAD` only redirects. If counting fails, the
-person is still redirected. A bad signature goes nowhere. Service messages with
-codes have no tracked links.
+redirect. `GET` counts and redirects; `HEAD` only redirects. If counting fails, or the
+message is in an erasure, the person is still redirected and nothing is stored. A bad
+signature goes nowhere. Service messages with codes have no tracked links.
 
 ### Campaigns, automations and in-app messages
 
 - **Campaigns.** The product freezes its audience and queues one message per person
   with a key made from the campaign and person. A crash part-way is safe to repeat.
-  Cancelling a group stops everything not yet `sending`.
+- **Cancelling a group** sets `cancelled_at` under the group's row lock, then cancels
+  its messages in `queued` or `takeover`. `queue_group` takes the same lock and refuses, so a campaign being
+  queued in parts stops too. A message already `sending` may arrive, but is not retried.
 - **Automations.** The product decides that something happened. Its key is made from
   the automation, event and person. Quiet hours delay a message; they do not lose
   it unless it expires.
 - **Throttles.** "Once ever" and "once per period" are reserved at the check. An
   unknown outcome keeps the reservation, so the person is not messaged twice.
-- **In-app.** No provider, address, consent or attempt. The message is visible when
+- **In-app.** No provider, address or attempt, so address stops do not apply. An optional
+  one still needs the person's consent answer for its purpose. The message is visible when
   its check commits, its text is rendered when read, and marking it read twice does
   nothing.
+
+## Restoring a Backup
+
+A restored database has forgotten recent sends and stops, and thinks deleted people still
+exist. So after a restore nothing sends until someone releases it.
+
+**Holding.** A setting holds a restore number, 0 at first. Whoever restores a database
+raises it before any process starts on it. Each check compares it with the
+`restore:service` or `restore:optional` marker and sends only if they match. Underlay
+cannot see a restore for itself, so raising the number belongs in the product's restore
+steps. Provider events and unsubscribes are still accepted.
+
+**Before releasing:**
+
+1. Run the erasures made since the backup again. The product needs their IDs, people and
+   addresses from outside the restored database.
+2. Run `recover_stops`. It adds, by hash, each stop the provider lists since an hour before
+   the backup. Older ones are left out, because support may have lifted ours since.
+3. Look at what [cannot be recovered](#what-is-lost) and decide.
+
+**Releasing** is per kind, so codes can start before newsletters. `release_after_restore`
+sets the marker, under the exclusive [key lock](#locks) so that no `queue` is half-way
+through. In the same transaction every message of that kind in `queued`, `sending`,
+`takeover` or `old_sender` becomes `unknown` with reason `restored`, because it may have
+gone out already. That includes messages queued during the hold, so keep it short. From
+then on `queue` refuses anything of that kind that happened before the marker's `set_at`
+with `expired`, so replayed events cannot send again either. At restore number 0 nothing
+has been restored, so there is no such limit. Staff can send a new message with a new key.
+
+| Provider | Stops it can supply |
+| --- | --- |
+| Postmark | Bounces, complaints and its own unsubscribes, for each stream, with dates |
+| SES | Bounces and complaints on the account's list, with dates |
+| SMTP | None |
+
+### What is lost
+
+- Unsubscribes through our own links and preference pages, consent given or withdrawn,
+  and staff blocks and lifts
+- Complaints and bounces the provider does not list
+- Which messages were sent, and which provider events were seen
+
+For an `allowed_until_stopped` purpose, a lost withdrawal means mailing someone who said
+stop. Releasing optional mail accepts that, so it asks for confirmation that names what
+was not recovered.
 
 ## The Seam
 
@@ -572,13 +959,15 @@ codes have no tracked links.
 | Messages, attempts, retries, outcomes | What to send, when and to whom |
 | Provider adapters and events | Provider account, sender names and domains |
 | Suppression and release | Who may release, and the audit row |
-| Consent record and current answer | Purposes, their rule, wording and legal text |
+| Consent record and current answer | Purposes, their rule and channels, wording and legal text, and proof of a contact's address |
 | Unsubscribe tokens, headers and handling | The page, its words and the footer |
 | Quiet hours, throttles, groups | Their values, audiences, approval, automations |
 | Click counting | Which links count, and reports |
+| Locks and hash keys | The secrets, calling `promote_key`, and taking its account row first |
+| Holding after a restore, and recovering stops | Raising the restore number, running lost erasures again, and who may release |
 | Clean-up, erasure by kind, receipts | How long to keep things, when to delete, what to hold and why, and saving receipts |
 | Export of everything held | Who may ask, the format, and its own tables |
-| The test-account check | Whether to require it |
+| The mail account check | Whether each account must be test or live |
 
 It lives in a new crate, `underlay-delivery`, because consent and in-app messages
 are not email. Provider adapters stay in `underlay-email`. Names may be tidied
@@ -589,19 +978,19 @@ while building; the split may not.
 /// it or call the network.
 #[async_trait]
 pub trait DeliveryProduct: Send + Sync + 'static {
-    /// Every purpose the product uses. Read once at start-up.
-    fn purposes(&self) -> Vec<PurposeRule>;
+    /// Every purpose, with the list's version. Read once at start-up.
+    fn purposes(&self) -> PurposeList;
 
     /// Same inputs and links must give the same content.
     async fn render(&self, message: &MessageRef, links: &Links)
         -> Result<Rendered, RenderError>;
 
-    /// Is it still wanted, at what address, and with what limits?
+    /// Is it still wanted, at what address, and with what limits? Reads only;
+    /// takes no lock.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef)
         -> DeliveryResult<Check>;
 
-    /// A message changed status. For counts and campaign screens. Carries a
-    /// receipt when a late message was cleared for an erasure.
+    /// A message changed status. For counts and campaign screens.
     async fn changed(&self, conn: &mut PgConnection, change: &MessageChange)
         -> DeliveryResult<()> { Ok(()) }
 }
@@ -611,14 +1000,28 @@ pub enum Check {
     Skip(&'static str),
 }
 
+/// Content only. Recipients and headers are not the product's to set here.
+pub struct Rendered { /* subject, text, html, reply_to */ }
+
+pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
+    retired, loosened_from: exactly what it was before */ }
+
 /// Separate types. Neither converts into the other.
-pub struct ServiceMessage { /* service purpose, person or fixed address, ... */ }
-pub struct OptionalMessage { /* optional purpose, person or address, ... */ }
+pub struct ServiceMessage { /* service purpose, person or fixed address,
+    dedupe key, happened_at, ... */ }
+pub struct OptionalMessage { /* optional purpose, and the same */ }
 
 /// Finished content in memory. Cannot be serialized or printed.
-pub struct CodeMessage { /* service purpose, address, content, ends_at */ }
+pub struct CodeMessage { /* service purpose, person if known, address, content,
+    ends_at */ }
+
+/// When this address was last proved, by a code used there.
+pub struct AddressProof { /* address, proved_at */ }
 
 impl Delivery {
+    /// Before the first call, when one transaction covers several people.
+    pub async fn lock_recipients(&self, conn: &mut PgConnection,
+        who: &[Recipient]) -> DeliveryResult<()>;
     pub async fn queue(&self, conn: &mut PgConnection, message: ServiceMessage)
         -> DeliveryResult<Queued>;
     pub async fn queue_optional(&self, conn: &mut PgConnection,
@@ -631,13 +1034,21 @@ impl Delivery {
     pub async fn send_code(&self, message: CodeMessage)
         -> DeliveryResult<CodeOutcome>; // Accepted | NotSent | Unknown
 
+    /// `ConsentChange` carries an optional `AddressProof`.
     pub async fn record_consent(&self, conn: &mut PgConnection,
         change: ConsentChange) -> DeliveryResult<ConsentState>;
     pub async fn unsubscribe(&self, token: &str) -> DeliveryResult<Unsubscribed>;
     pub async fn suppress(&self, conn: &mut PgConnection, stop: Stop)
         -> DeliveryResult<()>;
-    pub async fn release(&self, conn: &mut PgConnection, id: Uuid,
-        by: Actor, reason: &str) -> DeliveryResult<()>;
+    /// Lifts one stop, and its copies under other keys.
+    pub async fn release(&self, conn: &mut PgConnection, address: &EmailAddress,
+        stop: Uuid, by: Actor, reason: ReleaseReason) -> DeliveryResult<()>;
+
+    pub async fn promote_key(&self, id: &str) -> DeliveryResult<()>;
+    pub async fn recover_stops(&self, backup_at: DateTime<Utc>)
+        -> DeliveryResult<Recovered>;
+    pub async fn release_after_restore(&self, conn: &mut PgConnection,
+        kind: MessageKind, lost: AcceptedLosses) -> DeliveryResult<u64>;
 
     /// Addresses on this person's own rows. Call before starting an erasure.
     pub async fn subject_addresses(&self, conn: &mut PgConnection, person: Uuid)
@@ -681,57 +1092,81 @@ preference switches are a button and a list, so there is nothing worth sharing.
 
 ### Adapters
 
-`EmailAdapter` gains a `deliver` method that reports what happened. The current
-`send` stays until the closing release. Every adapter must:
+`EmailAdapter` gains a `deliver` method that takes exactly one recipient and reports
+what happened. The current `send` stays until the closing release. `deliver` never wraps
+it, because a failure after handing over must never look like one before. An adapter
+without its own `deliver` makes no call and returns `not_ready`. Every adapter must:
 
 | Report or do | Detail |
 | --- | --- |
 | One of five outcomes | `accepted` with the provider's ID, `refused`, `try_later` with a wait, `not_ready`, `unknown`. Anything unrecognised is `unknown` |
 | What it supports | Duplicate refusal and for how long, lookup by our ID, streams, event kinds |
 | Carry our message ID | As metadata, a tag or a header that comes back in events |
+| Set every header itself | Unsubscribe, stream, tag and duplicate-refusal headers come from Underlay. The product supplies none |
 | One call per attempt | No hidden retries or redirects, and a time limit shorter than the lease |
 | Keep streams apart | Service and optional use different streams or senders. A missing one stops start-up and never falls back to the other |
-| Check and translate events | To `delivered`, `hard_bounce`, `soft_bounce`, `complaint` or `unsubscribed`, with a stable event key |
+| Check that events are genuine | See below |
+| Translate events | To `delivered`, `hard_bounce`, `soft_bounce`, `complaint`, `unsubscribed` or `provider_blocked`, with a stable event key |
+| List the provider's stops, if it can | With reason and date, for [a restore](#restoring-a-backup) |
 | Keep secrets out | No token, address or body in errors, logs or debug output |
-| Say what its account is | `test`, `live` or `unknown`, by asking the provider. See [the test-mail guard](#test-mail-guard) |
+| Say what its account is | `test`, `live` or `unknown`, by asking the provider. See [the mail account guard](#mail-account-guard) |
 
 | Adapter | Work |
 | --- | --- |
-| SMTP | Tell permanent from temporary refusals, and a failure before the message was handed over from one after. Optional duplicate-refusal header. Resend's signed events |
+| SMTP | Tell permanent from temporary refusals, and a failure before the message was handed over from one after. A timeout once connected is `unknown`. Optional duplicate-refusal header. Resend's signed events |
 | SES | Turn off the SDK's retries. Configuration set per stream. Tag for our ID. Signed SNS events |
 | Postmark | New, and needed by a product that already sends through it. A working adapter moves in, then gains outcomes, metadata, lookup and events |
 
-Postmark does not sign events, so its handler needs HTTPS and a secret, compared in
-constant time. Its event key is the event ID for bounces and complaints. Subscription
-changes have none, so their key is built from stream, recipient hash, time and new
-state. On broadcast streams Postmark manages unsubscribing unless the account is
-approved to use its own links. Either way its subscription change lands in our
-consent record. An unsubscribe that Postmark reports before we do is the same change.
+**SES events.** Anyone with an AWS account can publish a validly signed message from
+their own topic, so a signature alone proves nothing. The signing certificate comes from
+an AWS SNS host over HTTPS and its chain is checked. `TopicArn` must be one the product
+configured, also for a subscription confirmation. Anything else is 401.
 
-### Test-mail guard
+**SES's own list.** By default an account's list holds complaints as well as bounces, and
+would hold back codes after a newsletter complaint. The service stream's configuration set
+suppresses for bounces only, and start-up checks that. A bounce or complaint with subtype
+`OnAccountSuppressionList` or `Suppressed` is `provider_blocked`.
 
-This stops a test system from mailing real people. For each provider, the product says
-whether a test account is required. It should say yes everywhere outside production.
-Underlay does not guess which environment it is in.
+**Postmark events** are not signed, so the handler needs HTTPS and a secret, compared in
+constant time. The event key is the event ID for bounces and complaints. Subscription
+changes have none, so their key is built from stream, recipient, time and new state. They
+are translated by the reason given: `HardBounce` and `SpamComplaint` are a bounce and a
+complaint, never an `unsubscribed` stop that a person could lift. An inactive recipient is
+`refused`, reason `provider_blocked`.
 
-When required, every credential for that provider is checked at start-up, before any
-worker runs, and again before a changed one is used:
+On broadcast streams Postmark manages unsubscribing unless the account is approved to use
+its own links. Either way its subscription change lands in our consent record. An
+unsubscribe that Postmark reports before we do is the same change. When someone
+[comes back](#coming-back), Postmark may still block them on that stream until the product
+reactivates them there.
 
-| Adapter says | Start-up |
-| --- | --- |
-| `test` | Continues |
-| `live` | Fails with `mail_account_live` |
-| `unknown`, an error, a timeout or an unreadable reply | Fails with `mail_account_unchecked` |
+### Mail account guard
 
-The error names the provider and stream, never the credential. `test` means the
-provider has confirmed that the account delivers to nobody. A setting, host name or
-token prefix is not proof.
+This stops a test system from mailing real people, and a live one from sending codes
+nowhere. The product gives a setting for each provider. Underlay does not guess which
+environment it is in. It should be `must_be_test` everywhere outside production, except
+for a local mail catcher.
+
+Every credential is checked at start-up, before any worker runs, and again before a
+changed one is used:
+
+| Adapter says | `must_be_test` | `must_be_live` | `not_checked` |
+| --- | --- | --- | --- |
+| `test` | Starts | Fails with `mail_account_test` | Starts |
+| `live` | Fails with `mail_account_live` | Starts | Starts |
+| `unknown`, an error, a timeout or an unreadable reply | Fails with `mail_account_unchecked` | Starts, with an alert | Starts |
+
+`must_be_live` cannot fail on `unknown`, because SES and SMTP cannot answer, and a
+provider fault must not stop codes. The error names the provider and stream, never the
+credential. `test` means the provider has confirmed that the account delivers to nobody.
+A setting, host name or token prefix is not proof.
 
 | Adapter | Can it prove it? |
 | --- | --- |
 | Postmark | Yes. The server details give a delivery type: `Sandbox` is `test`, `Live` is `live`, anything else is `unknown`. The adapter moving in at step 1 already does this. Keep it, with its test |
 | SES | No, so `unknown`. A sandboxed account still delivers to verified addresses |
-| SMTP | No, so `unknown`. A product using a local mail catcher does not require the check for it |
+| SMTP | No, so `unknown`. A local mail catcher uses `not_checked` |
+| No-op | Yes, `test`. It delivers to nobody |
 
 ## Three Unlike Apps
 
@@ -742,7 +1177,7 @@ All three are invented to test the seam. They are not planned products.
 | People | Students, staff | Members, club officers | Staff, and employer contacts with no account |
 | Service | Codes, receipts, class changes | Codes | Codes, "your training is overdue" |
 | Optional | Offers, reminders to book | Monthly newsletter | Weekly summary for employers |
-| Consent rule | `NeedsConsent` | `AllowedUntilStopped` | `AllowedUntilStopped` for the summary |
+| Consent rule | `needs_consent` | `allowed_until_stopped` | `allowed_until_stopped` for the summary |
 | Provider | SMTP | Postmark, two streams | SES |
 | Product check | Is the class still running? | Still a member? | Still overdue? Still employed there? Still the contact? |
 | Limits | Quiet hours, once ever, every few days | None | Working hours in the site's time zone, one a week |
@@ -757,12 +1192,13 @@ What this shaped:
 - **The check when sending** stops a reminder for training finished an hour ago.
 - **One person, two employers** works through the key and throttle key, which
   include the employer. Stopping is per purpose, so it covers both.
-- **A shared inbox**, such as an employer's office, has one address stop. One person
-  agreeing again does not lift another's.
+- **A shared inbox**, such as an employer's office, holds a stop for each person. One
+  person agreeing again does not lift another's. Contacts without accounts share one.
 - **A hold on some records** is why deletion works by kind, and why stopping all sending
   comes first.
-- **Calling a message "service", or a purpose `AllowedUntilStopped`, is a legal choice.** Types stop accidents; they do
-  not make the choice right. The review reads the list of purposes.
+- **Calling a message "service", or a purpose `allowed_until_stopped`, is a legal
+  choice.** Types stop accidents; they do not make the choice right. The review reads the
+  list of purposes.
 
 ## Settings
 
@@ -775,12 +1211,15 @@ What this shaped:
 | Optional message end | 72 hours | 14 days at most |
 | Unsubscribe token life | 2 years | 1 year at least |
 | Click link life | 90 days | 1 year at most |
-| Require a test account | None. The product must say yes or no for each provider | [Test-mail guard](#test-mail-guard) |
+| Mail account check | None. The product must choose for each provider | `must_be_test`, `must_be_live` or `not_checked`. [Mail account guard](#mail-account-guard) |
+| Lock wait | 5 seconds | Under the provider call time |
+| Restore number | 0 | Raised at every [restore](#restoring-a-backup) |
 | Keep consent records after deletion | No. They are deleted | A period the product's lawyer asks for, passed as `keep_consent_until` |
-| Message and attempt history | Product sets it | 30 days at least, so a replayed event still finds its key |
+| Message and attempt history | Product sets it | 30 days at least. See [old events](#queue) |
 
-Bad settings stop start-up. Token, click and address-hash secrets are separate, and
-each has a current key and older ones that still verify.
+Bad settings stop start-up. The address, dedupe and event secrets are
+[keys](#keys-deliveryhash_key). The token and click secrets are separate from those and
+from each other, and each has a current one and older ones that still verify.
 
 ## Build Steps
 
@@ -800,44 +1239,67 @@ Each product adopts a sending step in two builds:
 
 1. **Ready.** Adds the tables and copies old sends, stops and choices across. It can
    work both old and new queues, but still queues the old way. The old code now also
-   claims its key in `delivery.message` in the same transaction. Suppression,
-   consent and unsubscribes are written to both places, and a stop in either one
-   counts. The copy runs again once the previous build has stopped.
+   claims its key in `delivery.message` in the same transaction, through Underlay, so it
+   takes the same locks and makes the same key. Suppression,
+   consent and unsubscribes are written to both places.
 2. **Switch.** Queues the new way. Old messages finish in the old code.
+
+**In both builds, every sender,** old code and new:
+
+- reads stops from both places, and a stop in either one counts
+- obeys the [restore hold](#restoring-a-backup). A release closes the old queue too
+- stops for an erasure, and clearing a kind clears it in old and new tables in the same
+  transaction
+- lifts a stop in both places, copies included
 
 | Case | Why it is sent once |
 | --- | --- |
 | Queued before the step | Its old job finishes it. The new code never picks it up |
 | The same event replayed after the switch | The key is built the same way, and the row is already there |
+| Being sent by old code | `old_sender`. The new queue leaves it alone |
 | Old attempt left open | Copied as `unknown`. Not sent again |
-| Old attempt certainly refused, with tries left | Copied as open to takeover. The first new `queue` with that key fills in the inputs and sends |
+| Old attempt certainly refused, with tries left | `takeover`. The old retry moves it to `old_sender`, and a new `queue` with that key fills in the inputs and moves it to `queued`. Each is one conditional update, so only one wins and sends. The sweep never sends it, and closes it as `expired` when its time is up |
 | Old reason does not prove a refusal | Copied as `unknown` |
 
-Ready also copies in both directions each time it starts, so what Switch recorded
-reaches the old tables. The newer change wins, so a stop lifted since is not brought
-back. In both builds, starting an erasure also stops the old code sending to that
-person, and clearing a kind clears it in old and new tables in the same transaction.
-A copy skips every kind an erasure has cleared, and marks rows it copies for a held
-kind, so it cannot restore an address or make a held row live. Until step 6, erasure rows
-keep their person and hashes so that the copy can tell.
+**Copying again is safe.** Ready copies in both directions each time it starts.
+
+- A stop, choice or claim is known by its `import_key`, so it is added once. One written to
+  both places carries the key of its old row from the start.
+- An old stop that duplicates a live one is added as already lifted, with the reason
+  `merged`. That uses up its key without storing the stop twice. `merged` is never copied
+  back.
+- A lift is copied only to the same stop, by key, and only if it is later. So a stop lifted
+  since is not brought back, and no other stop is lifted. Choices follow
+  [the import rules](#consent-change).
+- An old stop with no clear reason keeps the reach it had: `all` if it stopped codes,
+  otherwise `optional`.
+- A copy skips every kind an erasure has cleared, and marks rows it copies for a held kind.
+  Until step 6, erasure rows keep their person and hashes so that the copy can tell.
+
+**The final copy.** While the previous build still runs, it can send or record a stop that
+nobody has copied. Someone confirms it has stopped, then runs `finish_copy`. That copies
+twice, a minute apart, and refuses if the second pass finds anything new. Then it stores the
+`copied:<step>` marker. Switch refuses to start without it. Ready removes the marker if it
+ever finds something uncopied.
 
 **The way back** from Switch is to redeploy Ready, which sends what Switch queued.
 Never go from Switch straight to the previous build. Going from Ready to the previous
-build is safe when both are true:
+build is safe when all are true:
 
 - no message queued by Switch is still `queued` or `sending`, because the previous build
   cannot see the new queue
 - the copy back has finished, so the old tables hold every stop, choice and sent key
+- the marker is removed
 
-A command reports both. Old code goes only when no old work is unfinished; old tables
-stay until step 6.
+One command checks the first two and does the third. Old code goes only when no old work is
+unfinished; old tables stay until step 6.
 
 ### Steps
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
-| 1. Shapes and adapters | `underlay-delivery` with tables, types and schema check, including erasure. Adapter outcomes. Postmark adapter. Test-mail guard | The migration, the test-mail guard, and the Postmark adapter if it uses one | Its own provider adapter |
-| 2. Service mail and suppression | `queue`, `send_code`, attempts, retry, recovery sweep, provider events, suppression. Erasure, `forget_person` and export, for `Messages` and `Stops` | Codes, receipts, account notices, provider events, deletion | Its service-mail outbox, sending helpers and webhook handling |
+| 1. Shapes and adapters | `underlay-delivery` with every table, its types and the schema check. Key and address hashing. Adapter outcomes. Postmark adapter. Mail account guard | The migration, the guard, and the Postmark adapter if it uses one | Its own provider adapter |
+| 2. Service mail and suppression | Locks, key start-up check and `promote_key`, purpose list, `queue`, `send_code`, attempts, retry, recovery sweep, provider events, suppression, restore hold. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, codes, receipts, account notices, provider events, deletion, and its restore steps | Its service-mail outbox, sending helpers and webhook handling |
 | 3. Consent and unsubscribe | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
@@ -850,7 +1312,11 @@ Notes:
 - **Steps 2 to 5, deletion and export.** A record kind never ships without its erasure
   and export. `forget_person` covers the kinds built so far; until the last one lands,
   the product still deletes and exports the rest itself. From step 3, starting an erasure
-  also turns withdrawals into stops. Before that, the product adds them with `suppress`.
+  also turns withdrawals into stops. Before that, the product adds them with `suppress`,
+  naming the erasure.
+- **Step 2, complaints.** The consent record a complaint adds starts at step 3, with its
+  erasure and export. Until then the product hears of it through `changed` and records the
+  withdrawal in its own tables, which step 3 copies.
 - **Step 2 and contract 030.** Its step 3 introduces `AccountMailer`. Either may land
   first: the mailer calls whatever sender the product has, and this step changes that
   one call. Codes in flight are not carried across; the person asks again.
@@ -862,16 +1328,17 @@ Notes:
   period. The stop is written first, so nothing waits on that choice.
 - **Step 3, copied consent.** Every past decision is copied in order with its time,
   source and wording version. Where the exact words are not known, the wording row says
-  so. Nothing is filled in by guesswork. Old opt-outs become `withdrawn` records with
-  action `import`.
+  so. Nothing is filled in by guesswork. Old opt-outs become `withdrawn` records marked
+  `imported`.
 - **Step 3, old links.** Stored tokens are copied as hashes. A checker for old signed
   tokens stays until the last one expires, even after step 6.
 - **Step 4.** A campaign started before Switch finishes in the old code. One is never
   split between the two. Audiences, approval, templates, rendering and admin screens
   stay in the product.
-- **Step 5.** In-app messages keep their IDs and read state. Copied throttle claims keep
-  "once ever" true. Event matching and automation settings stay in the product. Its own
-  "is this still true?" checks move behind `check`.
+- **Step 5.** Turning a purpose off now covers its in-app messages too, so the product
+  checks each purpose's channels first. In-app messages keep their IDs and read state.
+  Copied throttle claims keep "once ever" true. Event matching and automation settings
+  stay in the product. Its own "is this still true?" checks move behind `check`.
 - **Step 6** needs [Review B](#security-and-privacy-review) closed, and old delivery
   history copied or past its keeping time. Way back: restore the old tables from the
   final copy, kept for 30 days.
@@ -929,7 +1396,7 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - the kinds table, row by row, and mailing the same address afterwards
 - each kind held alone, and each cleared alone, in every order: nothing sends, no stop
   is lost and no address comes back
-- a `withdrawn` answer with no stop, for an `AllowedUntilStopped` purpose: clearing
+- a `withdrawn` answer with no stop, for an `allowed_until_stopped` purpose: clearing
   `Consent` still leaves that address stopped
 - an erasure started while a message is being queued, checked, sent or retried
 - every erasure call repeated, run twice at once, and rolled back then repeated; a
@@ -944,30 +1411,91 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - every column in the `delivery` schema is either exported or on a short list with a
   reason, and every table with personal data belongs to a kind or is an erasure table, so a
   new one cannot be missed
-- the test-mail guard: `test` starts; `live`, `unknown`, an error, a timeout and an
-  unreadable reply do not; the error holds no credential. For Postmark, from recorded
-  server details
+- the mail account guard: every cell of its table; the error holds no credential. For
+  Postmark, from recorded server details
+- an adapter without its own `deliver` makes no call
 - with no keep date, no consent row is left and every stop still blocks
 - with a keep date, the row is cleared, goes on that date, and does not answer for a new
   contact with no account
 - a stop made under an old hash key still blocks, and is not added twice
+- keys: a missing, changed or reused secret stops start-up; a process without a promoted
+  key sends nothing; two processes queue one message during `promote_key` and one is
+  stored; a named key cannot be removed; both spellings of an international domain match
+- two people at one address each withdraw; one agrees again, is deleted or has `Stops`
+  cleared, and the other's stop still blocks
+- consent for a contact without proof, or with proof older than the stop, records nothing
+  and lifts nothing; public replies are identical
+- coming back: works with a newer proof; not with an older one, an import, a staff action,
+  a stop on `optional`, a complaint, or a late unsubscribe after agreeing; another person
+  at that address stays stopped; replies are identical
+- an old choice copied after a newer live one changes nothing, copying twice adds nothing,
+  and a clock set back does not reorder choices
+- a group cancelled between two parts of its queueing, and during a call that ends in
+  `try_later`
+- a queued event older than 30 days, and one with a time in the future
+- every pair of calls in [Locks](#locks), run against each other in both orders for one
+  person, two people at one address and a contact: no deadlock reaches a code, nothing sends
+  after a committed stop or erasure, and no withdrawal is lost. Repeatable read is refused
+- `promote_key` during a check, `queue`, a consent change and an erasure for one person, and
+  during `lock_recipients` followed by `queue`: only `promote_key` ever gives up
+- a send to one spelling of an international domain against a bounce for the other
+- a process paused between its commit and its call, past the lease
+- purposes: renamed, loosened, dropped and retired, with stops in place, and an older build
+  put back
+- a stop with an unknown scope or reason
+- a forged event from another SNS topic, and a subscription confirmation for one
+- a provider holding a code because of its own list adds no stop
+- an unmatched unsubscribe, and a subscription change for each reason
+- an in-app message for a purpose turned off by email
+- the unsubscribe link pressed, consent given again, and the same link pressed again;
+  one-click in both encodings
+- a throttled message retried against its own claim
+- a click on an old email after `Messages` is cleared
+- a public handler takes the same time for known, unknown and stopped addresses
+- a restore: nothing sends before release; queued messages end `unknown`; a replayed event
+  is refused, also when it meets the release; provider stops come back; a stop lifted before
+  the backup does not
+- each database `CHECK` and unique index refuses the row it exists for
 - the three apps above as test products
 
 For each product and each sending step: fill the old build's database, go to Ready, to
-Switch, back to Ready and to Switch again, then back to Ready and the previous build, with work queued at every stage. Mailpit,
-or a local fake of Postmark, must show each message exactly once, except those listed
-as unknown.
+Switch, back to Ready and to Switch again, then back to Ready and the previous build,
+with work queued at every stage. Mailpit, or a local fake of Postmark, must show each
+message exactly once, except those listed as unknown. Include a replay and an old retry
+meeting at one `takeover` row, a stop added and one lifted in each build, duplicate old
+stops, and Switch started before the final copy.
 
 ## Security and Privacy Review
+
+| Attack or failure | Stopped by |
+| --- | --- |
+| Signing up someone else's address, or undoing their stop | [Proof of the address](#consent-change) |
+| Losing one person's stop at a shared inbox | [An owner for each stop](#suppression-deliverysuppression) |
+| Old stops turned off by a lost or changed key | [Start-up and per-call key checks](#keys-deliveryhash_key) |
+| Reading who was mailed from "forgotten" rows | Keyed hashes for the dedupe key, event key and content |
+| An old choice or build restarting mail | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and the [final copy](#moving-without-losing-or-repeating) |
+| Renaming or loosening a purpose to restart mail | [The stored purpose list](#purposes-deliverypurpose) |
+| Sending the rest of a cancelled campaign | [The stored group](#campaigns-automations-and-in-app-messages) |
+| Deadlock, or a decision made on data read before a stop | [Locks](#locks) |
+| Content that adds recipients or changes stream | [One recipient, and no product headers](#adapters) |
+| A forged event blocking someone's codes | [Genuine events only](#adapters) |
+| A newsletter complaint blocking codes | Scope `optional`, and [the provider's own list](#bounce-and-complaint) |
+| A paused process sending hours later | [The check before connecting](#send-and-retry) |
+| Finding who has an account | [Same public path and reply](#code-messages) |
+| An old account overriding a new holder's stop | [Coming back](#coming-back) needs a newer proof |
+| A test account in production, or a live one in test | [Mail account guard](#mail-account-guard) |
+| A restored backup sending again | [Restoring a backup](#restoring-a-backup) |
 
 A reviewer who did not write the code does both parts. Findings are fixed or accepted
 by Tom. A serious finding stops the next step.
 
-**Review A, before step 1 is merged.** Stored shapes, consent evidence, address hashing,
-the seam and the test-mail guard. For deletion: the kinds, what must go together, holds,
-receipts and repeats. For export: whose rows are returned and what is left out. The same
-reviewer then checks the check and attempt transaction, and the first erasure and export
-code, in step 2's change before it is merged.
+**Review A, before step 1 is merged.** Every table with its nulls, keys, indexes and
+checks; consent evidence; the three keys and what each hash gives away; the purpose list;
+the seam and the mail account guard. For deletion: the kinds, what must go together, holds,
+receipts, repeats and coming back. For export: whose rows are returned and what is left out.
+The same reviewer then reads step 2's change before it is merged: the check and attempt
+transaction, the lock order in every call, changing a key, the restore hold, and the first
+erasure and export code.
 
 **Review B, after step 5 and before step 6 and full launch.** On the local stack:
 
@@ -975,14 +1503,17 @@ code, in step 2's change before it is merged.
 - forged, repeated and reordered provider events
 - unsubscribe and click links: guessing, forging, scanners, open redirects, limits
 - codes and personal data in tables, job rows, logs, errors and backups
-- secrets and their rotation
+- secrets, changing them, and what a stolen one gives away
 - finding out who has an account from replies, timing or suppression
 - header and template injection from names and other inputs
 - who can release a stop, read a person's messages or start a campaign
-- each product's purposes: is each one service or optional, and is its rule lawful?
-- consent wording and evidence for each place it is asked
-- the copy of old consent and stops: counts match and nobody is opted back in
-- deletion, holds, receipts, retention and what the provider keeps
+- each product's purposes: is each one service or optional, are its rule and channels
+  lawful, and are its renames and loosenings right?
+- consent wording and evidence for each place it is asked, and proof for contacts
+- the copy of old consent and stops: counts match, nobody is opted back in, and nobody's
+  codes are newly blocked
+- a restore from a backup, following the product's own steps
+- deletion, holds, receipts, retention, coming back, and what the provider keeps
 - export: nothing missing, nobody else's data, no secrets, and who can run it
 
 Out of scope: the providers themselves, the hosting platform and the later privacy
