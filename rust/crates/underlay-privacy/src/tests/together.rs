@@ -286,7 +286,7 @@ async fn a_build_leaves_a_run_that_another_build_began() {
     let register = bench.privacy.register();
     let class = register.class("acme.answers").unwrap();
     let rows = crate::rows::Rows::new(register, &catalog, class);
-    assert!(!bench.privacy.delete_batch(class, &rows).await.unwrap());
+    assert!(!bench.privacy.delete_batch(class, &rows, &mut crate::tree::Position::default()).await.unwrap());
     assert_eq!(bench.count("acme.answer").await, 5);
     let still = "privacy.schedule_run WHERE finished_at IS NULL";
     assert_eq!(bench.count(still).await, 1);
@@ -307,5 +307,229 @@ async fn a_view_is_refreshed_once_its_rows_are_gone() {
     assert_eq!(bench.count("acme.total").await, 2);
     assert_eq!(run(&bench).await, None);
     assert_eq!(bench.count("acme.total").await, 0);
+    bench.done().await;
+}
+
+/// Comments on an answer, in a thread: each may reply to one and quote another.
+fn thread() -> Class {
+    let comment = owned("acme.comment")
+        .columns("answer_id reply_to quotes", Kind::Plain)
+        .columns("file_key", Kind::File { store: "files" });
+    let mut comments = with("acme.comments", "acme.answers", comment);
+    for column in &mut comments.tables[0].columns {
+        column.same_person = column.name == "reply_to" || column.name == "quotes";
+    }
+    comments.views = vec!["acme.talk"];
+    comments
+}
+
+const THREAD: &str = "CREATE TABLE acme.answer (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID, written_at TIMESTAMPTZ,
+        reply_to UUID REFERENCES acme.answer (id), words TEXT, file_key TEXT);
+    CREATE TABLE acme.comment (id UUID PRIMARY KEY, person_id UUID,
+        answer_id UUID REFERENCES acme.answer (id), reply_to UUID REFERENCES acme.comment (id),
+        quotes UUID REFERENCES acme.comment (id), file_key TEXT);
+    CREATE MATERIALIZED VIEW acme.talk AS SELECT id, person_id FROM acme.comment;";
+
+fn answers_with_a_thread() -> Vec<Class> {
+    let mut old = answers(30);
+    old.on_delete = OnDelete::Blank;
+    old.after = vec!["acme.comments"];
+    old.tables = vec![blanked_answer()];
+    vec![old, thread()]
+}
+
+/// An old answer with 40 comments, each a reply to the one before. The first quotes the
+/// last, so they point round in a circle.
+async fn talk(bench: &Bench) {
+    bench
+        .run(format!(
+            "INSERT INTO acme.answer (id, person_id, written_at)
+                 VALUES ('{ANN}', '{ANN}', now() - interval '40 days');
+             INSERT INTO acme.comment (id, person_id, answer_id, file_key)
+             SELECT lpad(n::text, 32, '0')::uuid, '{ANN}', '{ANN}', 'file ' || n
+                 FROM generate_series(1, 40) AS n;
+             UPDATE acme.comment SET reply_to = lpad((right(id::text, 4)::int - 1)::text, 32, '0')::uuid
+                 WHERE id > '00000000-0000-0000-0000-000000000001';
+             UPDATE acme.comment SET quotes = '00000000-0000-0000-0000-000000000040'
+                 WHERE reply_to IS NULL;
+             REFRESH MATERIALIZED VIEW acme.talk;"
+        ))
+        .await;
+}
+
+/// It stays quick however many tables the register has.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_thread_goes_with_its_answer_or_stays_whole_for_one_held_reply() {
+    let mut register = acme(answers_with_a_thread());
+    for n in 0..60 {
+        let name: &'static str = format!("acme.other_{n}").leak();
+        register.parts.last_mut().unwrap().plain.push(
+            Table::new(name, LeadsTo::Nobody).columns("id", Kind::Plain),
+        );
+    }
+    let others = (0..60).map(|n| format!("CREATE TABLE acme.other_{n} (id INT);"));
+    let sql = THREAD.to_owned() + &others.collect::<String>();
+    let bench = trusted(register, &sql).await;
+    talk(&bench).await;
+    bench
+        .run(format!(
+            "UPDATE acme.comment SET person_id = '{BOB}'
+             WHERE id = '00000000-0000-0000-0000-000000000040'"
+        ))
+        .await;
+    let began = std::time::Instant::now();
+    let hold = bench.hold("acme.comments", Some(BOB)).await.unwrap().id;
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.comment").await, 40);
+    let blocked = "privacy.schedule_run WHERE blocked = 1 AND deleted = 0";
+    assert_eq!(bench.count(blocked).await, 1);
+    bench.privacy.end_hold(hold, BY, "settled").await.unwrap();
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.answer").await, 0);
+    assert_eq!(bench.count("acme.comment").await, 0);
+    assert_eq!(bench.count("privacy.file_removal").await, 40);
+    // The view is of the comments' class, not the one that ran.
+    assert_eq!(bench.count("acme.talk").await, 0);
+    assert!(began.elapsed().as_secs() < 10, "{:?}", began.elapsed());
+    bench.done().await;
+}
+
+/// A comment on an answer that stays is not lost because it replies to one that goes.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_row_goes_only_with_the_one_it_hangs_on() {
+    let bench = trusted(acme(answers_with_a_thread()), THREAD).await;
+    talk(&bench).await;
+    bench
+        .run(format!(
+            "INSERT INTO acme.answer (id, written_at) VALUES ('{BOB}', now());
+             INSERT INTO acme.comment (id, person_id, answer_id, reply_to)
+                 VALUES ('{BOB}', '{BOB}', '{BOB}', '00000000-0000-0000-0000-000000000007')"
+        ))
+        .await;
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.answer").await, 2);
+    assert_eq!(bench.count("acme.comment").await, 41);
+    bench
+        .run(format!("UPDATE acme.answer SET written_at = '2020-01-01' WHERE id = '{BOB}'"))
+        .await;
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.answer").await, 0);
+    assert_eq!(bench.count("acme.comment").await, 0);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn old_rows_that_point_at_each_other_go_together() {
+    let bench = trusted(acme(answers_with_a_thread()), THREAD).await;
+    let [one, two, alone] = [1, 2, 3].map(Uuid::from_u128);
+    bench
+        .run(format!(
+            "INSERT INTO acme.answer (id, written_at) SELECT id, now() - interval '40 days'
+                 FROM unnest(ARRAY['{one}', '{two}', '{alone}']::uuid[]) AS id;
+             UPDATE acme.answer SET reply_to = CASE id WHEN '{one}' THEN '{two}'
+                 WHEN '{two}' THEN '{one}' ELSE id END::uuid"
+        ))
+        .await;
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.answer").await, 0);
+    let three = "privacy.schedule_run WHERE found = 3 AND blocked = 0 AND deleted = 3";
+    assert_eq!(bench.count(three).await, 1);
+    bench.done().await;
+}
+
+/// It has no key, so nothing stops it being added while its answer goes.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_held_row_saved_while_a_batch_waits_is_never_deleted() {
+    let bench = trusted(acme(classes()), &tables("")).await;
+    chain(&bench, Some(BOB)).await;
+    let other = Uuid::from_u128(0xc);
+    bench
+        .run(format!(
+            "INSERT INTO acme.note (id, person_id) VALUES ('{other}', '{other}');
+             INSERT INTO acme.tag VALUES ('{other}', '{other}')"
+        ))
+        .await;
+    bench.hold("acme.tags", Some(other)).await.unwrap();
+    // The batch has looked for tags of the note, and waits for a stamp.
+    let mut busy = bench.pool().begin().await.unwrap();
+    sqlx::query("SELECT FROM acme.stamp FOR UPDATE")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let batch = {
+        let privacy = bench.privacy.clone();
+        tokio::spawn(async move { privacy.run_schedule().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    assert!(!batch.is_finished());
+    bench
+        .run(format!("INSERT INTO acme.tag VALUES ('{BOB}', '{ANN}')"))
+        .await;
+    busy.rollback().await.unwrap();
+    batch.await.unwrap().unwrap();
+    assert_eq!(bench.count("acme.answer").await, 0);
+    let late = format!("acme.tag WHERE id = '{BOB}'");
+    assert_eq!(bench.count(&late).await, 1, "nobody checked it, so it stays");
+    bench.done().await;
+}
+
+/// A column of ours on someone's row leads to staff. The row is still that person's.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_row_belongs_to_whoever_its_owner_says() {
+    let staff = Table::new("acme.answer", LeadsTo::Person("photo_key"))
+        .columns("photo_key", Kind::Person.blanked())
+        .columns_only();
+    let mut checks = decided("acme.checks", staff);
+    checks.on_delete = OnDelete::Blank;
+    let mut all = classes();
+    all[0].tables = vec![blanked_answer()];
+    let hangs = LeadsTo::Row {
+        key: "answer_id",
+        table: "acme.answer",
+    };
+    all[1].tables[0] = Table::new("acme.note", hangs)
+        .columns("id person_id answer_id", Kind::Plain);
+    all.insert(0, checks);
+    let bench = trusted(acme(all), &tables("")).await;
+    chain(&bench, None).await;
+    let staff = format!("UPDATE acme.answer SET photo_key = '{BY}'");
+    bench.run(staff).await;
+    let placed = bench.hold("acme.notes", Some(ANN)).await.unwrap();
+    assert_eq!((placed.rows, placed.nameless), (1, 0));
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(left(&bench).await, [1; 4]);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_run_that_another_rule_replaced_still_leaves_no_row_in_a_view() {
+    let mut bench = trusted(acme(answers_with_a_thread()), THREAD).await;
+    talk(&bench).await;
+    // The batch is saved, and the app stops before the run is over.
+    bench
+        .run(
+            "ALTER TABLE privacy.schedule_run ADD CONSTRAINT stop
+                 CHECK (dry_run OR result IS NULL OR deleted = 0)",
+        )
+        .await;
+    bench.privacy.run_schedule().await.unwrap();
+    assert_eq!(bench.count("acme.comment").await, 0);
+    assert_eq!(bench.count("acme.talk").await, 40);
+    bench
+        .run("ALTER TABLE privacy.schedule_run DROP CONSTRAINT stop")
+        .await;
+    let mut changed = answers_with_a_thread();
+    changed[0].limit = Limit::After(Period::Days(31));
+    let settings = bench.settings(0);
+    bench.restart(acme(changed), settings).await.unwrap();
+    assert!(run(&bench).await.is_some());
+    assert_eq!(bench.count("acme.talk").await, 0);
     bench.done().await;
 }

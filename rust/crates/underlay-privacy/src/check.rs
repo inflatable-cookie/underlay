@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use crate::catalog::{Catalog, ForeignKey};
 use crate::class::{CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete};
 use crate::register::{leads_to_person, Entry, Register};
+use crate::rows::hangs_on;
 
 /// One thing to put right. It names a table, column or class, never a row or
 /// what a row holds.
@@ -112,6 +113,8 @@ impl Register {
         check_owners(self, &entries, &mut found);
         for entry in &entries {
             check_entry(&entries, entry, &mut found);
+            let never = self.points_at_nothing(&entries, entry, &catalog);
+            found.add_if(never, Problem::Undecided, entry.table.name);
             check_blank(entry, &catalog, &mut found);
         }
         for key in &catalog.foreign_keys {
@@ -175,6 +178,28 @@ impl Register {
             }
         }
         false
+    }
+
+    /// Should its rows go with another's, and do they not point at any? They would stay
+    /// for ever.
+    fn points_at_nothing(&self, entries: &[Entry<'_>], entry: &Entry<'_>, catalog: &Catalog) -> bool {
+        let table = entry.table;
+        let known = |class: &Class| {
+            matches!(class.limit, Limit::WithRow(name) if self.class(name).is_some())
+                && !self.never_goes(class)
+        };
+        let is_there = catalog.tables.iter().any(|found| found.name == table.name);
+        if !entry.class.is_some_and(known) || !table.owns_rows || !is_there {
+            return false;
+        }
+        let leads = matches!(table.leads_to, LeadsTo::Row { key, table }
+            if hangs_on(entries, entry, &[key], table));
+        let mut keys = catalog.foreign_keys.iter();
+        let by_key = keys.any(|key| {
+            let columns: Vec<_> = key.columns.iter().map(String::as_str).collect();
+            key.table_name == table.name && hangs_on(entries, entry, &columns, &key.target)
+        });
+        !leads && !by_key
     }
 
     /// The table of foreign keys in contract 063.

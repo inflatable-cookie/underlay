@@ -37,6 +37,7 @@ uuid = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tower = { workspace = true, features = ["util"] }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

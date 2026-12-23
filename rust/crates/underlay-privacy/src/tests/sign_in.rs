@@ -53,6 +53,7 @@ async fn each_sign_in_class_can_be_held_alone() {
         (None, 0, 1),
         (Some("auth.records"), 1, 1),
         (Some("auth.methods"), 0, 2),
+        (Some("auth.account"), 0, 1),
     ] {
         let bench = bench().await;
         if let Some(class) = held {
@@ -65,6 +66,49 @@ async fn each_sign_in_class_can_be_held_alone() {
         assert_eq!(bench.count(LIVE).await, 1);
         bench.done().await;
     }
+}
+
+/// The old purge job and the schedule, both asking the real `Privacy`, while holds come
+/// and go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Postgres"]
+async fn every_way_of_deleting_records_at_once_keeps_a_held_one() {
+    use underlay_jobs::postgres::tasks::accounts::PurgeLoginAttemptsJob;
+    use underlay_jobs::JobHandler;
+    let bench = bench().await;
+    let hold = bench.hold("auth.records", Some(ANN)).await.unwrap().id;
+    let mut tasks = tokio::task::JoinSet::new();
+    for n in 0..12 {
+        let privacy = bench.privacy.clone();
+        let guard = std::sync::Arc::new(privacy.clone());
+        tasks.spawn(async move {
+            match n % 4 {
+                0 => {
+                    let old = PurgeLoginAttemptsJob::new(privacy.pool().clone());
+                    let now = chrono::Utc::now();
+                    let job = serde_json::from_value(serde_json::json!({
+                        "id": ANN, "job_type": "purge", "status": "running", "payload": {},
+                        "attempts": 1, "max_attempts": 1, "priority": 0,
+                        "created_at": now, "updated_at": now,
+                    }));
+                    old.with_delete_guard(guard).handle(job.unwrap()).await.unwrap();
+                }
+                1 => privacy.run_schedule().await.unwrap(),
+                2 => privacy.watch().await.unwrap(),
+                _ => {
+                    let new = super::bench::new_hold("auth.records", Some(ANN));
+                    let placed = privacy.place_hold(new).await.unwrap();
+                    privacy.end_hold(placed.id, BY, "settled").await.unwrap();
+                }
+            }
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.unwrap();
+    }
+    assert_eq!(bench.count(RECORDS).await, 1);
+    bench.privacy.end_hold(hold, BY, "settled").await.unwrap();
+    bench.done().await;
 }
 
 /// Their own jobs, or later steps, delete these.

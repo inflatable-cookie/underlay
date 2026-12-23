@@ -14,9 +14,10 @@ use crate::error::{PrivacyError, PrivacyResult};
 use crate::holds::Held;
 use crate::rows::{quote, OldRows, Rows};
 use crate::start::PrivacyAlert;
+use crate::tree::Position;
 use crate::Privacy;
 
-/// Rows in one transaction.
+/// Rows that a class's own code deletes in one transaction.
 const BATCH: i64 = 500;
 /// A run may always delete this many, however small the class.
 const FEW: i64 = 20;
@@ -167,7 +168,8 @@ impl Privacy {
 
     async fn run_class(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<()> {
         if self.plan_run(class, rows).await? {
-            while self.delete_batch(class, rows).await? {}
+            let mut position = Position::default();
+            while self.delete_batch(class, rows, &mut position).await? {}
         }
         Ok(())
     }
@@ -199,6 +201,7 @@ impl Privacy {
                 return Ok(true);
             }
             finish(&mut tx, run.id, "failed").await?;
+            refresh(&mut tx, rows).await?;
         }
 
         let confirmed: Option<(Uuid, DateTime<Utc>)> = sqlx::query_as(CONFIRMED)
@@ -257,7 +260,12 @@ impl Privacy {
     }
 
     /// Delete one batch and count it, in one transaction. False once the run is over.
-    pub(crate) async fn delete_batch(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
+    pub(crate) async fn delete_batch(
+        &self,
+        class: &Class,
+        rows: &Rows<'_>,
+        position: &mut Position,
+    ) -> PrivacyResult<bool> {
         let mut tx = self.begin_quick().await?;
         // Read again for every batch, so a hold placed between two is seen.
         let held = self.held(&mut tx, class).await?;
@@ -271,16 +279,19 @@ impl Privacy {
         if run.rule != self.rule(class, rows) {
             return Ok(false);
         }
-        let at_most = BATCH.min(run.planned - run.deleted);
-        let deleted = if at_most <= 0 {
-            0
-        } else {
-            match self.settings().own_code.get(class.name) {
-                Some(own) => own.remove(&mut tx, run.cutoff, &held, at_most).await?,
-                None => rows.delete_old(&mut tx, run.cutoff, &held, at_most).await?,
+        let at_most = run.planned - run.deleted;
+        let deleted = match self.settings().own_code.get(class.name) {
+            _ if at_most <= 0 => None,
+            Some(own) => {
+                let at_most = BATCH.min(at_most);
+                let deleted = own.remove(&mut tx, run.cutoff, &held, at_most).await?;
+                (deleted > 0).then_some(deleted)
+            }
+            None => {
+                { rows.delete_old(&mut tx, run.cutoff, &held, at_most, position) }.await?
             }
         };
-        if deleted > 0 {
+        if let Some(deleted) = deleted {
             sqlx::query("UPDATE privacy.schedule_run SET deleted = deleted + $2 WHERE id = $1")
                 .bind(run.id)
                 .bind(deleted)
@@ -290,10 +301,7 @@ impl Privacy {
             return Ok(true);
         }
         if run.deleted > 0 {
-            for view in &class.views {
-                let sql = format!("REFRESH MATERIALIZED VIEW {}", quote(view));
-                sqlx::query(AssertSqlSafe(sql)).execute(&mut *tx).await?;
-            }
+            refresh(&mut tx, rows).await?;
         }
         finish(&mut tx, run.id, "done").await?;
         tx.commit().await?;
@@ -388,6 +396,14 @@ impl Privacy {
         }
         Ok(())
     }
+}
+
+async fn refresh(conn: &mut PgConnection, rows: &Rows<'_>) -> Result<(), sqlx::Error> {
+    for view in rows.views() {
+        let sql = format!("REFRESH MATERIALIZED VIEW {}", quote(view));
+        sqlx::query(AssertSqlSafe(sql)).execute(&mut *conn).await?;
+    }
+    Ok(())
 }
 
 async fn finish(conn: &mut PgConnection, run: Uuid, result: &str) -> Result<(), sqlx::Error> {

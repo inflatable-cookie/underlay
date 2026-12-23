@@ -37,6 +37,7 @@ mod schema;
 mod settings;
 mod start;
 mod timed;
+mod tree;
 
 pub use check::{Finding, Problem};
 pub use class::{

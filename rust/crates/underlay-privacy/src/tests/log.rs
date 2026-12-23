@@ -221,6 +221,39 @@ async fn a_restore_nobody_announced_shuts_the_door_until_its_holds_are_back() {
     }
 }
 
+/// Its entry is as old as the hold, so it can expire soon after a restore.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_entry_that_expires_after_a_restore_is_not_missed() {
+    let (mut bench, hold) = held().await;
+    bench
+        .run("UPDATE privacy.hold SET placed_at = now() - interval '38 days'")
+        .await;
+    let body: serde_json::Value = sqlx::query_scalar(
+        "SELECT to_jsonb(h) FROM privacy.hold h",
+    )
+    .fetch_one(bench.pool())
+    .await
+    .unwrap();
+    let written = chrono::Utc::now() - chrono::Duration::days(38);
+    let entry = serde_json::json!({ "written_at": written, "row": body });
+    let sealed = bench.privacy.settings().log.seal(&name(hold), &entry);
+    bench.log.save(&name(hold), &sealed);
+    bench.run("DELETE FROM privacy.hold").await;
+    bench.restart_at(1).await;
+    // Twice at once, and it is put back once.
+    let (one, two) = tokio::join!(bench.privacy.restore(BY), bench.privacy.restore(BY));
+    let done = [one, two].into_iter().flatten().flatten();
+    assert_eq!(done.collect::<Vec<_>>(), [hold]);
+    bench.alerts();
+    for _ in 0..3 {
+        bench.privacy.watch().await.unwrap();
+    }
+    assert!(bench.log.names().is_empty());
+    assert_eq!(bench.alerts(), []);
+    bench.done().await;
+}
+
 /// The check read the log before the restore put the hold back.
 #[tokio::test]
 #[ignore = "requires Postgres"]

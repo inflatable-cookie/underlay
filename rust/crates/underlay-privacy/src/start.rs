@@ -316,7 +316,7 @@ impl Privacy {
             "INSERT INTO privacy.hold (id, class, tables, scope, person_id, reason, case_ref,
                  review_on, placed_by, placed_at, logged_at)
              SELECT l.id, l.class, l.tables, l.scope, l.person_id, l.reason, l.case_ref,
-                 l.review_on, l.placed_by, l.placed_at, now()
+                 l.review_on, l.placed_by, l.placed_at, l.placed_at
              FROM unnest($1::jsonb[]) AS body
              CROSS JOIN jsonb_populate_record(NULL::privacy.hold, body) AS l
              ON CONFLICT (id) DO NOTHING RETURNING id",

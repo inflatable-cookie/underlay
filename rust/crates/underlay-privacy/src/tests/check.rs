@@ -177,6 +177,16 @@ async fn every_rule_left_out_is_named() {
     for register in &column {
         bench.expect(A, register, &[("acme.a.id", Undecided)]).await;
     }
+    // It goes with a row it does not point at.
+    let mut lost = a();
+    lost.name = "lost";
+    lost.limit = Limit::WithRow("a");
+    lost.tables[0] = owned("acme.lost");
+    let with_lost = format!("{A} CREATE TABLE acme.lost (id UUID, person_id UUID);");
+    let never = [("acme.lost", Undecided)];
+    bench
+        .expect(&with_lost, &register(vec![a(), lost]), &never)
+        .await;
     let hidden = class(|c| {
         let file = Kind::File { store: "files" };
         c.tables[0].columns[0].kind = Kind::Json(vec![("photo", file)]);
@@ -332,6 +342,10 @@ async fn an_order_that_loops_or_names_nothing_is_named() {
         c[0].after = vec!["b", "c"];
         c[1].after = vec!["c"];
         c[1].limit = Limit::WithRow("a");
+        c[1].tables[0].leads_to = LeadsTo::Row {
+            key: "person_id",
+            table: "acme.a",
+        };
     });
     bench.expect(&sql, &fine, &[]).await;
     let itself = three(|c| c[0].after = vec!["a"]);
@@ -348,7 +362,9 @@ async fn an_order_that_loops_or_names_nothing_is_named() {
         c[1].limit = Limit::WithRow("a");
         c[2].limit = Limit::WithRow("a");
     });
-    bench.expect(&sql, &never, &loops[..2]).await;
+    // And the third points at nothing in the class it goes with.
+    let with_third = [loops[0], ("acme.c", Undecided), loops[1]];
+    bench.expect(&sql, &never, &with_third).await;
 
     let unknown = three(|c| {
         c[0].after = vec!["x"];

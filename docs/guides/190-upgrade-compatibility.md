@@ -448,7 +448,8 @@ take this version.
    `PurgeLoginAttemptsJob`. Once `Privacy::start` has run, those without it are refused.
 5. **Call `may_delete` in every other delete of a class that says it can be held,** in the same
    transaction and before it locks its own rows. That includes staff screens, soft-delete
-   purges and old deletion code. If one delete of a class does
+   purges, old deletion code, and Underlay's jobs for the older sign-in tables and
+   captured emails, which take no guard. If one delete of a class does
    not ask yet, set that class to `CanHold::No` in your register, Underlay's classes included.
 6. Call `move_to_removed` wherever a sign-in method is removed or its secret changes.
 7. Call `name_file` before saving a row that names a stored file, and `drop_file` when such a

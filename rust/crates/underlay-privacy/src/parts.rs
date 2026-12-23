@@ -670,7 +670,8 @@ pub fn jobs(kept: Period) -> Tables {
                         Plain,
                     )
                     .columns("error", OthersText)
-                    .counts_from("recorded_at"),
+                    // It waits to be put on its job, which deletes it.
+                    .untimed(),
                 table("platform.job_claim_recovery")
                     .columns(
                         "job_id ordinary_used fence_timeout_ms claim_fence_until",
@@ -681,7 +682,7 @@ pub fn jobs(kept: Period) -> Tables {
                     .counts_from("updated_at"),
                 table("platform.job_shutdown_marker")
                     .columns("job_id attempts claimed_by claimed_at marked_at", Plain)
-                    .counts_from("marked_at"),
+                    .untimed(),
             ],
         )],
         plain: vec![table("platform.scheduled_task")
@@ -715,7 +716,8 @@ pub fn events(kept: Period) -> Tables {
                 event().condition("processed_at IS NULL").untimed(),
                 Table::new("platform.domain_event_completion", LeadsTo::Nobody)
                     .columns("event_id completed_at", Plain)
-                    .counts_from("completed_at"),
+                    // It waits to be put on its event, which deletes it.
+                    .untimed(),
             ],
         )],
         ..Tables::default()

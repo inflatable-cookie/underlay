@@ -2,6 +2,7 @@
 //! [contract 063](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md#files-privacyexport_file-and-privacyfile_removal).
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgConnection};
@@ -17,6 +18,7 @@ use crate::Privacy;
 /// How many files one run of the job tries.
 const FILES: i64 = 200;
 const TRIES: i32 = 5;
+const LONGEST: Duration = Duration::from_secs(120);
 
 /// Files share this many locks, so that a big delete cannot use up the database's.
 const LOCKS: u16 = 256;
@@ -116,7 +118,12 @@ impl Privacy {
             return Err(PrivacyError::Paused);
         }
         drop(conn);
+        let began = Instant::now();
         for (store, key) in waiting {
+            // The rest go next time, or storage that hangs would hold up the watch.
+            if began.elapsed() > LONGEST {
+                break;
+            }
             if let Err(error) = self.remove_file(&store, &key).await {
                 tracing::warn!(%store, %error, "a file was not deleted");
             }
@@ -126,6 +133,9 @@ impl Privacy {
 
     async fn remove_file(&self, store: &str, key: &str) -> PrivacyResult<()> {
         let mut tx = self.pool().begin().await?;
+        // One job at a time waits for a file's lock. Two could each stand between the
+        // two files of someone who names both.
+        lock_named(&mut tx, &["privacy.files"], LockSide::Alone).await?;
         lock_named(&mut tx, &[&lock_name(store, key)], LockSide::Alone).await?;
         let still_waits: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT FROM privacy.file_removal
@@ -198,7 +208,7 @@ impl Privacy {
                 }
                 let table = quote(entry.table.name);
                 let column = quote(column.name);
-                let sql = format!("SELECT EXISTS (SELECT FROM {table} WHERE {column} = $1)");
+                let sql = format!("SELECT EXISTS (SELECT FROM {table} WHERE {column}::text = $1)");
                 let named: bool = sqlx::query_scalar(AssertSqlSafe(sql))
                     .bind(key)
                     .fetch_one(&mut *conn)

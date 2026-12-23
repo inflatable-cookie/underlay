@@ -119,6 +119,31 @@ async fn a_row_saved_while_the_job_looks_is_seen_or_refused() {
     bench.done().await;
 }
 
+/// The job has the lock first.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_row_saved_after_the_job_looked_is_refused() {
+    let bench = dropped().await;
+    let mut job = bench.pool().begin().await.unwrap();
+    let locks = (0..256).map(|n| format!("privacy.file:{n}"));
+    let locks: Vec<_> = locks.collect();
+    let locks: Vec<_> = locks.iter().map(String::as_str).collect();
+    underlay_db::lock_named(&mut job, &locks, underlay_db::LockSide::Alone)
+        .await
+        .unwrap();
+    let going = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sqlx::query("UPDATE privacy.file_removal SET removing_at = now()")
+            .execute(&mut *job)
+            .await
+            .unwrap();
+        job.commit().await.unwrap();
+    };
+    let (named, ()) = tokio::join!(try_to_name(&bench), going);
+    assert_eq!(named, Err("privacy.file_going"));
+    bench.done().await;
+}
+
 /// Each is also a crash on one side of the call: `Fails` before it, and
 /// `LosesAnswers` after it.
 #[tokio::test]
