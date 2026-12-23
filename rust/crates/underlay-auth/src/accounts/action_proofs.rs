@@ -129,10 +129,22 @@ impl<P: AccountProduct> Accounts<P> {
         typed: &str,
     ) -> Result<ActionProof, FlowError> {
         check_action(action)?;
+        // Before the guess is counted: a session that is gone, or a code that does not
+        // count for this account, gets nothing to guess at.
+        with_retry!(self.may_prove_by_code(action))?;
         let checked = self
             .check_account_code(caller, action.account, action.purpose, action.target, typed)
             .await?;
         with_retry!(self.try_prove_by_code(action, &checked))
+    }
+
+    /// The refusals [`try_prove_by_code`](Self::try_prove_by_code) would give for the
+    /// account and session, without a code. It holds nothing afterwards.
+    async fn may_prove_by_code(&self, action: &Action<'_>) -> Result<(), Stop> {
+        let mut tx = self.open().await?;
+        self.lock_with_session(&mut tx, action.account, action.session)
+            .await?;
+        self.check_counts(&mut tx, action, Method::EmailCode).await
     }
 
     async fn try_prove_by_code(

@@ -412,6 +412,40 @@ async fn each_answer_ends_as_the_contract_says() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn a_repeated_job_does_not_bring_a_retry_forward() {
+    let bench = bench().await;
+    let id = queue(&bench, "retry").await;
+    bench.provider.will([try_later()]);
+    bench.work().await;
+    assert_eq!(bench.status(id).await, "queued");
+    assert_eq!(bench.provider.sent(), 1);
+
+    // A second job for the same message, run before its time, does nothing.
+    bench.delivery.send_queued(id).await.unwrap();
+    assert_eq!(bench.status(id).await, "queued");
+    assert_eq!(bench.provider.sent(), 1);
+
+    // Its own time comes, and it goes.
+    bench.later().await;
+    bench.delivery.send_queued(id).await.unwrap();
+    assert_eq!(bench.status(id).await, "sent");
+    assert_eq!(bench.provider.sent(), 2);
+
+    // Waiting does not keep the end of its time from closing it.
+    clear(&bench).await;
+    let id = queue(&bench, "expires").await;
+    bench.provider.will([try_later()]);
+    bench.work().await;
+    bench
+        .run("UPDATE delivery.message SET expires_at = now()")
+        .await;
+    bench.delivery.send_queued(id).await.unwrap();
+    assert_eq!(bench.status(id).await, "expired");
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn queue_refuses_what_may_not_be_sent() {
     let bench = bench().await;
     let now = Utc::now();

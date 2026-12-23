@@ -592,6 +592,36 @@ async fn an_authenticator_or_recovery_code_works_once_and_guesses_are_capped() {
 
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn an_address_that_moves_before_the_lock_counts_no_authenticator_guess() {
+    let world = World::new().await;
+    let pool = world.pool();
+    let (accounts, mail) = whole(world.accounts.clone());
+    let robin = world.person("robin", &["learner"]).await;
+    let _phone = Phone::add(&world, robin.id).await;
+    let none = Answers::default();
+    let sent = send_alone(&world, &accounts, &mail, "robin@acme.example").await;
+
+    // The address moves while the request waits for the account's lock. It was read
+    // before, so the request goes on to count a guess unless it looks again.
+    let mut moving = pool.begin().await.unwrap();
+    sqlx::query("UPDATE auth.users SET email = 'moved@acme.example' WHERE id = $1")
+        .bind(robin.id.into_inner())
+        .execute(&mut *moving)
+        .await
+        .unwrap();
+    let (entered, ()) = tokio::join!(sent.enter_with(&accounts, Some("not it"), &none), async {
+        waiting(pool, 1).await;
+        moving.commit().await.unwrap();
+    });
+    assert_eq!(code(&entered), "auth.2fa_invalid");
+    let counted = "auth.rate_limit_counters WHERE key LIKE '%authenticator%'";
+    assert_eq!(count(pool, counted).await, 0);
+
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn the_first_proof_puts_out_whoever_was_there_before() {
     let world = World::new().await;
     let pool = world.pool();

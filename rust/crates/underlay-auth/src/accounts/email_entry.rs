@@ -102,7 +102,11 @@ impl<P: AccountProduct> Accounts<P> {
             let entered = match (account, second) {
                 (Some(account), second) => {
                     if second.is_some() {
-                        with_retry!(self.may_enter(checked, account))?;
+                        // An account that has gone, or an address that has moved, is
+                        // dealt with by starting again. Nothing is counted for it.
+                        if !with_retry!(self.may_enter(checked, account))? {
+                            continue;
+                        }
                         self.count_authenticator_guess(account).await?;
                     }
                     with_retry!(self.try_enter(caller, checked, account, second))?
@@ -120,20 +124,23 @@ impl<P: AccountProduct> Accounts<P> {
     /// Someone who may not sign in this way hears the usual refusal, whatever their
     /// second code is and however many were tried. It comes before the guess is counted,
     /// so a mailbox that does not open the account cannot use its guesses up.
-    async fn may_enter(&self, checked: &CheckedCode, account: Uuid) -> Result<(), Stop> {
+    ///
+    /// `false` if the account has gone or the address has moved. Then nothing is counted:
+    /// the caller starts again with whoever has the address now.
+    async fn may_enter(&self, checked: &CheckedCode, account: Uuid) -> Result<bool, Stop> {
         let mut tx = self.open().await?;
         let locked = LockedAccount::lock(&mut tx, account).await?;
-        // An address that has just moved is dealt with when the account is locked again.
-        if let Some(locked) = locked.filter(|locked| locked.address == checked.address) {
-            locked
-                .check_status()
-                .map_err(|(_, reason)| refuse(reason))?;
-            let (_, policy) = self.policy(&mut tx, account).await?;
-            if !policy.email_entry {
-                return Err(refuse("method_not_allowed").into());
-            }
+        let Some(locked) = locked.filter(|locked| locked.address == checked.address) else {
+            return Ok(false);
+        };
+        locked
+            .check_status()
+            .map_err(|(_, reason)| refuse(reason))?;
+        let (_, policy) = self.policy(&mut tx, account).await?;
+        if !policy.email_entry {
+            return Err(refuse("method_not_allowed").into());
         }
-        Ok(())
+        Ok(true)
     }
 
     /// `None` if the address is no longer this account's.

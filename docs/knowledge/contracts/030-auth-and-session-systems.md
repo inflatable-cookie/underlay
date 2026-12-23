@@ -915,7 +915,8 @@ An address nobody has proved gives no lasting access:
   password, or through `verify_email` in a live session. If the account has a second
   factor, the session must have proved it recently enough to be raised. The email about it
   names every method on the account. If that email is not sent, the address is still
-  verified. Until step 5 has the second step of sign-in, a code after a password
+  verified. A session that is gone, or not raised where the account needs it, is refused
+  before the code is checked, so it counts no guess at the code. Until step 5 has the second step of sign-in, a code after a password
   verifies nothing.
 - One function, `address_proved`, does all this, and every flow that can verify an
   address calls it. A new sign-in method cannot skip it.
@@ -2267,9 +2268,20 @@ Rules:
   [failed sends](#refusal-codes).
 
 An `AccountMailer` keeps the message in memory: it never stores, queues or logs it.
-`underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends through
-`send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages). A product
-can still give its own sender.
+`MessageContent` is not `non_exhaustive`, so a mailer that matches without a catch-all stops
+compiling when a kind is added, and does not drop it. Adding a kind is a change consumers
+see.
+
+`underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends every
+kind through `send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages):
+a code for as long as it works, and the address-verified notice, which has no code and no
+expiry of its own, for ten minutes. Both get the same stops, restore hold, pause and
+outcomes as other service mail. A notice is not queued, so a crash after the proof is
+committed and before the provider takes it loses the notice and nothing sends it again.
+That is acceptable because the notice reports a change that has already happened and
+protects nothing by itself: the first proof has removed the older methods and ended their
+sessions before it is sent. A product that cannot accept the loss gives its own mailer.
+A product can still give its own sender.
 
 #### Web
 
