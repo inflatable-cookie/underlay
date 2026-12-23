@@ -1,4 +1,5 @@
-//! The same events in every order, doubled, or one of them very late. The rows
+//! The same events in every order, doubled, or one of them very late or found by
+//! catch-up. The rows
 //! end the same, and the product's last call agrees with them.
 
 use serde_json::{json, Value};
@@ -186,6 +187,12 @@ async fn check(name: &str, story: Story) {
         let doubled = (0..length).flat_map(|event| [event, event]);
         runs.push((doubled.chain([one]).collect(), true));
     }
+    for missing in 0..length {
+        runs.push((
+            (0..length).filter(|event| *event != missing).collect(),
+            false,
+        ));
+    }
     let mut first = None;
     for (run, (order, as_it_happened)) in runs.into_iter().enumerate() {
         let n = format!("{name}{run}");
@@ -217,6 +224,9 @@ async fn check(name: &str, story: Story) {
         }
         shop.run_jobs().await;
         shop.run_later().await;
+        if order.len() < length {
+            shop.catch_up().await;
+        }
         if as_it_happened {
             let last = &history[length - 1];
             shop.send(last.0, last.1.clone()).await;

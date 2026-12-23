@@ -175,9 +175,12 @@ impl Payments {
         let looked_bills = subscriptions::load(&mut tx, bills.iter().copied(), Lock::No).await?;
         let records = records_of(&looked, &looked_bills);
         locks::records(&mut tx, &records).await?;
-        let mut subs = subscriptions::load(&mut tx, bills.iter().copied(), Lock::Yes).await?;
         let twins = rows::ids_for_records(&mut tx, &records).await?;
-        let all = ids.iter().copied().chain(twins);
+        let all: Vec<Uuid> = ids.iter().copied().chain(twins).collect();
+        // Every subscription at once, so that they are locked in order of ID.
+        let own_bills: Vec<Uuid> = bills.iter().copied().collect();
+        rows::lock_owners(&mut tx, &all, &own_bills).await?;
+        let mut subs = subscriptions::load(&mut tx, own_bills, Lock::Yes).await?;
         let mut now = rows::load(&mut tx, all, Lock::Yes).await?;
         let own: Rows = (now.iter())
             .filter(|(id, _)| ids.contains(id))
@@ -216,6 +219,25 @@ impl Payments {
             });
             let row = subs.get_mut(&home).ok_or(PaymentError::Busy)?;
             row.view.provider_id = Some(provider);
+        }
+        for (name, made) in picture.open_starts() {
+            if let Some(row) = subs.get_mut(&name) {
+                // Someone can start it, whatever our row remembers of asking.
+                row.asked_at.get_or_insert(row.created_at);
+            } else if has_no_row(&mut tx, "subscription", &[name]).await? {
+                // The row was lost. It gets its own ID back, so that whatever
+                // the checkout makes is known to be for it.
+                let account = reading.account.clone();
+                let mut row = SubscriptionRow::new(live.id, account, PaymentSource::Found, started);
+                row.view.id.0 = name;
+                row.read_ticket = 1;
+                row.asked_at = Some(made);
+                row.set_flag(Attention::LostRow, true);
+                if !subscriptions::claim(&mut tx, &row).await? {
+                    return Ok(Applied::Changed);
+                }
+                subs.insert(name, row);
+            }
         }
         let mut new: BTreeMap<String, Uuid> = BTreeMap::new();
         let mut objects: BTreeMap<Uuid, Vec<StripeObject>> =
@@ -284,10 +306,13 @@ impl Payments {
                     });
                 }
             }
-            let is_unmatched = row.view.record.is_none() && row.view.provider_id.is_some();
+            let is_unmatched = row.view.record.is_none();
             let provider = row.view.provider_id.as_deref().unwrap_or_default();
             let named: Vec<Uuid> = picture.subscription_names(provider).collect();
-            let is_lost = is_unmatched && has_no_row(&mut tx, "subscription", &named).await?;
+            // One that has its lost ID back has a row, and was still lost.
+            let was_lost = row.view.flags.contains(&Attention::LostRow);
+            let is_lost =
+                is_unmatched && (was_lost || has_no_row(&mut tx, "subscription", &named).await?);
             row.set_flag(Attention::Unmatched, is_unmatched);
             row.set_flag(Attention::LostRow, is_lost);
             row.applied_ticket = tickets.get(id).copied().unwrap_or(1);

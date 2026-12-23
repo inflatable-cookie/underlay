@@ -14,6 +14,7 @@ use underlay_jobs::{
 use uuid::Uuid;
 
 use crate::alerts::PaymentProblem;
+use crate::catch_up::{CatchUpJob, Run, SLICE};
 use crate::error::{PaymentError, PaymentResult};
 use crate::picture;
 use crate::picture::Seeds;
@@ -22,12 +23,13 @@ use crate::receive::{kind_is_subscription, EventId};
 use crate::rows;
 use crate::start::BEGIN;
 use crate::view::{PaymentId, SubscriptionId, Why};
-use crate::words::{Attention, EventStatus};
+use crate::words::{Attention, EventSource, EventStatus};
 use crate::{locks, subscriptions, Payments};
 
 const EVENT: &str = "payments.event";
 const PAYMENT: &str = "payments.payment";
 const SWEEP: &str = "payments.sweep";
+pub(crate) const CATCH_UP: &str = "payments.catch_up";
 
 /// Tries before an event is stuck, if a day has also passed.
 const TRIES: i32 = 12;
@@ -67,9 +69,11 @@ async fn queue(
     payload: &impl Serialize,
     at: Option<DateTime<Utc>>,
 ) -> PaymentResult<()> {
+    // Catch-up can take long. Everything else goes first.
+    let config = config().with_priority(if job == CATCH_UP { -1 } else { 0 });
     let payload = serde_json::to_value(payload)
         .map_err(|_| PaymentError::Invalid("a job could not be written down"))?;
-    JobRepository::enqueue_in_tx(conn, job, &payload, &config(), at)
+    JobRepository::enqueue_in_tx(conn, job, &payload, &config, at)
         .await
         .map_err(|error| match error {
             RepoError::Database(error) => error.into(),
@@ -95,7 +99,16 @@ pub(crate) async fn queue_read(conn: &mut PgConnection, payment: PaymentId) -> P
     queue(conn, PAYMENT, &job, None).await
 }
 
-/// The schedule that picks up whatever a crash left without a job.
+pub(crate) async fn queue_catch_up(
+    conn: &mut PgConnection,
+    account: Uuid,
+    run: Option<Run>,
+) -> PaymentResult<()> {
+    queue(conn, CATCH_UP, &CatchUpJob { account, run }, None).await
+}
+
+/// The schedule that picks up whatever a crash left without a job, and starts
+/// the hourly catch-up. Without it, nobody can be asked to pay for long.
 pub fn sweep_task() -> ScheduledTaskDefinition {
     ScheduledTaskDefinition {
         name: SWEEP,
@@ -111,6 +124,7 @@ struct Try {
     account: Uuid,
     kind: String,
     object_id: String,
+    why: Why,
     next: Next,
 }
 
@@ -128,7 +142,7 @@ impl Payments {
     /// Add the handlers for this crate's jobs. The product's worker must run
     /// them, and its scheduler must run [`sweep_task`].
     pub fn register_jobs(&self, registry: &mut JobRegistry) {
-        for job in [EVENT, PAYMENT, SWEEP] {
+        for job in [EVENT, PAYMENT, SWEEP, CATCH_UP] {
             registry.register(Handler {
                 job,
                 payments: self.clone(),
@@ -147,7 +161,10 @@ impl Payments {
             result = self.apply_event(id, &this, true).await;
         }
         match result {
-            Ok(()) => self.say_if_stuck(id).await,
+            Ok(()) => {
+                self.say_if_stuck(id).await?;
+                self.catch_up_if_clear(this.account).await
+            }
             Err(error) => self.end_try(id, &this, &error).await,
         }
     }
@@ -159,6 +176,7 @@ impl Payments {
             account_id: Uuid,
             kind: String,
             object_id: Option<String>,
+            source: String,
             status: String,
             reason: Option<String>,
             attempts: i32,
@@ -168,7 +186,7 @@ impl Payments {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
         let event: Option<Event> = sqlx::query_as(
-            "SELECT account_id, kind, object_id, status, reason, attempts,
+            "SELECT account_id, kind, object_id, source, status, reason, attempts,
                     coalesce(next_attempt_at <= now() + interval '1 second', FALSE) AS is_due,
                     received_at <= now() - interval '24 hours' AS is_old
              FROM payment.provider_event WHERE id = $1 FOR NO KEY UPDATE",
@@ -226,6 +244,12 @@ impl Payments {
             account: event.account_id,
             kind: event.kind,
             object_id,
+            why: match EventSource::parse(&event.source) {
+                // Its receipt may have gone out, even if staff have lifted the hold.
+                Some(EventSource::Restore) => Why::Restore,
+                Some(EventSource::CatchUp) => Why::CatchUp,
+                _ => Why::Event,
+            },
             next: match note {
                 Some(LAST_LOOK) => Next::WithoutHook,
                 Some(_) => Next::Last,
@@ -251,7 +275,7 @@ impl Payments {
             subscription: None,
             seeds,
             event: Some((id, this.object_id.clone())),
-            why: Why::Event,
+            why: this.why,
             skip_hook,
         };
         self.read(&reading).await.map(drop)
@@ -498,6 +522,7 @@ impl Payments {
         for live in self.inner.accounts.values() {
             self.sweep_events(live.id).await?;
             self.sweep_behind(live.id).await?;
+            self.sweep_catch_up(live.id).await?;
         }
         Ok(())
     }
@@ -593,6 +618,10 @@ impl JobHandler for Handler {
             PAYMENT => {
                 let job: PaymentJob = serde_json::from_value(job.payload).map_err(bad)?;
                 self.payments.run_payment(&job, is_last).await
+            }
+            CATCH_UP => {
+                let job: CatchUpJob = serde_json::from_value(job.payload).map_err(bad)?;
+                self.payments.run_catch_up(job, SLICE).await
             }
             _ => self.payments.sweep().await,
         };

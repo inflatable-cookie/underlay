@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use chrono::Utc;
 use serde::Serialize;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::alerts::PaymentProblem;
@@ -146,39 +147,11 @@ impl Payments {
     ) -> PaymentResult<()> {
         let has_job = event::is_ours(&facts.kind)
             && (crate::rows::HAS_SUBSCRIPTIONS || !kind_is_subscription(&facts.kind));
-        // It may name a customer, so it is kept only for a kind we read.
-        let object_id = facts.object_id.as_deref().filter(|_| has_job);
-        let status = if has_job {
-            EventStatus::Received
-        } else {
-            EventStatus::Ignored
-        };
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
-        let made: Option<EventId> = sqlx::query_scalar(
-            "INSERT INTO payment.provider_event
-                 (id, account_id, event_id, kind, object_id, source, status, occurred_at,
-                  next_attempt_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN now() END)
-             ON CONFLICT (account_id, event_id) DO NOTHING
-             RETURNING id",
-        )
-        .bind(Uuid::now_v7())
-        .bind(live.id)
-        .bind(&facts.id)
-        .bind(&facts.kind)
-        .bind(object_id)
-        .bind(EventSource::Webhook.as_str())
-        .bind(status.as_str())
-        .bind(facts.occurred_at)
-        .bind(has_job)
-        .fetch_optional(&mut *tx)
-        .await?;
-        if let Some(event) = made.filter(|_| has_job) {
-            jobs::queue_event(&mut tx, event, None).await?;
-        }
+        let is_new = insert(&mut tx, live.id, &facts, EventSource::Webhook, has_job).await?;
         tx.commit().await?;
-        if made.is_some() {
+        if is_new {
             return Ok(());
         }
 
@@ -200,6 +173,46 @@ impl Payments {
         }
         Ok(())
     }
+}
+
+/// Store an event, and queue its job if it has one. False if we have it.
+pub(crate) async fn insert(
+    conn: &mut PgConnection,
+    account: Uuid,
+    facts: &EventFacts,
+    source: EventSource,
+    has_job: bool,
+) -> PaymentResult<bool> {
+    // It may name a customer, so it is kept only for a kind we read.
+    let object_id = facts.object_id.as_deref().filter(|_| has_job);
+    let status = if has_job {
+        EventStatus::Received
+    } else {
+        EventStatus::Ignored
+    };
+    let made: Option<EventId> = sqlx::query_scalar(
+        "INSERT INTO payment.provider_event
+             (id, account_id, event_id, kind, object_id, source, status, occurred_at,
+              next_attempt_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN now() END)
+         ON CONFLICT (account_id, event_id) DO NOTHING
+         RETURNING id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(account)
+    .bind(&facts.id)
+    .bind(&facts.kind)
+    .bind(object_id)
+    .bind(source.as_str())
+    .bind(status.as_str())
+    .bind(facts.occurred_at)
+    .bind(has_job)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(event) = made.filter(|_| has_job) {
+        jobs::queue_event(conn, event, None).await?;
+    }
+    Ok(made.is_some())
 }
 
 impl LiveAccount {

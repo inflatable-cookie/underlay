@@ -30,8 +30,10 @@ struct Desk {
 
 impl Desk {
     async fn new() -> Self {
+        let mut files = vec![PRODUCT_TABLES, TABLES];
+        files.extend(super::shop::JOB_TABLES);
         Self {
-            db: database(&[PRODUCT_TABLES, TABLES]).await,
+            db: database(&files).await,
             alerts: Arc::default(),
         }
     }

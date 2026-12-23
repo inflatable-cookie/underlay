@@ -71,6 +71,8 @@ pub struct SubscriptionChange {
 pub enum Why {
     /// Something happened at Stripe.
     Event,
+    /// The same, but its event never reached us. Do all that an event would.
+    CatchUp,
     /// The database was restored and is still held, so a receipt may have gone
     /// out before. Put access right without sending one.
     Restore,

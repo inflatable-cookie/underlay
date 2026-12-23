@@ -196,6 +196,12 @@ async fn check(name: &str, story: Story) {
         let doubled = (0..length).flat_map(|event| [event, event]);
         runs.push((doubled.chain([one]).collect(), true));
     }
+    for missing in 0..length {
+        runs.push((
+            (0..length).filter(|event| *event != missing).collect(),
+            false,
+        ));
+    }
     let mut first = None;
     for (run, (order, as_it_happened)) in runs.into_iter().enumerate() {
         let name = format!("{name}{run}x");
@@ -227,6 +233,9 @@ async fn check(name: &str, story: Story) {
         }
         shop.run_jobs().await;
         shop.run_later().await;
+        if order.len() < length {
+            shop.catch_up().await;
+        }
         if as_it_happened {
             let last = &history[length - 1];
             shop.send(last.0, last.1.clone()).await;
@@ -386,6 +395,22 @@ async fn an_earlier_invoice_for_the_same_time_still_counts_by_published_descript
     shop.close().await;
 }
 
+/// An invoice of theirs made at some time, for a period that is now theirs.
+async fn billed_at(
+    shop: &Shop,
+    member: &Member,
+    (id, status, reason): (&str, &str, &str),
+    (from, until): (i64, i64),
+    made: i64,
+) {
+    billed(shop, member, (id, status, reason), (from, until), json!({})).await;
+    let mut objects = shop.stripe.objects();
+    let mut bill = objects.remove(id).unwrap();
+    bill["created"] = json!(made);
+    shop.happen("invoice.updated", bill).await;
+    shop.run_jobs().await;
+}
+
 /// An invoice of theirs, paid if there is money, and now the latest.
 async fn billed(
     shop: &Shop,
@@ -527,6 +552,27 @@ async fn a_void_move_to_a_year_is_not_forgotten() {
         (("in_again", "paid", "manual"), true),
     ] {
         billed(&shop, &ann, bill, year, json!({})).await;
+        assert_eq!(shop.plan("ann").await.0, access, "{}", bill.0);
+    }
+    shop.close().await;
+}
+
+/// The renewal was paid before they moved up, so it does not pay for the move.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_void_upgrade_is_not_hidden_by_the_renewal_before_it() {
+    let shop = Shop::open().await;
+    let ann = shop.join("ann").await;
+    ann.pays(&shop, 1);
+    shop.happen("invoice.paid", ann.bill("paid", 1)).await;
+    shop.run_jobs().await;
+    assert!(shop.plan("ann").await.0);
+    for (bill, made, access) in [
+        (("in_up", "void", "subscription_update"), 600, false),
+        (("in_again", "paid", "manual"), 900, true),
+    ] {
+        let month = (starts(1), starts(2));
+        billed_at(&shop, &ann, bill, month, starts(1) + made).await;
         assert_eq!(shop.plan("ann").await.0, access, "{}", bill.0);
     }
     shop.close().await;

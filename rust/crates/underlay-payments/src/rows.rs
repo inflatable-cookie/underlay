@@ -21,6 +21,16 @@ use crate::words::{
 /// Without the feature, the subscription tables may not exist.
 pub(crate) const HAS_SUBSCRIPTIONS: bool = cfg!(feature = "subscriptions");
 
+/// Are there subscriptions to respect? They stay if the feature is turned off.
+pub(crate) async fn has_subscription_table(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    if HAS_SUBSCRIPTIONS {
+        return Ok(true);
+    }
+    sqlx::query_scalar("SELECT to_regclass('payment.subscription') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+}
+
 /// A payment row, with everything that belongs to it.
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
@@ -254,16 +264,8 @@ pub(crate) async fn load(
     if ids.is_empty() {
         return Ok(rows);
     }
-    if HAS_SUBSCRIPTIONS && lock == Lock::Yes {
-        sqlx::query(
-            "SELECT 1 FROM payment.subscription WHERE id IN (
-                 SELECT subscription_id FROM payment.subscription_payment
-                 WHERE payment_id = ANY($1))
-             ORDER BY id FOR NO KEY UPDATE",
-        )
-        .bind(&ids)
-        .execute(&mut *conn)
-        .await?;
+    if lock == Lock::Yes {
+        lock_owners(conn, &ids, &[]).await?;
     }
     let sql = format!(
         "SELECT p.id, p.account_id, a.name AS account, p.source, p.record_kind, p.record_id,
@@ -367,6 +369,28 @@ pub(crate) async fn load(
         }
     }
     Ok(rows)
+}
+
+/// Lock the subscriptions these payments belong to, and `others`, all in order
+/// of ID.
+pub(crate) async fn lock_owners(
+    conn: &mut PgConnection,
+    payments: &[Uuid],
+    others: &[Uuid],
+) -> PaymentResult<()> {
+    if HAS_SUBSCRIPTIONS {
+        sqlx::query(
+            "SELECT 1 FROM payment.subscription WHERE id = ANY($2) OR id IN (
+                 SELECT subscription_id FROM payment.subscription_payment
+                 WHERE payment_id = ANY($1))
+             ORDER BY id FOR NO KEY UPDATE",
+        )
+        .bind(payments)
+        .bind(others)
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
 }
 
 /// When this transaction started, by the database's clock.
