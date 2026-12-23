@@ -17,6 +17,7 @@ mod words;
 pub use address::{AddressError, CanonicalAddress};
 pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProblem, KeyedHash};
 pub use schema::{check_schema, SchemaCheckError, DELIVERY_TABLES_SQL};
+pub use underlay_db::RestoreNumber;
 pub use underlay_email::MessageKind;
 pub use words::{
     AttemptOutcome, Channel, Decision, ErasureKind, EventKind, KeyUse, MessageStatus, PurposeRule,

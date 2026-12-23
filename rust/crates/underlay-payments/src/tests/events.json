@@ -1,0 +1,133 @@
+[
+  {
+    "id": "evt_recorded_checkout",
+    "object": "event",
+    "api_version": "2026-12-16.endive",
+    "created": 1798000000,
+    "type": "checkout.session.completed",
+    "livemode": false,
+    "pending_webhooks": 1,
+    "request": { "id": "req_LEAKrequest", "idempotency_key": "LEAK-idempotency" },
+    "data": {
+      "object": {
+        "id": "cs_test_recorded",
+        "object": "checkout.session",
+        "amount_subtotal": 918273645,
+        "amount_total": 918273645,
+        "client_reference_id": "LEAK-reference",
+        "currency": "gbp",
+        "customer": "cus_LEAKcustomer",
+        "customer_email": "zephyrine.LEAK@example.com",
+        "customer_details": {
+          "address": {
+            "city": "LEAK City",
+            "country": "GB",
+            "line1": "17 LEAK Lane",
+            "line2": "Flat LEAK",
+            "postal_code": "LEAK 1AA",
+            "state": null
+          },
+          "email": "zephyrine.LEAK@example.com",
+          "name": "Zephyrine LEAK",
+          "phone": "+447700900918",
+          "tax_ids": [{ "type": "gb_vat", "value": "GBLEAK999" }]
+        },
+        "custom_fields": [{ "key": "note", "type": "text", "text": { "value": "LEAK note" } }],
+        "metadata": { "guest": "Zephyrine LEAK" },
+        "mode": "payment",
+        "payment_intent": "pi_LEAKintent",
+        "payment_status": "paid",
+        "status": "complete",
+        "url": "https://checkout.example.com/LEAK"
+      }
+    }
+  },
+  {
+    "id": "evt_recorded_charge",
+    "object": "event",
+    "created": 1798000001,
+    "type": "charge.succeeded",
+    "livemode": false,
+    "data": {
+      "object": {
+        "id": "ch_recorded",
+        "object": "charge",
+        "amount": 918273645,
+        "billing_details": {
+          "address": { "city": "LEAK City", "line1": "17 LEAK Lane", "postal_code": "LEAK 1AA" },
+          "email": "zephyrine.LEAK@example.com",
+          "name": "Zephyrine LEAK",
+          "phone": "+447700900918"
+        },
+        "description": "LEAK description",
+        "payment_method_details": {
+          "type": "card",
+          "card": {
+            "brand": "LEAKbrand",
+            "exp_month": 11,
+            "exp_year": 209318273645,
+            "fingerprint": "LEAKfingerprint",
+            "last4": "LEAK",
+            "wallet": null
+          }
+        },
+        "receipt_email": "zephyrine.LEAK@example.com",
+        "receipt_url": "https://pay.example.com/LEAK"
+      }
+    }
+  },
+  {
+    "id": "evt_recorded_invoice",
+    "object": "event",
+    "created": 1798000002,
+    "type": "invoice.paid",
+    "livemode": false,
+    "data": {
+      "object": {
+        "id": "in_recorded",
+        "object": "invoice",
+        "amount_paid": 918273645,
+        "customer": "cus_LEAKcustomer",
+        "customer_address": { "line1": "17 LEAK Lane" },
+        "customer_email": "zephyrine.LEAK@example.com",
+        "customer_name": "Zephyrine LEAK",
+        "customer_phone": "+447700900918",
+        "description": "LEAK description",
+        "footer": "LEAK footer",
+        "hosted_invoice_url": "https://invoice.example.com/LEAK"
+      }
+    }
+  },
+  {
+    "id": "evt_recorded_customer",
+    "object": "event",
+    "created": 1798000003,
+    "type": "customer.updated",
+    "livemode": false,
+    "data": {
+      "object": {
+        "id": "cus_LEAKcustomer",
+        "object": "customer",
+        "email": "zephyrine.LEAK@example.com",
+        "name": "Zephyrine LEAK",
+        "phone": "+447700900918"
+      },
+      "previous_attributes": { "email": "older.LEAK@example.com" }
+    }
+  },
+  {
+    "id": "evt_recorded_payout",
+    "object": "event",
+    "created": 1798000004,
+    "type": "payout.paid",
+    "livemode": false,
+    "data": {
+      "object": {
+        "id": "po_LEAKpayout",
+        "object": "payout",
+        "amount": 918273645,
+        "statement_descriptor": "LEAK descriptor"
+      }
+    }
+  }
+]

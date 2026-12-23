@@ -76,6 +76,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   sends through the tables yet, and `send` is unchanged. Impact class:
   `additive`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-1).
+- **Payment events, received and stored once (additive).** Step 1 of
+  [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The new
+  `underlay-payments` crate holds the `payment` tables, a schema check, start-up checks
+  for each Stripe account, signature and account checks, the event store and a staff
+  list. The product's own handler still decides what happens to a payment.
+  `underlay-core` gains a `secret` feature for keyed hashes, and `underlay-db` gains
+  `RestoreNumber`; `underlay-delivery` now uses both, with no change for its callers.
+  Impact class: `additive`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events-step-1).
 
 ### Breaking
 

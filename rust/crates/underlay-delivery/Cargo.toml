@@ -6,10 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-hmac = "0.13"
-sha2 = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
+underlay-core = { workspace = true, features = ["secret"] }
+underlay-db = { path = "../underlay-db" }
 underlay-email = { path = "../underlay-email" }
 
 [dev-dependencies]

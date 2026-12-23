@@ -37,7 +37,7 @@ Remaining pressure:
 | Foundation | IDs, error model, envelopes, validation, HTTP helpers, observability, metrics | `rust/crates/underlay-core`, `underlay-http`, `underlay-validation-derive` | foundation primitives and transport contracts |
 | Auth | auth provider boundary, JWT, password auth, TOTP, email OTP, WebAuthn, OAuth | `rust/crates/underlay-auth*`, `ts/src/client/auth.ts`, `ts/src/runtime/auth.ts`, `ts/src/patterns/auth-workflows*` | auth and session contracts |
 | Data and storage | DB bootstrap, soft delete, blob storage, AWS integration, media orchestration | `rust/crates/underlay-db` (including `soft_delete`), `underlay-storage`, `underlay_core::aws` | storage, media, and deletion contracts |
-| Async infrastructure | jobs, scheduled tasks, events, email, audit, security alerts, rate limiting | `rust/crates/underlay-jobs`, `underlay-email`, `underlay-delivery`, `underlay_db::audit`, `underlay_db::security_alerts`, `underlay_auth::ratelimit` | operator and infrastructure contracts with typed table/config boundaries where SQL identifiers are dynamic |
+| Async infrastructure | jobs, scheduled tasks, events, email, payment events, audit, security alerts, rate limiting | `rust/crates/underlay-jobs`, `underlay-email`, `underlay-delivery`, `underlay-payments`, `underlay_db::audit`, `underlay_db::security_alerts`, `underlay_auth::ratelimit` | operator and infrastructure contracts with typed table/config boundaries where SQL identifiers are dynamic |
 | AI and suggestion systems | provider-agnostic AI runtime, routing candidates, generic relation suggestions | `rust/crates/underlay-ai-runtime`, `underlay_core::query::suggestions`, `ts/src/client/suggestions.ts`, `ts/src/patterns/selection-history.ts`, `ts/src/runtime/ai.ts`, `ts/src/runtime/data.ts` | AI runtime and suggestion contracts |
 | Structured content | Nightfire document model, editor/runtime, markdown/media blocks, validation, migration pipeline | standalone `nightfire` (Rust and npm), `underlay_storage::media::nightfire`, `underlay_devtools::migration`, `ts/src/nightfire/**` (retained `editor` and `media` entry points only) | structured-content and migration contracts |
 | TS client transport | HTTP client, query building, pagination, route protection, media, soft delete, SvelteKit hooks | `ts/src/client/**` | TS transport and client-surface contracts |
@@ -63,6 +63,7 @@ The live Rust crate surface in the repo today is:
 - `underlay-email`
 - `underlay-http`
 - `underlay-jobs`
+- `underlay-payments`
 - `underlay_devtools::migration`
 - `underlay-storage`
 - `underlay-testing`
