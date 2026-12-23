@@ -520,6 +520,63 @@ async fn a_row_belongs_to_whoever_its_owner_says() {
     bench.done().await;
 }
 
+/// It points at two answers, and hangs on one.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_second_key_to_an_old_row_does_not_take_a_live_one_along() {
+    let mut classes = answers_with_a_thread();
+    classes[1].tables[0] = on("acme.comment", "answer_id", "acme.answer")
+        .columns("person_id file_key", Kind::Plain)
+        .columns("reply_to quotes", Kind::Plain.same_person());
+    let sql = THREAD.replace(
+        "quotes UUID REFERENCES acme.comment",
+        "quotes UUID REFERENCES acme.answer",
+    );
+    let bench = trusted(acme(classes.clone()), &sql).await;
+    bench.answers(Some(ANN), 1, 1).await;
+    bench
+        .run(format!(
+            "INSERT INTO acme.answer (id, written_at) VALUES ('{BOB}', now() - interval '40 days');
+             INSERT INTO acme.comment (id, answer_id, quotes)
+                 SELECT id, id, '{BOB}' FROM acme.answer WHERE id <> '{BOB}'"
+        ))
+        .await;
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.comment").await, 1);
+    assert_eq!(bench.count("acme.answer").await, 2);
+    // With nothing to say which key counts, the check refuses it.
+    classes[1].tables[0].leads_to = LeadsTo::Person("person_id");
+    let mut conn = bench.pool().acquire().await.unwrap();
+    let found = super::findings(&mut conn, &acme(classes)).await;
+    assert!(found.contains(&("acme.comment".to_owned(), crate::Problem::Undecided)));
+    drop(conn);
+    bench.done().await;
+}
+
+/// Each version points at the one before. The newest go first, so batches stay small.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_very_long_chain_goes_in_batches() {
+    let bench = trusted(acme(answers_with_a_thread()), THREAD).await;
+    bench
+        .run(format!(
+            "INSERT INTO acme.answer (id, written_at, reply_to)
+             SELECT lpad(n::text, 32, '0')::uuid, now() - interval '40 days' + n * interval '1 s',
+                 CASE WHEN n > 1 THEN lpad((n - 1)::text, 32, '0')::uuid END
+             FROM generate_series(1, 3000) AS n;
+             CREATE INDEX ON acme.answer (reply_to);
+             INSERT INTO acme.answer (id, written_at) VALUES ('{BOB}', now())"
+        ))
+        .await;
+    let waits = run(&bench).await.unwrap();
+    bench.privacy.confirm_run(waits, BY).await.unwrap();
+    bench.alerts();
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.answer").await, 1);
+    assert_eq!(bench.alerts(), []);
+    bench.done().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_run_that_another_rule_replaced_still_leaves_no_row_in_a_view() {

@@ -68,7 +68,7 @@ pub struct WaitingRun {
     pub started_at: DateTime<Utc>,
     /// Rows in the class.
     pub total: i64,
-    /// Rows older than the cutoff.
+    /// Rows older than the cutoff. Those that only go with another are not counted.
     pub found: i64,
     pub held: i64,
     pub blocked: i64,
@@ -153,6 +153,8 @@ impl Privacy {
             self.alert(PrivacyAlert::RegisterDiffers(differs));
             return Err(PrivacyError::Paused);
         }
+        // A backup may have been restored since the last watch.
+        self.check_log().await?;
         self.check_may_delete(&mut conn).await?;
         let catalog = Catalog::read(&mut conn).await?;
         drop(conn);
@@ -303,11 +305,14 @@ impl Privacy {
         }
         finish(&mut tx, run.id, "done").await?;
         tx.commit().await?;
-        if run.undated > 0 || run.blocked > 0 {
+        // And those it could not delete after all, such as two that need each other but
+        // were far apart.
+        let blocked = run.blocked + (run.planned - run.deleted).max(0);
+        if run.undated > 0 || blocked > 0 {
             self.alert(PrivacyAlert::RowsLeft {
                 class: class.name,
                 undated: run.undated,
-                blocked: run.blocked,
+                blocked,
             });
         }
         Ok(false)

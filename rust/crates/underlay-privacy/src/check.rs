@@ -180,8 +180,8 @@ impl Register {
         false
     }
 
-    /// Should its rows go with another's, and do they not point at any? They would stay
-    /// for ever.
+    /// Should its rows go with another's, and does no key say which? They would stay for
+    /// ever.
     fn points_at_nothing(
         &self,
         entries: &[Entry<'_>],
@@ -198,11 +198,12 @@ impl Register {
             return false;
         }
         let leads = matches!(table.leads_to, LeadsTo::Row { key, table }
-            if hangs_on(entries, entry, &[key], table));
+            if hangs_on(entries, &catalog.foreign_keys, entry, &[key], table));
         let mut keys = catalog.foreign_keys.iter();
         let by_key = keys.any(|key| {
             let columns: Vec<_> = key.columns.iter().map(String::as_str).collect();
-            key.table_name == table.name && hangs_on(entries, entry, &columns, &key.target)
+            key.table_name == table.name
+                && hangs_on(entries, &catalog.foreign_keys, entry, &columns, &key.target)
         });
         !leads && !by_key
     }

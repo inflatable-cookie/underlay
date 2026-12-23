@@ -252,6 +252,17 @@ async fn an_entry_that_expires_after_a_restore_is_not_missed() {
     bench.done().await;
 }
 
+/// The schedule does not wait for the next watch to find out.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_schedule_right_after_a_quiet_restore_deletes_nothing() {
+    let (bench, _) = held().await;
+    bench.run("DELETE FROM privacy.hold").await;
+    let error = bench.privacy.run_schedule().await.unwrap_err();
+    assert_eq!(error.code(), "privacy.restoring");
+    bench.done().await;
+}
+
 /// The check read the log before the restore put the hold back.
 #[tokio::test]
 #[ignore = "requires Postgres"]

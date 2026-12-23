@@ -331,8 +331,8 @@ It compares the register with the real database. In a product's tests it fails i
 - JSON has a file's key inside, where the job that deletes files could not see it
 - a class with a period has a table with no date column that neither hangs on another of its
   rows nor is marked `untimed`. That mark is for rows with no age, such as work still to do,
-  which count in the class and never go. Or a `WithRow` table does not point at the class it
-  goes with
+  which count in the class and never go. Or nothing says which row of a `WithRow` table's other class it goes with: it
+  leads by that key, or has only one key to that class
 - the order has a loop or names a class nobody has, or two parts claim one column or one
   table's rows
 - a foreign key from a class to another class, or to a table in none, breaks this table. A
@@ -670,15 +670,17 @@ open request names the person and no class has a row for them, kept ones include
 
 ### Timed deletion
 
-Runs daily, one class at a time, each after those it lists as going first. It reads the database time once, works
-out the cutoff in calendar months or days, and deletes only what is strictly older. Each batch
-of 500 is one transaction: hold lock, holds, delete, counts.
+Runs daily, one class at a time, each after those it lists as going first. It checks the outside
+log, reads the database time once, works out the cutoff in calendar months or days, and deletes
+only what is strictly older, newest first. Each batch of 500 is one transaction: hold lock,
+holds, delete, counts. A batch follows a chain of rows for at most 1,000 steps. What it leaves
+because of that is alerted.
 
 | | |
 | --- | --- |
 | Dry run first | A new or changed rule deletes nothing until a dry run of that exact rule is confirmed |
 | Too many | A run that would delete over 20 rows and over 10% of the class stops before deleting. Held and blocked rows do not count as deleted, and the class includes rows with no date. From step 4 the same goes for whole people. Confirming it, or the dry run, allows one run at that cutoff for at most that many rows |
-| Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted. A row with no date column of its own, or in a `WithRow` class, goes with the row it hangs on, through any number of tables. If anything that points at an old row, or at one going along, is held or must stay, they all stay. Each row is locked before what points at it is looked for, and only a row that was looked at is deleted |
+| Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted. A row with no date column of its own, or in a `WithRow` class, goes with the row it hangs on, through any number of tables. If anything that points at an old row, or at one going along, is held or must stay, they all stay. Each row is locked before what points at it is looked for, and only a row that was looked at is deleted. It belongs to whoever it led to at that moment |
 | Held | Those rows are skipped. A part that can only delete for everyone at once pauses the whole class |
 | Order that matters | A class may bring its own code. Marks go before the answers they grade, and answers before the attempt |
 | Text stored twice | The product's own code. Both copies are blanked in one transaction. If they do not match, neither is touched and it alerts |

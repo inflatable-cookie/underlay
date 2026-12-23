@@ -17,10 +17,13 @@ use crate::rows::{condition, list, quote, Rows};
 
 /// Old rows followed at once: in a delete, and in a count, which locks nothing.
 const BATCH: i64 = 500;
-const COUNTED: i64 = 5000;
+const COUNTED: i64 = 1000;
+/// How long a chain of rows is followed. New holds wait meanwhile.
+const LONGEST: usize = 1000;
 
 /// Where a delete has got to: which dated table, and the date and place of the last
-/// old row it looked at. One that could not go is not looked at again in this run.
+/// old row it looked at. It starts with the newest, as those that point at others mostly
+/// are. One that could not go is not looked at again in this run.
 #[derive(Default)]
 pub(crate) struct Position {
     table: usize,
@@ -32,8 +35,10 @@ struct Row<'a> {
     place: String,
     /// It is old itself, and not held.
     due: bool,
-    /// It may go with a row it hangs on.
-    along: bool,
+    /// What points at it has been, or is about to be, looked for.
+    followed: bool,
+    /// It must stay, because that took too long.
+    stays: bool,
     points_at: Vec<usize>,
     /// Which rows point at this one, and whether they hang on it.
     pointed_at_by: Vec<(usize, bool)>,
@@ -117,8 +122,8 @@ impl<'a> Rows<'a> {
             let (place, date_at) = (place("t"), format!("t.{}::timestamptz", quote(date)));
             let sql = format!(
                 "SELECT {date_at}::text, {place} {}
-                     AND ($2::text IS NULL OR ({date_at}, {place}) > ($2::timestamptz, $3))
-                 ORDER BY {date_at}, {place} LIMIT $4 FOR UPDATE OF t SKIP LOCKED",
+                     AND ($2::text IS NULL OR ({date_at}, {place}) < ($2::timestamptz, $3))
+                 ORDER BY {date_at} DESC, {place} DESC LIMIT $4 FOR UPDATE OF t SKIP LOCKED",
                 self.old_rows(entry, date, "$1", held),
             );
             let (after, place) = position.after.take().unzip();
@@ -126,7 +131,7 @@ impl<'a> Rows<'a> {
                 .bind(cutoff)
                 .bind(after)
                 .bind(place)
-                .bind(BATCH.min(at_most))
+                .bind(BATCH)
                 .fetch_all(&mut *conn)
                 .await?;
             if page.is_empty() {
@@ -155,7 +160,8 @@ impl<'a> Rows<'a> {
         Ok(None)
     }
 
-    /// These old rows first, then every row that points at them, and at those.
+    /// These old rows first, then every row that points at them, and at those. A count
+    /// takes it that the end of a very long chain can go. A delete leaves the chain.
     async fn follow(
         &self,
         conn: &mut PgConnection,
@@ -165,34 +171,40 @@ impl<'a> Rows<'a> {
         held: &Held,
         lock: bool,
     ) -> Result<Vec<Row<'a>>, sqlx::Error> {
-        let new = |table, place, along, due| Row {
+        let new = |table, place, due| Row {
             table,
             place,
             due,
-            along,
+            followed: due,
+            stays: false,
             points_at: Vec::new(),
             pointed_at_by: Vec::new(),
         };
         let table = entry.table.name;
         let mut rows: Vec<Row<'a>> = { places.into_iter() }
-            .map(|place| new(table, place, false, true))
+            .map(|place| new(table, place, true))
             .collect();
         let mut known: HashMap<(&str, String), usize> = { rows.iter().enumerate() }
             .map(|(n, row)| ((row.table, row.place.clone()), n))
             .collect();
-        let mut done = 0;
-        while done < rows.len() {
-            let mut next: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-            // What points at a row that stays does not matter.
-            for row in rows[done..].iter().filter(|row| row.due || row.along) {
-                next.entry(row.table).or_default().push(row.place.clone());
+        let mut next: Vec<usize> = (0..rows.len()).collect();
+        for round in 0.. {
+            if round == LONGEST {
+                next.iter().for_each(|n| rows[*n].stays = lock);
+                break;
             }
-            done = rows.len();
+            let mut places: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+            for row in next.drain(..).map(|n| &rows[n]) {
+                places.entry(row.table).or_default().push(row.place.clone());
+            }
+            if places.is_empty() {
+                break;
+            }
             for link in &self.links {
-                let Some(places) = next.get(link.to) else {
+                let Some(places) = places.get(link.to) else {
                     continue;
                 };
-                let (along, due) = self.judge(link.from, "c", held);
+                let (along, due) = self.judge(link, "c", held);
                 let sql = format!(
                     "SELECT {}, {}, {along}, {due} FROM {} c JOIN {} p ON ({}) = ({})
                      WHERE $1::timestamptz IS NOT NULL AND {} {}",
@@ -210,19 +222,22 @@ impl<'a> Rows<'a> {
                     .bind(places)
                     .fetch_all(&mut *conn)
                     .await?;
-                for (parent, place, along, due) in found {
+                for (parent, place, hangs, due) in found {
                     // A locked row does not move, so its parent is always known.
                     let Some(&parent) = known.get(&(link.to, parent)) else {
                         continue;
                     };
-                    let child = *known
-                        .entry((link.from, place.clone()))
-                        .or_insert(rows.len());
+                    let child = *{ known.entry((link.from, place.clone())) }.or_insert(rows.len());
                     if child == rows.len() {
-                        rows.push(new(link.from, place, along, due));
+                        rows.push(new(link.from, place, due));
+                        next.extend(due.then_some(child));
+                    }
+                    // What points at a row that stays does not matter.
+                    if hangs && !std::mem::replace(&mut rows[child].followed, true) {
+                        next.push(child);
                     }
                     rows[child].points_at.push(parent);
-                    rows[parent].pointed_at_by.push((child, link.hangs));
+                    rows[parent].pointed_at_by.push((child, hangs));
                 }
             }
         }
@@ -279,14 +294,21 @@ impl<'a> Rows<'a> {
 /// points at it goes too.
 fn settle(rows: &[Row<'_>]) -> Vec<bool> {
     let mut stays = vec![false; rows.len()];
+    let mut keeps: Vec<usize> = (0..rows.len()).filter(|n| rows[*n].stays).collect();
     loop {
+        // Whatever a row that stays points at must stay as well.
+        while let Some(row) = keeps.pop() {
+            if !std::mem::replace(&mut stays[row], true) {
+                keeps.extend(&rows[row].points_at);
+            }
+        }
         let mut goes: Vec<bool> = { rows.iter().zip(&stays) }
             .map(|(row, stays)| row.due && !stays)
             .collect();
         let mut next: Vec<usize> = (0..rows.len()).filter(|n| goes[*n]).collect();
         while let Some(row) = next.pop() {
             for &(child, hangs) in &rows[row].pointed_at_by {
-                if hangs && rows[child].along && !stays[child] && !goes[child] {
+                if hangs && !stays[child] && !goes[child] {
                     goes[child] = true;
                     next.push(child);
                 }
@@ -294,16 +316,9 @@ fn settle(rows: &[Row<'_>]) -> Vec<bool> {
         }
         let going = (0..rows.len()).filter(|n| goes[*n]);
         let pointing = going.flat_map(|n| &rows[n].pointed_at_by);
-        let mut keeps: Vec<usize> = pointing.map(|(child, _)| *child).collect();
-        keeps.retain(|child| !goes[*child]);
+        keeps.extend(pointing.map(|(child, _)| *child).filter(|n| !goes[*n]));
         if keeps.is_empty() {
             return goes;
-        }
-        // Whatever a row that stays points at must stay as well.
-        while let Some(row) = keeps.pop() {
-            if !std::mem::replace(&mut stays[row], true) {
-                keeps.extend(&rows[row].points_at);
-            }
         }
     }
 }

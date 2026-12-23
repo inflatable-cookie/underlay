@@ -53,7 +53,8 @@ pub enum PrivacyAlert {
         run: Uuid,
         class: &'static str,
     },
-    /// Old rows that did not go, because they have no date or another row needs them.
+    /// Old rows that did not go, because they have no date, or something else needed or
+    /// held them.
     RowsLeft {
         class: &'static str,
         undated: i64,

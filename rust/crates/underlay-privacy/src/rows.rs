@@ -50,14 +50,16 @@ pub(crate) struct Link<'a> {
     pub columns: Vec<&'a str>,
     pub to: &'a str,
     pub targets: Vec<&'a str>,
-    /// A row of `from` goes with the one it points at. By any other link it only keeps
+    /// The entries whose rows go with the one they point at. Any other row only keeps
     /// that one, unless it goes anyway.
-    pub hangs: bool,
+    hung: Vec<usize>,
 }
 
-/// Does a row that points at `to` by these columns go with it?
+/// Does a row that points at `to` by these columns go with it? Only one key can say so:
+/// the one it leads by, or else its only key to the class it goes with.
 pub(crate) fn hangs_on(
     entries: &[Entry<'_>],
+    keys: &[ForeignKey],
     entry: &Entry<'_>,
     columns: &[&str],
     to: &str,
@@ -65,13 +67,31 @@ pub(crate) fn hangs_on(
     let Some(class) = entry.class.filter(|_| entry.table.owns_rows) else {
         return false;
     };
-    let is_in = |name| { entries.iter() }.any(|e| e.table.name == to && e.owns(name));
-    let with = matches!(class.limit, Limit::WithRow(name) if is_in(name));
-    let leads = matches!(entry.table.leads_to, LeadsTo::Row { key, table }
-        if table == to && columns.contains(&key));
-    let mut named = columns.iter().filter_map(|name| entry.column(name));
-    let may_lose = named.any(|column| column.kind == Kind::MayLose);
-    (leads && (with || is_in(class.name))) || (with && !may_lose)
+    let is_in = |table: &str, class: &str| {
+        { entries.iter() }.any(|e| e.table.name == table && e.owns(class))
+    };
+    let parent = match class.limit {
+        Limit::WithRow(name) => Some(name),
+        _ => None,
+    };
+    if let LeadsTo::Row { key, table } = entry.table.leads_to {
+        if is_in(table, class.name) || parent.is_some_and(|name| is_in(table, name)) {
+            return table == to && columns.contains(&key);
+        }
+    }
+    let may_lose = |fk: &ForeignKey| {
+        let mut columns = fk.columns.iter().filter_map(|name| entry.column(name));
+        columns.any(|column| column.kind == Kind::MayLose)
+    };
+    let mut into = keys.iter().filter(|fk| {
+        fk.table_name == entry.table.name
+            && parent.is_some_and(|name| is_in(&fk.target, name))
+            && !may_lose(fk)
+    });
+    match (into.next(), into.next()) {
+        (Some(only), None) => only.target == to && only.columns == columns,
+        _ => false,
+    }
 }
 
 pub(crate) fn quote(name: &str) -> String {
@@ -115,18 +135,20 @@ impl<'a> Rows<'a> {
             .filter(|e| self.goes_along(e) || e.owns(self.class.name))
             .map(|e| e.table.name);
         for to in ours.collect::<BTreeSet<_>>() {
-            let hangs = |from: &str, columns: &[&str]| {
-                { self.entries.iter() }.any(|e| {
+            let hung = |from: &str, columns: &[&str]| -> Vec<usize> {
+                let hangs = |e: &Entry<'a>| {
                     e.table.name == from
                         && self.goes_along(e)
-                        && hangs_on(&self.entries, e, columns, to)
-                })
+                        && hangs_on(&self.entries, self.keys, e, columns, to)
+                };
+                let entries = self.entries.iter().enumerate();
+                entries.filter(|(_, e)| hangs(e)).map(|(n, _)| n).collect()
             };
             for fk in self.keys.iter().filter(|fk| fk.target == to) {
                 let columns: Vec<_> = fk.columns.iter().map(String::as_str).collect();
-                let hangs = hangs(&fk.table_name, &columns);
+                let hung = hung(&fk.table_name, &columns);
                 // Postgres empties any other key, which the check has allowed.
-                if hangs || matches!(fk.on_delete.as_str(), "a" | "r" | "c") {
+                if !hung.is_empty() || matches!(fk.on_delete.as_str(), "a" | "r" | "c") {
                     let targets = fk.target_columns.iter().map(String::as_str).collect();
                     let from = &fk.table_name;
                     links.push(Link {
@@ -134,7 +156,7 @@ impl<'a> Rows<'a> {
                         columns,
                         to,
                         targets,
-                        hangs,
+                        hung,
                     });
                 }
             }
@@ -147,14 +169,15 @@ impl<'a> Rows<'a> {
                     link.from == from && link.to == to && link.columns.contains(&key)
                 };
                 // There may be no foreign key.
-                if table == to && hangs(from, &[key]) && !links.iter().any(known) {
+                let hung = hung(from, &[key]);
+                if table == to && !hung.is_empty() && !links.iter().any(known) {
                     let (columns, targets) = (vec![key], vec!["id"]);
                     links.push(Link {
                         from,
                         columns,
                         to,
                         targets,
-                        hangs: true,
+                        hung,
                     });
                 }
             }
@@ -184,14 +207,18 @@ impl<'a> Rows<'a> {
             let table = entry.table;
             rule += &format!("; {}.{date} where {}", table.name, condition(table));
         }
-        let hung = self.links.iter().filter(|link| link.hangs).map(|link| {
-            format!(
-                "; {} goes with {} by {}",
-                link.from,
-                link.to,
-                link.columns.join(", ")
-            )
-        });
+        let hung = self
+            .links
+            .iter()
+            .filter(|link| !link.hung.is_empty())
+            .map(|link| {
+                format!(
+                    "; {} goes with {} by {}",
+                    link.from,
+                    link.to,
+                    link.columns.join(", ")
+                )
+            });
         let along = { self.entries.iter().filter(|e| self.goes_along(e)) }
             .map(|e| format!("; {} where {}", e.table.name, condition(e.table)));
         // Sorted, so listing them in another order is no change.
@@ -301,8 +328,9 @@ impl<'a> Rows<'a> {
         (class.name == self.class.name && undated) || self.goes_with(class)
     }
 
-    /// Whether a row goes along, and whether it is due itself. Neither if it is held.
-    pub(crate) fn judge(&self, name: &str, alias: &str, held: &Held) -> (String, String) {
+    /// Whether a row goes with the one this link points at, and whether it is due itself.
+    /// Neither if it is held.
+    pub(crate) fn judge(&self, link: &Link<'a>, alias: &str, held: &Held) -> (String, String) {
         let any = |tests: Vec<String>| match tests.is_empty() {
             true => "FALSE".to_owned(),
             false => format!("coalesce({}, FALSE)", tests.join(" OR ")),
@@ -311,20 +339,23 @@ impl<'a> Rows<'a> {
             let held = self.is_held(entry.table, alias, held);
             format!("({} AND NOT {held})", condition_on(entry.table, alias))
         };
-        let along = { self.entries.iter() }
-            .filter(|e| e.table.name == name && self.goes_along(e))
-            .map(test);
+        let along = link.hung.iter().map(|n| test(&self.entries[*n]));
         let due = { self.dated() }
-            .filter(|(e, _)| e.table.name == name)
+            .filter(|(e, _)| e.table.name == link.from)
             .map(|(e, date)| format!("({} AND {alias}.{} < $1)", test(e), quote(date)));
         (any(along.collect()), any(due.collect()))
     }
 
-    /// Views of this class and of those that go with it.
-    pub fn views(&self) -> BTreeSet<&'static str> {
-        let classes = self.entries.iter().filter_map(|entry| entry.class);
-        let ours = classes.filter(|c| c.name == self.class.name || self.goes_with(c));
-        ours.flat_map(|class| class.views.iter().copied()).collect()
+    /// Views of this class and of those that go with it, as listed: one may read another.
+    pub fn views(&self) -> Vec<&'static str> {
+        let mut views = Vec::new();
+        for class in self.entries.iter().filter_map(|entry| entry.class) {
+            if class.name == self.class.name || self.goes_with(class) {
+                let new = class.views.iter().filter(|view| !views.contains(*view));
+                views.extend(new.copied().collect::<Vec<_>>());
+            }
+        }
+        views
     }
 
     /// All the class's rows, those of `person`, and those that name nobody.
