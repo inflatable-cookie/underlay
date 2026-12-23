@@ -12,9 +12,10 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::LiveKeys;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, MessageChange};
-use crate::stops::NewStop;
+use crate::stops::{any_cleared, lock_erasures, Erasures, NewStop};
 use crate::words::{
-    AttemptOutcome, MessageStatus, SuppressionReason, SuppressionScope, SuppressionSource,
+    AttemptOutcome, ErasureKind, MessageStatus, SuppressionReason, SuppressionScope,
+    SuppressionSource,
 };
 
 const PROVIDER_BLOCKED: &str = "provider_blocked";
@@ -78,12 +79,14 @@ impl Delivery {
         let recipient = recipient(conn, event, seen.as_ref()).await?;
         lock_people(conn, seen.as_ref().and_then(|seen| seen.person_id)).await?;
         lock_addresses(conn, recipient.as_ref().map(|(_, canonical)| canonical)).await?;
-        if let Some(erasure) = seen.as_ref().and_then(|seen| seen.erasure_id) {
-            sqlx::query("SELECT FROM delivery.erasure WHERE id = $1 FOR NO KEY UPDATE")
-                .bind(erasure)
-                .execute(&mut *conn)
-                .await?;
-        }
+        let erased = match &recipient {
+            Some((_, canonical)) => {
+                Erasures::given(conn, &keys.address_lookup([canonical])).await?
+            }
+            None => Erasures::none(),
+        };
+        let own = seen.as_ref().and_then(|seen| seen.erasure_id);
+        lock_erasures(conn, erased.ids().into_iter().chain(own)).await?;
         if let Some(seen) = &seen {
             sqlx::query("SELECT FROM delivery.message WHERE id = $1 FOR NO KEY UPDATE")
                 .bind(seen.id)
@@ -118,12 +121,12 @@ impl Delivery {
             None => {}
         }
         let canonical = recipient.as_ref().map(|(_, canonical)| canonical);
-        if !store(conn, &keys, event, canonical, message.as_ref()).await? {
+        if !store(conn, &keys, event, canonical, message.as_ref(), &erased).await? {
             // The same event arrived twice at once, and the other one won.
             return Ok(Tried::LookAgain);
         }
         if let Some((address, canonical)) = &recipient {
-            if let Some(stop) = stop_for(event, address, canonical, message.as_ref()) {
+            if let Some(stop) = stop_for(event, address, canonical, message.as_ref(), &erased) {
                 self.add_stop(conn, &keys, &stop).await?;
             }
         }
@@ -299,10 +302,19 @@ async fn store(
     event: &ProviderEvent,
     recipient: Option<&CanonicalAddress>,
     message: Option<&Matched>,
+    erased: &Erasures,
 ) -> DeliveryResult<bool> {
     let (event_hash, content_hash) = keys.event(event.key().as_bytes(), event.content())?;
-    // Once a message is cleared, nothing may put a way to find the person back.
-    let forgotten = message.is_some_and(|message| message.forgotten);
+    // Once their messages are cleared, nothing may put a way to find the person
+    // back. An event with no message may be about any erasure given its address, so
+    // it joins the latest and is cleared with it.
+    let (erasure, forgotten) = match message {
+        Some(message) => (message.erasure_id, message.forgotten),
+        None => (
+            erased.latest(),
+            any_cleared(conn, &erased.ids(), ErasureKind::Messages).await?,
+        ),
+    };
     let address = match recipient.filter(|_| !forgotten) {
         Some(recipient) => Some(keys.address(recipient)?),
         None => None,
@@ -327,19 +339,21 @@ async fn store(
     .bind(address.as_ref().map(|address| address.hash().as_slice()))
     .bind(address.as_ref().map(|address| address.key_id()))
     .bind(event.occurred_at())
-    .bind(message.and_then(|message| message.erasure_id))
+    .bind(erasure)
     .execute(conn)
     .await?;
     Ok(stored.rows_affected() == 1)
 }
 
 /// The stop an event adds. With no message, or one being erased, the person may
-/// be gone, so only a hash is kept.
+/// be gone, so only a hash is kept. So is one that names nobody, at an address
+/// that was given to an erasure.
 fn stop_for<'a>(
     event: &ProviderEvent,
     address: &'a EmailAddress,
     canonical: &'a CanonicalAddress,
     message: Option<&Matched>,
+    erased: &Erasures,
 ) -> Option<NewStop<'a>> {
     let (scope, reason) = match event.kind() {
         EventKind::HardBounce => (SuppressionScope::All, SuppressionReason::HardBounce),
@@ -357,14 +371,21 @@ fn stop_for<'a>(
     };
     let owned = reason == SuppressionReason::Unsubscribed;
     let live = message.filter(|message| message.erasure_id.is_none());
+    let person = live.filter(|_| owned).and_then(|live| live.person_id);
+    let erasure = match message {
+        Some(message) => message.erasure_id.filter(|_| owned),
+        None => erased.owner(reason),
+    };
     Some(NewStop {
         canonical,
-        address: live.map(|_| address),
+        address: live
+            .filter(|_| person.is_some() || erased.is_empty())
+            .map(|_| address),
         scope,
         reason,
         source: SuppressionSource::Event,
-        person: live.filter(|_| owned).and_then(|live| live.person_id),
-        erasure: message.filter(|_| owned).and_then(|m| m.erasure_id),
+        person,
+        erasure,
         message: live.map(|live| live.id),
         stopped_at: None,
         import_key: None,

@@ -65,9 +65,12 @@ it in one build, so that no stop lives in one place only.
    use `SignatureVersion` 2. Keep your own matching and your own record of events seen, and
    call `suppress` for a new hard bounce, complaint or unsubscribe. Do not call
    `record_event` yet: it matches messages stored here, and there are none until step 2b.
-8. On deletion, call `subject_addresses`, then `forget_person`, and save its receipts. Turn
+8. On deletion, call `subject_addresses`, then `forget_person`, and save its receipts. Give
+   an address its time with `SubjectAddress::theirs` only when staff have confirmed when
+   this person alone held it. Without one, rows that name nobody are left alone. Turn
    each withdrawal in your own tables into a stop with `suppress`, naming the erasure. Clear
-   your own tables in the same transaction. Add `export_subject` to your export.
+   your own tables in the same transaction. Add `export_subject` to your export, with the
+   same times. Its `others` flag tells staff that something was left out.
 
 After restoring a backup, run lost erasures again and then `recover_stops`, before your own
 senders start. The restore hold comes with step 2b.
@@ -79,6 +82,62 @@ Way back: the previous build, once `stops_to_copy_back` lists nothing and its `o
 is 0. That counts stops kept only as a hash, which the previous build would not see.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
+
+## Adopting payment events, step 1
+
+Additive, and not yet in a release. Do not pin it before Review A in
+[contract 062](../knowledge/contracts/062-payment-event-intake.md#security-review) has
+passed. Your own handler still decides what happens to a payment. To adopt it:
+
+1. Copy
+   [`0001_create_payment_tables.sql`](../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql)
+   into your migrations. It only adds a `payment` schema and is safe to run twice. Make sure
+   the build you would roll back to accepts a migration it does not know
+   (`set_ignore_missing(true)` in SQLx).
+2. Check which Stripe account and mode each environment's key belongs to. Set `must_be_live`
+   in production and `must_be_test` everywhere else. A development machine that holds a live
+   key will not start.
+3. If you use a restricted key, give it `balance_read` and `event_read` for this step, and
+   start with it somewhere safe first.
+4. Call `Payments::start` before any worker runs or request is served. Give it an
+   `AlertSink` that reaches staff, and your audit table.
+5. List in `product_kinds` every other event kind your handler acts on, such as
+   `payout.paid` or `invoice.upcoming`. A kind in neither list never reaches it. Start-up
+   refuses one that Underlay already handles.
+6. Move your handler behind `EventHandler`. Do its work on the connection it is given, do not
+   commit, and return `Ok` for a kind that needs nothing.
+7. Delete your signature code, test signer and key checks.
+
+```rust
+struct OldHandler;
+
+#[async_trait]
+impl EventHandler for OldHandler {
+    async fn handle(
+        &self,
+        conn: &mut PgConnection,
+        event: &StoredEvent,
+        body: &[u8],
+    ) -> Result<(), HookError> {
+        match event.kind.as_str() {
+            "checkout.session.completed" => fulfil_order(conn, body).await,
+            _ => Ok(()),
+        }
+    }
+}
+
+async fn stripe_events(State(app): State<App>, request: Request) -> PaymentResult<()> {
+    receive_request(&app.payments, &app.stripe_account, request, &OldHandler).await
+}
+```
+
+The route must be public and get the body exactly as Stripe sent it. `body` holds personal
+data, so do not store or log it. If your handler cannot work on that connection, keep its own
+duplicate check.
+
+Use the `testing` feature's `ScriptedStripe` and `EventSigner` in your tests, never a real
+key. Check with `effigy rust:test:db -- -p underlay-payments`. Way back: the previous build,
+leaving the tables.
 
 ## Unreleased: account stored shapes
 

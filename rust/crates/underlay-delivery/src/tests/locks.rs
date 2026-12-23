@@ -365,7 +365,25 @@ async fn a_purpose_list_cannot_be_loosened_or_shortened_by_accident() {
             .to_string();
         assert!(error.contains(problem), "{problem}: {error}");
     }
+    // Nor is renaming twice in one version.
+    let twice = |last: Purpose| {
+        let first = Purpose::new("news", was()).replacing("newsletter");
+        PurposeList::new(2, vec![sign_in(), offers(), last.replacing("news"), first])
+    };
+    let receipts = || Purpose::new("receipts", PurposeShape::service(&[Channel::Email]));
+    for last in [
+        receipts(),
+        receipts().loosened_from(was().retired()),
+        Purpose::new("receipts", news(AllowedUntilStopped)),
+    ] {
+        let error = start(&bench, held(None), twice(last)).await.unwrap_err();
+        assert!(error.to_string().contains("\"receipts\" would allow more"));
+    }
     assert_eq!(bench.count("delivery.purpose").await, 3);
+    let mut tx = bench.pool().begin().await.unwrap();
+    let said = twice(receipts().loosened_from(was()));
+    crate::purposes::sync(&mut tx, &said).await.unwrap();
+    tx.rollback().await.unwrap();
 
     // Renamed: a stop under either name counts for both, in old and new builds.
     suppress(&bench, off(StopOwner::Person(ANN), "newsletter"))

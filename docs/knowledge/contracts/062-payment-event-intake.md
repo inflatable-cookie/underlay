@@ -1,7 +1,8 @@
 # Contract: Payment Event Intake
 
-Status: decided 2026-12-23, not built. [Build steps](#build-steps) gives the
-order. Until a step lands, products keep running their own.
+Status: decided 2026-12-23. Step 1 of the [build steps](#build-steps) is built; the
+product's own handler still decides what happens to a payment. Until a step lands,
+products keep running their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -90,6 +91,11 @@ except the subscription tables. The
 [growth rules in contract 030](030-auth-and-session-systems.md#stored-shapes) apply:
 new columns are nullable or defaulted, growing lists are text checked in Rust, and
 products copy numbered migrations.
+
+The tables are in
+[the migration](../../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql).
+`check_schema` compares a database with them at start-up and names what is missing. It
+allows extras, so an older build runs against a newer schema.
 
 In the tables below:
 
@@ -589,7 +595,15 @@ the mode. The key's prefix is never used. A missing field is no clear answer.
 | A test account where `must_be_live` is set | Fails: `payments.account_test` |
 | A live account where `must_be_test` is set | Fails: `payments.account_live` |
 | Stripe rejects the key, or it may not make either read | Fails: `payments.account_unchecked` |
+| Two accounts, or one account twice, with the same signing secret | Fails: `payments.secret_shared`. A secret says which account an event is for |
+| A new name for a Stripe account and mode already stored | Fails: `payments.account_shared` |
+| A retired account that settings still use | Starts and alerts |
+| A setting that cannot be right, such as a key with a line break | Fails: `payments.settings_invalid` |
+| A table, column, key, index or `CHECK` is missing | Fails: `payments.schema` |
 | No clear answer from Stripe | See the next table |
+
+Nothing is stored unless every account passes. `Payments::start` makes these checks, and
+nothing else gives a `Payments`, so none can be skipped.
 
 "No clear answer" means an error, a timeout, or a reply we cannot read.
 
@@ -706,7 +720,7 @@ Money asked for this way always has a row waiting for it.
 
 1. Stop reading at 256 KiB.
 2. Check the signature over the raw bytes in constant time, against each current secret
-   for that endpoint, and its age against five minutes. Only
+   for that endpoint, and its age against five minutes, early or late. Only
    [`v1` signatures](https://docs.stripe.com/webhooks) count. Any other entry is ignored.
 3. Parse only the fields we keep.
 4. Check the mode, and the account if the event names one. Ordinary events do not, so
@@ -723,8 +737,10 @@ Only an unproved secret causes a call to Stripe here, so the answer is fast.
 | 200 | Stored, already stored, or a kind nobody uses |
 | 400 | Signed, but unreadable, for the wrong mode or another account, or not found with our key. Alerts with the event ID only. Stripe keeps trying, which leaves time to fix a wrong setting |
 | 401 | Missing, wrong or old signature. Ten in ten minutes on one endpoint alert, at most once an hour, because a wrong secret refuses everything |
-| 413 | Too large. Alerts. [Catch-up](#catch-up) still finds it |
-| 503 | Could not be stored, or an unproved secret could not be checked. Stripe tries again |
+| 413 | Too large. Alerts at most once an hour, because anyone can send one. [Catch-up](#catch-up) still finds it |
+| 503 | Could not be stored, or an unproved secret could not be checked. Stripe tries again. If it was our key that Stripe refused, it alerts |
+
+These counts are kept in each process.
 
 Some events are about something with no ID, such as
 [`balance.available`](https://docs.stripe.com/api/events/types). A missing object ID is
@@ -743,7 +759,9 @@ job both exist.
 In step 1, and in a [Ready](#moving-without-losing-or-repeating) build for what that step
 moves, there is no job that finishes an event. So "already stored" is not enough for a
 200. The same is true for good of any kind that only the product handles, which it lists
-in settings.
+in settings. A kind in neither that list nor Underlay's is stored as `ignored` and answered
+200, so the old handler never sees it. `invoice.upcoming` is one to list: its invoice has no
+ID, so it is not in Underlay's.
 
 `receive` commits the event and says what to do:
 
@@ -758,6 +776,11 @@ in settings.
   deliveries at once take turns, and the second finds it done.
 - **200 is sent only when the row is `applied` or `ignored`.** Otherwise the answer is 503, and
   Stripe [sends it again](https://docs.stripe.com/webhooks) for three days.
+- **`receive_with` does all of this** around the product's `EventHandler`: claim, handle,
+  finish and commit in one transaction. An error from the handler undoes its work and
+  answers 503.
+- `finish_event` refuses with `payments.event_not_claimed` unless the same transaction
+  claimed the event. A second delivery waits up to 5 seconds, then gets 503.
 - If an old handler cannot share that transaction, it keeps its own duplicate check, and that
   product's plan says so.
 
@@ -1044,6 +1067,15 @@ impl Payments {
     pub async fn lock_payments(&self, conn: &mut PgConnection, ids: &[PaymentId])
         -> PaymentResult<Vec<PaymentView>>;
 
+    /// The start-up checks. The only way to get a `Payments`.
+    pub async fn start(pool: PgPool, settings: PaymentSettings,
+        alerts: Arc<dyn AlertSink>) -> Result<Payments, PaymentSetupError>;
+
+    /// For old code: stores the event and runs its handler once. Ok means 200.
+    pub async fn receive_with(&self, account: &AccountName, signature: &str,
+        body: &[u8], handler: &dyn EventHandler) -> PaymentResult<()>;
+    pub async fn list_events(&self, filter: &EventFilter, limit: u32, offset: u64)
+        -> PaymentResult<EventPage>;
     pub async fn receive(&self, account: &AccountName, signature: &str,
         body: &[u8]) -> PaymentResult<Received>; // New | Unfinished | Done
     /// For old code. False means someone else finished it.
@@ -1079,6 +1111,10 @@ impl Payments {
         -> PaymentResult<PersonPayments>;
 }
 ```
+
+`retire_account` is a plain function, because start-up fails until a stored account that
+settings dropped is retired. Until step 2 it has no way for staff to retire one with a live
+payment.
 
 The same calls for a subscription, such as `expect_subscription` and `may_ask_subscription`,
 come with the feature. `SubscriptionView` holds the ID, account, record, person, status,
@@ -1139,7 +1175,7 @@ What this shaped:
 | --- | --- | --- |
 | Account must be | None. The product must choose | `must_be_test` or `must_be_live`. [Live-account guard](#start-up) |
 | Restore number | 0 | The same one as [contract 061](061-message-delivery-and-consent.md#settings). Raised at every [restore](#restore-a-backup) |
-| Kinds only the product handles | None | A list of event kinds. They stay with [the product's handler](#while-old-code-finishes-events) |
+| Kinds only the product handles | None | A list of event kinds, none of them Underlay's. They stay with [the product's handler](#while-old-code-finishes-events) |
 | Stripe call time | 10 seconds | Under half the job lease |
 | Applied event history | 1 year | 60 days at least, since Stripe can resend for 30 |
 | Ignored event history | 90 days | 60 days at least |
@@ -1221,7 +1257,7 @@ once a Ready build has run, because those events would never reach our table.
 
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
-| 1. Receive | `underlay-payments` with base tables, types and schema check. Signature, account and mode checks, start-up checks, proving a secret, event store and staff list | The migration, `receive` in front of its old handler with `claim_event` and `finish_event`, the live-account guard | Its signature code, test signer and key checks |
+| 1. Receive (built) | `underlay-payments` with base tables, types and schema check. Signature, account and mode checks, start-up checks, proving a secret, event store and staff list | The migration, `receive` in front of its old handler with `claim_event` and `finish_event`, the live-account guard | Its signature code, test signer and key checks |
 | 2. Payments | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. Import, `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events, except for subscriptions |
 | 3. Subscriptions | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Its subscription handling and state machine, with their payments, refunds and disputes |
 | 4. Catch up | Hourly catch-up, long-gap read, what is left over, and the holds for a missing event and an old marker | The schedule, and the restore runbook | Its own sync or repair jobs for payment state |

@@ -29,7 +29,7 @@ machine-readable policy files.
 | [051-media-library-fleet-capability-policy.md](051-media-library-fleet-capability-policy.md) | M | Shared fleet policy for whether the full admin media family is required across the four consumer apps and how full / partial / absent media capability is classified |
 | [060-jobs-events-and-operator-systems.md](060-jobs-events-and-operator-systems.md) | M | Shared job queue, scheduler, outbox, audit, email, rate-limit, and security-alert contract |
 | [061-message-delivery-and-consent.md](061-message-delivery-and-consent.md) | L | Decided design for shared message delivery, provider events, suppression, unsubscribe and consent records, and how consumers move onto it |
-| [062-payment-event-intake.md](062-payment-event-intake.md) | L | Decided design for receiving payment provider events, keeping payment and subscription state, and how consumers move onto it |
+| [062-payment-event-intake.md](062-payment-event-intake.md) | L | Receiving payment provider events (built), and the decided design for keeping payment and subscription state, and how consumers move onto it |
 | [063-privacy-requests-retention-and-audit.md](063-privacy-requests-retention-and-audit.md) | L | Decided design for privacy requests, the personal data register, holds, timed deletion and the restore runbook, and how consumers move onto it |
 | [070-nightfire-and-migration-systems.md](070-nightfire-and-migration-systems.md) | L | Shared Nightfire durable value, strategy, TS runtime shell, and migration-core pipeline/replay contract |
 | [080-ai-runtime-and-suggestions.md](080-ai-runtime-and-suggestions.md) | M | Shared Rust AI runtime, resilience/fallback helpers, suggestion query contract, and thin TS suggestion-param shell |

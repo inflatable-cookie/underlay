@@ -5,43 +5,7 @@
 
 use std::fmt;
 
-macro_rules! stored_words {
-    ($($(#[$doc:meta])* $name:ident { $($(#[$variant_doc:meta])* $variant:ident => $word:literal,)+ })+) => {
-        $(
-            $(#[$doc])*
-            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-            pub enum $name {
-                $($(#[$variant_doc])* $variant,)+
-            }
-
-            impl $name {
-                /// Every known value.
-                pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
-
-                /// The stored word.
-                pub const fn as_str(self) -> &'static str {
-                    match self {
-                        $(Self::$variant => $word,)+
-                    }
-                }
-
-                /// Read a stored word. `None` means this build does not know it.
-                pub fn parse(word: &str) -> Option<Self> {
-                    match word {
-                        $($word => Some(Self::$variant),)+
-                        _ => None,
-                    }
-                }
-            }
-
-            impl fmt::Display for $name {
-                fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                    f.write_str(self.as_str())
-                }
-            }
-        )+
-    };
-}
+use underlay_db::stored_words;
 
 stored_words! {
     /// What a secret is for. A leak of one says nothing about the others.

@@ -9,7 +9,7 @@ use super::product::{address, bench, bench_with, committed, started, Acme, Bench
 use super::stops::suppress;
 use crate::{
     AddressProof, Agreeing, Channel, CopiedStops, DeliveryAlert, OldStop, Purpose, PurposeList,
-    PurposeRule, PurposeShape, ReleaseReason, Stop, StopCheck, StopOwner, Subject,
+    PurposeRule, PurposeShape, ReleaseReason, Stop, StopCheck, StopOwner, Subject, SubjectAddress,
     SuppressionSource, UnreadStops,
 };
 
@@ -326,14 +326,13 @@ async fn a_copy_respects_an_erasure_and_never_loses_the_stop() {
     let block = OldStop::new("block", Stop::operator_block(address(INBOX), true), ago(5));
     let old = [hers, contacts, block];
     let _ = committed!(bench, |conn| bench.delivery.start_erasure(conn, id, &who)).unwrap();
-    // Held: marked, and a lift there no longer reaches it.
+    // Held: hers is marked, and a lift there no longer reaches it. The block names
+    // nobody and the address came with no time, so only its hash is kept.
     assert_eq!(copy(&bench, &old).await, [2, 1, 0, 0]);
-    assert_eq!(
-        bench
-            .count("delivery.suppression WHERE erasure_id IS NULL")
-            .await,
-        0
-    );
+    let apart = "delivery.suppression WHERE erasure_id IS NULL";
+    assert_eq!(bench.count(apart).await, 1);
+    let block = "delivery.suppression WHERE reason = 'operator_block' AND address IS NULL";
+    assert_eq!(bench.count(block).await, 1);
     let lift = [old[0].clone().lifted(Utc::now())];
     assert_eq!(copy(&bench, &lift).await, [0, 0, 0, 1]);
 
@@ -367,6 +366,9 @@ async fn a_copy_respects_an_erasure_and_never_loses_the_stop() {
     let new = OldStop::new("new", off(StopOwner::Contact), Utc::now());
     assert_eq!(copy(&bench, &[new]).await, [1, 0, 0, 0]);
     assert_eq!(live(&bench).await, 2);
+    // Which stop was made first is known, whenever it was copied.
+    let copied_late = "delivery.suppression WHERE created_at > stopped_at";
+    assert_eq!(bench.count(copied_late).await, 0);
     bench.done().await;
 }
 
@@ -542,7 +544,8 @@ async fn support_lifts_a_renamed_purpose_with_its_older_rows() {
 #[ignore = "requires Postgres"]
 async fn late_news_from_the_old_code_puts_no_address_back() {
     let bench = bench_with(Acme::new(true)).await;
-    let who = Subject::person(ANN).with_address(address(INBOX));
+    let hers = SubjectAddress::new(address(INBOX)).theirs(ago(60), ago(-60));
+    let who = Subject::person(ANN).with_address(hers);
     let id = Uuid::from_u128(1);
     suppress(&bench, Stop::complaint(address(INBOX)))
         .await

@@ -8,7 +8,6 @@ license.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
-hmac = "0.13"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -16,6 +15,8 @@ sqlx = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
 tracing = { workspace = true }
+underlay-core = { workspace = true, features = ["secret"] }
+underlay-db = { path = "../underlay-db" }
 underlay-email = { path = "../underlay-email" }
 uuid = { workspace = true }
 

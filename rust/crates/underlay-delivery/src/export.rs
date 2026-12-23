@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sqlx::PgConnection;
 
-use crate::delivery::{canonical_all, Delivery};
+use crate::delivery::Delivery;
 use crate::erasure::Subject;
 use crate::error::DeliveryResult;
 use crate::locks::{enter, Isolation};
@@ -121,8 +121,8 @@ pub struct ExportedRow {
 #[derive(Clone, Serialize)]
 pub struct SubjectExport {
     pub rows: Vec<ExportedRow>,
-    /// Rows at these addresses name somebody else, and were left out. For staff,
-    /// not for the person asking.
+    /// Rows at these addresses were left out: they name somebody else, or name
+    /// nobody and are not from the time given. For staff, not for the person asking.
     #[serde(skip)]
     pub others: bool,
 }
@@ -139,10 +139,16 @@ impl fmt::Debug for SubjectExport {
     }
 }
 
-/// `$1` is the person, `$2` and `$3` the hashes. `theirs` is null for a row that
-/// was not found.
-const ROWS: &str = "
-    WITH given AS (SELECT * FROM unnest($2::text[], $3::bytea[]) AS g (key, hash)),
+/// What was found, for both queries. `$1` is the person, `$2` to `$5` the hashes
+/// and their times. A row that names nobody is found only in the time given, or
+/// through a message or erasure of theirs.
+macro_rules! found {
+    () => {
+        "
+    WITH given AS (
+        SELECT * FROM unnest($2::text[], $3::bytea[], $4::timestamptz[], $5::timestamptz[])
+            AS g (key, hash, since, until)
+    ),
     own_erasure AS (SELECT id FROM delivery.erasure WHERE person_id = $1),
     message AS (
         SELECT m.*, CASE
@@ -150,17 +156,45 @@ const ROWS: &str = "
             WHEN m.address IS NOT NULL THEN 'address' ELSE 'hash' END AS found
         FROM delivery.message m
         WHERE m.person_id = $1 OR m.erasure_id IN (SELECT id FROM own_erasure)
-            OR (m.person_id IS NULL
-                AND (m.address_key_id, m.address_hash) IN (SELECT key, hash FROM given))
+            OR (m.person_id IS NULL AND EXISTS (
+                SELECT FROM given WHERE key = m.address_key_id AND hash = m.address_hash
+                    AND m.created_at >= since AND m.created_at < until))
+    ),
+    event AS (
+        SELECT v.*, coalesce(m.found, CASE
+            WHEN v.erasure_id IN (SELECT id FROM own_erasure) THEN 'person'
+            ELSE 'hash' END) AS found
+        FROM delivery.provider_event v LEFT JOIN message m ON m.id = v.message_id
+        WHERE m.id IS NOT NULL OR (v.message_id IS NULL AND (
+            v.erasure_id IN (SELECT id FROM own_erasure) OR EXISTS (
+                SELECT FROM given WHERE key = v.address_key_id AND hash = v.address_hash
+                    AND v.received_at >= since AND v.received_at < until)))
+    ),
+    stop AS (
+        SELECT s.*, CASE
+            WHEN s.person_id = $1 OR s.erasure_id IN (SELECT id FROM own_erasure)
+                OR m.found = 'person' THEN 'person'
+            WHEN s.address IS NOT NULL THEN 'address' ELSE 'hash' END AS found
+        FROM delivery.suppression s LEFT JOIN message m ON m.id = s.message_id
+        WHERE s.person_id = $1 OR s.erasure_id IN (SELECT id FROM own_erasure)
+            OR (s.person_id IS NULL AND (m.id IS NOT NULL OR EXISTS (
+                SELECT FROM given WHERE key = s.address_key_id AND hash = s.address_hash
+                    AND s.created_at >= since AND s.created_at < until)))
     ),
     erasure AS (
         SELECT e.*, CASE WHEN e.person_id = $1 THEN 'person' ELSE 'hash' END AS found
         FROM delivery.erasure e
         WHERE e.person_id = $1 OR (e.person_id IS NULL AND EXISTS (
             SELECT FROM delivery.erasure_address a
-            WHERE a.erasure_id = e.id
-                AND (a.address_key_id, a.address_hash) IN (SELECT key, hash FROM given)))
-    )
+            JOIN given ON key = a.address_key_id AND hash = a.address_hash
+            WHERE a.erasure_id = e.id AND e.started_at >= since AND e.started_at < until))
+    )"
+    };
+}
+
+const ROWS: &str = concat!(
+    found!(),
+    "
     SELECT 1 AS place, 'message' AS source, found,
         address_hash IS NOT NULL OR dedupe_hash IS NOT NULL AS hashed, to_jsonb(message) AS row
     FROM message
@@ -169,21 +203,9 @@ const ROWS: &str = "
         to_jsonb(a)
     FROM delivery.attempt a JOIN message m ON m.id = a.message_id
     UNION ALL
-    SELECT 3, 'provider_event', coalesce(m.found, CASE
-        WHEN v.erasure_id IN (SELECT id FROM own_erasure) THEN 'person' ELSE 'hash' END),
-        TRUE, to_jsonb(v)
-    FROM delivery.provider_event v LEFT JOIN message m ON m.id = v.message_id
-    WHERE m.id IS NOT NULL OR (v.message_id IS NULL AND (
-        v.erasure_id IN (SELECT id FROM own_erasure)
-        OR (v.address_key_id, v.address_hash) IN (SELECT key, hash FROM given)))
+    SELECT 3, 'provider_event', found, TRUE, to_jsonb(event) FROM event
     UNION ALL
-    SELECT 4, 'suppression', CASE
-        WHEN s.person_id = $1 OR s.erasure_id IN (SELECT id FROM own_erasure) THEN 'person'
-        WHEN s.address IS NOT NULL THEN 'address' ELSE 'hash' END, TRUE, to_jsonb(s)
-    FROM delivery.suppression s
-    WHERE s.person_id = $1 OR s.erasure_id IN (SELECT id FROM own_erasure)
-        OR (s.person_id IS NULL
-            AND (s.address_key_id, s.address_hash) IN (SELECT key, hash FROM given))
+    SELECT 4, 'suppression', found, TRUE, to_jsonb(stop) FROM stop
     UNION ALL
     SELECT 5, 'erasure', found, EXISTS (
         SELECT FROM delivery.erasure_address a WHERE a.erasure_id = erasure.id), to_jsonb(erasure)
@@ -191,28 +213,32 @@ const ROWS: &str = "
     UNION ALL
     SELECT 6, 'erasure_kind', e.found, FALSE, to_jsonb(k)
     FROM delivery.erasure_kind k JOIN erasure e ON e.id = k.erasure_id
-    ORDER BY 1, 5";
+    ORDER BY 1, 5"
+);
 
-const OTHERS: &str = "
-    WITH given AS (SELECT * FROM unnest($2::text[], $3::bytea[]) AS g (key, hash)),
-    others AS (
-        SELECT id FROM delivery.message WHERE person_id IS DISTINCT FROM $1
-            AND person_id IS NOT NULL
+/// Whether anything at these addresses was not found, whoever it names.
+const OTHERS: &str = concat!(
+    found!(),
+    ",
+    held AS (
+        SELECT address_key_id, address_hash FROM delivery.message
+        WHERE id NOT IN (SELECT id FROM message)
+        UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.attempt
+        WHERE message_id NOT IN (SELECT id FROM message)
+        UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.provider_event
+        WHERE id NOT IN (SELECT id FROM event)
+        UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.suppression
+        WHERE id NOT IN (SELECT id FROM stop)
+        UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.erasure_address
+        WHERE erasure_id NOT IN (SELECT id FROM erasure)
     )
     SELECT EXISTS (
-        SELECT FROM delivery.message
-        WHERE person_id IS NOT NULL AND person_id IS DISTINCT FROM $1
-            AND (address_key_id, address_hash) IN (SELECT key, hash FROM given)
-        UNION ALL
-        SELECT FROM delivery.attempt a JOIN others o ON o.id = a.message_id
-        WHERE (a.address_key_id, a.address_hash) IN (SELECT key, hash FROM given)
-        UNION ALL
-        SELECT FROM delivery.provider_event v JOIN others o ON o.id = v.message_id
-        WHERE (v.address_key_id, v.address_hash) IN (SELECT key, hash FROM given)
-        UNION ALL
-        SELECT FROM delivery.suppression
-        WHERE person_id IS NOT NULL AND person_id IS DISTINCT FROM $1
-            AND (address_key_id, address_hash) IN (SELECT key, hash FROM given))";
+        SELECT FROM held WHERE (address_key_id, address_hash) IN (SELECT key, hash FROM given))"
+);
 
 impl Delivery {
     /// Everything held in the kinds built so far, from one moment. Changes
@@ -224,21 +250,24 @@ impl Delivery {
         conn: &mut PgConnection,
         subject: &Subject,
     ) -> DeliveryResult<SubjectExport> {
-        let addresses = canonical_all(&subject.addresses)?;
         let entered = enter(conn, Isolation::Snapshot).await?;
         let result = async {
-            let lookup = self.live_keys(conn).await?.address_lookup(&addresses);
+            let given = subject.given(&self.live_keys(conn).await?)?;
             type Row = (i32, String, String, bool, Value);
             let rows: Vec<Row> = sqlx::query_as(ROWS)
                 .bind(subject.person)
-                .bind(&lookup.keys)
-                .bind(&lookup.hashes)
+                .bind(&given.keys)
+                .bind(&given.hashes)
+                .bind(&given.from)
+                .bind(&given.to)
                 .fetch_all(&mut *conn)
                 .await?;
             let others = sqlx::query_scalar(OTHERS)
                 .bind(subject.person)
-                .bind(&lookup.keys)
-                .bind(&lookup.hashes)
+                .bind(&given.keys)
+                .bind(&given.hashes)
+                .bind(&given.from)
+                .bind(&given.to)
                 .fetch_one(&mut *conn)
                 .await?;
             Ok(SubjectExport {

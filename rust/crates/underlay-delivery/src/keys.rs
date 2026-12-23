@@ -2,10 +2,9 @@
 
 use std::fmt;
 
-use hmac::{Hmac, KeyInit, Mac};
-use sha2::Sha256;
 use sqlx::PgConnection;
 use thiserror::Error;
+use underlay_core::secret::HmacSecret;
 
 use crate::address::CanonicalAddress;
 use crate::error::DeliveryResult;
@@ -20,7 +19,7 @@ const MIN_SECRET_BYTES: usize = 32;
 pub struct HashKey {
     id: String,
     key_use: KeyUse,
-    secret: Vec<u8>,
+    secret: HmacSecret,
 }
 
 impl HashKey {
@@ -35,11 +34,11 @@ impl HashKey {
         key_use: KeyUse,
         secret: impl Into<Vec<u8>>,
     ) -> Result<Self, KeyError> {
-        let (id, secret) = (id.into(), secret.into());
+        let (id, secret) = (id.into(), HmacSecret::new(secret));
         if id.is_empty() || id.len() > 100 || !id.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(KeyError::BadId { key_use });
         }
-        if secret.len() < MIN_SECRET_BYTES {
+        if secret.byte_len() < MIN_SECRET_BYTES {
             return Err(KeyError::TooShort { id });
         }
         Ok(Self {
@@ -50,26 +49,27 @@ impl HashKey {
     }
 
     /// Hash one kind of value. The label keeps kinds under one key apart.
-    fn mac(&self, label: &str, value: &[u8]) -> Hmac<Sha256> {
-        let mut mac =
-            Hmac::<Sha256>::new_from_slice(&self.secret).expect("HMAC takes a key of any length");
-        mac.update(label.as_bytes());
-        mac.update(&[0]);
-        mac.update(value);
-        mac
+    fn mac(&self, label: &str, value: &[u8]) -> [u8; 32] {
+        self.secret.sign(&[label.as_bytes(), &[0], value])
     }
 
-    fn check(&self) -> Hmac<Sha256> {
-        self.mac(
-            "key-check",
-            format!("{}\0{}", self.key_use, self.id).as_bytes(),
-        )
+    fn check_value(&self) -> String {
+        format!("{}\0{}", self.key_use, self.id)
+    }
+
+    /// Was this `check_value` made with this secret, for this ID and use?
+    fn proves(&self, check_value: &[u8]) -> bool {
+        let value = self.check_value();
+        <[u8; 32]>::try_from(check_value).is_ok_and(|stored| {
+            self.secret
+                .verify_any(&[b"key-check", &[0], value.as_bytes()], &[stored])
+        })
     }
 
     fn hash(&self, label: &str, value: &[u8]) -> KeyedHash {
         KeyedHash {
             key_id: self.id.clone(),
-            hash: self.mac(label, value).finalize().into_bytes().into(),
+            hash: self.mac(label, value),
         }
     }
 }
@@ -79,7 +79,7 @@ impl fmt::Debug for HashKey {
         f.debug_struct("HashKey")
             .field("id", &self.id)
             .field("use", &self.key_use)
-            .field("secret", &"[REDACTED]")
+            .field("secret", &self.secret)
             .finish()
     }
 }
@@ -127,11 +127,7 @@ impl HashKeys {
                 if earlier.id == key.id {
                     return Err(KeyError::RepeatedId { id: key.id.clone() });
                 }
-                // HMAC pads a short key with zeros, so different bytes can still
-                // be the same key. Compare what they produce.
-                if earlier.mac("same-secret", &[]).finalize()
-                    == key.mac("same-secret", &[]).finalize()
-                {
+                if earlier.secret.is_same_key(&key.secret) {
                     return Err(KeyError::SameSecret {
                         first: earlier.id.clone(),
                         second: key.id.clone(),
@@ -207,10 +203,7 @@ pub async fn check_keys(conn: &mut PgConnection, keys: &HashKeys) -> Result<(), 
             if method != METHOD {
                 return Some(KeyProblem::UnknownMethod { id });
             }
-            key.check()
-                .verify_slice(&check_value)
-                .is_err()
-                .then_some(KeyProblem::WrongSecret { id })
+            (!key.proves(&check_value)).then_some(KeyProblem::WrongSecret { id })
         })
         .collect();
     if problems.is_empty() {
@@ -423,6 +416,6 @@ pub(crate) async fn make_current(conn: &mut PgConnection, key: &HashKey) -> Deli
 
 /// The row that stores a key.
 pub(crate) fn stored_row(key: &HashKey) -> (String, &'static str, &'static str, Vec<u8>) {
-    let check = key.check().finalize().into_bytes().to_vec();
+    let check = key.mac("key-check", key.check_value().as_bytes()).to_vec();
     (key.id.clone(), key.key_use.as_str(), METHOD, check)
 }

@@ -7,6 +7,8 @@ mod migrations;
 pub mod pagination;
 mod pool;
 mod reorder;
+mod restore;
+mod schema_check;
 mod schemas;
 #[cfg(feature = "config")]
 mod section;
@@ -15,6 +17,7 @@ pub mod security_alerts;
 #[cfg(feature = "soft-delete")]
 pub mod soft_delete;
 mod sql_dir;
+mod stored_words;
 mod url;
 
 pub use crate::db_errors::{describe_db_error, map_db_error, map_db_error_ref};
@@ -34,6 +37,8 @@ pub use crate::reorder::{
     lock_reorder_scope_in_tx, lock_reorder_scopes_in_tx, reorder_scoped, reorder_scoped_in_tx,
     ReorderConflict, ReorderConflictContext, ReorderError, ReorderScope,
 };
+pub use crate::restore::{BadRestoreNumber, RestoreNumber};
+pub use crate::schema_check::{describe_schema, missing_from_schema};
 pub use crate::schemas::{
     drop_schema_identifiers, drop_schemas, parse_schema_name, validate_schema_name,
     DestructiveGuard,

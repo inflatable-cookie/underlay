@@ -15,6 +15,7 @@ Underlay is a reusable foundation that provides:
 | `underlay-jobs` | Background jobs with opt-in domain events and PostgreSQL outbox processing |
 | `underlay-email` | Email with SMTP, SES and Postmark adapters, delivery outcomes and the mail account guard |
 | `underlay-delivery` | Stops, provider events, erasure and export for messages, with their tables |
+| `underlay-payments` | Checks and stores payment provider events, and runs your handler for each one once |
 | `underlay-storage` | Opt-in blob adapters, media types and media processing |
 
 ## How Underlay Enters the Workspace

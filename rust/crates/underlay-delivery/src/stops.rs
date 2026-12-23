@@ -16,7 +16,7 @@ use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, StopAdded};
 use crate::purposes::StoredPurposes;
-use crate::words::{SuppressionReason, SuppressionScope, SuppressionSource};
+use crate::words::{ErasureKind, SuppressionReason, SuppressionScope, SuppressionSource};
 
 /// The reason on a stop that another already covers. It is never copied back.
 pub(crate) const MERGED: &str = "merged";
@@ -263,8 +263,18 @@ impl Delivery {
         optional_purpose(conn, &stop.scope).await?;
         // Late news about someone deleted names only the address. It cannot be told
         // from news about a contact who came back, and a hash stops both.
-        let hash_only = erasure.is_some()
-            || (person.is_none() && was_erased(conn, &keys.address_lookup([&canonical])).await?);
+        let mut hash_only = erasure.is_some();
+        if person.is_none() && erasure.is_none() {
+            let lookup = keys.address_lookup([&canonical]);
+            let erased = Erasures::given(conn, &lookup).await?;
+            lock_erasures(conn, erased.ids()).await?;
+            hash_only = !erased.is_empty();
+            let late = matches!(
+                stop.source,
+                SuppressionSource::Event | SuppressionSource::Link
+            );
+            erasure = erased.owner(stop.reason).filter(|_| late);
+        }
         let new = NewStop {
             canonical: &canonical,
             address: (!hash_only).then_some(&stop.address),
@@ -630,15 +640,69 @@ pub(crate) async fn optional_purpose(
     }
 }
 
-/// Whether an erasure was given this address.
-async fn was_erased(conn: &mut PgConnection, lookup: &Lookup) -> DeliveryResult<bool> {
+/// The erasures that were given an address, oldest first. The address lock keeps
+/// new ones out.
+pub(crate) struct Erasures(Vec<(Uuid, DateTime<Utc>)>);
+
+impl Erasures {
+    pub(crate) async fn given(conn: &mut PgConnection, lookup: &Lookup) -> DeliveryResult<Self> {
+        Ok(Self(
+            sqlx::query_as(
+                "SELECT id, started_at FROM delivery.erasure WHERE id IN (
+                     SELECT erasure_id FROM delivery.erasure_address
+                     WHERE (address_key_id, address_hash) IN
+                         (SELECT * FROM unnest($1::text[], $2::bytea[])))
+                 ORDER BY started_at, id",
+            )
+            .bind(&lookup.keys)
+            .bind(&lookup.hashes)
+            .fetch_all(conn)
+            .await?,
+        ))
+    }
+
+    pub(crate) fn none() -> Self {
+        Self(Vec::new())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn ids(&self) -> Vec<Uuid> {
+        self.0.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Those that started at this time or later.
+    pub(crate) fn since(&self, at: DateTime<Utc>) -> Vec<Uuid> {
+        let later = self.0.iter().filter(|(_, started_at)| *started_at >= at);
+        later.map(|(id, _)| *id).collect()
+    }
+
+    pub(crate) fn latest(&self) -> Option<Uuid> {
+        self.0.last().map(|(id, _)| *id)
+    }
+
+    /// Whose a late stop is. Only an unsubscribe has an owner.
+    pub(crate) fn owner(&self, reason: SuppressionReason) -> Option<Uuid> {
+        self.latest()
+            .filter(|_| reason == SuppressionReason::Unsubscribed)
+    }
+}
+
+/// Whether any of these erasures has cleared a kind. Ask once they are locked, so
+/// that clearing cannot slip in between.
+pub(crate) async fn any_cleared(
+    conn: &mut PgConnection,
+    erasures: &[Uuid],
+    kind: ErasureKind,
+) -> DeliveryResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (
-             SELECT FROM delivery.erasure_address WHERE (address_key_id, address_hash) IN
-                 (SELECT * FROM unnest($1::text[], $2::bytea[])))",
+             SELECT FROM delivery.erasure_kind WHERE erasure_id = ANY($1) AND kind = $2)",
     )
-    .bind(&lookup.keys)
-    .bind(&lookup.hashes)
+    .bind(erasures)
+    .bind(kind.as_str())
     .fetch_one(conn)
     .await?)
 }
@@ -878,7 +942,8 @@ pub(crate) async fn insert(
              (id, address, address_hash, address_key_id, scope, reason, source, person_id,
               message_id, created_at, stopped_at, released_at, release_reason, import_key,
               erasure_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(),
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
+             least(coalesce($10, clock_timestamp()), clock_timestamp()),
              least(coalesce($10, clock_timestamp()), clock_timestamp()),
              CASE WHEN $11::text IS NOT NULL THEN clock_timestamp() END, $11, $12, $13)
          ON CONFLICT DO NOTHING

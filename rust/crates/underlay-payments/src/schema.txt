@@ -1,0 +1,157 @@
+check account_held_with_reason on account
+check account_mode_known on account
+check account_restore_number_not_negative on account
+check dispute_amount_not_negative on dispute
+check dispute_currency_format on dispute
+check payment_amounts_not_negative on payment
+check payment_currency_format on payment
+check payment_erased_has_no_person on payment
+check payment_expected_can_be_checked on payment
+check payment_expected_currency_format on payment
+check payment_expected_not_negative on payment
+check payment_merged_counts_nothing on payment
+check payment_money_has_currency on payment
+check payment_paid_with_time on payment
+check payment_read_was_asked_for on payment
+check payment_told_what_is_known on payment
+check payment_whole_expectation on payment
+check payment_whole_record on payment
+check provider_event_attempts_not_negative on provider_event
+check provider_event_ignored_names_nothing on provider_event
+check provider_event_stuck_with_reason on provider_event
+check refund_amount_not_negative on refund
+check refund_currency_format on refund
+column account.api_key_fingerprint bytea not null
+column account.caught_up_to timestamp with time zone not null
+column account.checked_at timestamp with time zone not null
+column account.created_at timestamp with time zone not null default
+column account.held_reason text
+column account.held_since timestamp with time zone
+column account.id uuid not null
+column account.mode text not null
+column account.name text not null
+column account.proved_secrets bytea[] not null default
+column account.provider_account_id text not null
+column account.restore_number integer not null default
+column account.retired_at timestamp with time zone
+column account.updated_at timestamp with time zone not null default
+column dispute.account_id uuid not null
+column dispute.amount bigint not null
+column dispute.created_at timestamp with time zone not null default
+column dispute.currency text not null
+column dispute.id uuid not null
+column dispute.opened_at timestamp with time zone not null
+column dispute.payment_id uuid not null
+column dispute.provider_dispute_id text not null
+column dispute.provider_status text not null
+column dispute.reason text
+column dispute.respond_by timestamp with time zone
+column dispute.stage text not null
+column dispute.status text not null
+column dispute.updated_at timestamp with time zone not null default
+column erasure.created_at timestamp with time zone not null default
+column erasure.id uuid not null
+column payment.account_id uuid not null
+column payment.amount_credit bigint not null default
+column payment.amount_credited_back bigint not null default
+column payment.amount_discount bigint not null default
+column payment.amount_expected bigint
+column payment.amount_paid bigint not null default
+column payment.amount_rule text
+column payment.applied_read_at timestamp with time zone
+column payment.applied_ticket bigint not null default
+column payment.asked_at timestamp with time zone
+column payment.asks_again boolean not null default
+column payment.attention text[] not null default
+column payment.created_at timestamp with time zone not null default
+column payment.currency text
+column payment.erasure_id uuid
+column payment.expected_currency text
+column payment.id uuid not null
+column payment.merged_into uuid
+column payment.paid_at timestamp with time zone
+column payment.paid_outside boolean not null default
+column payment.person_id uuid
+column payment.purpose text not null default
+column payment.read_ticket bigint not null default
+column payment.record_id text
+column payment.record_kind text
+column payment.source text not null
+column payment.status text not null
+column payment.told_version bigint not null default
+column payment.updated_at timestamp with time zone not null default
+column payment.version bigint not null default
+column payment_object.account_id uuid not null
+column payment_object.created_at timestamp with time zone not null default
+column payment_object.kind text not null
+column payment_object.object_id text not null
+column payment_object.payment_id uuid not null
+column payment_object.updated_at timestamp with time zone not null default
+column provider_event.account_id uuid not null
+column provider_event.attempts integer not null default
+column provider_event.created_at timestamp with time zone not null default
+column provider_event.event_id text not null
+column provider_event.id uuid not null
+column provider_event.kind text not null
+column provider_event.next_attempt_at timestamp with time zone
+column provider_event.object_id text
+column provider_event.occurred_at timestamp with time zone not null
+column provider_event.payment_id uuid
+column provider_event.reason text
+column provider_event.received_at timestamp with time zone not null default
+column provider_event.settled_at timestamp with time zone
+column provider_event.source text not null
+column provider_event.status text not null
+column provider_event.updated_at timestamp with time zone not null default
+column refund.account_id uuid not null
+column refund.amount bigint not null
+column refund.created_at timestamp with time zone not null default
+column refund.currency text not null
+column refund.id uuid not null
+column refund.payment_id uuid not null
+column refund.provider_refund_id text not null
+column refund.requested_at timestamp with time zone not null
+column refund.status text not null
+column refund.updated_at timestamp with time zone not null default
+foreign key dispute (account_id) to payment.account (id) on delete restrict
+foreign key dispute (account_id, payment_id) to payment.payment (account_id, id) on delete cascade
+foreign key payment (account_id) to payment.account (id) on delete restrict
+foreign key payment (account_id, merged_into) to payment.payment (account_id, id) on delete cascade
+foreign key payment (erasure_id) to payment.erasure (id) on delete restrict
+foreign key payment_object (account_id) to payment.account (id) on delete restrict
+foreign key payment_object (account_id, payment_id) to payment.payment (account_id, id) on delete cascade
+foreign key provider_event (account_id) to payment.account (id) on delete restrict
+foreign key provider_event (account_id, payment_id) to payment.payment (account_id, id) on delete cascade
+foreign key refund (account_id) to payment.account (id) on delete restrict
+foreign key refund (account_id, payment_id) to payment.payment (account_id, id) on delete cascade
+index dispute (account_id) partial
+index dispute (payment_id)
+index payment (account_id, status) partial
+index payment (erasure_id)
+index payment (id) partial
+index payment (merged_into)
+index payment (person_id)
+index payment (record_kind, record_id, purpose)
+index payment (updated_at) partial
+index payment_object (payment_id)
+index provider_event (account_id, object_id)
+index provider_event (next_attempt_at) partial
+index provider_event (payment_id)
+index provider_event (received_at) partial
+index provider_event (status, received_at)
+index refund (account_id) partial
+index refund (payment_id)
+primary key account (id)
+primary key dispute (id)
+primary key erasure (id)
+primary key payment (id)
+primary key payment_object (account_id, object_id)
+primary key provider_event (id)
+primary key refund (id)
+unique index account (name)
+unique index account (provider_account_id, mode)
+unique index dispute (account_id, provider_dispute_id)
+unique index payment (account_id, id)
+unique index payment (record_kind, record_id, purpose) partial
+unique index provider_event (account_id, event_id)
+unique index refund (account_id, provider_refund_id)

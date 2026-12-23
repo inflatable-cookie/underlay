@@ -28,7 +28,7 @@ mod words;
 pub use address::{AddressError, CanonicalAddress};
 pub use copy::{CopiedStops, OldStop, StopToCopy, StopsToCopy};
 pub use delivery::{Delivery, Recipient, StartError};
-pub use erasure::{EraseKind, ErasureReceipt, Subject, TableReceipt};
+pub use erasure::{EraseKind, ErasureReceipt, Subject, SubjectAddress, TableReceipt};
 pub use error::{DatabaseError, DeliveryError, DeliveryResult};
 pub use events::EventResult;
 pub use export::{ExportedRow, FoundBy, SubjectExport};
@@ -40,6 +40,7 @@ pub use schema::{check_schema, SchemaCheckError, DELIVERY_TABLES_SQL};
 pub use stops::{
     AddressProof, Agreeing, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner,
 };
+pub use underlay_db::RestoreNumber;
 pub use underlay_email::{EventKind, MessageKind};
 pub use words::{
     AttemptOutcome, Channel, Decision, ErasureKind, KeyUse, MessageStatus, PurposeRule,

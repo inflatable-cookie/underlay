@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -11,13 +12,19 @@ use super::stops::suppress;
 use crate::export::EXPORTED;
 use crate::{
     DeliveryError, EraseKind, ErasureReceipt, EventKind, FoundBy, Stop, StopCheck, StopOwner,
-    Subject, SubjectExport, SuppressionSource,
+    Subject, SubjectAddress, SubjectExport, SuppressionSource,
 };
 
 const SHARED: &str = "shared@example.com";
 
 fn ann() -> Subject {
-    Subject::person(ANN).with_address(address(SHARED))
+    Subject::person(ANN).with_address(today())
+}
+
+/// Confirmed as theirs for everything a test adds.
+fn today() -> SubjectAddress {
+    let (now, day) = (Utc::now(), TimeDelta::days(1));
+    SubjectAddress::new(address(SHARED)).theirs(now - day, now + day)
 }
 
 fn off(owner: StopOwner) -> Stop {
@@ -226,6 +233,166 @@ async fn a_late_event_adds_only_a_stop_and_puts_no_address_back() {
     bench.done().await;
 }
 
+/// A contact's message, event and stop at the shared inbox, all from one moment.
+async fn from_2020(bench: &Bench) -> BTreeSet<Uuid> {
+    let contact = bench.message(None, SHARED, "newsletter", "sent").await;
+    let lost = event(EventKind::Delivered, "lost", None, SHARED);
+    bench.delivery.record_event(&lost).await.unwrap();
+    suppress(bench, off(StopOwner::Contact)).await.unwrap();
+    bench
+        .run(
+            "UPDATE delivery.message SET created_at = '2020-06-01T00:00:00Z';
+             UPDATE delivery.provider_event SET received_at = '2020-06-01T00:00:00Z';
+             UPDATE delivery.suppression SET created_at = '2020-06-01T00:00:00Z'",
+        )
+        .await;
+    let id = |row: &Value| row["id"].as_str().unwrap().parse::<Uuid>().unwrap();
+    let mut all = BTreeSet::from([contact]);
+    for table in ["provider_event", "suppression"] {
+        all.extend(bench.rows(table).await.iter().map(id));
+    }
+    all
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_row_that_names_nobody_is_theirs_only_in_the_time_given() {
+    let bench = bench().await;
+    let unnamed = from_2020(&bench).await;
+    assert_eq!(unnamed.len(), 3);
+    let hers = bench.message(Some(ANN), SHARED, "sign_in", "sent").await;
+    let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+    let june = "2020-06-01T00:00:00Z";
+    let time = |from, to| SubjectAddress::new(address(SHARED)).theirs(at(from), at(to));
+    let cases = [
+        (SubjectAddress::new(address(SHARED)), false),
+        (time("2020-07-01T00:00:00Z", "2026-01-01T00:00:00Z"), false),
+        (time("2020-01-01T00:00:00Z", june), false),
+        (time(june, "2020-06-01T00:00:01Z"), true),
+    ];
+    for (given, theirs) in cases {
+        let who = Subject::person(ANN).with_address(given.clone());
+        let mut expected = BTreeSet::from([hers]);
+        if theirs {
+            expected.extend(&unnamed);
+        }
+
+        let found = export(&bench, &who).await;
+        assert_eq!(found.others, !theirs);
+        let main = found.rows.iter().filter(|row| row.table != "attempt");
+        assert_eq!(main.map(|row| row.id()).collect::<BTreeSet<_>>(), expected);
+        let contact = export(&bench, &Subject::contact(given)).await;
+        assert!(contact.others, "Ann is there");
+        assert_eq!(contact.rows.is_empty(), !theirs);
+
+        let mut tx = bench.pool().begin().await.unwrap();
+        let id = Uuid::from_u128(1);
+        let receipts = bench.delivery.forget_person(&mut tx, id, &who).await;
+        let receipts = receipts.unwrap();
+        let marked = receipts[0].tables.iter().flat_map(|table| &table.marked);
+        assert_eq!(marked.copied().collect::<BTreeSet<_>>(), expected);
+        let cleared = receipts[1..].iter().flat_map(|receipt| &receipt.tables);
+        let cleared = cleared.filter(|table| table.table != "attempt");
+        let cleared = cleared.flat_map(|table| &table.cleared);
+        assert_eq!(cleared.copied().collect::<BTreeSet<_>>(), expected);
+        tx.rollback().await.unwrap();
+    }
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_stop_their_message_caused_is_theirs_without_a_time() {
+    let bench = bench().await;
+    let message = bench.message(Some(ANN), SHARED, "sign_in", "sent").await;
+    let bounce = event(EventKind::HardBounce, "a", Some(message), SHARED);
+    bench.delivery.record_event(&bounce).await.unwrap();
+    let who = Subject::person(ANN).with_address(address(SHARED));
+    let found = export(&bench, &who).await;
+    let stop = found.rows.iter().find(|row| row.table == "suppression");
+    assert_eq!(stop.unwrap().found_by, FoundBy::Person);
+    assert!(!found.others);
+    let id = Uuid::from_u128(1);
+    let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+    let stop = bench.rows("suppression").await.remove(0);
+    assert_eq!(
+        (&stop["address"], &stop["message_id"]),
+        (&Value::Null, &Value::Null)
+    );
+    let check = bench.check(None, SHARED, "sign_in").await;
+    assert_eq!(check, StopCheck::Stopped);
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_late_event_with_no_message_joins_the_erasure_given_its_address() {
+    let bench = bench().await;
+    let who = Subject::person(ANN).with_address(address(SHARED));
+    let _ = start(&bench, 1, &who).await.unwrap();
+    let late = |key: &str, kind| {
+        event(kind, key, None, SHARED).with_provider_message_id(Some(format!("pm-{key}")))
+    };
+    let erasure = json!(Uuid::from_u128(1));
+
+    // Held: it is kept whole, and cleared with the rest.
+    let one = late("held", EventKind::Unsubscribed);
+    bench.delivery.record_event(&one).await.unwrap();
+    let stored = bench.rows("provider_event").await.remove(0);
+    assert_eq!(stored["erasure_id"], erasure);
+    assert_eq!(stored["provider_message_id"], "pm-held");
+    let _ = erase(&bench, 1, EraseKind::Messages).await.unwrap();
+
+    for (key, kind) in [
+        ("b", EventKind::HardBounce),
+        ("c", EventKind::Complaint),
+        ("d", EventKind::Unsubscribed),
+        ("e", EventKind::Delivered),
+    ] {
+        bench.delivery.record_event(&late(key, kind)).await.unwrap();
+        let again = bench.delivery.record_event(&late(key, kind)).await.unwrap();
+        assert_eq!(again, crate::EventResult::Repeated);
+    }
+    let events = bench.rows("provider_event").await;
+    assert_eq!(events.len(), 5);
+    for event in events {
+        assert_eq!(event["erasure_id"], erasure);
+        for column in ["provider_message_id", "address_hash", "address_key_id"] {
+            assert_eq!(event[column], Value::Null, "{column}");
+        }
+    }
+
+    // The same news from the product's own code, which matches events itself.
+    for source in [SuppressionSource::Event, SuppressionSource::Link] {
+        let stop = Stop::unsubscribed_from_all(address(SHARED), StopOwner::Contact, source);
+        suppress(&bench, stop).await.unwrap();
+    }
+    let stops = bench.rows("suppression").await;
+    assert_eq!(stops.len(), 3);
+    for stop in &stops {
+        assert_eq!(stop["address"], Value::Null);
+        let owned = stop["reason"] == "unsubscribed";
+        assert_eq!(stop["erasure_id"] == erasure, owned);
+    }
+
+    // Someone else's message there is theirs, and only its stop is kept as a hash.
+    let bos = bench.message(Some(BO), SHARED, "sign_in", "sent").await;
+    bench
+        .run("DELETE FROM delivery.suppression WHERE reason = 'hard_bounce'")
+        .await;
+    let bounce = event(EventKind::HardBounce, "bo", Some(bos), SHARED);
+    bench.delivery.record_event(&bounce).await.unwrap();
+    let stored = bench.rows("provider_event").await.pop().unwrap();
+    assert_eq!(stored["erasure_id"], Value::Null);
+    assert_ne!(stored["address_hash"], Value::Null);
+    let stop = bench.rows("suppression").await.pop().unwrap();
+    assert_eq!(
+        (&stop["reason"], &stop["address"], &stop["erasure_id"]),
+        (&json!("hard_bounce"), &Value::Null, &Value::Null)
+    );
+    bench.done().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn repeats_and_wrong_ids_change_nothing() {
@@ -257,7 +424,7 @@ async fn repeats_and_wrong_ids_change_nothing() {
     }
 
     // Rolled back, then done: the repeat does the whole job.
-    let who = Subject::contact(address(SHARED));
+    let who = Subject::contact(today());
     let id = Uuid::from_u128(3);
     let mut tx = bench.pool().begin().await.unwrap();
     let lost = bench
@@ -383,7 +550,7 @@ async fn an_export_shows_their_rows_and_nobody_elses() {
         assert_eq!(tables.len(), if cleared { 6 } else { 4 });
     }
     // Without the person, what is left is found by its hash alone.
-    let found = export(&bench, &Subject::contact(address(SHARED))).await;
+    let found = export(&bench, &Subject::contact(today())).await;
     assert!(found.rows.iter().any(|row| row.table == "message"));
     assert!(found.rows.iter().all(|row| row.found_by == FoundBy::Hash));
     bench.done().await;

@@ -67,12 +67,10 @@ async fn run(pool: &PgPool, sql: &'static str) {
 }
 
 async fn catalog(pool: &PgPool) -> Vec<String> {
-    let mut lines: Vec<String> = sqlx::query_scalar(include_str!("../schema.sql"))
-        .fetch_all(pool)
+    let mut conn = pool.acquire().await.unwrap();
+    underlay_db::describe_schema(&mut conn, "delivery")
         .await
-        .unwrap();
-    lines.sort();
-    lines
+        .unwrap()
 }
 
 async fn missing(pool: &PgPool) -> Vec<String> {

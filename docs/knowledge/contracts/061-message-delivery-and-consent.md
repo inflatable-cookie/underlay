@@ -515,8 +515,11 @@ created within the time given for that address. An address given with no time ma
 no such rows: it only gets the stops above. An address can have earlier and later
 owners, so [contract
 063](063-privacy-requests-retention-and-audit.md#rows-that-name-nobody) says who may
-give a time. The start marks the rows it matched, and nothing looks by address again.
-Attempts, clicks and matched events follow their message. A row that names someone else
+give a time. The time runs from its start until just before its end, and is compared with
+`created_at`, or `received_at` for an event. The start marks the rows it matched, and only
+[late news](#while-a-kind-is-held) is looked up by address again.
+Attempts, clicks, matched events and stops a message caused follow their message, unless
+the stop names someone else. A row that names someone else
 is never touched, even at the same address. A row already in another erasure stays with
 that one.
 
@@ -568,7 +571,9 @@ that rather than lose it.
 - **Late news adds only a stop.** A bounce, complaint or unsubscribe adds its stop by
   hash, owned by the erasure if it is an `unsubscribed` one, with no person, address or
   consent record, whichever kinds are held. If `Messages` is already cleared, the late
-  event is stored without its provider message ID or hash. A stop that names nobody, at an
+  event is stored without its provider message ID or hash. An event with no message counts
+  as late news if its address was given to an erasure, and joins the latest one. So does an
+  unsubscribe from an event or a link that names nobody. A stop that names nobody, at an
   address given to an erasure, is kept as a hash too, however it arrives.
 - **Held rows stay.** Normal clean-up skips them until their kind is cleared.
 
@@ -589,7 +594,8 @@ no receipt.
 
 **A repeat is safe.** Calls for one erasure wait for each other. The same ID and kind
 changes nothing and returns empty lists with the time it was first done. The same ID
-never reaches rows made by someone who came back later. If the first call rolled back,
+never reaches rows made by someone who came back later. Times are not stored, so a repeat
+does not compare them. If the first call rolled back,
 the repeat does the whole job. The same ID with a different person or addresses is
 refused with `erasure_differs`, until the person has been cleared from the erasure. A
 second ID for the same person is refused with `erasure_exists`, which names the first. An
@@ -1005,7 +1011,9 @@ was not recovered.
 | The mail account check | Whether each account must be test or live |
 
 It lives in a new crate, `underlay-delivery`, because consent and in-app messages
-are not email. Provider adapters stay in `underlay-email`. Names may be tidied
+are not email. Provider adapters stay in `underlay-email`. What it shares with
+[contract 062](062-payment-event-intake.md) has one copy: keyed hashes in
+`underlay_core::secret`, and the restore number and schema check in `underlay-db`. Names may be tidied
 while building; the split may not.
 
 ```rust
@@ -1355,7 +1363,8 @@ Each product adopts a sending step in two builds:
   otherwise `optional`.
 - A copy skips every kind an erasure has cleared, and marks rows it copies for a held kind.
   Stops are the exception: one still live in the old table is added by hash alone, unless
-  it was lifted here since. A copied lift never reaches a stop in an erasure.
+  it was lifted here since. One that names nobody does not join an erasure by its address,
+  which came with no time here. A copied lift never reaches a stop in an erasure.
   Until step 6, erasure rows keep their person and hashes so that the copy can tell.
 
 **The final copy.** While the previous build still runs, it can send or record a stop that

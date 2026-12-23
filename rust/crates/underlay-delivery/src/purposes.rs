@@ -329,11 +329,15 @@ fn newer(list: &PurposeList, stored: &StoredPurposes) -> Result<(), PurposeListE
         before.extend(own.map(|own| &own.shape));
         if let Some(old) = &purpose.replaces {
             let linked = own.is_some_and(|own| own.replaces.is_some());
-            match stored.get(old) {
-                Some(old) if !linked => before.push(&old.shape),
-                Some(_) => {}
-                None if list.get(old).is_some() => {}
-                None => return Err(PurposeListError::ReplacesUnknown { key: key() }),
+            // The list may hold the older one too, stored or not. It is compared with
+            // its own past in its turn, so every link of a chain is looked at.
+            let shape = list
+                .get(old)
+                .map(|old| &old.shape)
+                .or_else(|| stored.get(old).map(|old| &old.shape))
+                .ok_or_else(|| PurposeListError::ReplacesUnknown { key: key() })?;
+            if !linked {
+                before.push(shape);
             }
             if goes_round(list, stored, &purpose.key) {
                 return Err(PurposeListError::RenamedInACircle { key: key() });

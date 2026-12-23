@@ -16,8 +16,8 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::stops::{
-    attach_key, detach_key, insert, keep, lifted_since, lock_erasures, move_forward,
-    optional_purpose, NewStop, Stop, StopOwner, MERGED,
+    any_cleared, attach_key, detach_key, erasure_of, insert, keep, lifted_since, lock_erasures,
+    move_forward, optional_purpose, Erasures, NewStop, Stop, StopOwner, MERGED,
 };
 use crate::words::{ErasureKind, SuppressionReason, SuppressionSource};
 
@@ -174,6 +174,10 @@ struct Copying<'a> {
     scopes: &'a [String],
     person: Option<Uuid>,
     erasure: Option<Uuid>,
+    /// Those that may have held it and cleared it since.
+    erasures: Vec<Uuid>,
+    /// It names nobody, and its address was given to an erasure.
+    hash_only: bool,
 }
 
 impl Delivery {
@@ -255,14 +259,23 @@ impl Delivery {
         let lookup = keys.address_lookup([&canonical]);
 
         // Erasures come before their rows in the lock order.
-        let erasure = erasure_for(&mut tx, old, person, &lookup).await?;
+        // A contact who came back is somebody new, so only an erasure from after the
+        // stop can have held it.
+        let erased = if matches!(old.stop.owner, StopOwner::Contact) {
+            Erasures::given(&mut tx, &lookup).await?
+        } else {
+            Erasures::none()
+        };
+        let mut erasures = erased.since(old.stopped_at);
+        let erasure = erasure_for(&mut tx, old, &lookup, &scopes, &erasures).await?;
+        erasures.extend(erasure);
         let known_in: Option<Uuid> =
             sqlx::query_scalar("SELECT erasure_id FROM delivery.suppression WHERE import_key = $1")
                 .bind(&old.key)
                 .fetch_optional(&mut *tx)
                 .await?
                 .flatten();
-        lock_erasures(&mut tx, erasure.into_iter().chain(known_in)).await?;
+        lock_erasures(&mut tx, erasures.iter().copied().chain(known_in)).await?;
         let known: Option<Known> = sqlx::query_as(
             "SELECT id, address_key_id, address_hash, scope, reason, person_id, erasure_id,
                     stopped_at, released_at, release_reason IS NOT DISTINCT FROM 'merged' AS merged
@@ -279,6 +292,8 @@ impl Delivery {
             scopes: &scopes,
             person,
             erasure,
+            erasures,
+            hash_only: !erased.is_empty(),
         };
         let result = match known {
             None if old.lifted_at.is_some() => Copied::Already,
@@ -395,41 +410,43 @@ impl Delivery {
     }
 }
 
-/// The erasure an old stop belongs to. A contact who came back is somebody new,
-/// so only a stop from before the start belongs to theirs.
+/// The erasure an old stop belongs to: the one it names, or its person's. One that
+/// names nobody never joins an erasure by its address alone. But it may be the very
+/// stop that an erasure holds already.
 async fn erasure_for(
     conn: &mut PgConnection,
     old: &OldStop,
-    person: Option<Uuid>,
     lookup: &Lookup,
+    scopes: &[String],
+    before: &[Uuid],
 ) -> DeliveryResult<Option<Uuid>> {
-    let named = match old.stop.owner {
-        StopOwner::Erasure(erasure) => Some(erasure),
-        _ => None,
-    };
-    let erasure = sqlx::query_scalar(
-        "SELECT e.id FROM delivery.erasure e
-         WHERE CASE
-             WHEN $5::uuid IS NOT NULL THEN e.id = $5
-             WHEN $1::uuid IS NOT NULL THEN e.person_id = $1
-             ELSE e.started_at >= $4 AND EXISTS (
-                 SELECT FROM delivery.erasure_address a
-                 WHERE a.erasure_id = e.id AND (a.address_key_id, a.address_hash) IN
-                     (SELECT * FROM unnest($2::text[], $3::bytea[])))
-             END
-         ORDER BY e.started_at, e.id LIMIT 1",
-    )
-    .bind(person)
-    .bind(&lookup.keys)
-    .bind(&lookup.hashes)
-    .bind(old.stopped_at)
-    .bind(named)
-    .fetch_optional(conn)
-    .await?;
-    if named.is_some() && erasure.is_none() {
-        return Err(DeliveryError::ErasureNotStarted);
+    match old.stop.owner {
+        StopOwner::Erasure(erasure) => {
+            sqlx::query_scalar("SELECT id FROM delivery.erasure WHERE id = $1")
+                .bind(erasure)
+                .fetch_optional(conn)
+                .await?
+                .map(Some)
+                .ok_or(DeliveryError::ErasureNotStarted)
+        }
+        StopOwner::Person(person) if old.stop.reason == SuppressionReason::Unsubscribed => {
+            erasure_of(conn, person).await
+        }
+        _ => Ok(sqlx::query_scalar(
+            "SELECT erasure_id FROM delivery.suppression
+             WHERE erasure_id = ANY($1) AND released_at IS NULL AND reason = 'unsubscribed'
+                 AND reason = $2 AND scope = ANY($3) AND (address_key_id, address_hash) IN
+                     (SELECT * FROM unnest($4::text[], $5::bytea[]))
+             ORDER BY id LIMIT 1",
+        )
+        .bind(before)
+        .bind(old.stop.reason.as_str())
+        .bind(scopes)
+        .bind(&lookup.keys)
+        .bind(&lookup.hashes)
+        .fetch_optional(conn)
+        .await?),
     }
-    Ok(erasure)
 }
 
 impl Copying<'_> {
@@ -492,7 +509,7 @@ impl Copying<'_> {
         let stop = &self.old.stop;
         NewStop {
             canonical: self.canonical,
-            address: Some(&stop.address),
+            address: (!self.hash_only).then_some(&stop.address),
             scope: stop.scope.clone(),
             reason: stop.reason,
             source: SuppressionSource::Import,
@@ -507,16 +524,8 @@ impl Copying<'_> {
     /// Add a stop that is live in the old table.
     async fn add(&self, conn: &mut PgConnection) -> DeliveryResult<Copied> {
         let old = self.old;
-        // Asked once the erasure is locked, so that clearing cannot slip in between.
-        let cleared: bool = matches!(old.stop.owner, StopOwner::Erasure(_))
-            || sqlx::query_scalar(
-                "SELECT EXISTS (
-                     SELECT FROM delivery.erasure_kind WHERE erasure_id = $1 AND kind = $2)",
-            )
-            .bind(self.erasure)
-            .bind(ErasureKind::Stops.as_str())
-            .fetch_one(&mut *conn)
-            .await?;
+        let cleared = matches!(old.stop.owner, StopOwner::Erasure(_))
+            || any_cleared(conn, &self.erasures, ErasureKind::Stops).await?;
         let owned = old.stop.reason == SuppressionReason::Unsubscribed;
         if cleared {
             let new = NewStop {
