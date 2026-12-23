@@ -23,6 +23,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   roles, and `check_policies`.
   `underlay-jobs` gains `SettleSessionsJob`. The older session service is unchanged. See
   the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-sessions).
+- **Emailed codes and action proofs, step 3 of the shared sign-in flows (additive).**
+  `Accounts::with_mailer` adds one store for every emailed code, password reset requests,
+  `contact_confirm` codes with their own limits, one-use action proofs and the
+  `AccountMailer` trait. `underlay-jobs` gains `PurgeEmailCodesJob` and
+  `PurgeRateLimitCountersJob`. `check_policies` now reports an app whose roles use both
+  `WhenEnrolled` and `ForAreas`, and a session made basic by `security_changed` no longer
+  counts as a fresh sign-in. The older email-code service is unchanged. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-emailed-codes-and-action-proofs).
 - **Timed graceful shutdown for jobs and the outbox (additive).** `underlay-jobs`
   now exposes `ShutdownController`/`ShutdownReceiver`, `ShutdownTiming`, timed
   shutdown variants for `JobRunner`, the Postgres notification runner, and

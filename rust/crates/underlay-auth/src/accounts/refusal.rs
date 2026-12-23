@@ -1,6 +1,6 @@
 //! Turning a failed check into a [`FlowError`].
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use super::types::{FlowError, Refusal};
 use crate::AuthError;
@@ -22,6 +22,16 @@ fn http_status(code: &str) -> u16 {
         "auth.internal" => 500,
         _ => 400,
     }
+}
+
+/// Over a limit, and how long until it lets someone in again.
+pub(super) fn limited(retry_after: Duration) -> FlowError {
+    FlowError::Refused(Refusal {
+        code: "auth.rate_limited",
+        reason: "hourly_limit",
+        http_status: http_status("auth.rate_limited"),
+        retry_after: Some(retry_after),
+    })
 }
 
 pub(super) fn refused(code: &'static str, reason: &'static str) -> FlowError {

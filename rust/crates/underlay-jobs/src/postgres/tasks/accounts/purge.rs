@@ -175,6 +175,107 @@ impl JobHandler for PurgeActionProofsJob {
     }
 }
 
+/// Delete rows from `auth.email_code` an hour after their code stopped working.
+/// Until then a late guess is told that the code has expired.
+///
+/// Recommended schedule: hourly (`0 30 * * * *`)
+#[derive(Debug, Clone)]
+pub struct PurgeEmailCodesJob {
+    pool: PgPool,
+}
+
+impl PurgeEmailCodesJob {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl JobHandler for PurgeEmailCodesJob {
+    fn job_type(&self) -> &'static str {
+        "purge_account_email_codes"
+    }
+
+    fn config(&self) -> JobConfig {
+        JobConfig::maintenance()
+    }
+
+    #[instrument(skip(self, _job), fields(job_type = "purge_account_email_codes"))]
+    async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+        let deleted = purge(
+            &self.pool,
+            r#"
+            WITH old AS (
+                SELECT id FROM auth.email_code
+                WHERE expires_at < now() - make_interval(days => $2, hours => 1)
+                LIMIT $1 FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM auth.email_code AS c USING old WHERE c.id = old.id
+            "#,
+            0,
+        )
+        .await?;
+        info!(deleted, "Purged old emailed codes");
+        Ok(())
+    }
+}
+
+/// Delete counts from `auth.rate_limit_counters` that began over a day ago.
+///
+/// If the app keeps a limit in that table with a window longer than a day, keep the
+/// rows for longer. Otherwise that limit starts again early.
+///
+/// Recommended schedule: hourly (`0 45 * * * *`)
+#[derive(Debug, Clone)]
+pub struct PurgeRateLimitCountersJob {
+    pool: PgPool,
+    retention_days: i32,
+}
+
+impl PurgeRateLimitCountersJob {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            retention_days: 1,
+        }
+    }
+
+    pub fn with_retention_days(mut self, days: i32) -> Self {
+        self.retention_days = days.max(1);
+        self
+    }
+}
+
+#[async_trait]
+impl JobHandler for PurgeRateLimitCountersJob {
+    fn job_type(&self) -> &'static str {
+        "purge_account_rate_limit_counters"
+    }
+
+    fn config(&self) -> JobConfig {
+        JobConfig::maintenance()
+    }
+
+    #[instrument(skip(self, _job), fields(job_type = "purge_account_rate_limit_counters", retention_days = self.retention_days))]
+    async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
+        let deleted = purge(
+            &self.pool,
+            r#"
+            WITH old AS (
+                SELECT key FROM auth.rate_limit_counters
+                WHERE window_started_at < now() - make_interval(days => $2)
+                LIMIT $1 FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM auth.rate_limit_counters AS r USING old WHERE r.key = old.key
+            "#,
+            self.retention_days,
+        )
+        .await?;
+        info!(deleted, "Purged old rate limit counts");
+        Ok(())
+    }
+}
+
 /// Delete old rows from `auth.login_attempt`. Default retention: 30 days.
 ///
 /// Recommended schedule: daily at 3 AM (`0 0 3 * * *`)

@@ -15,7 +15,7 @@ use super::*;
 use crate::session::SessionServiceConfig;
 
 /// Wait until `n` other connections are waiting for a lock.
-async fn waiting(pool: &PgPool, n: i64) {
+pub(super) async fn waiting(pool: &PgPool, n: i64) {
     for _ in 0..500 {
         let blocked = count(
             pool,
@@ -43,7 +43,7 @@ async fn hold<'a>(pool: &'a PgPool, table: &str) -> Transaction<'a, Postgres> {
 
 /// The changes of the contract's table, as a product's own code makes them.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Change {
+pub(super) enum Change {
     Password,
     Suspended,
     Roles,
@@ -51,7 +51,7 @@ enum Change {
     SignedOutEverywhere,
 }
 
-const CHANGES: [Change; 5] = [
+pub(super) const CHANGES: [Change; 5] = [
     Change::Password,
     Change::Suspended,
     Change::Roles,
@@ -59,7 +59,12 @@ const CHANGES: [Change; 5] = [
     Change::SignedOutEverywhere,
 ];
 
-async fn make(accounts: &Accounts<Acme>, conn: &mut PgConnection, account: Uuid, change: Change) {
+pub(super) async fn make(
+    accounts: &Accounts<Acme>,
+    conn: &mut PgConnection,
+    account: Uuid,
+    change: Change,
+) {
     lock_accounts(conn, &[account]).await.unwrap();
     let id = account.into_inner();
     let sql = match change {

@@ -11,7 +11,8 @@ mod settle;
 mod suspend;
 
 pub use purge::{
-    PurgeActionProofsJob, PurgeLoginAttemptsJob, PurgeSessionsJob, PurgeSignInStatesJob,
+    PurgeActionProofsJob, PurgeEmailCodesJob, PurgeLoginAttemptsJob, PurgeRateLimitCountersJob,
+    PurgeSessionsJob, PurgeSignInStatesJob,
 };
 #[cfg(feature = "accounts")]
 pub use settle::SettleSessionsJob;

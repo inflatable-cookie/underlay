@@ -254,11 +254,57 @@ by the rules in
 9. Schedule `SettleSessionsJob` beside `PurgeSessionsJob`.
 
 Two policy points to check. A passkey is a second factor under `Always` and `ForAreas`,
-not under `WhenEnrolled`. Someone with a `WhenEnrolled` role and a `ForAreas` role gets
-`ForAreas`, so sign-in stops asking for their authenticator and the area asks instead.
+not under `WhenEnrolled`. Use `WhenEnrolled` or `ForAreas` throughout your app, never
+both: someone with a role of each kind would sign in without their authenticator.
+`check_policies` reports an app that mixes them.
 
 Way back: the previous build. Sessions made by either build work in the other, but the
 previous build knows nothing of raises, idle time or the session limit.
+
+## Unreleased: emailed codes and action proofs
+
+Additive. The older email-code service stays. `Accounts` sends, checks and uses up
+emailed codes, and gives one-use proofs for sensitive actions, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-one-time-codes).
+
+First, teach your web apps to keep the `attempt_id` a reset request returns and to send it
+back with the code. Release that before the server change. Then:
+
+1. Implement `AccountMailer` with the sender you have. Never store, queue or log the
+   message: it holds the code. Return `MailError::Unknown` when the provider may have
+   taken it, such as after a timeout, and `NotSent` only when it did not.
+2. Add `.with_mailer(mailer, secret)` where you build `Accounts`. The secret is 32 random
+   bytes or more, the same in every process. Set limits with
+   `AccountSettings::with_codes`, and list in `reset_lifts` any suspension reason a reset
+   may lift.
+3. Give every public call the caller's real IP. Without one, everybody shares one limit.
+4. Move each purpose in one release, both earning and spending:
+
+   | You have | Call |
+   | --- | --- |
+   | A code after a password | `request_code` with `Purpose::Login`, `check_code`, then `claim_code` between `begin` and `start_session` |
+   | A sensitive action | `request_code` and `prove_by_code`, or `give_proof` for a password, authenticator or passkey you checked. Then `claim_proof` in the action's transaction |
+   | A password reset | `reset_start`, `reset_verify`, then `claim_reset_proof` in the transaction that stores the password |
+   | A reset sent by support, or an invitation | `send_reset_code`. Put the message's `attempt_id` in the link |
+   | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent |
+
+5. Claim a proof before the change and before `security_changed`, which closes every open
+   proof. Roll back if a claim is refused.
+6. For your own `product.*` actions, look at the method `claim_proof` returns and refuse
+   any you do not accept.
+7. Accept only purposes from a fixed list in your routes, never one the page sends as it
+   likes.
+8. Schedule `PurgeEmailCodesJob`, `PurgeRateLimitCountersJob` and `PurgeActionProofsJob`
+   from `underlay_jobs::postgres::tasks::accounts`.
+9. At shutdown, once requests have stopped, wait for `finish_sending` with a time limit.
+
+`security_changed` with `SessionEffect::Lower` now also makes those sessions no longer a
+fresh sign-in. `check_policies` now refuses an app that mixes `WhenEnrolled` and
+`ForAreas`.
+
+Way back: the previous build. There is no migration, and sessions work in both. Codes and
+action proofs from one build are unknown to the other, so someone may have to ask for
+another code.
 
 ## Upgrading to 0.21.5
 

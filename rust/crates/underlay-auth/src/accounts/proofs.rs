@@ -288,6 +288,6 @@ impl SignInProofs {
 }
 
 /// The stored form of an address: trimmed, and only `A`–`Z` folded.
-fn fold_address(address: &str) -> String {
+pub(super) fn fold_address(address: &str) -> String {
     address.trim_matches(' ').to_ascii_lowercase()
 }

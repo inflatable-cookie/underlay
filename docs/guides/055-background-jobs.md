@@ -774,6 +774,8 @@ in the same release as the migration:
 | PurgeSessionsJob | `purge_account_sessions` | Every 15 min | `purge_expired_sessions` |
 | PurgeSignInStatesJob | `purge_account_states` | Hourly | `purge_auth_states` |
 | PurgeActionProofsJob | `purge_account_action_proofs` | Hourly | `purge_verification_sessions` |
+| PurgeEmailCodesJob | `purge_account_email_codes` | Hourly | `purge_email_totp_codes`, once every code is sent through `Accounts` |
+| PurgeRateLimitCountersJob | `purge_account_rate_limit_counters` | Hourly | `purge_rate_limit_entries`, at the same time. Keeps a day; keep more if a limit of yours in that table has a longer window |
 | PurgeLoginAttemptsJob | `purge_account_login_attempts` | Daily 3 AM | `purge_login_attempts` |
 | SettleSessionsJob (`accounts` feature) | `settle_account_sessions` | Every 15 min | Nothing. Add it when sign-in moves to `Accounts` |
 | SuspendInactiveAccountsJob (`accounts` feature) | `suspend_quiet_accounts` | Daily | `suspend_inactive_accounts` |

@@ -1,0 +1,461 @@
+//! One-use permission for one sensitive action.
+//!
+//! A proof is earned with something the person just showed, and spent in the
+//! transaction of the action it allows. Each names its account, purpose, target and
+//! session, and works for nothing else.
+
+use chrono::{DateTime, Utc};
+use sqlx::PgConnection;
+use underlay_core::{RawUuid, Uuid};
+
+use super::codes::{check_target, claim_locked, needs_transaction, CheckedCode};
+use super::live::{Enrolled, StoredSession};
+use super::product::AccountProduct;
+use super::proofs::AuthenticatorProof;
+use super::refusal::{refused, with_retry, Stop};
+use super::service::{refuse_status, Accounts, LockedAccount};
+use super::types::{Caller, FlowError, Method, Purpose, SecondFactor, SignInPolicy};
+use crate::AuthError;
+
+/// One sensitive action, in the session that asks for it. A proof is earned and
+/// spent with the same four values.
+#[derive(Debug, Clone, Copy)]
+pub struct Action<'a> {
+    pub account: Uuid,
+    pub session: Uuid,
+    pub purpose: &'a Purpose,
+    /// What the action is on. `passkey_remove` names the passkey, a `product.*`
+    /// purpose may have one, and no other purpose has.
+    pub target: Option<&'a str>,
+}
+
+/// An action proof, for the page to send back with the action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionProof {
+    pub id: Uuid,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// A proof the product's own code checked, until Underlay checks each kind itself.
+/// An emailed code is not one: use [`Accounts::prove_by_code`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedProof {
+    Password,
+    Authenticator(AuthenticatorProof),
+    /// `credential` is the ID of the row in `auth.credential`.
+    Passkey {
+        credential: Uuid,
+    },
+}
+
+/// The account and address a reset may set a password for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvedReset {
+    pub account: Uuid,
+    /// Where the code was sent. It is still the account's address.
+    pub address: String,
+}
+
+/// A row for `auth.verification_session`.
+pub(super) struct Earned<'a> {
+    pub account: Uuid,
+    /// `None` only for a reset.
+    pub session: Option<Uuid>,
+    pub purpose: &'a Purpose,
+    pub target: Option<&'a str>,
+    pub method: Method,
+    /// If an emailed code earned it.
+    pub address: Option<&'a str>,
+    pub security_version: i32,
+}
+
+fn invalid(reason: &'static str) -> FlowError {
+    refused("auth.sensitive_action.proof_invalid", reason)
+}
+
+/// Whether a proof by this method counts for a change to the account's methods.
+/// Once there is a second factor, only that, a passkey, or an emailed code the
+/// policy accepts in its place does.
+///
+/// A product decides for itself which methods its own actions accept.
+fn method_counts(
+    method: Method,
+    purpose: &Purpose,
+    policy: &SignInPolicy,
+    enrolled: &Enrolled,
+) -> bool {
+    match method {
+        _ if matches!(purpose, Purpose::Product(_)) || !enrolled.has_second_factor(policy) => true,
+        Method::Passkey | Method::Authenticator | Method::RecoveryCode => true,
+        Method::EmailCode => enrolled.accepts_email(policy),
+        Method::Password | Method::Google => false,
+    }
+}
+
+/// Refuse to send a code that could not count.
+pub(super) fn email_counts(
+    purpose: &Purpose,
+    policy: &SignInPolicy,
+    enrolled: &Enrolled,
+) -> Result<(), FlowError> {
+    if method_counts(Method::EmailCode, purpose, policy, enrolled) {
+        Ok(())
+    } else {
+        Err(refused("auth.forbidden", "method_does_not_count"))
+    }
+}
+
+fn check_action(action: &Action<'_>) -> Result<(), FlowError> {
+    if !action.purpose.is_action() {
+        return Err(refused("auth.bad_request", "purpose_gives_no_proof"));
+    }
+    check_target(action.purpose, action.target)
+}
+
+impl<P: AccountProduct> Accounts<P> {
+    /// Exchange an emailed code for an action proof. Ask for the code with
+    /// [`request_code`](Self::request_code), with the same purpose and target.
+    ///
+    /// # Errors
+    ///
+    /// The one-time code refusals. `auth.forbidden` if a code does not count for this
+    /// account, and `auth.mfa_required` from a session that has to be raised first;
+    /// both leave the code usable. The session refusals, those for an account that is
+    /// not active, or [`FlowError::Unavailable`].
+    pub async fn prove_by_code(
+        &self,
+        caller: &Caller,
+        action: &Action<'_>,
+        typed: &str,
+    ) -> Result<ActionProof, FlowError> {
+        check_action(action)?;
+        let checked = self
+            .check_code(caller, action.account, action.purpose, action.target, typed)
+            .await?;
+        with_retry!(self.try_prove_by_code(action, &checked))
+    }
+
+    async fn try_prove_by_code(
+        &self,
+        action: &Action<'_>,
+        checked: &CheckedCode,
+    ) -> Result<ActionProof, Stop> {
+        let mut tx = self.open().await?;
+        let locked = self.lock_for(&mut tx, action).await?;
+        claim_locked(&mut tx, &locked, checked).await?;
+        let proof = self
+            .earn(
+                &mut tx,
+                action,
+                &locked,
+                Method::EmailCode,
+                Some(&checked.address),
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(proof)
+    }
+
+    /// Give an action proof for a password, authenticator code or passkey the
+    /// product's own code has checked.
+    ///
+    /// Call it in the transaction that claims the challenge or authenticator step.
+    /// `security_version` is the account's as read when the check began: in the same
+    /// query as the password hash, or as stored with the challenge. `None` is
+    /// refused. It trusts `proof`, so state only what was checked.
+    ///
+    /// # Errors
+    ///
+    /// `auth.sensitive_action.proof_invalid` if the account changed since, or no
+    /// longer has that method. Otherwise as [`prove_by_code`](Self::prove_by_code).
+    pub async fn give_proof(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+        security_version: Option<i32>,
+        proof: StatedProof,
+    ) -> Result<ActionProof, FlowError> {
+        check_action(action)?;
+        needs_transaction(conn).map_err(FlowError::Unavailable)?;
+        let locked = self.lock_for(conn, action).await?;
+        if security_version != Some(locked.security_version) {
+            return Err(invalid("proof_out_of_date"));
+        }
+        let enrolled = Enrolled::read(conn, action.account)
+            .await
+            .map_err(Stop::from)?;
+        let (method, there) = match proof {
+            StatedProof::Password => (Method::Password, enrolled.password),
+            StatedProof::Authenticator(AuthenticatorProof::Code) => {
+                (Method::Authenticator, enrolled.authenticator)
+            }
+            StatedProof::Authenticator(AuthenticatorProof::RecoveryCode) => {
+                (Method::RecoveryCode, enrolled.authenticator)
+            }
+            StatedProof::Passkey { credential } => {
+                (Method::Passkey, enrolled.passkeys.contains(&credential))
+            }
+        };
+        if !there {
+            return Err(invalid("proof_not_on_account"));
+        }
+        Ok(self.earn(conn, action, &locked, method, None).await?)
+    }
+
+    /// Lock the account, and check that it is active and the session live.
+    async fn lock_for(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+    ) -> Result<LockedAccount, Stop> {
+        let locked = LockedAccount::lock(conn, action.account)
+            .await?
+            .ok_or(AuthError::SessionRevoked)?;
+        locked.check_status().map_err(refuse_status)?;
+        self.live_session(conn, action).await?;
+        Ok(locked)
+    }
+
+    /// Read, not locked: a sign-out that commits later comes after this.
+    async fn live_session(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+    ) -> Result<StoredSession, Stop> {
+        let session = StoredSession::read(conn, action.session, &self.settings)
+            .await?
+            .ok_or(AuthError::SessionRevoked)?;
+        session.check_live(action.account)?;
+        Ok(session)
+    }
+
+    async fn earn(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+        locked: &LockedAccount,
+        method: Method,
+        address: Option<&str>,
+    ) -> Result<ActionProof, Stop> {
+        self.check_counts(conn, action, method).await?;
+        let proof = self
+            .store_proof(
+                conn,
+                &Earned {
+                    account: action.account,
+                    session: Some(action.session),
+                    purpose: action.purpose,
+                    target: action.target,
+                    method,
+                    address,
+                    security_version: locked.security_version,
+                },
+            )
+            .await?;
+        Ok(proof)
+    }
+
+    /// The account's rules for changing its methods, as they stand now.
+    async fn check_counts(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+        method: Method,
+    ) -> Result<(), Stop> {
+        let (_, policy) = self.policy(conn, action.account).await?;
+        let enrolled = Enrolled::read(conn, action.account).await?;
+        let allowed = match method {
+            Method::Password => policy.password,
+            Method::Passkey => policy.passkey,
+            _ => true,
+        };
+        if !allowed || !method_counts(method, action.purpose, &policy, &enrolled) {
+            return Err(refused("auth.forbidden", "method_does_not_count").into());
+        }
+        if policy.second_factor == SecondFactor::ForAreas
+            && enrolled.has_second_factor(&policy)
+            && !matches!(action.purpose, Purpose::Product(_))
+        {
+            let session = self.live_session(conn, action).await?;
+            let state = enrolled.second_factor(
+                &policy,
+                &session.proofs(),
+                self.settings.raise_lifetime(),
+                session.latest_end,
+                session.now,
+            );
+            if state.raised_until.is_none() {
+                return Err(refused("auth.mfa_required", "session_is_basic").into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn store_proof(
+        &self,
+        conn: &mut PgConnection,
+        earned: &Earned<'_>,
+    ) -> Result<ActionProof, sqlx::Error> {
+        let (id, expires_at): (RawUuid, DateTime<Utc>) = sqlx::query_as(
+            r#"
+            INSERT INTO auth.verification_session (
+                user_id, session_id, purpose, target_id, method, verified_email,
+                security_version, created_at, expires_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp(),
+                    clock_timestamp() + make_interval(secs => $8))
+            RETURNING id, expires_at
+            "#,
+        )
+        .bind(earned.account.into_inner())
+        .bind(earned.session.map(Uuid::into_inner))
+        .bind(earned.purpose.as_str())
+        .bind(earned.target)
+        .bind(earned.method.as_str())
+        .bind(earned.address)
+        .bind(earned.security_version)
+        .bind(self.settings.codes().action_proof_life.as_secs_f64())
+        .fetch_one(conn)
+        .await?;
+        Ok(ActionProof {
+            id: id.into(),
+            expires_at,
+        })
+    }
+
+    /// Spend an action proof, in the transaction of the action it allows. Returns
+    /// how it was earned.
+    ///
+    /// Call it before the change and before
+    /// [`security_changed`](super::security_changed), which closes every proof still
+    /// open. It locks the account. If the transaction rolls back, the proof still
+    /// works.
+    ///
+    /// What the account's rules accept is checked again here, except for `product.*`
+    /// purposes: look at the method returned if yours does not accept them all.
+    ///
+    /// # Errors
+    ///
+    /// `auth.sensitive_action.proof_invalid` if it is missing, old, used, out of date,
+    /// or for another account, session, purpose or target. `auth.mfa_required` from a
+    /// session that has to be raised first. The refusals for an account that is not
+    /// active. [`FlowError::Unavailable`], also outside a transaction. Roll back on
+    /// all of them.
+    pub async fn claim_proof(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+        proof: Uuid,
+    ) -> Result<Method, FlowError> {
+        if !action.purpose.is_action() {
+            return Err(invalid("purpose_gives_no_proof"));
+        }
+        needs_transaction(conn).map_err(FlowError::Unavailable)?;
+        let locked = LockedAccount::lock(conn, action.account)
+            .await
+            .map_err(Stop::from)?
+            .ok_or_else(|| invalid("account_missing"))?;
+        locked.check_status().map_err(refuse_status)?;
+        let method = spend(
+            conn,
+            &locked,
+            action.account,
+            Some(action.session),
+            action.purpose,
+            action.target,
+            proof,
+        )
+        .await?;
+        match self.live_session(conn, action).await {
+            Err(Stop::Flow(FlowError::Refused(_))) => return Err(invalid("session_over")),
+            session => session?,
+        };
+        match self.check_counts(conn, action, method).await {
+            Err(Stop::Flow(FlowError::Refused(refusal))) if refusal.code == "auth.forbidden" => {
+                Err(invalid("method_does_not_count"))
+            }
+            checked => Ok(checked.map(|()| method)?),
+        }
+    }
+
+    /// Spend the proof from [`reset_verify`](Self::reset_verify), in the transaction
+    /// that stores the new password.
+    ///
+    /// It locks the account and says whose it is. Then store the password, clear any
+    /// lockout or suspension the reset lifts, and call
+    /// [`security_changed`](super::security_changed) to end every session.
+    ///
+    /// # Errors
+    ///
+    /// `auth.sensitive_action.proof_invalid` for a proof that does not work and an
+    /// account that may not reset. [`FlowError::Unavailable`], also outside a
+    /// transaction. Roll back on both.
+    pub async fn claim_reset_proof(
+        &self,
+        conn: &mut PgConnection,
+        proof: Uuid,
+    ) -> Result<ProvedReset, FlowError> {
+        needs_transaction(conn).map_err(FlowError::Unavailable)?;
+        let account: Option<RawUuid> =
+            sqlx::query_scalar("SELECT user_id FROM auth.verification_session WHERE id = $1")
+                .bind(proof.into_inner())
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(Stop::from)?;
+        let account = Uuid::from(account.ok_or_else(|| invalid("proof_missing"))?);
+        let locked = LockedAccount::lock(conn, account)
+            .await
+            .map_err(Stop::from)?
+            .ok_or_else(|| invalid("account_missing"))?;
+        locked
+            .check_may_reset(self.settings.codes())
+            .map_err(|(_, reason)| invalid(reason))?;
+        let purpose = Purpose::PasswordReset;
+        let method = spend(conn, &locked, account, None, &purpose, None, proof).await?;
+        if method != Method::EmailCode {
+            return Err(invalid("proof_names_no_address"));
+        }
+        Ok(ProvedReset {
+            account,
+            address: locked.address,
+        })
+    }
+}
+
+/// The one conditional claim. Everything a proof is tied to is part of it.
+async fn spend(
+    conn: &mut PgConnection,
+    locked: &LockedAccount,
+    account: Uuid,
+    session: Option<Uuid>,
+    purpose: &Purpose,
+    target: Option<&str>,
+    proof: Uuid,
+) -> Result<Method, Stop> {
+    let spent: Option<(String, Option<String>)> = sqlx::query_as(
+        r#"
+        UPDATE auth.verification_session SET used_at = clock_timestamp()
+        WHERE id = $1 AND user_id = $2 AND purpose = $3
+          AND session_id IS NOT DISTINCT FROM $4
+          AND target_id IS NOT DISTINCT FROM $5
+          AND security_version = $6
+          AND used_at IS NULL AND expires_at > clock_timestamp()
+        RETURNING method, verified_email
+        "#,
+    )
+    .bind(proof.into_inner())
+    .bind(account.into_inner())
+    .bind(purpose.as_str())
+    .bind(session.map(Uuid::into_inner))
+    .bind(target)
+    .bind(locked.security_version)
+    .fetch_optional(conn)
+    .await?;
+    let (method, address) = spent.ok_or_else(|| invalid("proof_not_open"))?;
+    let method: Method = method.parse().map_err(|_| invalid("method_unknown"))?;
+    // A code counts only while its address is the account's.
+    if method == Method::EmailCode && address.as_deref() != Some(&locked.address) {
+        return Err(invalid("address_changed").into());
+    }
+    Ok(method)
+}

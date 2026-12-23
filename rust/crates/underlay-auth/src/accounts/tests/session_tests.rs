@@ -1294,6 +1294,21 @@ async fn a_refresh_ends_the_session_of_an_account_that_is_not_active() {
         assert!(world.live(who.id).await.is_empty());
     }
 
+    // The account's row is gone and its session was left behind.
+    let who = world.person("gone", &[]).await;
+    let session = world.sign_in(&who).await;
+    for sql in [
+        "ALTER TABLE auth.session DROP CONSTRAINT session_user_id_fkey".to_string(),
+        format!("DELETE FROM auth.users WHERE id = '{}'", who.id),
+    ] {
+        exec(world.pool(), sql).await;
+    }
+    let refresh = world
+        .accounts
+        .refresh(&caller(), &session.tokens.refresh_token)
+        .await;
+    assert_eq!(code(&refresh), "auth.session_revoked");
+
     // A strict client fingerprint refuses without ending anything.
     let strict = world.having(
         AccountSettings::new()
@@ -1306,6 +1321,50 @@ async fn a_refresh_ends_the_session_of_an_account_that_is_not_active() {
     let refresh = strict.refresh(&moved, &session.tokens.refresh_token).await;
     assert_eq!(code(&refresh), "auth.token_fingerprint_mismatch");
     assert_eq!(world.live(who.id).await, [session.session]);
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_lowered_session_is_not_a_fresh_sign_in() {
+    let world = World::new().await;
+    let who = world.person("robin", &["ForAreas/Always"]).await;
+    world.add_method(who.id, "totp").await;
+    let kept = world.sign_in(&who).await;
+    let lowered = world.sign_in(&who).await;
+    let signed_in_at = || async {
+        let mut at = Vec::new();
+        for session in [&kept, &lowered] {
+            let token = &session.tokens.access_token;
+            at.push(
+                world
+                    .accounts
+                    .authenticate(token)
+                    .await
+                    .unwrap()
+                    .authenticated_at,
+            );
+        }
+        (at[0], at[1])
+    };
+    let before = signed_in_at().await;
+    let mut tx = world.pool().begin().await.unwrap();
+    let effect = SessionEffect::Lower {
+        except: Some(kept.session),
+    };
+    security_changed(&mut tx, who.id, effect).await.unwrap();
+    tx.commit().await.unwrap();
+    // Not even as fresh as when it was created.
+    assert_eq!(
+        signed_in_at().await,
+        (before.0, DateTime::<Utc>::UNIX_EPOCH)
+    );
+    // Proving something in it makes it fresh again.
+    world
+        .raise(who.id, lowered.session, AUTHENTICATOR)
+        .await
+        .unwrap();
+    assert!(signed_in_at().await.1 >= before.1);
     world.done().await;
 }
 

@@ -1,0 +1,115 @@
+//! Handing a message to the product's sender.
+
+use std::{fmt, sync::Arc};
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use tokio::sync::watch;
+use underlay_core::Uuid;
+
+use super::types::Purpose;
+
+/// Renders and sends one message. Called after commit, never in a transaction.
+#[async_trait]
+pub trait AccountMailer: Send + Sync + 'static {
+    /// `Ok` means the mail provider accepted it.
+    ///
+    /// Keep the message in memory: do not store, queue or log it. It holds the
+    /// code, and a crash is meant to lose it.
+    async fn send(&self, message: AccountMessage) -> Result<(), MailError>;
+}
+
+/// Why a message is not known to be on its way. It carries no text, because a
+/// provider's error can quote the message, and so the code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailError {
+    /// It was not sent, and will not be.
+    NotSent,
+    /// It was handed over and nobody can say what became of it. It may arrive.
+    Unknown,
+}
+
+impl fmt::Display for MailError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotSent => "the message was not sent",
+            Self::Unknown => "nobody knows whether the message was sent",
+        })
+    }
+}
+
+impl std::error::Error for MailError {}
+
+/// One message to send. The code in it is hidden when printed.
+#[derive(Debug)]
+pub struct AccountMessage {
+    /// `None` when the flow does not say whether the address has an account.
+    pub account: Option<Uuid>,
+    /// Folded.
+    pub address: String,
+    pub content: MessageContent,
+}
+
+/// What a message says. The product chooses the words.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum MessageContent {
+    Code {
+        purpose: Purpose,
+        code: SecretCode,
+        /// The code is no use after this, so do not send it later.
+        expires_at: DateTime<Utc>,
+        /// Set when someone other than the person asked for the code, so no page
+        /// of theirs holds it. Put it in the link to the page that takes the code.
+        attempt_id: Option<Uuid>,
+    },
+}
+
+/// A code in the clear. It exists only between being made and being sent.
+pub struct SecretCode(String);
+
+impl SecretCode {
+    pub(super) fn new(code: String) -> Self {
+        Self(code)
+    }
+
+    /// For the message itself, and nothing else.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretCode([REDACTED])")
+    }
+}
+
+/// Counts messages being sent behind a reply, so shutdown can wait for them.
+#[derive(Clone)]
+pub(super) struct InHand(Arc<watch::Sender<usize>>);
+
+/// One of them. It counts until it is dropped, even by a panic.
+pub(super) struct Held(InHand);
+
+impl InHand {
+    pub(super) fn new() -> Self {
+        Self(Arc::new(watch::Sender::new(0)))
+    }
+
+    pub(super) fn hold(&self) -> Held {
+        self.0.send_modify(|held| *held += 1);
+        Held(self.clone())
+    }
+
+    pub(super) async fn none_left(&self) {
+        // It fails only if the sender is gone, and `self` holds it.
+        let _ = self.0.subscribe().wait_for(|held| *held == 0).await;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0 .0.send_modify(|held| *held -= 1);
+    }
+}

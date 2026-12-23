@@ -133,6 +133,10 @@ fn a_setup_that_would_lock_people_out_is_reported() {
                 policy.google = true;
                 policy.second_factor = SecondFactor::Always;
             }
+            "areas" => {
+                policy.password = true;
+                policy.second_factor = SecondFactor::ForAreas;
+            }
             "member" => return Some(open_policy()),
             _ => return None,
         }
@@ -171,6 +175,22 @@ fn a_setup_that_would_lock_people_out_is_reported() {
             PolicyProblem::NoWayIn(roles(&["guarded"])),
         ]
     );
+
+    // `ForAreas` would win for someone with both roles, and let them in without the
+    // authenticator the other asks for. It is reported before anyone has both.
+    for lists in [
+        vec![vec!["areas"], vec!["password", "google"]],
+        vec![vec!["areas", "google", "password"]],
+    ] {
+        assert_eq!(
+            check_policies(&product, lists),
+            Err(PolicyCheckError(vec![PolicyProblem::MixedSecondFactor {
+                when_enrolled: roles(&["google", "password"]),
+                for_areas: roles(&["areas"]),
+            }]))
+        );
+    }
+    assert_eq!(check_policies(&product, [["areas"]]), Ok(()));
 }
 
 #[tokio::test]
@@ -189,6 +209,11 @@ async fn settings_outside_their_limits_stop_start_up() {
     let settings = AccountSettings::new;
     let latest = |end| {
         settings().with_session(SessionServiceConfig::new().with_absolute_session_timeout(end))
+    };
+    let codes = |change: &dyn Fn(&mut CodeSettings)| {
+        let mut codes = CodeSettings::default();
+        change(&mut codes);
+        settings().with_codes(codes)
     };
     for (ok, settings) in [
         (true, settings()),
@@ -214,6 +239,21 @@ async fn settings_outside_their_limits_stop_start_up() {
         (false, settings().with_raise_lifetime(minutes(24 * 60 + 1))),
         (false, latest(Duration::ZERO)),
         (false, latest(Duration::MAX)),
+        (true, codes(&|c| c.code_life = minutes(15))),
+        (false, codes(&|c| c.code_life = minutes(16))),
+        (false, codes(&|c| c.code_life = Duration::ZERO)),
+        (false, codes(&|c| c.action_proof_life = minutes(16))),
+        (false, codes(&|c| c.guesses = 6)),
+        (false, codes(&|c| c.guesses = 0)),
+        (true, codes(&|c| c.sends_per_hour = 10)),
+        (false, codes(&|c| c.sends_per_hour = 11)),
+        (false, codes(&|c| c.sends_per_ip_and_address = 0)),
+        // One source could use up all of someone's sends.
+        (false, codes(&|c| c.sends_per_ip_and_address = 5)),
+        (false, codes(&|c| c.contact_sends_per_ip_and_address = 5)),
+        (false, codes(&|c| c.contact_sends_per_hour = 11)),
+        (false, codes(&|c| c.sends_per_ip = 0)),
+        (false, codes(&|c| c.guesses_per_ip = 0)),
     ] {
         assert_eq!(build(settings.clone()), ok, "{settings:?}");
     }

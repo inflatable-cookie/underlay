@@ -101,6 +101,18 @@ async fn purge_jobs_delete_only_what_is_over() {
              ('over', interval '-1 minute', NULL),
              ('used', interval '1 minute', now())
          ) AS v (label, expires, used);
+         INSERT INTO auth.email_code (email, purpose, target_id, code_hash, max_attempts,
+             expires_at, used_at)
+         SELECT 'robin@acme.example', 'entry', v.label, 'x', 5, now() + v.expires, v.used
+         FROM (VALUES
+             ('live', interval '1 minute', NULL::timestamptz),
+             ('used', interval '1 minute', now()),
+             ('just over', interval '-59 minutes', NULL),
+             ('over', interval '-61 minutes', NULL),
+             ('used and over', interval '-61 minutes', now())
+         ) AS v (label, expires, used);
+         INSERT INTO auth.rate_limit_counters (key, window_started_at, count) VALUES
+             ('recent', now() - interval '23 hours', 1), ('old', now() - interval '25 hours', 1);
          INSERT INTO auth.login_attempt (failure_reason, attempted_at) VALUES
              ('recent', now() - interval '29 days'), ('locked', now() - interval '31 days');
          INSERT INTO auth.login_attempt (failure_reason, attempted_at)
@@ -122,6 +134,16 @@ async fn purge_jobs_delete_only_what_is_over() {
     handle(&PurgeActionProofsJob::new(pool.clone()))
         .await
         .unwrap();
+    handle(&PurgeEmailCodesJob::new(pool.clone()))
+        .await
+        .unwrap();
+    let counters = PurgeRateLimitCountersJob::new(pool.clone());
+    handle(&counters.clone().with_retention_days(2))
+        .await
+        .unwrap();
+    let keys = "SELECT key FROM auth.rate_limit_counters ORDER BY 1";
+    assert_eq!(ids(pool, keys).await, ["old", "recent"]);
+    handle(&counters).await.unwrap();
     handle(&PurgeLoginAttemptsJob::new(pool.clone()))
         .await
         .unwrap();
@@ -137,6 +159,11 @@ async fn purge_jobs_delete_only_what_is_over() {
             "SELECT purpose FROM auth.verification_session",
             vec!["live"],
         ),
+        (
+            "SELECT target_id FROM auth.email_code ORDER BY 1",
+            vec!["just over", "live", "used"],
+        ),
+        (keys, vec!["recent"]),
         (
             "SELECT failure_reason FROM auth.login_attempt ORDER BY 1",
             vec!["locked", "recent"],
