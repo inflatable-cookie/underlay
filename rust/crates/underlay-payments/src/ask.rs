@@ -214,7 +214,7 @@ impl Payments {
             PaymentStatus::Ended => return Err(PaymentError::Ended),
             PaymentStatus::Open => {}
         }
-        // One found at Stripe or imported since this was expected.
+        // Another payment was found at Stripe after this one was expected.
         if others.any(|row| row.is_live() && row.is_asked_for()) {
             return Err(PaymentError::ExpectedDiffers);
         }

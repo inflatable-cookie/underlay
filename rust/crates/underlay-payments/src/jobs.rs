@@ -184,7 +184,7 @@ impl Payments {
             return Ok(None);
         };
         if kind_is_subscription(&event.kind) && !rows::HAS_SUBSCRIPTIONS {
-            // Queued while the feature was on. It is read once it is on again.
+            // A deployment may disable subscriptions while work is queued.
             return Ok(None);
         }
         if event.status != EventStatus::Received.as_str() {
@@ -387,7 +387,7 @@ impl Payments {
 
     async fn run_subscription(&self, job: &PaymentJob, is_last: bool) -> PaymentResult<()> {
         if !rows::HAS_SUBSCRIPTIONS {
-            // Queued while the feature was on. A sweep brings it back.
+            // A deployment may disable subscriptions while work is queued.
             return Ok(());
         }
         let mut conn = self.inner.pool.acquire().await?;

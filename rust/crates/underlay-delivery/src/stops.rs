@@ -340,9 +340,7 @@ impl Delivery {
     /// Whether anything here stops mail for this purpose: a stop, the person's own
     /// answer, or no answer where one is needed.
     ///
-    /// For a sender that is still the product's own. Call it in the transaction
-    /// that claims the message, and check the product's old table too: a stop in
-    /// either place counts.
+    /// Call it in the transaction that claims the message.
     ///
     /// It does not know whether a person ever proved the address. Send optional mail
     /// only to one they have, or anyone could sign up somebody else's.
@@ -758,8 +756,6 @@ pub(crate) async fn lock_erasures(
     Ok(())
 }
 
-/// Name a stop's row in the old table, unless it has one. A stop that is over
-/// gives the key up. `false` if another live stop has it.
 /// Whose lift counts, for [`lifted_since`].
 #[derive(Clone, Copy)]
 pub(crate) enum LiftOf<'a> {

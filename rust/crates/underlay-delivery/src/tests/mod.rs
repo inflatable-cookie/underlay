@@ -11,6 +11,7 @@ mod links;
 mod locks;
 mod product;
 mod refusals;
+mod restore;
 mod send;
 mod stops;
 mod words;
