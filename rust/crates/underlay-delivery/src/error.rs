@@ -73,6 +73,25 @@ pub enum DeliveryError {
     StopHasOwner,
     #[error("the address has not been proved since the stop")]
     AddressNotProved,
+    /// Show the current words and ask again.
+    #[error("those are not the current words for this purpose")]
+    WordingOutOfDate,
+    #[error("version {version} of wording {key:?} is published with other words")]
+    WordingDiffers { key: String, version: i32 },
+    #[error("version {version} of wording {key:?} is not published")]
+    WordingUnknown { key: String, version: i32 },
+    #[error("the key was used to import another choice")]
+    ChoiceDiffers,
+    #[error("the imported choice is dated later than now")]
+    ChoiceInFuture,
+    #[error("settings do not say how to make unsubscribe links")]
+    NoUnsubscribeSettings,
+    #[error("there is no such unsubscribe link")]
+    TokenUnknown,
+    #[error("the unsubscribe link is too old")]
+    TokenExpired,
+    #[error("the request does not ask to unsubscribe")]
+    NotOneClick,
     #[error("the person's delivery records are being deleted")]
     PersonErased,
     #[error("the old row already belongs to another live stop")]
@@ -116,6 +135,15 @@ impl DeliveryError {
             Self::StopNotFound => "delivery.stop_not_found",
             Self::StopHasOwner => "delivery.stop_has_owner",
             Self::AddressNotProved => "delivery.address_not_proved",
+            Self::WordingOutOfDate => "delivery.wording_out_of_date",
+            Self::WordingDiffers { .. } => "delivery.wording_differs",
+            Self::WordingUnknown { .. } => "delivery.wording_unknown",
+            Self::ChoiceDiffers => "delivery.choice_differs",
+            Self::ChoiceInFuture => "delivery.choice_in_future",
+            Self::NoUnsubscribeSettings => "delivery.no_unsubscribe_settings",
+            Self::TokenUnknown => "delivery.token_unknown",
+            Self::TokenExpired => "delivery.token_expired",
+            Self::NotOneClick => "delivery.not_one_click",
             Self::PersonErased => "delivery.person_erased",
             Self::OldStopDiffers => "delivery.old_stop_differs",
             Self::ErasureNotStarted => "delivery.erasure_not_started",

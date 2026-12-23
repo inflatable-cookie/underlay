@@ -186,8 +186,12 @@ impl Delivery {
         let mut conn = self.pool.acquire().await?;
         let message = Stored::read(&mut conn, id).await?;
         drop(conn);
-        let Some(message) = message.filter(|message| message.is_waiting() && !message.is_code)
-        else {
+        // A later build queues optional mail, with checks and headers this one lacks.
+        let Some(message) = message.filter(|message| {
+            message.is_waiting()
+                && !message.is_code
+                && message_kind(&message.kind) == MessageKind::Service
+        }) else {
             return Ok(());
         };
         let message = message.message_ref()?;
@@ -325,7 +329,7 @@ impl Delivery {
             }
         };
         let chain = purposes.chain(&message.purpose);
-        if stopped(conn, &keys, &to.1, kind, &chain).await? {
+        if stopped(conn, &keys, &to.1, kind, &chain, None).await? {
             let status = MessageStatus::Skipped;
             return self
                 .no_attempt(tx, &message, status, Some(SUPPRESSED), doubt)
@@ -531,7 +535,7 @@ impl Delivery {
         let mut tx = begin(&self.pool).await?;
         let conn = &mut *tx;
         let _entered = enter(conn, Isolation::ReadCommitted).await?;
-        self.live_keys(conn).await?;
+        let keys = self.live_keys(conn).await?;
         let find = "SELECT message_id, address, outcome, provider, stream
              FROM delivery.attempt WHERE id = $1";
         type Row = (Uuid, Option<String>, Option<String>, String, String);
@@ -594,7 +598,7 @@ impl Delivery {
         let mut alerts = Vec::new();
         if let Some(provider_message_id) = provider_message_id {
             alerts = self
-                .apply_waiting(conn, &provider, provider_message_id, id)
+                .apply_waiting(conn, &keys, &provider, provider_message_id, id)
                 .await?;
         }
         if answer.heard {

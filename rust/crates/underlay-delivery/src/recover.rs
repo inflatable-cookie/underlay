@@ -7,7 +7,7 @@ use crate::address::CanonicalAddress;
 use crate::delivery::{begin, once_more, Delivery};
 use crate::error::DeliveryResult;
 use crate::locks::{enter, lock_addresses, Isolation};
-use crate::stops::{keep, lifted_since, lock_erasures, Erasures, LiftOf, NewStop, MERGED};
+use crate::stops::{keep, lifted_since, lock_erasures, At, Erasures, LiftOf, NewStop, MERGED};
 use crate::words::{SuppressionReason, SuppressionScope, SuppressionSource};
 
 /// How far before the backup to look, in case a stop was on its way.
@@ -116,7 +116,7 @@ impl Delivery {
             &mut tx,
             &keys,
             &NewStop {
-                canonical: address,
+                at: At::Address(address),
                 address: None,
                 scope,
                 reason,

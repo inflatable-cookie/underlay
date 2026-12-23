@@ -90,6 +90,43 @@ pub(crate) const EXPORTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "consent_record",
+        &[
+            "id",
+            "person_id",
+            "address",
+            "address_proved_at",
+            "purpose",
+            "decision",
+            "wording_key",
+            "wording_version",
+            "locale",
+            "wording_text",
+            "decided_at",
+            "recorded_at",
+            "place",
+            "action",
+            "imported",
+            "erasure_id",
+            "forgotten_at",
+            "keep_until",
+        ],
+    ),
+    (
+        "unsubscribe_token",
+        &[
+            "id",
+            "message_id",
+            "person_id",
+            "address",
+            "purpose",
+            "created_at",
+            "expires_at",
+            "first_used_at",
+            "erasure_id",
+        ],
+    ),
+    (
         "erasure",
         &["id", "person_id", "started_at", "subject_cleared_at"],
     ),
@@ -195,6 +232,28 @@ macro_rules! found {
             OR (s.person_id IS NULL AND (m.id IS NOT NULL OR EXISTS (
                 SELECT FROM given WHERE key = s.address_key_id AND hash = s.address_hash
                     AND s.created_at >= since AND s.created_at < until)))
+    ),
+    consent AS (
+        SELECT c.*, w.text AS wording_text, CASE
+            WHEN c.person_id = $1 OR c.erasure_id IN (SELECT id FROM own_erasure) THEN 'person'
+            WHEN c.address IS NOT NULL THEN 'address' ELSE 'hash' END AS found
+        FROM delivery.consent_record c
+        LEFT JOIN delivery.consent_wording w ON (w.key, w.version, w.locale)
+            = (c.wording_key, c.wording_version, c.locale)
+        WHERE c.person_id = $1 OR c.erasure_id IN (SELECT id FROM own_erasure)
+            OR (c.person_id IS NULL AND EXISTS (
+                SELECT FROM given WHERE given.key = c.address_key_id AND hash = c.address_hash
+                    AND c.decided_at >= since AND c.decided_at < until))
+    ),
+    token AS (
+        SELECT t.*, CASE
+            WHEN t.person_id = $1 OR t.erasure_id IN (SELECT id FROM own_erasure) THEN 'person'
+            WHEN t.address IS NOT NULL THEN 'address' ELSE 'hash' END AS found
+        FROM delivery.unsubscribe_token t
+        WHERE t.person_id = $1 OR t.erasure_id IN (SELECT id FROM own_erasure)
+            OR (t.person_id IS NULL AND EXISTS (
+                SELECT FROM given WHERE key = t.address_key_id AND hash = t.address_hash
+                    AND t.created_at >= since AND t.created_at < until))
     )"
     };
 }
@@ -220,6 +279,10 @@ const ROWS: &str = concat!(
     UNION ALL
     SELECT 6, 'erasure_kind', e.found, FALSE, to_jsonb(k)
     FROM delivery.erasure_kind k JOIN erasure e ON e.id = k.erasure_id
+    UNION ALL
+    SELECT 7, 'consent_record', found, address_hash IS NOT NULL, to_jsonb(consent) FROM consent
+    UNION ALL
+    SELECT 8, 'unsubscribe_token', found, TRUE, to_jsonb(token) FROM token
     ORDER BY 1, 5"
 );
 
@@ -239,6 +302,12 @@ const OTHERS: &str = concat!(
         UNION ALL
         SELECT address_key_id, address_hash FROM delivery.suppression
         WHERE id NOT IN (SELECT id FROM stop)
+        UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.consent_record
+        WHERE id NOT IN (SELECT id FROM consent)
+        UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.unsubscribe_token
+        WHERE id NOT IN (SELECT id FROM token)
         UNION ALL
         SELECT address_key_id, address_hash FROM delivery.erasure_address
         WHERE erasure_id NOT IN (SELECT id FROM erasure)
@@ -298,15 +367,20 @@ fn exported(table: &str, found: &str, kept_as_hash: bool, row: Value) -> Option<
         return None;
     };
     // Staff did it, and who they are is not for the person asking.
-    let by_staff = row.get("released_by").is_some_and(|by| !by.is_null());
+    let staff = match *table {
+        "suppression" => Some("released_by"),
+        "consent_record" => Some("actor"),
+        _ => None,
+    };
+    let by_staff = staff.is_some_and(|by| row.get(by).is_some_and(|by| !by.is_null()));
     row.retain(|column, _| columns.contains(&column.as_str()));
-    if *table == "suppression" {
+    if let Some(column) = staff {
         let by = if by_staff {
             "support".into()
         } else {
             Value::Null
         };
-        row.insert("released_by".into(), by);
+        row.insert(column.into(), by);
     }
     Some(ExportedRow {
         table,

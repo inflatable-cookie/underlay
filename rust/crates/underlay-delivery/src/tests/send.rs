@@ -628,7 +628,10 @@ async fn a_stop_or_an_erasure_that_meets_a_send_is_never_followed_by_one() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let (id, who) = (Uuid::from_u128(1), Subject::person(ANN));
-        let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+        let _ = committed!(bench, |conn| bench
+            .delivery
+            .forget_person(conn, id, &who, None))
+        .unwrap();
         gate.notify_one();
     };
     tokio::join!(bench.work(), erase);
@@ -1044,6 +1047,25 @@ async fn an_unclear_answer_is_repeated_only_where_the_provider_refuses_a_second_
     bench.done().await;
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn optional_mail_that_a_later_build_queued_is_left_for_it() {
+    let bench = bench().await;
+    super::consent::agreed(&bench, Some(ANN), TO, "newsletter", None).await;
+    let id = bench.message(Some(ANN), TO, "newsletter", "queued").await;
+    bench
+        .run(
+            "UPDATE delivery.message SET template_key = 'receipt', template_version = 1,
+                 inputs = '{}'",
+        )
+        .await;
+    bench.delivery.sweep().await.unwrap();
+    bench.work().await;
+    assert_eq!(bench.status(id).await, "queued");
+    assert_eq!(bench.provider.sent(), 0);
+    bench.done().await;
+}
+
 async fn release(conn: &mut PgConnection, delivery: &Delivery) -> DeliveryResult<u64> {
     let kind = MessageKind::Service;
     delivery.release_after_restore(conn, kind, None).await
@@ -1058,6 +1080,7 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
         .await
         .unwrap()
         .id;
+    super::consent::agreed(&bench, Some(ANN), TO, "offers", None).await;
     let restored = bench.process(Build::Switch, 1).await;
     let during = queue(&bench, "during the hold").await;
     bench

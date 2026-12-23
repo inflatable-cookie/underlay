@@ -4,12 +4,13 @@ use chrono::{DateTime, TimeDelta, Utc};
 use underlay_email::{EmailAddress, ProviderStop, ProviderStopReason, ProviderStops};
 use uuid::Uuid;
 
+use super::consent::agree;
 use super::held;
 use super::product::{address, bench, bench_with, committed, started, Acme, Bench, ANN, BO};
 use super::stops::suppress;
 use crate::{
-    AddressProof, Agreeing, Channel, CopiedStops, DeliveryAlert, OldStop, Purpose, PurposeList,
-    PurposeRule, PurposeShape, ReleaseReason, Stop, StopCheck, StopOwner, Subject, SubjectAddress,
+    AddressProof, Channel, CopiedStops, DeliveryAlert, OldStop, Purpose, PurposeList, PurposeRule,
+    PurposeShape, ReleaseReason, Stop, StopCheck, StopOwner, Subject, SubjectAddress,
     SuppressionSource, UnreadStops,
 };
 
@@ -128,13 +129,9 @@ async fn a_stop_written_to_both_places_is_known_and_lifted_in_both() {
     // An older row for the same stop is merged, and lifted along with it.
     let twin = OldStop::new("twin", off(owner), ago(9));
     assert_eq!(copy(&bench, &[twin]).await, [0, 1, 0, 0]);
-    let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &agreed,
-        "newsletter"
-    ))
-    .unwrap();
+    let lifted = agree(&bench, Some(ANN), INBOX, "newsletter", None)
+        .await
+        .unwrap();
     assert_eq!(lifted.old_keys, [key, "twin".into()]);
 
     // Lifted here, so the copy does not bring the merged one back.
@@ -378,16 +375,14 @@ async fn a_contacts_stop_outlives_an_erasure_and_another_persons_lift() {
     let bench = bench().await;
     let contacts = OldStop::new("contact", off(StopOwner::Contact), ago(5));
     suppress(&bench, off(StopOwner::Person(BO))).await.unwrap();
-    let again = Agreeing::Person(BO);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &again,
-        "newsletter"
-    ));
+    let lifted = agree(&bench, Some(BO), INBOX, "newsletter", None).await;
     assert_eq!(lifted.unwrap().stops.len(), 1);
     let who = Subject::person(ANN).with_address(address(INBOX));
     let id = Uuid::from_u128(1);
-    let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+    let _ = committed!(bench, |conn| bench
+        .delivery
+        .forget_person(conn, id, &who, None))
+    .unwrap();
 
     // The contact's stop is not Ann's, and Bo lifted only his own.
     let old = [contacts];
@@ -401,12 +396,7 @@ async fn a_contacts_stop_outlives_an_erasure_and_another_persons_lift() {
         address: address(INBOX),
         proved_at: Utc::now(),
     };
-    let agreed = Agreeing::Contact(proof);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &agreed,
-        "newsletter"
-    ));
+    let lifted = agree(&bench, None, INBOX, "newsletter", Some(proof.proved_at)).await;
     assert_eq!(lifted.unwrap().old_keys, ["contact"]);
     assert_eq!(copy(&bench, &old).await, [0, 0, 0, 1]);
     assert_eq!(live(&bench).await, 0);
@@ -543,13 +533,9 @@ async fn an_old_row_given_to_someone_else_is_their_own_stop() {
     let row = |person| OldStop::new("1", off(StopOwner::Person(person)), at);
     copy(&bench, &[row(ANN)]).await;
     assert_eq!(copy(&bench, &[row(BO)]).await, [1, 0, 0, 0]);
-    let agreed = Agreeing::Person(ANN);
-    let lifted = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &agreed,
-        "newsletter"
-    ))
-    .unwrap();
+    let lifted = agree(&bench, Some(ANN), INBOX, "newsletter", None)
+        .await
+        .unwrap();
     assert_eq!((lifted.stops.len(), lifted.old_keys.len()), (1, 0));
     let stopped = bench.check(Some(BO), INBOX, "newsletter").await;
     assert_eq!(stopped, StopCheck::Stopped);
@@ -564,15 +550,7 @@ async fn duplicates_there_are_judged_by_what_is_left_and_by_the_latest_time() {
     copy(&bench, &[row("1", ago(60)), row("2", ago(50))]).await;
     // Asked for again there, so an older proof is not enough.
     assert_eq!(copy(&bench, &[row("2", ago(1))]).await, [0, 0, 0, 1]);
-    let agreed = Agreeing::Contact(AddressProof {
-        address: address(INBOX),
-        proved_at: ago(20),
-    });
-    let result = committed!(bench, |conn| bench.delivery.agreed_again(
-        conn,
-        &agreed,
-        "newsletter"
-    ));
+    let result = agree(&bench, None, INBOX, "newsletter", Some(ago(20))).await;
     assert_eq!(result.unwrap_err().code(), "delivery.address_not_proved");
 
     // One pass is enough, whichever row comes first.
@@ -647,7 +625,10 @@ async fn late_news_from_the_old_code_puts_no_address_back() {
     suppress(&bench, Stop::complaint(address(INBOX)))
         .await
         .unwrap();
-    let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+    let _ = committed!(bench, |conn| bench
+        .delivery
+        .forget_person(conn, id, &who, None))
+    .unwrap();
     bench.run("DELETE FROM public.acme_stop").await;
     for stop in [Stop::complaint, Stop::hard_bounce] {
         suppress(&bench, stop(address(INBOX))).await.unwrap();

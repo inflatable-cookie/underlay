@@ -323,7 +323,8 @@ async fn an_old_message_to_a_contact_joins_an_erasure_from_after_it() {
     let _ = committed!(bench, |conn| delivery.forget_person(
         conn,
         Uuid::from_u128(6),
-        &ann
+        &ann,
+        None
     ))
     .unwrap();
     let check = committed!(bench, |conn| delivery.check_old_send(conn, &old("known"))).unwrap();

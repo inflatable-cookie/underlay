@@ -10,6 +10,7 @@ use underlay_email::{EmailAddress, MessageKind};
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
+use crate::consent::{current, Whose};
 use crate::delivery::{Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
@@ -22,7 +23,7 @@ use crate::words::{ErasureKind, SuppressionReason, SuppressionScope, Suppression
 /// The reason on a stop that another already covers. It is never copied back.
 pub(crate) const MERGED: &str = "merged";
 /// The reason on a stop its owner lifted by agreeing again.
-const AGREED: &str = "agreed_again";
+pub(crate) const AGREED: &str = "agreed_again";
 
 /// A stop to add. Each constructor allows only what its reason may cover.
 #[derive(Clone)]
@@ -130,6 +131,8 @@ pub enum StopCheck {
     Clear,
     /// There is a stop at the address that covers this purpose.
     Stopped,
+    /// They have not agreed to this purpose, or have turned it off.
+    NoConsent,
     /// The person's records are being deleted.
     Erased,
     /// The database came back from a backup, and mail of this kind has not been
@@ -199,18 +202,40 @@ pub struct Released {
     pub old_keys: Vec<String>,
 }
 
-/// Someone agreeing to a purpose again.
-#[derive(Debug, Clone)]
-pub enum Agreeing {
-    /// Signed in.
-    Person(Uuid),
-    /// Known only by the address, which they must have proved since the stop.
-    Contact(AddressProof),
+/// The address a stop is for.
+#[derive(Clone, Copy)]
+pub(crate) enum At<'a> {
+    Address(&'a CanonicalAddress),
+    /// Only a key ID and a hash are left of it.
+    Hash(&'a str, &'a [u8]),
+}
+
+impl At<'_> {
+    fn lookup(self, keys: &LiveKeys<'_>) -> Lookup {
+        match self {
+            Self::Address(canonical) => keys.address_lookup([canonical]),
+            Self::Hash(key, hash) => Lookup {
+                keys: vec![key.to_owned()],
+                hashes: vec![hash.to_vec()],
+            },
+        }
+    }
+
+    /// The key ID and hash to store.
+    fn stored(self, keys: &LiveKeys<'_>) -> DeliveryResult<(String, Vec<u8>)> {
+        Ok(match self {
+            Self::Address(canonical) => {
+                let hash = keys.address(canonical)?;
+                (hash.key_id().to_owned(), hash.hash().to_vec())
+            }
+            Self::Hash(key, hash) => (key.to_owned(), hash.to_vec()),
+        })
+    }
 }
 
 /// A stop about to be stored, after every check.
 pub(crate) struct NewStop<'a> {
-    pub(crate) canonical: &'a CanonicalAddress,
+    pub(crate) at: At<'a>,
     /// `None` keeps only the hash.
     pub(crate) address: Option<&'a EmailAddress>,
     pub(crate) scope: SuppressionScope,
@@ -277,7 +302,7 @@ impl Delivery {
             erasure = erased.owner(stop.reason).filter(|_| late);
         }
         let new = NewStop {
-            canonical: &canonical,
+            at: At::Address(&canonical),
             address: (!hash_only).then_some(&stop.address),
             scope: stop.scope.clone(),
             reason: stop.reason,
@@ -288,7 +313,7 @@ impl Delivery {
             stopped_at: None,
             import_key: None,
         };
-        self.add_stop(conn, &keys, &new).await
+        self.add_stop(conn, &keys, &new).await.map(drop)
     }
 
     /// Store a stop and tell the product, which may write its old table too.
@@ -297,7 +322,7 @@ impl Delivery {
         conn: &mut PgConnection,
         keys: &LiveKeys<'_>,
         new: &NewStop<'_>,
-    ) -> DeliveryResult<()> {
+    ) -> DeliveryResult<Kept> {
         let kept = keep(conn, keys, new).await?;
         let added = StopAdded {
             id: kept.id,
@@ -307,7 +332,7 @@ impl Delivery {
             source: new.source,
             person_id: new.person,
             stopped_at: kept.stopped_at,
-            old_key: kept.old_key,
+            old_key: kept.old_key.clone(),
             repeated: kept.repeated,
         };
         if let Some(old_key) = self.product.stop_added(conn, &added).await? {
@@ -316,14 +341,18 @@ impl Delivery {
                 self.product.alert(&DeliveryAlert::OldRowShared { stop });
             }
         }
-        Ok(())
+        Ok(kept)
     }
 
-    /// Whether anything here stops mail for this purpose.
+    /// Whether anything here stops mail for this purpose: a stop, the person's own
+    /// answer, or no answer where one is needed.
     ///
     /// For a sender that is still the product's own. Call it in the transaction
     /// that claims the message, and check the product's old table too: a stop in
     /// either place counts.
+    ///
+    /// It does not know whether a person ever proved the address. Send optional mail
+    /// only to one they have, or anyone could sign up somebody else's.
     ///
     /// # Errors
     ///
@@ -357,8 +386,27 @@ impl Delivery {
         }
         let purposes = StoredPurposes::read(conn).await?;
         let kind = self.purposes.kind(&purposes, purpose)?;
-        if stopped(conn, &keys, &canonical, kind, &purposes.chain(purpose)).await? {
+        let chain = purposes.chain(purpose);
+        let mut agreed = true;
+        let mut came_back = None;
+        if kind == MessageKind::Optional {
+            let here = keys.address_lookup([&canonical]);
+            let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
+            let answer = current(conn, Whose::of(who.person, &here), &names).await?;
+            agreed = match &answer {
+                Some(answer) => answer.is_granted(),
+                None => !self.purposes.needs_consent(&purposes, purpose),
+            };
+            // A contact cannot be told from whoever had the address before.
+            came_back = who
+                .person
+                .and(answer)
+                .and_then(|answer| answer.came_back(&here));
+        }
+        if stopped(conn, &keys, &canonical, kind, &chain, came_back).await? {
             Ok(StopCheck::Stopped)
+        } else if !agreed {
+            Ok(StopCheck::NoConsent)
         } else if is_held(conn, kind, self.settings.restore).await? {
             Ok(StopCheck::Held)
         } else {
@@ -434,7 +482,7 @@ impl Delivery {
     ///
     /// `by` is the staff member. The product checks they may do it and writes the
     /// audit row. A stop someone made for themselves can only be lifted by them,
-    /// with [`agreed_again`](Self::agreed_again). One that names nobody needs a
+    /// with [`record_consent`](Self::record_consent). One that names nobody needs a
     /// proof of the address newer than the stop. This does not lift the
     /// provider's own block.
     pub async fn release(
@@ -519,100 +567,42 @@ impl Delivery {
         )
         .await
     }
-
-    /// Someone agreed to an optional purpose again, so lift their own stop on it.
-    ///
-    /// Until consent lives here, call this wherever the product's own code records
-    /// that they agreed. It never lifts anyone else's stop, one in an erasure, one on
-    /// all optional mail, a bounce, a complaint or a staff block. Give everyone the same reply.
-    pub async fn agreed_again(
-        &self,
-        conn: &mut PgConnection,
-        who: &Agreeing,
-        purpose: &str,
-    ) -> DeliveryResult<Released> {
-        let entered = enter(conn, Isolation::ReadCommitted).await?;
-        let result = self.agreed_again_in(conn, who, purpose).await;
-        entered.leave(conn, result).await
-    }
-
-    async fn agreed_again_in(
-        &self,
-        conn: &mut PgConnection,
-        who: &Agreeing,
-        purpose: &str,
-    ) -> DeliveryResult<Released> {
-        let keys = self.live_keys(conn).await?;
-        let scope = SuppressionScope::Purpose(purpose.into());
-        let scopes = optional_purpose(conn, &scope).await?;
-        let unsubscribed = SuppressionReason::Unsubscribed.as_str();
-        match who {
-            Agreeing::Person(person) => {
-                lock_people(conn, [*person]).await?;
-                if erasure_of(conn, *person).await?.is_some() {
-                    return Err(DeliveryError::PersonErased);
-                }
-                // The person lock keeps these as they are.
-                let addresses: Vec<String> = sqlx::query_scalar(
-                    "SELECT DISTINCT address FROM delivery.suppression
-                     WHERE person_id = $1 AND reason = $2 AND scope = ANY($3)
-                         AND (released_at IS NULL OR release_reason = 'merged')",
-                )
-                .bind(person)
-                .bind(unsubscribed)
-                .bind(&scopes)
-                .fetch_all(&mut *conn)
-                .await?;
-                let addresses = addresses
-                    .iter()
-                    .map(|address| {
-                        let address =
-                            EmailAddress::new(address).map_err(|_| crate::AddressError)?;
-                        CanonicalAddress::new(&address)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                lock_addresses(conn, &addresses).await?;
-                let lookup = keys.address_lookup(&addresses);
-                let owner = Some(*person);
-                lift(conn, &lookup, &scopes, unsubscribed, owner, None, AGREED).await
-            }
-            Agreeing::Contact(proof) => {
-                let canonical = CanonicalAddress::new(&proof.address)?;
-                lock_addresses(conn, [&canonical]).await?;
-                let lookup = keys.address_lookup([&canonical]);
-                let latest = latest(conn, &lookup, &scopes, unsubscribed, None).await?;
-                let Some(latest) = latest else {
-                    return Ok(Released::default());
-                };
-                proved_since(Some(proof), &canonical, latest)?;
-                lift(conn, &lookup, &scopes, unsubscribed, None, None, AGREED).await
-            }
-        }
-    }
 }
 
 /// Whether a live stop at this address holds back such a message. Needs the
 /// address lock.
+///
+/// `came_back` is when the person proved this address, if they have agreed to the
+/// purpose themselves. It passes over an unsubscribe from before then that is nobody's
+/// or a deleted person's.
 pub(crate) async fn stopped(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
     canonical: &CanonicalAddress,
     kind: MessageKind,
     purposes: &[&str],
+    came_back: Option<DateTime<Utc>>,
 ) -> DeliveryResult<bool> {
     let lookup = keys.address_lookup([canonical]);
-    let live: Vec<(String, String)> = sqlx::query_as(
-        "SELECT scope, reason FROM delivery.suppression
-         WHERE released_at IS NULL AND (address_key_id, address_hash) IN
+    let live: Vec<(String, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT s.scope, s.reason,
+                CASE WHEN s.person_id IS NULL OR s.erasure_id IS NOT NULL
+                    THEN greatest(s.stopped_at, e.started_at) END
+         FROM delivery.suppression s LEFT JOIN delivery.erasure e ON e.id = s.erasure_id
+         WHERE s.released_at IS NULL AND (s.address_key_id, s.address_hash) IN
              (SELECT * FROM unnest($1::text[], $2::bytea[]))",
     )
     .bind(&lookup.keys)
     .bind(&lookup.hashes)
     .fetch_all(conn)
     .await?;
-    Ok(live
-        .iter()
-        .any(|(scope, reason)| blocks(scope, reason, kind, purposes)))
+    Ok(live.iter().any(|(scope, reason, nobodys_since)| {
+        let passed_over = came_back
+            .zip(*nobodys_since)
+            .is_some_and(|(proved, since)| proved > since)
+            && is_own_purpose(scope, reason, purposes);
+        !passed_over && blocks(scope, reason, kind, purposes)
+    }))
 }
 
 /// The erasure this person's records are in. Needs their lock.
@@ -628,6 +618,13 @@ pub(crate) async fn erasure_of(
     )
 }
 
+/// An unsubscribe from just this purpose, under any of its names.
+fn is_own_purpose(scope: &str, reason: &str, purposes: &[&str]) -> bool {
+    reason == SuppressionReason::Unsubscribed.as_str()
+        && matches!(SuppressionScope::parse(scope),
+            Some(SuppressionScope::Purpose(key)) if purposes.contains(&key.as_str()))
+}
+
 /// Every stored scope that means the same as this one. Refuses a purpose that is
 /// unknown or cannot be turned off.
 pub(crate) async fn optional_purpose(
@@ -637,16 +634,26 @@ pub(crate) async fn optional_purpose(
     let SuppressionScope::Purpose(key) = scope else {
         return Ok(vec![scope.to_string()]);
     };
+    Ok(scopes_of(&optional_chain(conn, key).await?))
+}
+
+/// Every name an optional purpose has had. Refuses one that is unknown or cannot be
+/// turned off.
+pub(crate) async fn optional_chain(
+    conn: &mut PgConnection,
+    key: &str,
+) -> DeliveryResult<Vec<String>> {
     let purposes = StoredPurposes::read(conn).await?;
     match purposes.is_optional(key) {
-        None => Err(DeliveryError::PurposeUnknown { key: key.clone() }),
-        Some(false) => Err(DeliveryError::NotOptional { key: key.clone() }),
-        Some(true) => Ok(purposes
-            .chain(key)
-            .into_iter()
-            .map(|key| SuppressionScope::Purpose(key.into()).to_string())
-            .collect()),
+        None => Err(DeliveryError::PurposeUnknown { key: key.into() }),
+        Some(false) => Err(DeliveryError::NotOptional { key: key.into() }),
+        Some(true) => Ok(purposes.chain(key).into_iter().map(str::to_owned).collect()),
     }
+}
+
+pub(crate) fn scopes_of(purposes: &[String]) -> Vec<String> {
+    let scope = |key: &String| SuppressionScope::Purpose(key.clone()).to_string();
+    purposes.iter().map(scope).collect()
 }
 
 /// The erasures that were given an address, oldest first. The address lock keeps
@@ -717,7 +724,7 @@ pub(crate) async fn any_cleared(
 }
 
 /// The latest time one owner asked for any of these stops, merged ones included.
-async fn latest(
+pub(crate) async fn latest(
     conn: &mut PgConnection,
     lookup: &Lookup,
     scopes: &[String],
@@ -889,7 +896,7 @@ pub(crate) async fn move_forward(
     keys: &LiveKeys<'_>,
     new: &NewStop<'_>,
 ) -> DeliveryResult<Option<Kept>> {
-    let lookup = keys.address_lookup([new.canonical]);
+    let lookup = new.at.lookup(keys);
     // The purpose was checked before, except for an event about a message whose
     // purpose is stored with it.
     let scopes = match optional_purpose(conn, &new.scope).await {
@@ -965,7 +972,7 @@ pub(crate) async fn insert(
     new: &NewStop<'_>,
     lifted: Option<&'static str>,
 ) -> DeliveryResult<Option<(Uuid, DateTime<Utc>)>> {
-    let hash = keys.address(new.canonical)?;
+    let (key, hash) = new.at.stored(keys)?;
     Ok(sqlx::query_as(
         "INSERT INTO delivery.suppression
              (id, address, address_hash, address_key_id, scope, reason, source, person_id,
@@ -980,8 +987,8 @@ pub(crate) async fn insert(
     )
     .bind(Uuid::now_v7())
     .bind(new.address.map(|address| &address.email))
-    .bind(hash.hash().as_slice())
-    .bind(hash.key_id())
+    .bind(hash)
+    .bind(key)
     .bind(new.scope.to_string())
     .bind(new.reason.as_str())
     .bind(new.source.as_str())
@@ -997,7 +1004,7 @@ pub(crate) async fn insert(
 
 /// Lift every live stop of one owner that matches, under every key. Rows merged
 /// into them are over too, so their old rows are lifted with them.
-async fn lift(
+pub(crate) async fn lift(
     conn: &mut PgConnection,
     lookup: &Lookup,
     scopes: &[String],

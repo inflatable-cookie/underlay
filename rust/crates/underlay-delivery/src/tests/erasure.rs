@@ -92,7 +92,7 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
     assert_eq!(error.code(), "delivery.erasure_not_started");
 
     let receipt = start(&bench, 1, &ann()).await.unwrap();
-    let [messages, events, stops] = &receipt.tables[..] else {
+    let [messages, events, stops, consent, tokens] = &receipt.tables[..] else {
         panic!("{receipt:?}");
     };
     assert_eq!(messages.marked, [queued, sending, contact]);
@@ -107,6 +107,7 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
         3,
         "hers, the contact's and the complaint"
     );
+    assert!(consent.marked.is_empty() && tokens.marked.is_empty());
     assert_eq!(bench.status(sending).await, "sending");
     assert_eq!(bench.status(bos).await, "queued");
 
@@ -287,7 +288,7 @@ async fn a_row_that_names_nobody_is_theirs_only_in_the_time_given() {
 
         let mut tx = bench.pool().begin().await.unwrap();
         let id = Uuid::from_u128(1);
-        let receipts = bench.delivery.forget_person(&mut tx, id, &who).await;
+        let receipts = bench.delivery.forget_person(&mut tx, id, &who, None).await;
         let receipts = receipts.unwrap();
         let marked = receipts[0].tables.iter().flat_map(|table| &table.marked);
         assert_eq!(marked.copied().collect::<BTreeSet<_>>(), expected);
@@ -313,7 +314,10 @@ async fn a_stop_their_message_caused_is_theirs_without_a_time() {
     assert_eq!(stop.unwrap().found_by, FoundBy::Person);
     assert!(!found.others);
     let id = Uuid::from_u128(1);
-    let _ = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+    let _ = committed!(bench, |conn| bench
+        .delivery
+        .forget_person(conn, id, &who, None))
+    .unwrap();
     let stop = bench.rows("suppression").await.remove(0);
     assert_eq!(
         (&stop["address"], &stop["message_id"]),
@@ -477,11 +481,14 @@ async fn repeats_and_wrong_ids_change_nothing() {
     let mut tx = bench.pool().begin().await.unwrap();
     let lost = bench
         .delivery
-        .forget_person(&mut tx, id, &who)
+        .forget_person(&mut tx, id, &who, None)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
-    let kept = committed!(bench, |conn| bench.delivery.forget_person(conn, id, &who)).unwrap();
+    let kept = committed!(bench, |conn| bench
+        .delivery
+        .forget_person(conn, id, &who, None))
+    .unwrap();
     let tables = |all: &[ErasureReceipt]| all.iter().map(|r| r.tables.clone()).collect::<Vec<_>>();
     assert_eq!(tables(&lost), tables(&kept));
     assert_eq!(kept[0].tables[0].cancelled, [back]);
@@ -512,7 +519,8 @@ async fn one_call_leaves_the_same_rows_as_separate_ones_at_once() {
     let id = Uuid::from_u128(1);
     let who = ann();
     // Two at once: one does it and the other repeats it.
-    let call = || async { committed!(one, |conn| one.delivery.forget_person(conn, id, &who)) };
+    let call =
+        || async { committed!(one, |conn| one.delivery.forget_person(conn, id, &who, None)) };
     let (a, b) = tokio::join!(call(), call());
     let repeated: Vec<_> = [a.unwrap(), b.unwrap()]
         .iter()
@@ -564,8 +572,13 @@ async fn an_export_shows_their_rows_and_nobody_elses() {
     for cleared in [false, true] {
         if cleared {
             let id = Uuid::from_u128(1);
-            let _ =
-                committed!(bench, |conn| bench.delivery.forget_person(conn, id, &ann())).unwrap();
+            let _ = committed!(bench, |conn| bench.delivery.forget_person(
+                conn,
+                id,
+                &ann(),
+                None
+            ))
+            .unwrap();
         }
         let found = export(&bench, &ann()).await;
         assert!(found.others, "Bo is at that address too");
@@ -621,14 +634,18 @@ async fn every_column_is_exported_or_left_out_for_a_reason() {
             .any(|(name, columns)| *name == table && columns.contains(&column.as_str()));
         let reason = match (table.as_str(), column.as_str()) {
             ("hash_key" | "purpose" | "marker", _) => Some("about the product, not a person"),
-            ("consent_wording" | "consent_record" | "unsubscribe_token", _) => Some("step 3"),
+            ("consent_wording", _) => Some("the product's words; the record repeats them"),
+            ("consent_record", "sequence" | "evidence") => Some("order, and what the server saw"),
+            ("consent_record", "actor") => Some("staff; says support instead"),
             ("message_group" | "click", _) => Some("step 4"),
             ("throttle_claim", _) => Some("step 5"),
             ("erasure_address", _) => Some("only hashes; the erasure says it has some"),
             (_, column) if column.ends_with("_hash") || column.ends_with("_key_id") => {
                 Some("a hash or its key; the row says one is kept")
             }
-            ("suppression", "import_key") => Some("an ID of the product's own table"),
+            ("suppression" | "consent_record", "import_key") => {
+                Some("an ID of the product's own table")
+            }
             ("suppression", "released_by") => Some("staff; says support instead"),
             _ => None,
         };

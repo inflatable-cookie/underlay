@@ -7,12 +7,14 @@ use underlay_email::{EmailAddress, EventKind, MessageKind, ProviderEvent};
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
+use crate::consent::{Withdrawal, PROVIDER_EVENT};
 use crate::delivery::{begin, once_more, Delivery};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::LiveKeys;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, MessageChange};
-use crate::stops::{any_cleared, lock_erasures, Erasures, NewStop};
+use crate::purposes::StoredPurposes;
+use crate::stops::{any_cleared, lock_erasures, At, Erasures, NewStop};
 use crate::words::{
     AttemptOutcome, ErasureKind, MessageStatus, SuppressionReason, SuppressionScope,
     SuppressionSource,
@@ -78,7 +80,13 @@ impl Delivery {
         let seen = find_message(conn, event).await?;
         let recipient = recipient(conn, event, seen.as_ref()).await?;
         lock_people(conn, seen.as_ref().and_then(|seen| seen.person_id)).await?;
-        lock_addresses(conn, recipient.as_ref().map(|(_, canonical)| canonical)).await?;
+        // The provider may name another address than the one we sent to.
+        let used = match &seen {
+            Some(seen) => last_used(conn, seen).await?.map(|(_, canonical)| canonical),
+            None => None,
+        };
+        let named = recipient.as_ref().map(|(_, canonical)| canonical);
+        lock_addresses(conn, named.into_iter().chain(&used)).await?;
         let erased = match &recipient {
             Some((_, canonical)) => {
                 Erasures::given(conn, &keys.address_lookup([canonical])).await?
@@ -103,7 +111,12 @@ impl Delivery {
             _ => false,
         };
         let address_now = self::recipient(conn, event, message.as_ref()).await?;
+        let used_now = match &message {
+            Some(message) => last_used(conn, message).await?,
+            None => None,
+        };
         if !same
+            || used_now.map(|(_, canonical)| canonical) != used
             || address_now.map(|(_, canonical)| canonical)
                 != recipient.as_ref().map(|(_, canonical)| canonical.clone())
         {
@@ -138,8 +151,14 @@ impl Delivery {
                     message_id: message.id,
                 });
             }
-            self.settle(conn, event.kind(), event.provider_message_id(), message)
-                .await?;
+            self.settle(
+                conn,
+                &keys,
+                event.kind(),
+                event.provider_message_id(),
+                message,
+            )
+            .await?;
         }
         tx.commit().await?;
         if let Some(alert) = alert {
@@ -152,10 +171,12 @@ impl Delivery {
     async fn settle(
         &self,
         conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
         event: EventKind,
         provider_message_id: Option<&str>,
         message: Matched,
     ) -> DeliveryResult<()> {
+        self.answer_from(conn, keys, event, &message).await?;
         let before = MessageStatus::parse(&message.status);
         let after = before.and_then(|status| next(status, event));
         let blocked = event == EventKind::ProviderBlocked;
@@ -210,11 +231,59 @@ impl Delivery {
         self.product.changed(conn, &change).await
     }
 
+    /// A complaint about an optional message, or an unsubscribe from one, is an answer
+    /// about its purpose too. The stop is added on its own.
+    async fn answer_from(
+        &self,
+        conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
+        event: EventKind,
+        message: &Matched,
+    ) -> DeliveryResult<()> {
+        let place = match event {
+            EventKind::Complaint => "email:complaint",
+            EventKind::Unsubscribed => "email:provider_unsubscribe",
+            _ => return Ok(()),
+        };
+        let optional = message_kind(&message.kind) == MessageKind::Optional;
+        if !optional || message.erasure_id.is_some() {
+            return Ok(());
+        }
+        // The one we sent it to, whose lock the caller holds.
+        let Some((address, canonical)) = last_used(conn, message).await? else {
+            return Ok(());
+        };
+        let purposes = StoredPurposes::read(conn).await?;
+        let chain: Vec<_> = purposes
+            .chain(&message.purpose)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let erased = Erasures::given(conn, &keys.address_lookup([&canonical])).await?;
+        let withdrawal = Withdrawal {
+            person: message.person_id,
+            address: &address,
+            canonical: &canonical,
+            purpose: &message.purpose,
+            wording: None,
+            place,
+            action: PROVIDER_EVENT,
+            source: SuppressionSource::Event,
+            actor: None,
+            evidence: Some(message.id),
+        };
+        // A person has an account. Only a contact may be whoever was deleted.
+        let may_be_gone = message.person_id.is_none() && !erased.is_empty();
+        self.record_withdrawal(conn, keys, &withdrawal, &chain, may_be_gone)
+            .await
+    }
+
     /// Apply the events that came before we knew this provider message ID. Their
     /// stops were added when they came.
     pub(crate) async fn apply_waiting(
         &self,
         conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
         provider: &str,
         provider_message_id: &str,
         message: Uuid,
@@ -257,7 +326,7 @@ impl Delivery {
             .bind(message)
             .fetch_one(&mut *conn)
             .await?;
-            self.settle(conn, kind, Some(provider_message_id), matched)
+            self.settle(conn, keys, kind, Some(provider_message_id), matched)
                 .await?;
         }
         Ok(alerts)
@@ -301,16 +370,25 @@ async fn recipient(
     event: &ProviderEvent,
     message: Option<&Matched>,
 ) -> DeliveryResult<Option<(EmailAddress, CanonicalAddress)>> {
-    let usable = |address: EmailAddress| {
-        let canonical = CanonicalAddress::new(&address).ok()?;
-        Some((address, canonical))
-    };
     if let Some(named) = event.recipient().cloned().and_then(usable) {
         return Ok(Some(named));
     }
-    let Some(message) = message else {
-        return Ok(None);
-    };
+    match message {
+        Some(message) => last_used(conn, message).await,
+        None => Ok(None),
+    }
+}
+
+fn usable(address: EmailAddress) -> Option<(EmailAddress, CanonicalAddress)> {
+    let canonical = CanonicalAddress::new(&address).ok()?;
+    Some((address, canonical))
+}
+
+/// The address a message last went to.
+async fn last_used(
+    conn: &mut PgConnection,
+    message: &Matched,
+) -> DeliveryResult<Option<(EmailAddress, CanonicalAddress)>> {
     let used: Option<String> = sqlx::query_scalar(
         "SELECT address FROM delivery.attempt WHERE message_id = $1 AND address IS NOT NULL
          ORDER BY number DESC LIMIT 1",
@@ -432,7 +510,7 @@ fn stop_for<'a>(
         None => erased.owner(reason),
     };
     Some(NewStop {
-        canonical,
+        at: At::Address(canonical),
         address: live
             .filter(|_| person.is_some() || erased.is_empty())
             .map(|_| address),

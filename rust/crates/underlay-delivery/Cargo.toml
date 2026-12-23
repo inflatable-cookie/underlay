@@ -8,9 +8,12 @@ license.workspace = true
 [features]
 # `CodeMailer`, which sends the codes of `underlay_auth::accounts`.
 accounts = ["dep:underlay-auth"]
+# The route handler for unsubscribe links.
+axum = ["dep:axum"]
 
 [dependencies]
 async-trait = { workspace = true }
+axum = { workspace = true, features = ["multipart"], optional = true }
 chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -27,7 +30,9 @@ underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
+http-body-util = "0.1"
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tower = { workspace = true, features = ["util"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

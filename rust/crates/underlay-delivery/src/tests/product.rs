@@ -21,12 +21,14 @@ use underlay_jobs::{JobRegistry, JobRunner, ShutdownController};
 use underlay_testing::TestDatabase;
 use uuid::Uuid;
 
+use super::consent::publish;
 use super::database::{database, insert, PREVIOUS};
 use super::{canonical, held};
 use crate::{
     Build, Channel, Check, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct, DeliveryResult,
     EventKind, HashKeys, MessageChange, MessageRef, Purpose, PurposeList, PurposeRule,
-    PurposeShape, RestoreNumber, SendSettings, StopAdded, StopCheck, Template, DELIVERY_TABLES_SQL,
+    PurposeShape, RestoreNumber, SendSettings, StopAdded, StopCheck, Template, UnsubscribeSettings,
+    DELIVERY_TABLES_SQL,
 };
 
 /// Made-up rows from before the new schema existed.
@@ -41,6 +43,9 @@ const OLD_DATA: &str = "
     CREATE TABLE public.acme_outbox (
         key TEXT PRIMARY KEY, person_id UUID NOT NULL, state TEXT NOT NULL,
         happened_at TIMESTAMPTZ NOT NULL DEFAULT now());";
+
+/// Where the links in optional mail go.
+pub(super) const LINK: &str = "https://acme.example/unsubscribe/";
 
 pub(super) const ANN: Uuid = Uuid::from_u128(0xa1);
 pub(super) const BO: Uuid = Uuid::from_u128(0xb0);
@@ -85,8 +90,8 @@ pub(super) fn purposes(version: u32) -> PurposeList {
         version,
         vec![
             Purpose::new("sign_in", PurposeShape::service(&[Channel::Email])),
-            Purpose::new("newsletter", optional.clone()),
-            Purpose::new("offers", optional),
+            Purpose::new("newsletter", optional.clone()).asking_with("news"),
+            Purpose::new("offers", optional).asking_with("offers"),
         ],
     )
 }
@@ -298,6 +303,7 @@ pub(super) fn settings(build: Build, restore: i32) -> SendSettings {
     SendSettings {
         restore: RestoreNumber::new(restore).unwrap(),
         build,
+        unsubscribe: Some(UnsubscribeSettings::new(vec![b'u'; 32], LINK).unwrap()),
         shutdown: ShutdownController::new().receiver(),
     }
 }
@@ -340,6 +346,8 @@ pub(super) async fn bench_with(acme: Acme) -> Bench {
         .run("INSERT INTO delivery.marker VALUES ('copied:2b', '', now())")
         .await;
     let delivery = bench.process(Build::Switch, 0).await;
+    publish(&bench, "news", 1).await;
+    publish(&bench, "offers", 1).await;
     Bench { delivery, ..bench }
 }
 

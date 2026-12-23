@@ -70,6 +70,7 @@ pub struct Purpose {
     shape: PurposeShape,
     replaces: Option<String>,
     loosened_from: Option<PurposeShape>,
+    wording: Option<String>,
 }
 
 impl Purpose {
@@ -79,6 +80,7 @@ impl Purpose {
             shape,
             replaces: None,
             loosened_from: None,
+            wording: None,
         }
     }
 
@@ -86,6 +88,14 @@ impl Purpose {
     /// meaning changes it is a new purpose, not a rename.
     pub fn replacing(mut self, key: impl Into<String>) -> Self {
         self.replaces = Some(key.into());
+        self
+    }
+
+    /// The key of the words people are shown when they are asked to agree. Nobody can
+    /// agree to an optional purpose without one. It is not stored, so changing it
+    /// needs no new version of the list.
+    pub fn asking_with(mut self, wording: impl Into<String>) -> Self {
+        self.wording = Some(wording.into());
         self
     }
 
@@ -128,6 +138,30 @@ impl PurposeList {
         } else {
             MessageKind::Optional
         })
+    }
+
+    /// Whether no answer means no. The strictest rule holds, as for the kind, and a
+    /// rule this build does not know is strict.
+    pub(crate) fn needs_consent(&self, stored: &StoredPurposes, key: &str) -> bool {
+        let row = stored.get(key);
+        let newest = row.map(|row| &stored.newest(row).shape);
+        let own = self.get(key).map(|own| &own.shape);
+        [own, row.map(|row| &row.shape), newest]
+            .iter()
+            .any(|shape| {
+                shape.is_none_or(|shape| {
+                    shape.kind == MessageKind::Optional
+                        && shape.rule != Some(PurposeRule::AllowedUntilStopped)
+                })
+            })
+    }
+
+    /// The key of the words to ask with.
+    pub(crate) fn wording(&self, key: &str) -> DeliveryResult<Option<&str>> {
+        match self.get(key) {
+            Some(own) => Ok(own.wording.as_deref()),
+            None => Err(DeliveryError::PurposeUnknown { key: key.into() }),
+        }
     }
 
     /// Refuse a purpose that a new service email may not be for.

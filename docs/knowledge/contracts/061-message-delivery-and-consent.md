@@ -1,7 +1,7 @@
 # Contract: Message Delivery and Consent
 
-Status: decided 2026-12-22. Steps 1, 2a and 2b of the [build steps](#build-steps) are
-built: service mail can be queued and sent. Until a step lands, products keep running
+Status: decided 2026-12-22. Steps 1 to 3 of the [build steps](#build-steps) are built:
+service mail, consent and unsubscribing. Until a step lands, products keep running
 their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
@@ -320,7 +320,7 @@ Grows by: a new scope or reason is text. Older builds treat it under rule 10.
 
 `consent_wording` holds each text exactly as shown: `key TEXT`, `version INTEGER`,
 `locale TEXT` (primary key together), `text TEXT`, `published_at` time. All not null,
-except `published_at`, which is null for a draft. Only published wording is shown or agreed to, and a trigger refuses a record that names a draft. Once `published_at` is set, a
+except `published_at`, which is null for a draft. Underlay stores only published wording; drafts stay in the product. Only published wording is shown or agreed to, and a trigger refuses a record that names a draft. Once `published_at` is set, a
 trigger refuses any change or delete, so the words cannot change between someone reading
 them and agreeing.
 
@@ -354,12 +354,12 @@ where `person_id` is null.
 | A hash pair, unless an imported `granted` | A withdrawal that could not become a stop |
 | Forgotten: `erasure_id` and `keep_until`, and no `person_id`, `address`, `actor`, `evidence` or `import_key` | A half-cleared row |
 
-**The current answer** is the row with no `erasure_id` and the latest `decided_at`, then
-the highest `sequence`. For a person, that is among rows naming them. For a contact, rows
+**The current answer** is the row with no `erasure_id` and the latest `decided_at`. At the
+same time a withdrawal wins, then the highest `sequence`. For a person, that is among rows naming them. For a contact, rows
 naming nobody at that address. So a kept row from a deleted person never answers for
 anyone.
 
-A live `decided_at` is the database clock read after taking the lock, and never earlier
+A live `decided_at` is the database clock read after taking the lock, and always later
 than the row it follows, in case the clock was set back.
 
 A trigger refuses updates and deletes, except by the erasure, rehash and clean-up
@@ -385,8 +385,9 @@ app would add `on_behalf_of`.
 | `created_at`, `expires_at`, `first_used_at` | time | No; no; yes | |
 | `erasure_id` | `UUID` | Yes | |
 
-The token is derived from a secret and the message ID, so rendering again gives the
-same link and only the hash is stored. It names the person and the address it was
+The token is derived from a secret, the message ID, the person, the purpose and the
+address, so rendering again gives the same link and only the hash is stored. It is looked
+up by that hash, so changing the secret leaves links already sent working. The row names the person and the address it was
 sent to, so it still works after they change address. It can stop one purpose and
 do nothing else.
 
@@ -496,7 +497,9 @@ their addresses. In one transaction it:
 - adds an `unsubscribed` stop, by hash and owned by the erasure, for every purpose whose
   current answer is `withdrawn`, unless the person's own stop is already there. It covers
   each address given and the one on the consent row. An address known only from a consent
-  row gets the stop and nothing else
+  row gets the stop and nothing else. A contact's answers outside the time given are not
+  looked at, so someone who has agreed there since is stopped too, until support helps or
+  they open an account
 
 **2. Clear.** `erase` clears one kind. Kinds can go in any order and in separate
 transactions, days or years apart. It refuses with `erasure_not_started` if step 1 has
@@ -517,7 +520,7 @@ no such rows: it only gets the stops above. An address can have earlier and late
 owners, so [contract
 063](063-privacy-requests-retention-and-audit.md#rows-that-name-nobody) says who may
 give a time. The time runs from its start until just before its end, and is compared with
-`created_at`, or `received_at` for an event. The start marks the rows it matched, and only
+`created_at`, `received_at` for an event or `decided_at` for consent. The start marks the rows it matched, and only
 [late news](#while-a-kind-is-held) is looked up by address again.
 Attempts, clicks, matched events and stops a message caused follow their message, unless
 the stop names someone else. A row that names someone else
@@ -541,7 +544,7 @@ mistake that belongs to someone else.
 | `InApp` | In-app message and its clicks | Deleted |
 | `Stops` | Live stop | Person, address, message link and import key cleared. Hash, scope, reason and times stay for as long as the product sends mail, or we would mail someone who told us to stop |
 | | Lifted stop | Deleted |
-| `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address, `actor`, evidence and import key cleared. The rest stays until that date, then the row goes |
+| `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address, `actor`, evidence and import key cleared. The rest, with the hash of the address, stays until that date, then the row goes |
 | `Tokens` | Unsubscribe token | Person and address cleared. Hashes stay, so an old email's link still works |
 | `Throttles` | Throttle claim | Deleted. A "once ever" throttle does not outlive the person |
 
@@ -651,7 +654,7 @@ returns what is still held.
 - **Other people.** Rows that name someone else, or name nobody outside the time given,
   are left out. A flag tells staff that there are some. It is not for the person asking.
 - **Consent** comes with the exact words shown.
-- **Left out:** tokens, every hash, key and import IDs, link signatures and staff IDs. A
+- **Left out:** tokens, every hash, key and import IDs, consent evidence IDs, link signatures and staff IDs. A
   row that has a hash says "kept as a hash", and a staff action says "support".
 
 A code message shows that a code was sent, never the code. `inputs` are returned as
@@ -888,25 +891,23 @@ hash.
 
 | | |
 | --- | --- |
-| Repeats | Judged by the current answer and stop, not by `first_used_at`. If the person has agreed since, it withdraws again. If they are already stopped, it only moves `stopped_at` forward |
+| Repeats | Judged by the current answer and stop, not by `first_used_at`. If the person has agreed since, it withdraws again. If they are already stopped, it adds another `withdrawn` record and moves `stopped_at` forward, so that a yes from between them, imported later, does not count |
 | Refusals | `token_unknown` (404), `token_expired` (410, with a way to manage preferences) |
 | Crash | All or nothing. The person or mail client can press again |
-| Limits | Only failed tokens count towards a limit, since mail providers send many good ones from one IP |
+| Limits | By IP, count only failed tokens, since mail providers send many good ones from one. Each good request adds a record, so the product may also limit repeats of one token, generously |
 
-Tokens last two years by default and at least one. Existing links in people's
-inboxes must keep working, so an adopting product imports stored tokens as hashes or
-supplies a checker for its old signed ones until the last has expired.
+Tokens last two years by default and at least one.
 
 ### Consent change
 
 | | |
 | --- | --- |
-| Input | Purpose, decision, address, place, action, and proof of the address if there is one. The server fills in the wording it offered, and refuses a version that is not current |
+| Input | Purpose, decision, address, place, action, and proof of the address if there is one. The browser sends back the version and locale it showed, never the words. The server refuses a version that is not current. Staff can turn a purpose off for someone, but never agree for them |
 | States | No record, `granted`, `withdrawn` |
 | Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional`, `person_erased`, `address_not_proved` |
-| Same answer again | Agreeing to new wording, or with a newer proof, adds a row. An exact repeat adds nothing |
+| Same answer again | Agreeing to new wording, or with a newer proof, adds a row. An exact repeat adds nothing. A withdrawal always adds a row |
 | Agreeing | Lifts the owner's own `unsubscribed` stops for that purpose, at every address. Never one on `optional`, a bounce, a complaint or an operator block |
-| Withdrawing | Always works, whatever the wording version. Adds the owner's own stop at that address. During an erasure it adds only the stop, by hash |
+| Withdrawing | Always works, whatever the wording version. A version that is not known is left out of the record. Adds the owner's own stop at that address. During an erasure it adds only the stop, by hash |
 | Crash | All or nothing |
 
 **Proof of the address.** Otherwise anyone could type someone's address into a form, sign
@@ -918,9 +919,11 @@ them up and undo their stop.
   code with `send_code`. It is a `contact_confirm` code, with the limits in
   [contract 030](030-auth-and-session-systems.md#flow-one-time-codes), and the time it was
   used is `address_proved_at`.
-- **Someone signed in** can agree without it. The product passes `email_verified_at`, or
+- **Someone signed in** can agree without it. The product sends optional mail only to an
+  address they have proved, or anyone could sign up someone else's. The product passes `email_verified_at`, or
   the time of a later emailed code they used, if there is one. It is needed only for
-  [coming back](#coming-back).
+  [coming back](#coming-back). A time later than the database's now is recorded as now, or
+  a fast clock would make it newer than a later stop.
 - **A public form** gives the same reply whether the address is new, agreed, stopped or
   deleted. Agreeing gives the same reply whether or not a stop exists.
 
@@ -928,10 +931,14 @@ Each optional purpose has one rule, chosen by the product: `needs_consent`, or
 `allowed_until_stopped` for a purpose the law lets it send without asking. For the
 second, no record means yes and `withdrawn` means no.
 
-**Imports** keep the original time, place, action and wording, and are marked `imported`.
-They need no new proof. An import adds nothing if its `import_key` is there, never lifts a
-stop, and adds one if the current answer is then `withdrawn`. One dated later than the
-import came from a wrong clock. The copy skips it and reports it for staff to settle.
+**Imports.** `import_choice` records a choice from an older system, in the product's own
+transaction. It keeps the original time, place, action and wording, and is marked `imported`.
+What is not known is left out or said to be unknown. It needs no new proof, adds nothing if
+the same choice is there under its `import_key`, never lifts a stop, and adds one if the current answer is then
+`withdrawn`. So each person's newest choice goes first. One dated later than now came from a
+wrong clock and is refused with `choice_in_future`, for staff to settle. A key that was used for another choice is refused with
+`choice_differs`, or a no could be lost without a sign. An old unsubscribe
+from everything is a stop, added with `suppress`.
 
 Cookie choices and acceptance of terms are not message consent and stay where they
 are. Permission to share data with another service is not message consent either.
@@ -1044,7 +1051,7 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// Whether this build can render this version. If not, another one will.
     fn has_template(&self, template: &Template) -> bool;
 
-    /// The same message must give the same content. Step 3 adds its links.
+    /// The same message must give the same content. Step 4 adds its links.
     async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent>;
 
     /// Is it still wanted, and at what address? Reads only; takes no lock.
@@ -1073,7 +1080,7 @@ pub struct Check { /* .. */ }
 
 /// Passed to `Delivery::start`.
 pub struct SendSettings { /* restore: RestoreNumber, build: Ready | Switch,
-    shutdown */ }
+    unsubscribe: Option<UnsubscribeSettings>, shutdown */ }
 
 /// A message in the product's old outbox: its key, purpose, person or address,
 /// time, how far it got, and the provider's ID if it was accepted.
@@ -1110,9 +1117,29 @@ impl Delivery {
     pub async fn send_code(&self, message: CodeMessage)
         -> DeliveryResult<CodeOutcome>; // Accepted | NotSent | Unknown
 
-    /// `ConsentChange` carries an optional `AddressProof`.
+    /// Store words exactly as shown. The same version never changes.
+    pub async fn publish_wording(&self, conn: &mut PgConnection,
+        wording: &Wording) -> DeliveryResult<()>;
+    pub async fn current_wording(&self, conn: &mut PgConnection, purpose: &str,
+        locale: &str) -> DeliveryResult<Option<Wording>>;
+    /// `ConsentChange` carries an optional `AddressProof`. Returns the old stops to
+    /// lift in the same transaction. The public reply never depends on them.
     pub async fn record_consent(&self, conn: &mut PgConnection,
-        change: ConsentChange) -> DeliveryResult<ConsentState>;
+        change: &ConsentChange) -> DeliveryResult<Released>;
+    /// A choice from an older system. Says whether it was new.
+    pub async fn import_choice(&self, conn: &mut PgConnection, old: &OldChoice)
+        -> DeliveryResult<bool>;
+    /// Every answer, newest first, with the words shown.
+    pub async fn consent_history(&self, conn: &mut PgConnection, who: &Recipient)
+        -> DeliveryResult<Vec<ConsentEntry>>;
+
+    /// In the transaction that claims an optional message, after the check.
+    pub async fn unsubscribe_link(&self, conn: &mut PgConnection, message: Uuid,
+        who: &Recipient, purpose: &str) -> DeliveryResult<UnsubscribeLink>;
+    /// For the page. Changes nothing.
+    pub async fn read_unsubscribe_link(&self, token: &str)
+        -> DeliveryResult<Unsubscribed>;
+    /// Only for a `POST` that `one_click` has checked.
     pub async fn unsubscribe(&self, token: &str) -> DeliveryResult<Unsubscribed>;
     pub async fn suppress(&self, conn: &mut PgConnection, stop: &Stop)
         -> DeliveryResult<()>;
@@ -1124,9 +1151,6 @@ impl Delivery {
     pub async fn release(&self, conn: &mut PgConnection, address: &EmailAddress,
         stop: Uuid, by: Uuid, reason: ReleaseReason, proof: Option<&AddressProof>)
         -> DeliveryResult<Released>;
-    /// Lifts the owner's own stop, until `record_consent` does it.
-    pub async fn agreed_again(&self, conn: &mut PgConnection, who: &Agreeing,
-        purpose: &str) -> DeliveryResult<Released>;
     /// In its own transaction. Answer 503 to an error.
     pub async fn record_event(&self, event: &ProviderEvent)
         -> DeliveryResult<EventResult>;
@@ -1199,7 +1223,8 @@ pub enum EraseKind {
 Purposes come from the registered list, and each constructor refuses one of the
 other kind, so a stored string cannot cross the line either. Job handlers, HTTP
 handlers and read functions for admin lists come with the crate. The product
-chooses paths and who may use them.
+chooses paths and who may use them. The one-click handler, `one_click`, needs the `axum`
+feature.
 
 **TypeScript:** generated request and reply types only. The unsubscribe page and
 preference switches are a button and a list, so there is nothing worth sharing.
@@ -1347,7 +1372,8 @@ What this shaped:
 
 Bad settings stop start-up. The address, dedupe and event secrets are
 [keys](#keys-deliveryhash_key). The token and click secrets are separate from those and
-from each other, and each has a current one and older ones that still verify.
+from each other. The click secret has a current one and older ones that still verify. The
+token secret needs no older ones, because tokens are looked up by hash.
 
 ## Build Steps
 
@@ -1449,10 +1475,10 @@ unfinished; old tables stay until step 6.
 | 1. Shapes and adapters (built) | `underlay-delivery` with every table, its stored words and the schema check. Key and address hashing, and the read-only key check. Adapter outcomes. Postmark adapter with lookup. Stream checks and the mail account guard | The migration, the guard, and the Postmark adapter if it uses one | Its own provider adapter |
 | 2a. Stops and events (built) | Locks, storing first keys, `promote_key` and `remove_key`, purpose list, suppression, copying stops both ways, checking and translating provider events, applying them, listing the provider's stops. Erasure, `forget_person` and export, for `Messages` and `Stops` | The three secrets, its purpose list, stops in both places, webhook checks, deletion and export | Its webhook checks |
 | 2b. Service mail (built) | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold, copying old sends, `finish_copy` and the way back | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
-| 3. Consent and unsubscribe | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
+| 3. Consent and unsubscribe (built) | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
-| 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | A last comparison of old and new tables | Old outbox, event, suppression, consent and delivery tables; double writes |
+| 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | A last comparison of old and new tables | Old outbox, event, suppression, consent and delivery tables; double writes |
 
 Notes:
 
@@ -1483,14 +1509,17 @@ Notes:
   suppression. Their messages have no row here, so the product keeps matching their
   provider events itself and calls `suppress`. `record_event` would keep each stop only as
   a hash, and close [the way back](#moving-without-losing-or-repeating).
+- **Step 3** has one build and nothing is copied both ways. No planned adopter has live data
+  (planner, 2026-12-23). A product with choices in an older system imports them before it
+  sends any optional mail.
+- **Step 3, optional mail.** The product still sends it. It asks `check_stops`, which now
+  answers `no_consent` too, and puts `unsubscribe_link` in the email. This build leaves an
+  optional message queued by step 4 alone, except to close it once it expires.
 - **Step 3, deletion.** Consent records go with the person unless the product sets a
   period. The stop is written first, so nothing waits on that choice.
-- **Step 3, copied consent.** Every past decision is copied in order with its time,
-  source and wording version. Where the exact words are not known, the wording row says
-  so. Nothing is filled in by guesswork. Old opt-outs become `withdrawn` records marked
-  `imported`.
-- **Step 3, old links.** Stored tokens are copied as hashes. A checker for old signed
-  tokens stays until the last one expires, even after step 6.
+- **Step 3, imported consent.** Where the exact words are not known, the record names none,
+  or a wording that says so. Nothing is filled in by guesswork. Old opt-outs become
+  `withdrawn` records marked `imported`, with their stop.
 - **Step 4.** A campaign started before Switch finishes in the old code. One is never
   split between the two. Audiences, approval, templates, rendering and admin screens
   stay in the product.

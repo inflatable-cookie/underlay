@@ -121,6 +121,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `StopCheck` gains `Held`. `underlay-email` gains
   `SmtpConfig::with_resend_refusing_duplicates`, off by default. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-2b-service-mail).
+- **Consent and unsubscribing (additive to the last release).** Step 3 of
+  [contract 061](../docs/knowledge/contracts/061-message-delivery-and-consent.md).
+  `Delivery` gains published wording, `record_consent`, `consent_history`, unsubscribe links
+  and `import_choice`, for choices from an older system. Its `axum` feature adds `one_click`, which
+  follows RFC 8058. Erasure and export cover consent and tokens. `check_stops` answers
+  `NoConsent` until someone has agreed. A product that already pins step 2a or 2b
+  must change: `agreed_again` and `EraseKind::ALL` are gone, and `SendSettings` and
+  `forget_person` take more. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery-step-3-consent-and-unsubscribe).
 - **Payment events, received and stored once (additive).** Step 1 of
   [contract 062](../docs/knowledge/contracts/062-payment-event-intake.md). The new
   `underlay-payments` crate holds the `payment` tables, a schema check, start-up checks
