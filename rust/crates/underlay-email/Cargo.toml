@@ -15,8 +15,18 @@ ses = [
   "dep:tracing",
   "dep:underlay-core",
   "underlay-core/aws",
+  # Checking that an event came from our own SNS topic.
+  "dep:base64",
+  "dep:reqwest",
+  "dep:rustls-pki-types",
+  "dep:rustls-webpki",
+  "dep:serde_json",
+  "dep:webpki-roots",
+  "dep:x509-parser",
 ]
-postmark = ["dep:reqwest", "dep:serde_json"]
+postmark = ["dep:base64", "dep:reqwest", "dep:serde_json", "dep:sha2", "dep:subtle"]
+# Resend's signed events. It sends through the SMTP adapter.
+resend = ["dep:base64", "dep:hmac", "dep:serde_json", "dep:sha2"]
 templates = ["tera"]
 config = ["dep:underlay-config"]
 
@@ -46,10 +56,21 @@ tracing = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
+# Checking events (optional)
+base64 = { workspace = true, optional = true }
+hmac = { version = "0.13", optional = true }
+rustls-pki-types = { version = "1", features = ["std"], optional = true }
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"], optional = true }
+sha2 = { workspace = true, optional = true }
+subtle = { version = "2.6", optional = true }
+webpki-roots = { version = "1", optional = true }
+x509-parser = { version = "0.18", optional = true }
+
 # Email templates (optional)
 tera = { version = "2", features = ["glob_fs"], optional = true }
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util", "time"] }
 tracing-subscriber = { workspace = true }
