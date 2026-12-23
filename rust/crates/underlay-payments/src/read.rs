@@ -24,13 +24,6 @@ use crate::{locks, LiveAccount, Payments};
 /// How often a read starts again because something changed under it.
 const ROUNDS: usize = 8;
 
-/// Whether an event belongs to a subscription, as far as we know.
-pub(crate) const OF_SUBSCRIPTION: &str = if HAS_SUBSCRIPTIONS {
-    "(subscription_id IS NOT NULL OR kind LIKE 'customer.subscription.%')"
-} else {
-    "kind LIKE 'customer.subscription.%'"
-};
-
 /// What to read, and why.
 pub(crate) struct Reading<'a> {
     pub account: &'a AccountName,
@@ -45,12 +38,6 @@ pub(crate) struct Reading<'a> {
     pub why: Why,
     /// Save what is read, and leave the product to be told later.
     pub skip_hook: bool,
-}
-
-pub(crate) enum Outcome {
-    Applied(Found),
-    /// It belongs to a subscription that old code still handles.
-    OldCode,
 }
 
 enum Applied {
@@ -73,26 +60,10 @@ impl Involved {
     }
 }
 
-/// The product's hook, for what it may be called about.
-pub(crate) struct Hooks<'a> {
-    pub payments: Option<&'a Product>,
-    pub subscriptions: Option<&'a Product>,
-}
-
-impl<'a> Hooks<'a> {
-    pub(crate) fn of(&self, payment: &Row) -> Option<&'a Product> {
-        if payment.is_subscriptions {
-            self.subscriptions
-        } else {
-            self.payments
-        }
-    }
-}
-
 impl Payments {
     /// Read, then apply, as often as it takes for nothing to have changed in
     /// between.
-    pub(crate) async fn read(&self, reading: &Reading<'_>) -> PaymentResult<Outcome> {
+    pub(crate) async fn read(&self, reading: &Reading<'_>) -> PaymentResult<Found> {
         let live = self.account(reading.account)?;
         self.confirm(live).await?;
         let mut set = Involved {
@@ -129,9 +100,6 @@ impl Payments {
             let involved = involved(&picture, &known);
             check_gone(&mut conn, live.id, &picture, &known).await?;
             drop(conn);
-            if self.has_old_subscriptions() && is_old_codes(&picture, &known, &involved) {
-                return Ok(Outcome::OldCode);
-            }
             let had = set.clone();
             set.extend(involved);
             if set != had {
@@ -141,31 +109,12 @@ impl Payments {
 
             // 3. Apply it, if nothing newer has been.
             match self.apply(reading, live, &picture, &tickets, started).await {
-                Ok(Applied::Done(found)) => return Ok(Outcome::Applied(found)),
+                Ok(Applied::Done(found)) => return Ok(found),
                 Ok(Applied::Changed) | Err(PaymentError::Busy) => {}
                 Err(error) => return Err(error),
             }
         }
         Err(PaymentError::Busy)
-    }
-
-    /// Is it about a subscription that old code looks after? This asks Stripe
-    /// for nothing about the subscription itself, so it can answer when we
-    /// cannot read that.
-    pub(crate) async fn is_for_old_code(&self, reading: &Reading<'_>) -> PaymentResult<bool> {
-        if !reading.seeds.subscriptions.is_empty() {
-            return Ok(true);
-        }
-        let live = self.account(reading.account)?;
-        let seeds = Seeds {
-            objects: reading.seeds.objects.clone(),
-            subscriptions: Vec::new(),
-        };
-        let is_live = live.mode == crate::Mode::Live;
-        let picture = Picture::gather(&live.stripe, is_live, seeds, false).await?;
-        let mut conn = self.inner.pool.acquire().await?;
-        let known = know(&mut conn, live.id, &picture).await?;
-        Ok(is_old_codes(&picture, &known, &involved(&picture, &known)))
     }
 
     async fn take_tickets(
@@ -208,10 +157,9 @@ impl Payments {
     ) -> PaymentResult<Applied> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
-        let hooks = self.hooks(&mut tx, live.id).await?;
+        let hook = self.hook(&mut tx, live.id).await?;
         if let Some((event, _)) = &reading.event {
-            let hook_on = hooks.payments.is_some() || hooks.subscriptions.is_some();
-            if !is_waiting(&mut tx, *event, hook_on).await? {
+            if !is_waiting(&mut tx, *event, hook.is_some()).await? {
                 return Ok(Applied::Done(Found::default()));
             }
         }
@@ -343,8 +291,6 @@ impl Payments {
             let is_lost = is_unmatched && has_no_row(&mut tx, "subscription", &named).await?;
             row.set_flag(Attention::Unmatched, is_unmatched);
             row.set_flag(Attention::LostRow, is_lost);
-            let is_second = subscriptions::has_twin(&mut tx, row).await?;
-            row.set_flag(Attention::PaidTwice, is_second);
             row.applied_ticket = tickets.get(id).copied().unwrap_or(1);
             row.applied_read_at = Some(started);
             if !subs_before.contains_key(id) {
@@ -388,43 +334,43 @@ impl Payments {
             subscriptions::save(&mut tx, row).await?;
         }
 
-        for (id, row) in &mut now {
-            let Some(product) = hooks.of(row) else {
-                continue;
+        if let Some(product) = hook.filter(|_| !reading.skip_hook) {
+            let why = |is_first| if is_first { Why::Takeover } else { reading.why };
+            let is_first = |told, version, flags: &[Attention]| {
+                told < version && !flags.contains(&Attention::NotTold)
             };
-            if reading.skip_hook {
-                if row.told_version < row.version {
-                    row.set_flag(Attention::NotTold, true);
-                    rows::save(&mut tx, row).await?;
-                }
-                continue;
+            for (id, row) in &mut now {
+                let is_first = (before.get(id))
+                    .is_some_and(|old| is_first(old.told_version, old.version, &old.view.flags));
+                self.tell(&mut tx, live, product, row, why(is_first))
+                    .await?;
             }
-            let is_first = (before.get(id)).is_some_and(|old| {
-                old.told_version < old.version && !old.view.flags.contains(&Attention::NotTold)
-            });
-            let why = if is_first { Why::Takeover } else { reading.why };
-            self.tell(&mut tx, live, product, row, why).await?;
-        }
-        for (id, row) in &mut subs {
-            let Some(product) = hooks.subscriptions else {
-                continue;
-            };
-            if reading.skip_hook {
-                if row.told_version < row.version {
-                    row.set_flag(Attention::NotTold, true);
-                    subscriptions::save(&mut tx, row).await?;
-                }
-                continue;
+            for (id, row) in &mut subs {
+                let is_first = (subs_before.get(id))
+                    .is_some_and(|old| is_first(old.told_version, old.version, &old.view.flags));
+                let latest = row.latest.and_then(|id| now.get(&id));
+                self.tell_subscription(&mut tx, live, product, row, latest, why(is_first))
+                    .await?;
             }
-            let is_first = (subs_before.get(id)).is_some_and(|old| {
-                old.told_version < old.version && !old.view.flags.contains(&Attention::NotTold)
-            });
-            let why = if is_first { Why::Takeover } else { reading.why };
-            let latest = row.latest.and_then(|id| now.get(&id));
-            self.tell_subscription(&mut tx, live, product, row, latest, why)
-                .await?;
+        } else if hook.is_some() {
+            for row in now
+                .values_mut()
+                .filter(|row| row.told_version < row.version)
+            {
+                row.set_flag(Attention::NotTold, true);
+                rows::save(&mut tx, row).await?;
+            }
+            for row in subs
+                .values_mut()
+                .filter(|row| row.told_version < row.version)
+            {
+                row.set_flag(Attention::NotTold, true);
+                subscriptions::save(&mut tx, row).await?;
+            }
         }
 
+        let hook_on = hook.is_some();
+        let waits = !hook_on && self.switched().is_some();
         let mut settled = HashSet::new();
         for (id, objects) in &objects {
             let covered = objects.iter().flat_map(|object| picture.covered(object));
@@ -436,8 +382,8 @@ impl Payments {
                 started,
                 payment: Some(row),
                 subscription: of,
-                hook_on: hooks.of(row).is_some(),
-                waits: hooks.of(row).is_none() && self.switched().is_some(),
+                hook_on,
+                waits,
             };
             let ids = settling.settle(&mut tx, live.id, covered.collect()).await?;
             settled.extend(ids);
@@ -447,16 +393,14 @@ impl Payments {
                 started,
                 payment: None,
                 subscription: Some(row),
-                hook_on: hooks.subscriptions.is_some(),
-                waits: hooks.subscriptions.is_none() && self.switched().is_some(),
+                hook_on,
+                waits,
             };
             let covered = picture.covered_by_subscription(*id, row.view.provider_id.as_deref());
             settled.extend(settling.settle(&mut tx, live.id, covered).await?);
         }
         if let Some((event, _)) = &reading.event {
             if !settled.contains(event) {
-                let hook_on = hooks.payments.is_some();
-                let waits = !hook_on && self.switched().is_some();
                 settle_without_payment(&mut tx, *event, hook_on, waits).await?;
             }
         }
@@ -509,30 +453,24 @@ impl Payments {
 
     /// The product's hook, while it may be called. In Switch it stays off until
     /// every event that old code finished has been read, or staff accept that
-    /// it was not. What belongs to a subscription moves in a step of its own.
-    pub(crate) async fn hooks(
+    /// it was not.
+    pub(crate) async fn hook(
         &self,
         conn: &mut PgConnection,
         account: Uuid,
-    ) -> PaymentResult<Hooks<'_>> {
+    ) -> PaymentResult<Option<&Product>> {
         let Some(product) = self.switched() else {
-            return Ok(Hooks {
-                payments: None,
-                subscriptions: None,
-            });
+            return Ok(None);
         };
-        let payments = (!is_any(conn, account, UNREAD).await?).then_some(product);
-        let subscriptions = if product.old_subscriptions {
-            None
-        } else if self.takes_subscriptions() {
-            (!is_any(conn, account, UNREAD_BY_ALL).await?).then_some(product)
-        } else {
-            payments
-        };
-        Ok(Hooks {
-            payments,
-            subscriptions,
-        })
+        let unread: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM payment.provider_event
+                 WHERE account_id = $1 AND {})",
+            self.unread()
+        )))
+        .bind(account)
+        .fetch_one(conn)
+        .await?;
+        Ok((!unread).then_some(product))
     }
 
     /// Call the hook if it is behind, and write down what it said.
@@ -638,24 +576,6 @@ async fn events_are_told(conn: &mut PgConnection, column: &str, id: Uuid) -> Pay
     Ok(())
 }
 
-async fn is_any(conn: &mut PgConnection, account: Uuid, events: &str) -> PaymentResult<bool> {
-    let is_any = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM payment.provider_event WHERE account_id = $1 AND {events})"
-    )));
-    Ok(is_any.bind(account).fetch_one(conn).await?)
-}
-
-/// Finished by old code, and not in our rows. One found to be about a
-/// subscription says so in its reason, with why we could not read it after that.
-pub(crate) const UNREAD: &str = "status = 'applied' AND settled_at IS NULL
-     AND object_id IS NOT NULL AND kind NOT LIKE 'customer.subscription.%'
-     AND coalesce(reason, '') <> 'accepted'
-     AND NOT starts_with(coalesce(reason, ''), 'old_code')";
-
-/// The same, with those about subscriptions.
-pub(crate) const UNREAD_BY_ALL: &str = "status = 'applied' AND settled_at IS NULL
-     AND object_id IS NOT NULL AND coalesce(reason, '') <> 'accepted'";
-
 /// Lock the event. False means that nothing is left to do for it.
 async fn is_waiting(conn: &mut PgConnection, event: EventId, hook_on: bool) -> PaymentResult<bool> {
     let row: Option<(String, bool)> = sqlx::query_as(
@@ -693,17 +613,10 @@ async fn know(conn: &mut PgConnection, account: Uuid, picture: &Picture) -> Paym
     .bind(links.values().copied().collect::<Vec<_>>())
     .fetch_all(&mut *conn)
     .await?;
-    let subscriptions_own: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM payment.payment WHERE id = ANY($1) AND purpose = 'subscription'",
-    )
-    .bind(&own)
-    .fetch_all(&mut *conn)
-    .await?;
     let mut known = Known {
         links,
         named: named.into_iter().collect(),
         invoiced: invoiced.into_iter().collect(),
-        subscriptions_own: subscriptions_own.into_iter().collect(),
         ..Known::default()
     };
     if picture.takes_subscriptions {
@@ -753,13 +666,6 @@ fn involved(picture: &Picture, known: &Known) -> Involved {
         subscriptions,
         payments,
     }
-}
-
-fn is_old_codes(picture: &Picture, known: &Known, involved: &Involved) -> bool {
-    picture.has_subscription()
-        && picture.subscriptions.is_empty()
-        && involved.subscriptions.is_empty()
-        && involved.payments.is_subset(&known.subscriptions_own)
 }
 
 fn home_of(picture: &Picture, object: &StripeObject, known: &Known) -> Option<Uuid> {
@@ -844,8 +750,7 @@ struct Settling<'a> {
     payment: Option<&'a Row>,
     subscription: Option<&'a SubscriptionRow>,
     hook_on: bool,
-    /// The hook is about to come on, or old code is about to be given the event,
-    /// so one nobody finished keeps its job, or gets one.
+    /// The hook is about to come on, so events nobody finished keep their job.
     waits: bool,
 }
 
@@ -867,12 +772,10 @@ impl Settling<'_> {
             "UPDATE payment.provider_event SET
                  settled_at = coalesce(settled_at, now()),
                  payment_id = $3, {}
-                 status = CASE WHEN $5 AND $6 THEN 'applied' WHEN $5 THEN 'stuck'
-                     WHEN $7 AND status = 'stuck' THEN 'received' ELSE status END,
+                 status = CASE WHEN NOT $5 THEN status WHEN $6 THEN 'applied' ELSE 'stuck' END,
                  reason = CASE WHEN $5 AND $6 THEN NULL WHEN $5 THEN 'hook_failed'
                      WHEN status = 'stuck' THEN reason END,
-                 next_attempt_at = CASE WHEN $7 AND status = 'received' THEN next_attempt_at
-                     WHEN $7 AND status = 'stuck' THEN now() END,
+                 next_attempt_at = CASE WHEN $7 AND status = 'received' THEN next_attempt_at END,
                  updated_at = now()
              WHERE id IN (SELECT id FROM payment.provider_event
                  WHERE account_id = $1 AND object_id = ANY($2) AND received_at <= $4
@@ -911,11 +814,9 @@ async fn settle_without_payment(
     sqlx::query(
         "UPDATE payment.provider_event SET
              settled_at = coalesce(settled_at, now()),
-             status = CASE WHEN $2 THEN 'applied' WHEN $3 AND status = 'stuck' THEN 'received'
-                 ELSE status END,
+             status = CASE WHEN $2 THEN 'applied' ELSE status END,
              reason = CASE WHEN $2 OR status <> 'stuck' THEN 'no_payment' ELSE reason END,
-             next_attempt_at = CASE WHEN $3 AND status = 'received' THEN next_attempt_at
-                 WHEN $3 AND status = 'stuck' THEN now() END,
+             next_attempt_at = CASE WHEN $3 AND status = 'received' THEN next_attempt_at END,
              updated_at = now()
          WHERE id = $1",
     )

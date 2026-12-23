@@ -313,7 +313,7 @@ Only with the `subscriptions` feature, from step 3.
 
 | Column | Type | Null | Notes |
 | --- | --- | --- | --- |
-| `id`, `account_id`, `source`, `record_kind`, `record_id`, `purpose`, `person_id`, `erasure_id`, `attention`, `asked_at`, tickets, `applied_read_at`, versions | | | As for a payment, with the same `CHECK`s on them |
+| `id`, `account_id`, `source`, `record_kind`, `record_id`, `purpose`, `person_id`, `erasure_id`, `attention`, `asked_at`, tickets, `applied_read_at`, versions | | | As for a payment, with the same `CHECK`s on them. `source` is never `import` |
 | `provider_subscription_id` | `TEXT` | Yes | Null until Stripe has made it. Unique with `account_id` |
 | `status` | `TEXT` | No | `expected`, `never_started`, or Stripe's own word: `trialing`, `active`, `past_due`, `unpaid`, `paused`, `incomplete`, `incomplete_expired`, `canceled` |
 | `collection_method` | `TEXT` | Yes | `charge_automatically` or `send_invoice` |
@@ -508,7 +508,7 @@ Each applied read works the flags out again, so a fixed one goes by itself.
 | `lost_row` | Unmatched, but Stripe's object carries an ID of ours. See [Left over](#left-over) |
 | `amount_differs` | Paid, but for less than is owed, or `ended` with money taken |
 | `currency_differs` | Paid, refunded or disputed in another currency |
-| `paid_twice` | More kept than is owed, or another payment for the same record and purpose is also paid and still kept. Not counted: `asks_again` payments, and a subscription's own. On a subscription: the record has another that is not over |
+| `paid_twice` | More kept than is owed, or another payment for the same record and purpose is also paid and still kept. Not counted: `asks_again` payments, and a subscription's own. |
 | `still_open` | Paid, but another of its Stripe objects could still take money. The product should end it |
 | `goes_backwards` | Stripe shows less than a final state allows, such as a paid invoice that is open again |
 | `credit_note` | See [above](#money-taken) |
@@ -748,6 +748,7 @@ it has been asked for. One whose checkout can no longer be used becomes `never_s
 
 The subscription's ID goes in the `metadata` of the checkout and, through `subscription_data`, of
 the subscription. If one ask makes two subscriptions, the second is stored as unmatched and alerts.
+So is one that carries no ID of ours. Staff give it a record with `match_subscription`.
 
 Money asked for this way always has a row waiting for it.
 
@@ -1011,11 +1012,9 @@ While `is_held` it sends none.
   person and expected fields, and only if the record is the same or was empty.
 - A live one counts as [asked for](#words-used-here), so nobody is asked again without looking.
 - It never changes what Stripe has told us, and never fills in a person who was cleared.
-- Every imported payment that is live, recent, refunded or disputed, and every subscription, is
-  then read from Stripe. The read wins. Until it is read, a subscription counts as not over,
-  whatever the product says: one that Stripe still charges for must stop a second, and a deletion.
-- If a subscription we asked for is imported before we hear that it started, the import keeps it and
-  the asked-for row becomes `never_started`.
+- Every imported payment that is live, recent, refunded or disputed is then read from Stripe. The
+  read wins.
+- There is no import for subscriptions. See [Moving](#moving-without-losing-or-repeating).
 
 ## The Seam
 
@@ -1174,7 +1173,7 @@ retires one even so, for an account that was closed at Stripe and can no longer 
 
 The same calls for a subscription come with the feature: `expect_subscription`,
 `may_ask_subscription`, `find_asked_subscription`, `cancel_expected_subscription`,
-`lock_subscriptions`, `import_subscription`, `list_subscriptions` and
+`lock_subscriptions`, `list_subscriptions` and
 [support's three](#replay-by-support). `SubscriptionView` holds the ID, Stripe's ID, account,
 record, person, status, items, `collection_method`, `latest_payment` (a whole `PaymentView`, so
 `is_settled()`, `owed()` and `kept()` work on it), `earlier_unpaid`, `cancel_at`, `ended_at` and
@@ -1233,7 +1232,7 @@ What this shaped:
 | Setting | Default | Limits |
 | --- | --- | --- |
 | Account must be | None. The product must choose | `must_be_test` or `must_be_live`. [Live-account guard](#start-up) |
-| Stage | None. The product must choose | `Receive`, `Ready` or `Switch`, with the hook and old handler from Ready on. `old_subscriptions` beside them says who looks after subscriptions. See [Moving](#moving-without-losing-or-repeating) |
+| Stage | None. The product must choose | `Receive`, `Ready` or `Switch`, with the hook and old handler from Ready on. See [Moving](#moving-without-losing-or-repeating) |
 | Restore number | 0 | The same one as [contract 061](061-message-delivery-and-consent.md#settings). Raised at every [restore](#restore-a-backup) |
 | Kinds only the product handles | None | A list of event kinds, none of them Underlay's. They stay with [the product's handler](#while-old-code-finishes-events) |
 | Stripe call time | 10 seconds | Under half the job lease |
@@ -1263,7 +1262,7 @@ events with personal details replaced. A hosted test environment is not needed.
 
 ### Moving without losing or repeating
 
-Steps 2 and 3 are adopted in two builds:
+Step 2 is adopted in two builds:
 
 1. **Ready.** Imports old rows. The product calls `expect`, `may_ask` and `attach`, and their
    refusals count. Underlay reads and records beside the old code, but the hook is off. The old
@@ -1272,21 +1271,11 @@ Steps 2 and 3 are adopted in two builds:
    hook on. Every row whose `told_version` is behind is told once, with `why:
    Takeover`. The old handler no longer runs for what this step moves.
 
-**A step moves only its own part.** In step 3, Ready and Switch cover what belongs to a
-subscription. Everything step 2 moved keeps its job and its hook. A refund can be either, so shared
-kinds go through the job, which finds out.
-
-**There is no stage of its own for step 3.** The account stays in `Switch`, and `old_subscriptions`
-says where subscriptions are:
-
-| Feature | `old_subscriptions` | Subscriptions |
-| --- | --- | --- |
-| Off | On | Step 2. The old code has them, and we record nothing |
-| On | On | Step 3's Ready. We record them too, and their hook is off |
-| On | Off | Step 3's Switch. Their hook is on once nothing is unread, and the old handler no longer runs for them |
-
-A payment that belongs to a subscription is told through `payment_changed` as well, from step 3's
-Switch on. That is how a product hears of a refund on an earlier renewal.
+**Subscriptions do not move.** No product that will adopt them has any to bring over, so step 3 has
+no stage of its own, no import and no way back to old code. Once the feature is on, a subscription
+and its payments are read, recorded and told exactly as a payment is. A product turns the feature on
+before it sells one. A payment that belongs to a subscription is told through `payment_changed` as
+well. That is how a product hears of a refund on an earlier renewal.
 
 **Two answers for each event.** In Ready the old code finishes events, as in
 [step 1](#while-old-code-finishes-events), and that sets `status`. Our read is a separate job
@@ -1309,28 +1298,11 @@ that a refund took away.
 | An old row that differs from Stripe | The import reads Stripe, and the hook is told what is true |
 | Event resent after the switch | The event row is already there |
 
-**Who owns an event** depends on what its payment is for, found by reading Stripe, not on
-its kind. Refunds, disputes and payment intents can all belong to a subscription. Until
-step 3, in a product that has old subscription code to move, those stay with it. (A
-product without any records them as unmatched.) Our read finds the subscription, sets the
-event's `reason` to `old_code`, and records nothing else. In step 2's Switch the job then
-fetches the event from Stripe by its ID and runs the old handler with it, using
-`claim_event` and `finish_event`. Step 3's Ready does the same, and also reads them for
-itself. If we cannot read the subscription, the old handler still gets the event at once, and only
-our own read is tried again. Step 2's gate skips events marked `old_code`. Step 3's does not, so
-each is read before its hook is on.
-
-**An event the old code gave up on** is finished by Switch once our rows include it. Otherwise going
-back would give the old code old news.
-
 **The way back** from Switch is to redeploy Ready. Until step 5 the hook also writes the
 rows the old code reads, so the old code sees everything that was applied. Ready fetches
 any event still `received` or `stuck` from Stripe by its ID and gives it to the old code. Never
 go from Switch straight to the previous build. Going from Ready to the previous build is
-safe once no event is `received` or `stuck`. A command reports that. From step 3's Ready, that
-means this build or a later one with the feature off, not the older pin. `forget_person` still
-clears the subscription rows there, but cannot tell which are live, so the product checks that
-itself, as in step 2. An export leaves them out. Never go back past step 1
+safe once no event is `received` or `stuck`. A command reports that. Never go back past step 1
 once a Ready build has run, because those events would never reach our table.
 
 ### Invoice gate
@@ -1346,12 +1318,15 @@ once a Ready build has run, because those events would never reach our table.
 uses customer credit may not start step 2's Switch** until recorded replies for all four, with
 personal details replaced, are in Underlay's tests and pass. An app that uses none of these may.
 
+**An app that takes no real money yet** may start Switch before then. It may not take real money
+until the replies it needs are in the tests and pass.
+
 **For step 3,** everything about subscriptions rests on it: the first payment, a renewal, a failed
-one, a plan change and a cancellation. **No app may start step 3's Switch** until recorded replies
-for those pass too, and the four above if its subscriptions can meet them. A plan change that leaves
-the customer in credit is one that can. The replies must also show what `latest_invoice` and each
-line's `parent` and period are after a change of interval, and after a renewal is made void and
-billed again.
+one, a plan change and a cancellation. **No app may take real money for a subscription** until
+recorded replies for those pass too, and the four above if its subscriptions can meet them. A plan
+change that leaves the customer in credit is one that can. The replies must also show what
+`latest_invoice` and each line's `parent` and period are after a change of interval, and after a
+renewal is made void and billed again.
 
 The planner gets the replies from an empty Stripe sandbox. That is not left to the first app to
 adopt the step. A follow-up Underlay task turns them into tests and fixes any difference. Until
@@ -1367,10 +1342,10 @@ app must also count what it plans to sell, which no report shows.
 | Step | Underlay adds | A product adopts | A product deletes |
 | --- | --- | --- | --- |
 | 1. Receive (built) | `underlay-payments` with base tables, types and schema check. Signature, account and mode checks, start-up checks, proving a secret, event store and staff list | The migration, `receive` in front of its old handler with `claim_event` and `finish_event`, the live-account guard | Its signature code, test signer and key checks |
-| 2. Payments (built) | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. Import, `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events, except for subscriptions |
-| 3. Subscriptions (built) | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Its subscription handling and state machine, with their payments, refunds and disputes |
+| 2. Payments (built) | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. Import, `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events |
+| 3. Subscriptions (built) | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Nothing: old subscriptions [do not move](#moving-without-losing-or-repeating) |
 | 4. Catch up | Hourly catch-up, long-gap read, what is left over, and the holds for a missing event and an old marker | The schedule, and the restore runbook | Its own sync or repair jobs for payment state |
-| 5. Clean up | Clean-up of old events and payments | A last comparison, and the keep period | Old event, receipt, dispute and subscription state tables. Double writes |
+| 5. Clean up | Clean-up of old events and payments | A last comparison, and the keep period | Old event, receipt and dispute state tables. Double writes |
 
 Notes:
 
@@ -1388,8 +1363,9 @@ Notes:
 - **Step 2, Switch.** Not for an app the [invoice gate](#invoice-gate) stops.
 - **Step 2, deletion.** The product calls `forget_person` from Ready on, beside clearing its
   old tables, and before anything in contract 061.
-- **Step 3, Switch.** Waits for the [invoice gate](#invoice-gate).
-- **Step 3.** Grace periods, reminders and access move behind the hook unchanged.
+- **Step 3** has one build, in Switch. Selling for real money waits for the
+  [invoice gate](#invoice-gate). Grace periods, reminders and access stay with the product, behind
+  the hook.
 - **Step 4** only adds events and reads, so it has one build. Way back: turn off the
   schedule and go back to the step 3 build, which has no hold for an old marker. A held account
   must be released first.
@@ -1399,7 +1375,7 @@ Notes:
 - A record never ships without its clearing and export.
 - The product without subscriptions adopts each step first.
 
-Steps 2 and 3 carry the most risk. Ship each Switch alone, not beside another change to
+Steps 2 and 3 carry the most risk. Ship each alone, not beside another change to
 payments.
 
 **Watch after each step:** events by status, applied events with no `settled_at`, age of the
@@ -1517,7 +1493,6 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - two open invoices for one subscription
 - `active` with an unpaid first invoice and with a bank payment in progress: not settled
 - two tabs ask for one subscription: one is made
-- a refunded subscription payment between steps 2 and 3 reaches the old code, once
 
 **Deletion and shape**
 
@@ -1530,7 +1505,7 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - without the `subscriptions` feature, no subscription table, setting or hook exists
 - the three apps above as test products
 
-For each product, and for steps 2 and 3: fill the old build's database, go to Ready, to
+For each product, and for step 2: fill the old build's database, go to Ready, to
 Switch, back to Ready, to Switch again, then back to Ready and the previous build, with
 events waiting at every stage. Each must be applied once, and each email sent once. Include
 these two, each with a refund that must still count at the next Switch:
@@ -1538,8 +1513,7 @@ these two, each with a refund that must still count at the next Switch:
 - in Ready, the old code applies the refund and our read fails for good
 - from Ready back to the previous build, a refund there, then forward again
 
-Include an event `stuck` in Switch that the old code then finishes in Ready, and in step 3's Ready a
-one-off refund that still reaches the product.
+Include an event `stuck` in Switch that the old code then finishes in Ready.
 
 ## Security Review
 
@@ -1553,8 +1527,7 @@ checks step 2's change before it is merged: the read ticket, the lock order with
 the same transaction, the applying transaction, one live payment for each record, the ask key,
 moved objects, what is settled and kept, and `settled_at` through a move.
 Step 3's change is checked in the same way before it is merged: the latest payment and what is
-unpaid beside it, which side applies each event, one live subscription for each record, and
-clearing a person.
+unpaid beside it, one live subscription for each record, and clearing a person.
 
 **Review B, after step 4 and before step 5 and full launch.** On the local stack:
 

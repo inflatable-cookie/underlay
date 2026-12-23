@@ -15,7 +15,7 @@ fn seconds(time: Option<chrono::DateTime<chrono::Utc>>) -> Option<i64> {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn joining_gives_access_and_says_what_was_bought() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     // Every list comes in pages of one.
     shop.stripe.set_page(1);
     let ann = shop.invite("ann", None).await;
@@ -186,7 +186,7 @@ fn result(view: &SubscriptionView, name: &str) -> String {
 }
 
 async fn check(name: &str, story: Story) {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let (history, has_access) = story(&Member::stranger("x"));
     let length = history.len();
     let mut runs: Vec<(Vec<usize>, bool)> = vec![((0..length).collect(), true)];
@@ -278,7 +278,7 @@ mod in_any_order {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_renewal_that_is_not_kept_never_looks_paid() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     ann.pays(&shop, 1);
     shop.happen("invoice.paid", ann.bill("paid", 1)).await;
@@ -336,7 +336,7 @@ async fn a_renewal_that_is_not_kept_never_looks_paid() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_earlier_invoice_for_the_same_time_still_counts_by_published_description() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     // The renewal is not paid, and then a small change is.
     let change = |total: i64| {
@@ -426,7 +426,7 @@ async fn billed(
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_change_that_nobody_paid_for_takes_nothing_away() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     let month = (starts(0), starts(1));
     let change = |status| ("in_up", status, "subscription_update");
@@ -461,7 +461,7 @@ async fn a_change_that_nobody_paid_for_takes_nothing_away() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn money_back_for_a_plan_they_left_is_not_about_the_new_one() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     for (name, old, new) in [("ann", 12, 1), ("bob", 1, 12)] {
         let member = shop.join(name).await;
         let part = 86_400 * 3;
@@ -493,7 +493,7 @@ async fn money_back_for_a_plan_they_left_is_not_about_the_new_one() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_change_that_fails_hides_nothing_that_was_paid_before() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.invite("ann", None).await;
     let month = (starts(0), starts(1));
     let waits = json!({ "pending_update": { "expires_at": starts(1) } });
@@ -518,7 +518,7 @@ async fn a_change_that_fails_hides_nothing_that_was_paid_before() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_void_move_to_a_year_is_not_forgotten() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     let year = (starts(1), starts(13));
     for (bill, access) in [
@@ -537,7 +537,7 @@ async fn a_void_move_to_a_year_is_not_forgotten() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn leaving_a_plan_they_owe_for_is_not_paying_for_it() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     let year = ("in_year", "open", "subscription_cycle");
     billed(&shop, &ann, year, (starts(1), starts(13)), json!({})).await;
@@ -565,7 +565,7 @@ async fn leaving_a_plan_they_owe_for_is_not_paying_for_it() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_void_renewal_is_unpaid_until_another_replaces_it() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     shop.happen("invoice.voided", ann.bill("void", 1)).await;
     let small = with(
@@ -627,7 +627,7 @@ async fn a_void_renewal_is_unpaid_until_another_replaces_it() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_not_billed_yet_owes_nothing() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.invite("ann", None).await;
     for (status, access) in [("incomplete", false), ("active", true)] {
         let none = json!({ "latest_invoice": null });
@@ -649,7 +649,7 @@ async fn one_not_billed_yet_owes_nothing() {
     shop.close().await;
 }
 
-/// An import is of one we have heard nothing about, so all that counts is read.
+/// We hear of one only after a renewal that failed. All that counts is read.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_unpaid_renewal_from_before_we_knew_it_counts() {
@@ -685,7 +685,7 @@ async fn an_unpaid_renewal_from_before_we_knew_it_counts() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_paused_one_is_not_paid_up() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     for (status, access) in [("paused", false), ("active", true)] {
         shop.happen("customer.subscription.updated", ann.plan(status, 0))
@@ -702,7 +702,7 @@ async fn a_paused_one_is_not_paid_up() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_invoice_too_small_to_charge_by_published_description() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     let small = json!({ "total": 20, "starting_balance": 0, "ending_balance": 20 });
     shop.stripe.put(ann.plan("active", 1));
@@ -732,7 +732,7 @@ async fn an_invoice_too_small_to_charge_by_published_description() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn active_is_not_paid_by_published_description() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.invite("ann", None).await;
     shop.stripe.put(ann.checked_out());
     shop.stripe
@@ -763,7 +763,7 @@ async fn active_is_not_paid_by_published_description() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn when_it_will_end_is_worked_out_by_published_description() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     for (change, ends) in [
         (json!({ "cancel_at_period_end": true }), Some(starts(1))),
@@ -786,7 +786,7 @@ async fn when_it_will_end_is_worked_out_by_published_description() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_new_word_or_a_step_back_gives_nothing() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     for word in ["a_new_word", "never_started", "expected"] {
         shop.happen("customer.subscription.updated", ann.plan(word, 0))
@@ -817,7 +817,7 @@ async fn a_new_word_or_a_step_back_gives_nothing() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_that_nobody_knows_is_kept_and_matched_later() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = Member::stranger("ann");
     ann.joined(&shop).await;
     let found = shop.subs().await.remove(0);
@@ -871,7 +871,7 @@ async fn one_that_nobody_knows_is_kept_and_matched_later() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_payment_the_product_asked_for_keeps_its_record() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     let mut new = super::shop::expected("o1", PRICE);
     new.record = super::shop::order("o1");

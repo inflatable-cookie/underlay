@@ -27,7 +27,7 @@ mod start;
 #[cfg(feature = "subscriptions")]
 mod subscribing_by_published_description;
 #[cfg(feature = "subscriptions")]
-mod subscription_moves_by_published_description;
+mod subscription_races_by_published_description;
 #[cfg(feature = "subscriptions")]
 mod subscriptions_by_published_description;
 #[cfg(feature = "axum")]
@@ -100,7 +100,6 @@ fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
         restore_number: RestoreNumber::default(),
         product_kinds: vec!["payout.paid".into()],
         audit: AuditTable::parse("product.audit_log").unwrap(),
-        is_previous_build: false,
     }
 }
 

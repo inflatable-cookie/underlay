@@ -95,13 +95,9 @@ impl SubscriptionRow {
         status.as_str().clone_into(&mut self.word);
     }
 
-    /// Could it still charge someone? What a product believes of an import proves
-    /// nothing until we have asked Stripe.
+    /// Could it still charge someone?
     pub(crate) fn is_live(&self) -> bool {
-        let is_unread = self.source == PaymentSource::Import
-            && self.applied_ticket == 0
-            && self.view.ended_at.is_none();
-        is_unread || !self.view.status.is_final()
+        !self.view.status.is_final()
     }
 
     /// Could someone already be able to start it? A held account may have
@@ -131,9 +127,7 @@ impl SubscriptionRow {
     pub(crate) fn is_news(&self, old: Option<&Self>, before: &Rows, now: &Rows) -> bool {
         let version = |rows: &Rows| Some(rows.get(&self.latest?)?.version);
         old.is_none_or(|old| {
-            old.told_facts() != self.told_facts()
-                || version(before) != version(now)
-                || (old.version == 0 && old.source == PaymentSource::Import)
+            old.told_facts() != self.told_facts() || version(before) != version(now)
         })
     }
 
@@ -458,7 +452,7 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &
     let read = (row.view.provider_id.as_ref()).and_then(|id| picture.subscriptions.get(id));
     let Some(read) = read else {
         // Only its checkout can say anything, or that another row has what it
-        // was for: an import can be first.
+        // was for: we can hear of it before its checkout says what it made.
         let expired = |session: &&Session| session.status == "expired";
         let mut starts = picture.starts_of(row.view.id.0).peekable();
         let is_over = if starts.peek().is_some() {
@@ -533,29 +527,4 @@ fn unknown_word(word: &str) -> String {
     } else {
         SubscriptionStatus::Unknown.as_str().to_owned()
     }
-}
-
-/// Does the record have another that Stripe has made and that is not over? Then
-/// someone may be paying for both.
-pub(crate) async fn has_twin(
-    conn: &mut PgConnection,
-    row: &SubscriptionRow,
-) -> PaymentResult<bool> {
-    let (Some(record), Some(_), true) = (&row.view.record, &row.view.provider_id, row.is_live())
-    else {
-        return Ok(false);
-    };
-    let has_twin = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM payment.subscription
-             WHERE record_kind = $1 AND record_id = $2 AND purpose = $3 AND id <> $4
-                 AND provider_subscription_id IS NOT NULL
-                 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started'))",
-    );
-    Ok(has_twin
-        .bind(record.kind())
-        .bind(record.id())
-        .bind(record.purpose())
-        .bind(row.view.id)
-        .fetch_one(conn)
-        .await?)
 }

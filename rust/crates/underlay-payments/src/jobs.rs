@@ -17,7 +17,7 @@ use crate::alerts::PaymentProblem;
 use crate::error::{PaymentError, PaymentResult};
 use crate::picture;
 use crate::picture::Seeds;
-use crate::read::{Outcome, Reading, OF_SUBSCRIPTION};
+use crate::read::Reading;
 use crate::receive::{kind_is_subscription, EventId, StoredEvent};
 use crate::rows;
 use crate::settings::AccountName;
@@ -97,19 +97,6 @@ pub(crate) async fn queue_read(conn: &mut PgConnection, payment: PaymentId) -> P
     queue(conn, PAYMENT, &job, None).await
 }
 
-#[cfg(feature = "subscriptions")]
-pub(crate) async fn queue_subscription(
-    conn: &mut PgConnection,
-    subscription: SubscriptionId,
-) -> PaymentResult<()> {
-    let job = PaymentJob {
-        payment: subscription.0,
-        read: true,
-        is_subscription: true,
-    };
-    queue(conn, PAYMENT, &job, None).await
-}
-
 /// The schedule the product must run from [`Stage::Ready`](crate::Stage::Ready) on. It picks up
 /// whatever a crash left without a job, and hands events back to old code.
 pub fn sweep_task() -> ScheduledTaskDefinition {
@@ -125,62 +112,31 @@ pub fn sweep_task() -> ScheduledTaskDefinition {
 /// When a stage starts, every event it owns that our rows do not include is
 /// read, whoever finished it. In [`Stage::Switch`](crate::Stage::Switch), so is every event nobody
 /// finished.
-///
-/// What belongs to a subscription, and was left to old code, is read once we take
-/// subscriptions.
 pub(crate) async fn take_over(payments: &Payments) -> PaymentResult<()> {
     let mut tx = payments.inner.pool.begin_with(BEGIN).await?;
     let owned = payments.owned();
-    if payments.switched().is_some() {
-        // Our rows include it, and old code gave up on it. It is ours to finish,
-        // or going back would give old code old news.
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE payment.provider_event SET status = 'received', updated_at = now()
-             WHERE id IN (SELECT id FROM payment.provider_event
-                 WHERE {owned} AND status = 'stuck' AND settled_at IS NOT NULL
-                     AND coalesce(reason, '') <> 'hook_failed'
-                     AND NOT ($1 AND {OF_SUBSCRIPTION})
-                 FOR NO KEY UPDATE SKIP LOCKED)"
-        )))
-        .bind(payments.has_old_subscriptions())
-        .execute(&mut *tx)
-        .await?;
-    }
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE payment.provider_event
          SET next_attempt_at = now(), attempts = 0, updated_at = now()
          WHERE id IN (SELECT id FROM payment.provider_event
              WHERE {owned} AND status <> 'ignored'
-                 AND ((settled_at IS NULL AND coalesce(reason, '') <> 'accepted'
-                         AND ($2 OR NOT starts_with(coalesce(reason, ''), 'old_code')))
+                 AND ((settled_at IS NULL AND coalesce(reason, '') <> 'accepted')
                      OR ($1 AND status = 'received'))
              FOR NO KEY UPDATE SKIP LOCKED)"
     )))
     .bind(payments.switched().is_some())
-    .bind(payments.takes_subscriptions())
     .execute(&mut *tx)
     .await?;
-    // Where old code decides again, nobody waits for the hook.
-    for (table, is_left) in [
-        (
-            "subscription",
-            payments.takes_subscriptions() && payments.has_old_subscriptions(),
-        ),
-        (
-            "payment",
-            payments.switched().is_none() || payments.has_old_subscriptions(),
-        ),
-    ] {
-        if is_left {
+    if payments.switched().is_none() {
+        // Old code decides again, so nobody waits for the hook.
+        for table in ["subscription", "payment"] {
+            if table == "subscription" && !payments.takes_subscriptions() {
+                continue;
+            }
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE payment.{table} SET attention = array_remove(attention, 'not_told')
                  WHERE id IN (SELECT id FROM payment.{table} WHERE 'not_told' = ANY(attention)
-                     {} ORDER BY id FOR NO KEY UPDATE SKIP LOCKED)",
-                if table == "payment" && payments.switched().is_some() {
-                    "AND purpose = 'subscription'"
-                } else {
-                    ""
-                }
+                     ORDER BY id FOR NO KEY UPDATE SKIP LOCKED)"
             )))
             .execute(&mut *tx)
             .await?;
@@ -194,11 +150,8 @@ pub(crate) async fn take_over(payments: &Payments) -> PaymentResult<()> {
 /// A try at one event.
 struct Try {
     account: Uuid,
-    event_id: String,
     kind: String,
     object_id: String,
-    /// Our rows include it, and old code has yet to finish it.
-    is_read: bool,
     next: Next,
 }
 
@@ -246,26 +199,24 @@ impl Payments {
         #[derive(sqlx::FromRow)]
         struct Event {
             account_id: Uuid,
-            event_id: String,
             kind: String,
             object_id: Option<String>,
             status: String,
             is_settled: bool,
             reason: Option<String>,
             attempts: i32,
-            of_subscription: bool,
             is_due: bool,
             is_old: bool,
         }
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
-        let event: Option<Event> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT account_id, event_id, kind, object_id, status, reason, attempts,
-                    settled_at IS NOT NULL AS is_settled, {OF_SUBSCRIPTION} AS of_subscription,
+        let event: Option<Event> = sqlx::query_as(
+            "SELECT account_id, kind, object_id, status, reason, attempts,
+                    settled_at IS NOT NULL AS is_settled,
                     coalesce(next_attempt_at <= now() + interval '1 second', FALSE) AS is_due,
                     received_at <= now() - interval '24 hours' AS is_old
-             FROM payment.provider_event WHERE id = $1 FOR NO KEY UPDATE"
-        )))
+             FROM payment.provider_event WHERE id = $1 FOR NO KEY UPDATE",
+        )
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
@@ -277,17 +228,13 @@ impl Payments {
             return Ok(None);
         };
         if kind_is_subscription(&event.kind) && !self.takes_subscriptions() {
-            // Queued by a later build. It is old code's again.
+            // Queued while the feature was on. It is read once it is on again.
             return Ok(None);
         }
         let is_received = event.status == EventStatus::Received.as_str();
         if self.switched().is_some() && is_received {
             // New ones wait while an older one is unread. A sweep comes back.
-            let hooks = self.hooks(&mut tx, event.account_id).await?;
-            let waits = event.of_subscription
-                && hooks.subscriptions.is_none()
-                && !self.has_old_subscriptions();
-            if hooks.payments.is_none() || waits {
+            if self.hook(&mut tx, event.account_id).await?.is_none() {
                 return Ok(None);
             }
         } else if event.is_settled {
@@ -295,10 +242,7 @@ impl Payments {
         }
 
         let attempts = event.attempts.saturating_add(1);
-        // One found to be a subscription's keeps saying so.
-        let old = |reason: &str| reason.strip_prefix("old_code:").map(str::to_owned);
-        let reason = event.reason.map(|reason| old(&reason).unwrap_or(reason));
-        let reason = reason.as_deref();
+        let reason = event.reason.as_deref();
         if reason == Some(LAST_LOOK) {
             self.give_up(&mut tx, id, "unfinished").await?;
             tx.commit().await?;
@@ -315,13 +259,12 @@ impl Payments {
             .checked_shl(shift)
             .unwrap_or(LONGEST_WAIT_MINUTES)
             .min(LONGEST_WAIT_MINUTES);
-        let at: DateTime<Utc> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let at: DateTime<Utc> = sqlx::query_scalar(
             "UPDATE payment.provider_event
              SET attempts = $2, next_attempt_at = now() + make_interval(mins => $3),
-                 reason = CASE WHEN $4::text IS NULL THEN reason ELSE {} END, updated_at = now()
+                 reason = coalesce($4, reason), updated_at = now()
              WHERE id = $1 RETURNING next_attempt_at",
-            reason_of("$4")
-        )))
+        )
         .bind(id)
         .bind(attempts)
         .bind(wait)
@@ -331,10 +274,8 @@ impl Payments {
         tx.commit().await?;
         Ok(Some(Try {
             account: event.account_id,
-            event_id: event.event_id,
             kind: event.kind,
             object_id,
-            is_read: event.is_settled && event.of_subscription,
             next: match note {
                 Some(LAST_LOOK) => Next::WithoutHook,
                 Some(_) => Next::Last,
@@ -346,9 +287,6 @@ impl Payments {
     async fn apply_event(&self, id: EventId, this: &Try, skip_hook: bool) -> PaymentResult<()> {
         let (account, live) = self.account_by_id(this.account)?;
         self.confirm(live).await?;
-        if this.is_read && self.hands_over_subscriptions() {
-            return self.hand_over(this.stored(id, account)).await;
-        }
         let is_live = live.mode == crate::Mode::Live;
         let mut seeds = Seeds::default();
         if kind_is_subscription(&this.kind) {
@@ -366,71 +304,7 @@ impl Payments {
             why: Why::Event,
             skip_hook,
         };
-        let outcome = match self.read(&reading).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // Old code still decides, so it must hear even of what we cannot
-                // read. We try again.
-                let is_theirs = self.hands_over_subscriptions()
-                    && matches!(self.is_for_old_code(&reading).await, Ok(true));
-                if is_theirs {
-                    self.leave_to_old_code(id, account, this, false).await?;
-                }
-                return Err(error);
-            }
-        };
-        if matches!(outcome, Outcome::OldCode) {
-            return self.leave_to_old_code(id, account, this, true).await;
-        }
-        if self.hands_over_subscriptions() {
-            // Read for ourselves. The old handler still decides, whatever kind
-            // of event it is.
-            let is_left: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT status IN ('received', 'stuck') AND {OF_SUBSCRIPTION}
-                 FROM payment.provider_event WHERE id = $1"
-            )))
-            .bind(id)
-            .fetch_one(&self.inner.pool)
-            .await?;
-            if is_left {
-                return self.hand_over(this.stored(id, account)).await;
-            }
-        }
-        Ok(())
-    }
-
-    /// The event is about a subscription, and led to nothing of ours. Say so, and
-    /// in Switch run the old handler for it, because nothing else will. If it is
-    /// not `is_read`, our own read of it is still to come.
-    async fn leave_to_old_code(
-        &self,
-        id: EventId,
-        account: &AccountName,
-        this: &Try,
-        is_read: bool,
-    ) -> PaymentResult<()> {
-        let mut tx = self.inner.pool.begin_with(BEGIN).await?;
-        locks::enter(&mut tx).await?;
-        let status: String = sqlx::query_scalar(
-            "UPDATE payment.provider_event
-             SET reason = CASE WHEN $4 THEN 'old_code' ELSE 'old_code:unread' END,
-                 settled_at = CASE WHEN $3 THEN coalesce(settled_at, now()) ELSE settled_at END,
-                 next_attempt_at = CASE WHEN NOT $4 OR ($2 AND status IN ('received', 'stuck'))
-                     THEN next_attempt_at END,
-                 updated_at = now()
-             WHERE id = $1 RETURNING status",
-        )
-        .bind(id)
-        .bind(self.switched().is_some())
-        .bind(is_read && self.takes_subscriptions())
-        .bind(is_read)
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        if self.switched().is_none() || status == EventStatus::Applied.as_str() {
-            return Ok(());
-        }
-        self.hand_over(this.stored(id, account)).await
+        self.read(&reading).await.map(drop)
     }
 
     /// Fetch an event from Stripe and give it to the product's old handler, as
@@ -465,14 +339,13 @@ impl Payments {
         locks::enter(&mut tx).await?;
         let again = match this.next {
             _ if is_down => {
-                sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                sqlx::query_scalar(
                     "UPDATE payment.provider_event
-                     SET attempts = greatest(attempts - 1, 0), reason = {}, updated_at = now(),
+                     SET attempts = greatest(attempts - 1, 0), reason = $2, updated_at = now(),
                          next_attempt_at = now() + make_interval(mins => $3)
                      WHERE id = $1 AND next_attempt_at IS NOT NULL
                      RETURNING next_attempt_at",
-                    reason_of("$2")
-                )))
+                )
                 .bind(id)
                 .bind(code)
                 .bind(DOWN_WAIT_MINUTES)
@@ -480,11 +353,10 @@ impl Payments {
                 .await?
             }
             Next::Again(at) => {
-                sqlx::query(sqlx::AssertSqlSafe(format!(
-                    "UPDATE payment.provider_event SET reason = {}, updated_at = now()
+                sqlx::query(
+                    "UPDATE payment.provider_event SET reason = $2, updated_at = now()
                      WHERE id = $1 AND next_attempt_at IS NOT NULL",
-                    reason_of("$2")
-                )))
+                )
                 .bind(id)
                 .bind(code)
                 .execute(&mut *tx)
@@ -506,13 +378,12 @@ impl Payments {
     /// Stop trying. An event that old code finished, or still may, keeps its
     /// status: that we could not read it is a matter for [`Payments::moving`].
     async fn give_up(&self, conn: &mut PgConnection, id: EventId, code: &str) -> PaymentResult<()> {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
+        sqlx::query(
             "UPDATE payment.provider_event
-             SET reason = {}, next_attempt_at = NULL, updated_at = now(),
+             SET reason = $2, next_attempt_at = NULL, updated_at = now(),
                  status = CASE WHEN $3 AND status = 'received' THEN 'stuck' ELSE status END
              WHERE id = $1 AND next_attempt_at IS NOT NULL",
-            reason_of("$2")
-        )))
+        )
         .bind(id)
         .bind(code)
         .bind(self.switched().is_some())
@@ -527,7 +398,7 @@ impl Payments {
             "SELECT account_id, event_id, reason FROM payment.provider_event
              WHERE id = $1 AND next_attempt_at IS NULL AND reason IS NOT NULL
                  AND (settled_at IS NULL OR ($2 AND status = 'stuck'))
-                 AND reason NOT IN ('old_code', 'accepted', 'no_payment')",
+                 AND reason NOT IN ('accepted', 'no_payment')",
         )
         .bind(id)
         .bind(self.switched().is_some())
@@ -587,7 +458,7 @@ impl Payments {
 
     async fn run_subscription(&self, job: &PaymentJob, is_last: bool) -> PaymentResult<()> {
         if !self.takes_subscriptions() {
-            // Queued by a later build. A sweep brings it back in the next.
+            // Queued while the feature was on. A sweep brings it back.
             return Ok(());
         }
         let mut conn = self.inner.pool.acquire().await?;
@@ -627,7 +498,7 @@ impl Payments {
         locks::enter(&mut tx).await?;
         let mut row = subscriptions::lock_one(&mut tx, id).await?;
         let (_, live) = self.account_by_id(row.account_id)?;
-        let Some(product) = self.hooks(&mut tx, row.account_id).await?.subscriptions else {
+        let Some(product) = self.hook(&mut tx, row.account_id).await? else {
             return if again {
                 Err(PaymentError::HookOff)
             } else {
@@ -672,7 +543,7 @@ impl Payments {
         locks::enter(&mut tx).await?;
         let (account, mut row) = self.lock_one(&mut tx, id).await?;
         let (_, live) = self.account_by_id(account)?;
-        let Some(product) = self.hooks(&mut tx, account).await?.of(&row) else {
+        let Some(product) = self.hook(&mut tx, account).await? else {
             return if again {
                 Err(PaymentError::HookOff)
             } else {
@@ -713,25 +584,18 @@ impl Payments {
         self.product()?;
         for (name, live) in &self.inner.accounts {
             let mut conn = self.inner.pool.acquire().await?;
-            let hooks = self.hooks(&mut conn, live.id).await?;
-            let is_on = hooks.payments.is_some();
-            let subscriptions_on = hooks.subscriptions.is_some();
+            let is_on = self.hook(&mut conn, live.id).await?.is_some();
             drop(conn);
-            self.sweep_events(live.id, is_on, subscriptions_on).await?;
-            self.sweep_behind(live.id, is_on, subscriptions_on).await?;
-            if self.switched().is_none() || self.hands_over_subscriptions() {
+            self.sweep_events(live.id, is_on).await?;
+            self.sweep_behind(live.id, is_on).await?;
+            if self.switched().is_none() {
                 self.hand_back(name, live.id).await?;
             }
         }
         Ok(())
     }
 
-    async fn sweep_events(
-        &self,
-        account: Uuid,
-        hook_on: bool,
-        subscriptions_on: bool,
-    ) -> PaymentResult<()> {
+    async fn sweep_events(&self, account: Uuid, hook_on: bool) -> PaymentResult<()> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         let owned = self.owned();
         // An older build, still stopping when this one started, finishes events
@@ -740,32 +604,27 @@ impl Payments {
             "UPDATE payment.provider_event SET next_attempt_at = now(), updated_at = now()
              WHERE id IN (SELECT id FROM payment.provider_event
                  WHERE account_id = $1 AND {owned} AND status = 'applied' AND settled_at IS NULL
-                     AND next_attempt_at IS NULL
-                     AND ((attempts = 0 AND reason IS NULL) OR ($2 AND reason = 'old_code'))
+                     AND next_attempt_at IS NULL AND attempts = 0 AND reason IS NULL
                  FOR NO KEY UPDATE SKIP LOCKED)"
         )))
         .bind(account)
-        .bind(self.takes_subscriptions())
         .execute(&mut *tx)
         .await?;
         let waits_for_gate = self.switched().is_some() && !hook_on;
-        let subscriptions_wait =
-            self.switched().is_some() && !subscriptions_on && !self.has_old_subscriptions();
-        let due: Vec<EventId> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        let due: Vec<EventId> = sqlx::query_scalar(
             "SELECT id FROM payment.provider_event e
              WHERE account_id = $1 AND next_attempt_at <= now()
                  AND (settled_at IS NULL OR ($2 AND status = 'received'))
-                 AND NOT (status = 'received' AND ($3 OR ($6 AND {OF_SUBSCRIPTION})))
+                 AND NOT ($3 AND status = 'received')
                  AND id::text <> ALL (SELECT payload->>'event' FROM platform.job
                      WHERE job_type = $4 AND status IN ('pending', 'claimed', 'running'))
-             ORDER BY received_at LIMIT $5"
-        )))
+             ORDER BY received_at LIMIT $5",
+        )
         .bind(account)
         .bind(hook_on)
         .bind(waits_for_gate)
         .bind(EVENT)
         .bind(SWEEP_LIMIT)
-        .bind(subscriptions_wait)
         .fetch_all(&mut *tx)
         .await?;
         for event in due {
@@ -776,28 +635,21 @@ impl Payments {
     }
 
     /// Payments and subscriptions that the product, or our own rows, are behind on.
-    async fn sweep_behind(
-        &self,
-        account: Uuid,
-        hook_on: bool,
-        subscriptions_on: bool,
-    ) -> PaymentResult<()> {
+    async fn sweep_behind(&self, account: Uuid, hook_on: bool) -> PaymentResult<()> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         for is_subscription in [false, true] {
             if is_subscription && !self.takes_subscriptions() {
                 continue;
             }
-            let (table, is_told) = if is_subscription {
-                ("subscription", subscriptions_on.to_string())
+            let table = if is_subscription {
+                "subscription"
             } else {
-                let either = "CASE WHEN purpose = 'subscription'";
-                let is_told = format!("{either} THEN {subscriptions_on} ELSE {hook_on} END");
-                ("payment", is_told)
+                "payment"
             };
             let due: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT id FROM payment.{table}
                  WHERE account_id = $1
-                     AND ((told_version < version AND 'not_told' <> ALL (attention) AND {is_told})
+                     AND ((told_version < version AND 'not_told' <> ALL (attention) AND $4)
                          OR (read_ticket > applied_ticket
                              AND updated_at < now() - interval '1 hour'))
                      AND id::text <> ALL (SELECT payload->>'payment' FROM platform.job
@@ -807,6 +659,7 @@ impl Payments {
             .bind(account)
             .bind(PAYMENT)
             .bind(SWEEP_LIMIT)
+            .bind(hook_on)
             .fetch_all(&mut *tx)
             .await?;
             for payment in due {
@@ -824,20 +677,12 @@ impl Payments {
 
     /// Events that Switch left unfinished, or that Stripe stopped sending. A
     /// few minutes' grace, because Stripe's own delivery is usually under way.
-    /// While only subscriptions are left to old code, only theirs.
     async fn hand_back(&self, account: &AccountName, id: Uuid) -> PaymentResult<()> {
-        let (owned, theirs) = match self.switched() {
-            Some(_) => (
-                self.owned(),
-                format!("({OF_SUBSCRIPTION} OR starts_with(coalesce(reason, ''), 'old_code'))"),
-            ),
-            None => (self.owned(), "TRUE".to_owned()),
-        };
+        let owned = self.owned();
         let left: Vec<(EventId, String, String, Option<String>)> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "SELECT id, event_id, kind, object_id FROM payment.provider_event
-                 WHERE account_id = $1 AND {owned} AND {theirs}
-                     AND status IN ('received', 'stuck')
+                 WHERE account_id = $1 AND {owned} AND status IN ('received', 'stuck')
                      AND received_at < now() - interval '10 minutes'
                  ORDER BY updated_at LIMIT $2"
             )))
@@ -863,27 +708,6 @@ impl Payments {
         }
         Ok(())
     }
-}
-
-impl Try {
-    fn stored(&self, id: EventId, account: &AccountName) -> StoredEvent {
-        StoredEvent {
-            id,
-            account: account.clone(),
-            event_id: self.event_id.clone(),
-            kind: self.kind.clone(),
-            object_id: Some(self.object_id.clone()),
-        }
-    }
-}
-
-/// SQL for a new reason. An event found to be about a subscription still says so. Otherwise a failed read of one would keep the hook off
-/// for payments that have nothing to do with it.
-fn reason_of(new: &str) -> String {
-    format!(
-        "CASE WHEN starts_with(coalesce(reason, ''), 'old_code')
-             THEN 'old_code:' || {new} ELSE {new} END"
-    )
 }
 
 struct Handler {

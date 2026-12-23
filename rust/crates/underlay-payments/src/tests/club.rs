@@ -80,9 +80,7 @@ impl Member {
         with(
             self.checkout(),
             json!({ "status": "complete", "payment_status": "paid", "subscription": self.sub(),
-                "invoice": self.bill_id(0),
-                // The old code would give an order for it.
-                "test_order": "none" }),
+                "invoice": self.bill_id(0) }),
         )
     }
 
@@ -95,7 +93,7 @@ impl Member {
             "cancel_at": null, "cancel_at_period_end": false, "canceled_at": ended,
             "ended_at": ended, "created": chrono::Utc::now().timestamp(),
             "customer": "cus_LEAK", "description": "for Zephyrine LEAK",
-            "metadata": self.metadata(), "test_plan": self.name,
+            "metadata": self.metadata(),
             "items": { "object": "list", "has_more": false, "data": [self.item("a", month)] },
         })
     }

@@ -254,8 +254,7 @@ impl Payments {
         person: Uuid,
     ) -> PaymentResult<ErasureReceipt> {
         locks::person(conn, person).await?;
-        // The feature may be off for a while after a move back. The rows are still
-        // there, but only old code knows which of them are live.
+        // If the feature was turned off, its rows are still there to clear.
         let has_table = HAS_SUBSCRIPTIONS
             || sqlx::query_scalar("SELECT to_regclass('payment.subscription') IS NOT NULL")
                 .fetch_one(&mut *conn)

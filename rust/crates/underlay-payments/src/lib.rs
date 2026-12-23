@@ -79,8 +79,7 @@ pub use start::{retire_account, retire_closed_account};
 pub use stripe::{STRIPE_API_VERSION, STRIPE_CALL_TIME};
 #[cfg(feature = "subscriptions")]
 pub use subscription_calls::{
-    ExpectedSubscription, ImportedSubscription, SubscriptionFilter, SubscriptionPage,
-    SUBSCRIPTION_ID_METADATA,
+    ExpectedSubscription, SubscriptionFilter, SubscriptionPage, SUBSCRIPTION_ID_METADATA,
 };
 pub use underlay_db::RestoreNumber;
 pub use view::SubscriptionId;
@@ -116,9 +115,6 @@ struct Inner {
     product_kinds: HashSet<String>,
     audit: AuditTable,
     alerts: Arc<dyn AlertSink>,
-    /// Act as step 2 did, which knew nothing of subscriptions.
-    #[cfg(test)]
-    is_previous_build: bool,
 }
 
 /// One account in use, with what Stripe said it is.
@@ -162,24 +158,9 @@ impl Payments {
         }
     }
 
-    fn has_old_subscriptions(&self) -> bool {
-        self.product()
-            .is_ok_and(|product| product.old_subscriptions)
-    }
-
     /// Do we read and record subscriptions? Without the feature, never.
     fn takes_subscriptions(&self) -> bool {
-        #[cfg(test)]
-        if self.inner.is_previous_build {
-            return false;
-        }
         rows::HAS_SUBSCRIPTIONS && self.product().is_ok()
-    }
-
-    /// Does the old handler still decide what happens to a subscription, while
-    /// the hook decides the rest?
-    fn hands_over_subscriptions(&self) -> bool {
-        self.takes_subscriptions() && self.has_old_subscriptions() && self.switched().is_some()
     }
 
     /// The events that a job of ours reads, as SQL.
@@ -192,12 +173,12 @@ impl Payments {
     }
 
     /// The events that old code finished and that we have not read, as SQL.
-    fn unread(&self) -> &'static str {
-        if self.takes_subscriptions() {
-            read::UNREAD_BY_ALL
-        } else {
-            read::UNREAD
-        }
+    fn unread(&self) -> String {
+        let owned = self.owned();
+        format!(
+            "status = 'applied' AND settled_at IS NULL AND {owned}
+             AND coalesce(reason, '') <> 'accepted'"
+        )
     }
 
     /// Write down who did something, and why.

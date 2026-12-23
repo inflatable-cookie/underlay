@@ -66,12 +66,11 @@ impl Payments {
         let event_id: Option<String> = sqlx::query_scalar(
             "UPDATE payment.provider_event
              SET status = CASE WHEN status = 'stuck' THEN 'received' ELSE status END,
-                 reason = CASE WHEN starts_with(reason, 'old_code') THEN 'old_code' END,
-                 settled_at = NULL, attempts = 0, next_attempt_at = now(),
+                 reason = NULL, settled_at = NULL, attempts = 0, next_attempt_at = now(),
                  updated_at = now()
              WHERE id = $1 AND object_id IS NOT NULL
                  AND (status = 'stuck' OR (status = 'applied' AND settled_at IS NULL
-                     AND next_attempt_at IS NULL AND reason IS DISTINCT FROM 'old_code'))
+                     AND next_attempt_at IS NULL))
              RETURNING event_id",
         )
         .bind(event)
@@ -232,7 +231,7 @@ impl Payments {
     ) -> PaymentResult<()> {
         flag_all(rows);
         let before = rows::load(conn, rows.keys().copied(), Lock::No).await?;
-        let hooks = self.hooks(conn, live.id).await?;
+        let hook = self.hook(conn, live.id).await?;
         for (id, row) in rows.iter_mut() {
             let is_same = (before.get(id)).is_some_and(|old| old.told_facts() == row.told_facts());
             if is_same {
@@ -240,7 +239,7 @@ impl Payments {
             }
             row.version += 1;
             rows::save(conn, row).await?;
-            if let Some(product) = hooks.of(row) {
+            if let Some(product) = hook {
                 self.tell(conn, live, product, row, why).await?;
             }
         }

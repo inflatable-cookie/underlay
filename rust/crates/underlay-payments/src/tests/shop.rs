@@ -89,6 +89,7 @@ async fn set_access(
 }
 
 /// `opened` counts how often it went from no access to access.
+#[cfg(feature = "subscriptions")]
 async fn set_plan(conn: &mut PgConnection, plan: &str, access: bool) -> Result<(), HookError> {
     sqlx::query(
         "INSERT INTO product.plan AS p (id, has_access, opened) VALUES ($1, $2, $2::int)
@@ -215,11 +216,6 @@ impl EventHandler for OldCode {
         match event.kind.as_str() {
             "checkout.session.completed" => set_access(conn, order, true, true).await,
             "refund.created" => set_access(conn, order, false, false).await,
-            kind if kind.starts_with("customer.subscription.") => {
-                let object = &body["data"]["object"];
-                let plan = object["test_plan"].as_str().unwrap_or("club");
-                set_plan(conn, plan, object["status"] == "active").await
-            }
             _ => Ok(()),
         }
     }
@@ -238,13 +234,7 @@ pub(super) struct Shop {
 pub(super) enum At {
     Receive,
     Ready,
-    /// The hook decides, except about subscriptions.
     Switch,
-    /// The same, in the build before subscriptions.
-    Step2,
-    /// The hook decides everything.
-    #[cfg(feature = "subscriptions")]
-    All,
 }
 
 impl Shop {
@@ -478,15 +468,13 @@ fn settings_at(
     let product = Product {
         hook: hook.clone(),
         old_handler: old.clone(),
-        old_subscriptions: matches!(at, At::Receive | At::Ready | At::Switch | At::Step2),
     };
     PaymentSettings {
         stage: match at {
             At::Receive => Stage::Receive,
             At::Ready => Stage::Ready(product),
-            _ => Stage::Switch(product),
+            At::Switch => Stage::Switch(product),
         },
-        is_previous_build: at == At::Step2,
         ..settings(vec![stripe.settings(main_account())])
     }
 }

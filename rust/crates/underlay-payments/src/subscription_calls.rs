@@ -11,10 +11,9 @@ use uuid::Uuid;
 
 use crate::ask::{asked_or_held, may_still_arrive, AskKey, Asked};
 use crate::error::{PaymentError, PaymentResult};
-use crate::event::is_plain_id;
 use crate::objects::{Carrier, Metadata};
 use crate::picture::Seeds;
-use crate::read::{Outcome, Reading};
+use crate::read::Reading;
 use crate::rows::{self, Lock, Rows};
 use crate::settings::AccountName;
 use crate::staff::{Actor, MAX_PAGE};
@@ -22,7 +21,7 @@ use crate::start::{check_reason, BEGIN};
 use crate::subscriptions::{load, lock_one, save, SubscriptionRow, SubscriptionRows};
 use crate::view::{RecordRef, StripeObject, SubscriptionId, SubscriptionView, Why};
 use crate::words::{Attention, ObjectKind, PaymentSource, SubscriptionStatus};
-use crate::{jobs, locks, LiveAccount, Payments};
+use crate::{locks, LiveAccount, Payments};
 
 /// The key in Stripe's `metadata` that holds a [`SubscriptionId`]. Set it on the
 /// checkout and, through its `subscription_data`, on the subscription.
@@ -36,19 +35,6 @@ pub struct ExpectedSubscription {
     pub account: AccountName,
     pub record: RecordRef,
     pub person: Option<Uuid>,
-}
-
-/// A subscription the product already has.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportedSubscription {
-    pub account: AccountName,
-    /// Stripe's ID, `sub_…`.
-    pub provider_id: String,
-    pub record: Option<RecordRef>,
-    pub person: Option<Uuid>,
-    /// What the product believes. A read from Stripe replaces it.
-    pub status: SubscriptionStatus,
-    pub created_at: DateTime<Utc>,
 }
 
 /// Which subscriptions to list. The default is all of them.
@@ -158,7 +144,7 @@ impl Payments {
             status if status.is_final() => return Err(PaymentError::Ended),
             _ => return Err(PaymentError::AlreadySubscribed),
         }
-        // One found at Stripe or imported since this was expected.
+        // One found at Stripe since this was expected.
         if others.values().any(SubscriptionRow::is_live) {
             return Err(PaymentError::AlreadySubscribed);
         }
@@ -221,9 +207,7 @@ impl Payments {
             why: Why::Event,
             skip_hook: false,
         };
-        let Outcome::Applied(found) = self.read(&reading).await? else {
-            return Err(PaymentError::ObjectNotOurs);
-        };
+        let found = self.read(&reading).await?;
         let mut conn = self.inner.pool.acquire().await?;
         let status = find(&mut conn, id).await?.view.status;
         Ok(match found.live {
@@ -439,88 +423,6 @@ impl Payments {
         Ok(())
     }
 
-    /// Add a subscription the product already has, or say whose it is if we found
-    /// it first. Running it again changes nothing. It is then read from Stripe,
-    /// with its latest payments, and the read wins. Until that, it counts as one
-    /// that is not over.
-    ///
-    /// Call it in your own transaction, before you lock or change your own
-    /// existing rows.
-    ///
-    /// # Errors
-    ///
-    /// Refuses what is not a Stripe ID, and one that Stripe has yet to make.
-    pub async fn import_subscription(
-        &self,
-        conn: &mut PgConnection,
-        import: ImportedSubscription,
-    ) -> PaymentResult<SubscriptionId> {
-        self.product()?;
-        check_id(&import.provider_id)?;
-        if matches!(
-            import.status,
-            SubscriptionStatus::Expected | SubscriptionStatus::NeverStarted
-        ) {
-            return Err(PaymentError::Invalid("import only what Stripe has made"));
-        }
-        let wait = locks::enter(conn).await?;
-        let result = self.import_subscription_locked(conn, import).await;
-        locks::leave(conn, &wait, result).await
-    }
-
-    async fn import_subscription_locked(
-        &self,
-        conn: &mut PgConnection,
-        import: ImportedSubscription,
-    ) -> PaymentResult<SubscriptionId> {
-        let live = self.account(&import.account)?;
-        if let Some(person) = import.person {
-            locks::person(conn, person).await?;
-        }
-        locks::records(conn, &import.record).await?;
-        let person = match import.person {
-            Some(person) if self.is_active(conn, person).await? => Some(person),
-            _ => None,
-        };
-        let known = holder(conn, live.id, &import.provider_id).await?;
-        if let Some(row) = load(conn, known, Lock::Yes).await?.into_values().next() {
-            let mut row = row;
-            let id = row.view.id;
-            let had = row.view.clone();
-            if had.record.is_none() || had.record == import.record {
-                fill(&mut row, import.record, person);
-            }
-            if row.view != had {
-                let mut payments = lend_to_payments(conn, &row).await?;
-                crate::figures::flag_all(&mut payments);
-                for payment in payments.values_mut() {
-                    payment.version += 1;
-                    rows::save(conn, payment).await?;
-                }
-                // A sweep tells the product, once the hook is on. One never read
-                // from Stripe is told when it is.
-                row.version += i64::from(row.applied_ticket > 0);
-                save(conn, &row).await?;
-                // The record may have another, which the read tells staff of.
-                jobs::queue_subscription(conn, id).await?;
-            }
-            return Ok(id);
-        }
-        let source = PaymentSource::Import;
-        let mut row = SubscriptionRow::new(live.id, import.account, source, import.created_at);
-        row.view.provider_id = Some(import.provider_id);
-        row.set_status(import.status);
-        row.set_flag(Attention::Unmatched, import.record.is_none());
-        fill(&mut row, import.record, person);
-        // Even one that is over. If it is not, someone is still being charged.
-        row.read_ticket = 1;
-        // Nothing is known to be paid.
-        row.view.earlier_unpaid = true;
-        save(conn, &row).await?;
-        jobs::queue_subscription(conn, row.view.id).await?;
-        Ok(row.view.id)
-    }
-
     /// List subscriptions for staff, newest first, as
     /// [`list_payments`](Self::list_payments) does.
     ///
@@ -571,7 +473,7 @@ impl Payments {
     ) -> PaymentResult<()> {
         row.version += 1;
         save(conn, row).await?;
-        if let Some(product) = self.hooks(conn, live.id).await?.subscriptions {
+        if let Some(product) = self.hook(conn, live.id).await? {
             let latest = rows::load(conn, row.latest, Lock::No).await?;
             let latest = latest.values().next();
             self.tell_subscription(conn, live, product, row, latest, why)
@@ -598,33 +500,9 @@ impl Payments {
     }
 }
 
-fn check_id(provider_id: &str) -> PaymentResult<()> {
-    if provider_id.starts_with("sub_") && is_plain_id(provider_id) {
-        Ok(())
-    } else {
-        Err(PaymentError::Invalid("that is not a subscription's ID"))
-    }
-}
-
 async fn find(conn: &mut PgConnection, id: SubscriptionId) -> PaymentResult<SubscriptionRow> {
     let mut rows = load(conn, [id.0], Lock::No).await?;
     rows.remove(&id.0).ok_or(PaymentError::SubscriptionUnknown)
-}
-
-/// The row that has this subscription of Stripe's.
-async fn holder(
-    conn: &mut PgConnection,
-    account: Uuid,
-    provider_id: &str,
-) -> PaymentResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT id FROM payment.subscription
-         WHERE account_id = $1 AND provider_subscription_id = $2",
-    )
-    .bind(account)
-    .bind(provider_id)
-    .fetch_optional(conn)
-    .await?)
 }
 
 /// Every subscription for this record and purpose, from any account.

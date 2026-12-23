@@ -281,9 +281,7 @@ impl Payments {
         }
         tx.commit().await?;
         // In Switch the job finishes it, so there is nothing for old code to do.
-        let finished_by_job = has_job
-            && self.switched().is_some()
-            && !(is_subscriptions && self.has_old_subscriptions());
+        let finished_by_job = has_job && self.switched().is_some();
         let event = |id| StoredEvent {
             id,
             account: account.clone(),
@@ -370,14 +368,12 @@ impl Payments {
     /// [`PaymentError::NotClaimed`] unless this transaction claimed the event.
     pub async fn finish_event(&self, conn: &mut PgConnection, event: EventId) -> PaymentResult<()> {
         // `settled_at` is left alone: only our own read may set it. So is the time
-        // of that read, unless it already found that the event is old code's.
+        // of that read, if it is still to come.
         let finished = sqlx::query(
             "UPDATE payment.provider_event
              SET status = 'applied',
                  reason = CASE WHEN settled_at IS NULL THEN reason END,
-                 next_attempt_at = CASE
-                     WHEN settled_at IS NULL AND reason IS DISTINCT FROM 'old_code'
-                     THEN next_attempt_at END,
+                 next_attempt_at = CASE WHEN settled_at IS NULL THEN next_attempt_at END,
                  updated_at = now()
              WHERE id = $1 AND status IN ('received', 'stuck')
                  AND strpos(coalesce(current_setting('payment.claimed_events', TRUE), ''),

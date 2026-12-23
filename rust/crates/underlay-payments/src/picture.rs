@@ -1,7 +1,7 @@
 //! Everything Stripe has about a set of objects, read before any row is locked,
 //! and which payment each object belongs to.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -49,7 +49,7 @@ pub(crate) struct Picture {
     pub subscriptions: BTreeMap<String, Subscription>,
     /// Checkouts that start a subscription.
     starts: BTreeMap<String, Session>,
-    /// Subscriptions still to be read. Empty if they are left to old code.
+    /// Subscriptions still to be read. Empty without the feature.
     wanted: Vec<String>,
     pub takes_subscriptions: bool,
     /// Other IDs an event may use, and the object each leads to.
@@ -65,8 +65,6 @@ pub(crate) struct Known {
     pub named: HashSet<Uuid>,
     /// Payments that have an invoice.
     pub invoiced: HashSet<Uuid>,
-    /// Payments that are a subscription's own.
-    pub subscriptions_own: BTreeSet<Uuid>,
     /// The subscription each payment is for.
     pub owners: BTreeMap<Uuid, Uuid>,
     /// Our row for each subscription, by Stripe's ID.
@@ -457,17 +455,6 @@ impl Picture {
             },
         );
         Ok(())
-    }
-
-    /// Does any of it belong to a subscription?
-    pub(crate) fn has_subscription(&self) -> bool {
-        !self.starts.is_empty()
-            || (self.sessions.values())
-                .any(|session| session.mode == "subscription" || session.subscription.is_some())
-            || self
-                .invoices
-                .values()
-                .any(|read| read.invoice.has_subscription())
     }
 
     /// Our payment ID on each object that carries one.

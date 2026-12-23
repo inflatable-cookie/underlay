@@ -167,23 +167,13 @@ pub enum Stage {
 #[derive(Clone)]
 pub struct Product {
     pub hook: Arc<dyn PaymentProduct>,
-    /// The product's own handler. It finishes events in [`Stage::Ready`], and
-    /// those of subscriptions until they move too.
+    /// The product's own handler. It finishes events in [`Stage::Ready`].
     pub old_handler: Arc<dyn EventHandler>,
-    /// Does the old handler still look after subscriptions? If not, their
-    /// payments are recorded as unmatched.
-    ///
-    /// With the `subscriptions` feature we read and record them either way.
-    /// While this is true the old handler still decides, which is their Ready.
-    /// In [`Stage::Switch`], turn it off to switch them over too.
-    pub old_subscriptions: bool,
 }
 
 impl fmt::Debug for Product {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Product")
-            .field("old_subscriptions", &self.old_subscriptions)
-            .finish_non_exhaustive()
+        f.debug_struct("Product").finish_non_exhaustive()
     }
 }
 
@@ -200,9 +190,6 @@ pub struct PaymentSettings {
     pub product_kinds: Vec<String>,
     /// Where changed keys and secrets, and what staff do, are written down.
     pub audit: AuditTable,
-    /// Act as step 2 did, which knew nothing of subscriptions.
-    #[cfg(test)]
-    pub(crate) is_previous_build: bool,
 }
 
 impl PaymentSettings {

@@ -1,6 +1,5 @@
 //! Asking for a subscription, and what staff and the product can do about one.
 
-use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -9,8 +8,8 @@ use super::objects::{invoice, with};
 use super::shop::{restored, staff, At, Shop};
 use super::{count, main_account};
 use crate::{
-    Asked, ErasureId, ErasureReceipt, ImportedSubscription, ObjectKind, PaymentResult,
-    StripeObject, SubscriptionFilter, SubscriptionId, SubscriptionStatus,
+    Asked, ErasureId, ErasureReceipt, ObjectKind, PaymentResult, StripeObject, SubscriptionFilter,
+    SubscriptionId, SubscriptionStatus,
 };
 
 fn code<T: std::fmt::Debug>(result: PaymentResult<T>) -> &'static str {
@@ -51,28 +50,10 @@ async fn forget(shop: &Shop, id: ErasureId, person: Uuid) -> PaymentResult<Erasu
     Ok(receipt)
 }
 
-fn old_plan(name: &str, status: SubscriptionStatus) -> ImportedSubscription {
-    ImportedSubscription {
-        account: main_account(),
-        provider_id: format!("sub_{name}"),
-        record: Some(plan(name)),
-        person: None,
-        status,
-        created_at: Utc::now() - chrono::Duration::days(400),
-    }
-}
-
-async fn import(shop: &Shop, row: ImportedSubscription) -> PaymentResult<SubscriptionId> {
-    let mut tx = shop.pool().begin().await.unwrap();
-    let id = shop.payments.import_subscription(&mut tx, row).await?;
-    tx.commit().await.unwrap();
-    Ok(id)
-}
-
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_plan_has_one_subscription_at_a_time() {
-    let shop = std::sync::Arc::new(Shop::open_at(At::All).await);
+    let shop = std::sync::Arc::new(Shop::open_at(At::Switch).await);
     // Many tabs at once.
     let tabs: Vec<_> = (0..8)
         .map(|_| {
@@ -148,7 +129,7 @@ async fn one_plan_has_one_subscription_at_a_time() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_ask_that_was_cut_off_is_looked_for_first() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let id = shop.sign_up(expected("ann", None)).await.unwrap();
     let find = || shop.payments.find_asked_subscription(id);
     let expected_still = Asked::Now(SubscriptionStatus::Expected);
@@ -200,7 +181,7 @@ fn member(name: &str, id: SubscriptionId) -> Member {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn one_already_cancelled_is_found_by_published_description() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.invite("ann", None).await;
     ann.pays(&shop, 0);
     shop.stripe.put(ann.plan("canceled", 0));
@@ -221,7 +202,7 @@ async fn one_already_cancelled_is_found_by_published_description() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_checkout_alone_can_name_us() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.invite("ann", None).await;
     let bare = Member::stranger("ann");
     bare.pays(&shop, 0);
@@ -247,143 +228,41 @@ async fn a_checkout_alone_can_name_us() {
     shop.close().await;
 }
 
+/// We hear that it started before its checkout says so, and only the checkout
+/// names us.
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn an_import_is_read_and_stripe_wins() {
-    let shop = Shop::open_at(At::All).await;
-    // The product thinks that this one is active. It ended.
-    let (ann, bob) = (Member::stranger("ann"), Member::stranger("bob"));
-    ann.pays(&shop, 0);
-    shop.stripe.put(ann.plan("canceled", 0));
-    bob.pays(&shop, 3);
-    let gone = import(&shop, old_plan("ann", SubscriptionStatus::Active)).await;
-    let gone = gone.unwrap();
-    let here = import(&shop, old_plan("bob", SubscriptionStatus::PastDue)).await;
-    let here = here.unwrap();
-    let old = Member::stranger("old");
-    shop.stripe.put(with(
-        old.plan("canceled", 0),
-        json!({ "latest_invoice": null }),
-    ));
-    let old = import(&shop, old_plan("old", SubscriptionStatus::Canceled)).await;
-    shop.run_jobs().await;
-    assert_eq!(shop.sub(gone).await.status, SubscriptionStatus::Canceled);
-    assert_eq!(shop.sub(old.unwrap()).await.provider_id.unwrap(), "sub_old");
-    let view = shop.sub(here).await;
-    assert!(view.is_paid_up() && view.latest_payment.unwrap().is_settled());
-    assert_eq!(shop.plan("bob").await, (true, 1));
-
-    let again = import(&shop, old_plan("bob", SubscriptionStatus::Canceled)).await;
-    assert_eq!(again.unwrap(), here);
-    assert_eq!(shop.sub(here).await.status, SubscriptionStatus::Active);
-    let early = import(&shop, old_plan("cat", SubscriptionStatus::Expected)).await;
-    assert_eq!(code(early), "payments.invalid");
-
-    let checkout = ImportedSubscription {
-        provider_id: "cs_dan".into(),
-        ..old_plan("dan", SubscriptionStatus::Active)
-    };
-    assert_eq!(code(import(&shop, checkout).await), "payments.invalid");
-
-    // An event found this one first.
-    let dan = Member::stranger("dan");
-    dan.joined(&shop).await;
-    assert_eq!(shop.plan("dan").await, (false, 0));
-    import(&shop, old_plan("dan", SubscriptionStatus::Active))
-        .await
-        .unwrap();
-    shop.sweep().await;
-    assert_eq!(shop.plan("dan").await, (true, 1));
-    // A plan imported or found counts when someone asks for another.
-    let another = shop.sign_up(expected("bob", None)).await;
-    assert_eq!(code(another), "payments.already_subscribed");
-    shop.close().await;
-}
-
-/// The product noted that someone asked to leave, and Stripe still charges them.
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn an_import_is_not_over_because_the_product_says_so() {
-    let shop = Shop::open_at(At::All).await;
-    let person = shop.new_person().await;
-    let ann = Member::stranger("ann");
-    ann.pays(&shop, 0);
-    let mut old = old_plan("ann", SubscriptionStatus::Canceled);
-    old.person = Some(person);
-    let id = import(&shop, old).await.unwrap();
-    let refusals = || async {
-        let another = shop.sign_up(expected("ann", None)).await;
-        assert_eq!(code(another), "payments.already_subscribed");
-        let refused = forget(&shop, ErasureId(Uuid::now_v7()), person).await;
-        assert_eq!(code(refused), "payments.subscription_live");
-    };
-    refusals().await;
-    shop.run_jobs().await;
-    assert_eq!(shop.sub(id).await.status, SubscriptionStatus::Active);
-    assert_eq!(shop.plan("ann").await, (true, 1));
-    refusals().await;
-
-    // The product has two for one plan. Nobody pays for both unnoticed.
-    let twin = Member::stranger("twin");
-    twin.pays(&shop, 0);
-    let mut row = old_plan("twin", SubscriptionStatus::Active);
-    row.record = Some(plan("ann"));
-    let twin_id = import(&shop, row).await.unwrap();
-    shop.run_jobs().await;
-    assert_eq!(flags(&shop.sub(twin_id).await), ["paid_twice"]);
-    assert_eq!(shop.alerts.take(), ["payments.paid_twice"]);
-    shop.stripe.put(ann.plan("canceled", 0));
-    for id in [id, twin_id] {
-        shop.payments
-            .refresh_subscription(id, staff(), "one is over")
-            .await
-            .unwrap();
-    }
-    assert!(flags(&shop.sub(twin_id).await).is_empty());
-
-    // An event found this one before the product said whose it is.
-    let late = Member::stranger("late");
-    late.joined(&shop).await;
-    let mut row = old_plan("late", SubscriptionStatus::Active);
-    row.record = Some(plan("ann"));
-    let late_id = import(&shop, row).await.unwrap();
-    shop.run_jobs().await;
-    assert_eq!(flags(&shop.sub(late_id).await), ["paid_twice"]);
-    shop.close().await;
-}
-
-/// The product imports what it was just asked for, before we heard that it
-/// started.
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn an_import_can_be_first_with_what_was_asked_for() {
-    let shop = Shop::open_at(At::All).await;
-    let person = shop.new_person().await;
-    let ann = shop.invite("ann", Some(person)).await;
-    ann.pays(&shop, 0);
-    let mut row = old_plan("ann", SubscriptionStatus::Active);
-    row.person = Some(person);
-    let id = import(&shop, row).await.unwrap();
-    ann.joined(&shop).await;
-    let view = shop.sub(id).await;
-    assert!(view.is_paid_up() && view.flags.is_empty());
-    assert_eq!(shop.member(&ann).await.status, NEVER);
-    assert!(shop.plan("ann").await.0);
-
-    shop.happen("customer.subscription.deleted", ann.plan("canceled", 0))
+async fn one_heard_of_before_its_checkout_can_be_matched() {
+    let shop = Shop::open_at(At::Switch).await;
+    let ann = shop.invite("ann", None).await;
+    let bare = Member::stranger("ann");
+    bare.pays(&shop, 0);
+    shop.happen("customer.subscription.created", bare.plan("active", 0))
         .await;
     shop.run_jobs().await;
-    let next = shop.sign_up(expected("ann", None)).await.unwrap();
-    cancel(&shop, next).await.unwrap();
-    let receipt = forget(&shop, ErasureId(Uuid::now_v7()), person).await;
-    assert_eq!(receipt.unwrap().subscriptions.len(), 2);
+    let found = shop.subs().await.remove(0);
+    assert_eq!(flags(&found), ["unmatched"]);
+    assert_eq!(shop.alerts.take(), ["payments.unmatched"; 2]);
+    shop.happen("checkout.session.completed", ann.checked_out())
+        .await;
+    shop.run_jobs().await;
+    // It is what the ask was for, so the ask is over and stands in no one's way.
+    assert_eq!(shop.member(&ann).await.status, NEVER);
+    shop.payments
+        .match_subscription(found.id, plan("ann"), None, staff(), "they rang")
+        .await
+        .unwrap();
+    assert_eq!(shop.plan("ann").await, (true, 1));
+    assert!(flags(&shop.sub(found.id).await).is_empty());
+    let another = shop.sign_up(expected("ann", None)).await;
+    assert_eq!(code(another), "payments.already_subscribed");
     shop.close().await;
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn staff_can_list_read_again_and_tell_again() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     shop.join("bob").await;
     let id = ann.id.unwrap();
@@ -450,12 +329,12 @@ async fn staff_can_list_read_again_and_tell_again() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn after_a_restore_nobody_is_offered_one_until_staff_say_so() {
-    let mut shop = Shop::open_at(At::All).await;
+    let mut shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     // The backup is from before anyone was asked for this one.
     let bob = member("bob", shop.sign_up(expected("bob", None)).await.unwrap());
     shop.stripe.put(bob.checkout());
-    let settings = restored(shop.settings_at(At::All));
+    let settings = restored(shop.settings_at(At::Switch));
     shop.restart_with(settings).await;
     let id = bob.id.unwrap();
     for refused in [
@@ -490,7 +369,7 @@ async fn after_a_restore_nobody_is_offered_one_until_staff_say_so() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn someone_with_a_live_subscription_cannot_be_forgotten() {
-    let mut shop = Shop::open_at(At::All).await;
+    let mut shop = Shop::open_at(At::Switch).await;
     let (person, other) = (shop.new_person().await, shop.new_person().await);
     let ann = shop.invite("ann", Some(person)).await;
     let kept = shop.sign_up(expected("bob", Some(other))).await.unwrap();
@@ -537,12 +416,6 @@ async fn someone_with_a_live_subscription_cannot_be_forgotten() {
     shop.happen("invoice.finalized", last).await;
     shop.run_jobs().await;
     assert_eq!(shop.all().await.len(), 2);
-    let mut again = old_plan("ann", SubscriptionStatus::Active);
-    again.person = Some(person);
-    import(&shop, again).await.unwrap();
-    let mut late = old_plan("late", SubscriptionStatus::Canceled);
-    late.person = Some(person);
-    import(&shop, late).await.unwrap();
     let new = shop.sign_up(expected("new", Some(person))).await;
     assert_eq!(code(new), "payments.person_erased");
     for row in super::everything_stored(shop.pool()).await {
@@ -553,7 +426,7 @@ async fn someone_with_a_live_subscription_cannot_be_forgotten() {
     }
 
     // After a restore we may have forgotten that one was asked for.
-    let settings = restored(shop.settings_at(At::All));
+    let settings = restored(shop.settings_at(At::Switch));
     shop.restart_with(settings).await;
     let refused = forget(&shop, ErasureId(Uuid::now_v7()), other).await;
     assert_eq!(code(refused), "payments.subscription_live");
@@ -563,7 +436,7 @@ async fn someone_with_a_live_subscription_cannot_be_forgotten() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_account_with_a_live_subscription_is_not_retired() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     let bob = shop.sign_up(expected("bob", None)).await.unwrap();
     let audit = underlay_db::audit::AuditTable::parse("product.audit_log").unwrap();
@@ -584,7 +457,7 @@ async fn an_account_with_a_live_subscription_is_not_retired() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn subscriptions_leave_no_personal_details_behind() {
-    let shop = Shop::open_at(At::All).await;
+    let shop = Shop::open_at(At::Switch).await;
     let ann = shop.join("ann").await;
     shop.happen(
         "customer.subscription.updated",

@@ -177,8 +177,6 @@ impl Payments {
                 product_kinds: settings.product_kinds.into_iter().collect(),
                 audit: settings.audit,
                 alerts,
-                #[cfg(test)]
-                is_previous_build: settings.is_previous_build,
             }),
         };
         if !matches!(payments.inner.stage, Stage::Receive) {
@@ -468,8 +466,7 @@ async fn retire(
         let live = sqlx::query_scalar(
             "SELECT id FROM payment.subscription
              WHERE account_id = $1
-                 AND (status NOT IN ('canceled', 'incomplete_expired', 'never_started')
-                     OR (source = 'import' AND applied_ticket = 0 AND ended_at IS NULL))
+                 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started')
              ORDER BY id FOR NO KEY UPDATE",
         );
         live.bind(row.id).fetch_all(&mut *tx).await?

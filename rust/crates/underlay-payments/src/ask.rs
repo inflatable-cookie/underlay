@@ -9,7 +9,7 @@ use crate::error::{PaymentError, PaymentResult};
 use crate::hold::Hold;
 use crate::objects::Carrier;
 use crate::picture::Seeds;
-use crate::read::{merge_away, Outcome, Reading};
+use crate::read::{merge_away, Reading};
 use crate::rows::{self, Lock, Row, Rows};
 use crate::settings::AccountName;
 use crate::start::BEGIN;
@@ -284,9 +284,7 @@ impl Payments {
             why: Why::Event,
             skip_hook: false,
         };
-        let Outcome::Applied(found) = self.read(&reading).await? else {
-            return Err(PaymentError::ObjectNotOurs);
-        };
+        let found = self.read(&reading).await?;
         let mut conn = self.inner.pool.acquire().await?;
         let status = rows::find(&mut conn, id).await?.view.status;
         // One that is paid or on its way needs nobody to pay again, whatever
@@ -319,7 +317,7 @@ impl Payments {
         row.end();
         row.version += 1;
         rows::save(&mut tx, &row).await?;
-        if let Some(product) = self.hooks(&mut tx, account).await?.payments {
+        if let Some(product) = self.hook(&mut tx, account).await? {
             let (_, live) = self.account_by_id(account)?;
             self.tell(&mut tx, live, product, &mut row, Why::Event)
                 .await?;
