@@ -822,7 +822,7 @@ curl http://localhost:3000/v1/modules \
 Instead of implementing hooks manually, use Underlay's `createAuthHandle`:
 
 ```typescript
-// apps/pasture/src/hooks.server.ts
+// apps/acme-front/src/hooks.server.ts
 import { createAuthHandle } from '@inflatable-cookie/underlay/client/sveltekit';
 
 export const handle = createAuthHandle({

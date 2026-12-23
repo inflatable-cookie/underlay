@@ -40,7 +40,7 @@ GET    /v1/admin/content/summaries           # List all (including non-live)
 GET    /v1/admin/learning/modules            # List all modules
 PUT    /v1/admin/learning/modules/:id        # Update module
 
-# Front endpoints (Cream only)
+# Front endpoints (front app only)
 GET    /v1/content/summaries                 # List live summaries
 GET    /v1/learning/modules                  # List live modules
 GET    /v1/learning/modules/:id              # Get module (live check)
@@ -317,10 +317,10 @@ export async function load({ fetch, locals }) {
 }
 ```
 
-In the front UI (Cream), only import from front commands:
+In the front UI (`acme-front`), only import from front commands:
 
 ```typescript
-// cream/src/routes/content/+page.ts
+// acme-front/src/routes/content/+page.ts
 import { frontContentCommands } from '@myapp/client/front';
 
 export async function load({ fetch, data }) {
@@ -355,7 +355,7 @@ module.exports = {
 ```
 
 ```javascript
-// .eslintrc.js (in cream/)
+// .eslintrc.js (in acme-front/)
 module.exports = {
   rules: {
     'no-restricted-imports': ['error', {

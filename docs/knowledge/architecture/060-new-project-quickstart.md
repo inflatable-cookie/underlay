@@ -1,9 +1,9 @@
 # New Project Quickstart
 
 > **Superseded.** The step-by-step quickstart that once lived here described a
-> pre-`g06` layout (`apps/bloom`, `libs/petal`, a `legacy/libraries` symlink)
-> that no current consumer uses, and pinned stale toolchain versions
-> (`axum 0.7`, `bun 9+`). It has been retired to prevent new apps bootstrapping
+> pre-`g06` layout (app and library directories under `apps/` and `libs/`, a
+> `legacy/libraries` symlink) that no current consumer uses, and pinned stale
+> toolchain versions (`axum 0.7`, `bun 9+`). It has been retired to prevent new apps bootstrapping
 > against a layout the reference apps abandoned.
 
 A new Underlay consumer is **one Git repository** with `apps/*`, `packages/*`,

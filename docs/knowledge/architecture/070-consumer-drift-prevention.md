@@ -88,7 +88,7 @@ every consumer still re-implements the guarded mutation handlers
 (create/update/role/suspend/unsuspend) and the extractor wiring. An
 `underlay-admin` route kit: app supplies its role ladder + repository;
 the kit supplies hierarchy-enforced handlers, ETag/freshness plumbing,
-and the `cannot_manage_self` semantics. acme/cp collapse to
+and the `cannot_manage_self` semantics. Consumers collapse to
 configuration.
 
 **B3. Environment + seed guard helpers.** ~~`resolve_environment()` (one
