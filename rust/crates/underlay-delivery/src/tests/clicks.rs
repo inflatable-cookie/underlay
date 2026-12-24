@@ -18,13 +18,18 @@ use crate::{
 
 const NEWS: &str = "newsletter";
 const GROUP: Uuid = Uuid::from_u128(0x90);
-const LOCKED: &str = "pg_stat_activity WHERE datname = current_database()
-    AND wait_event_type = 'Lock'";
 const CLICK_LOCK: i64 = 233;
 
 async fn until_lock_waiters(bench: &Bench, at_least: i64) {
     let started = Instant::now();
-    while bench.count(LOCKED).await < at_least {
+    while bench
+        .count(
+            "pg_stat_activity WHERE datname = current_database()
+             AND wait_event_type = 'Lock'",
+        )
+        .await
+        < at_least
+    {
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "calls did not reach the lock"
@@ -360,6 +365,10 @@ async fn a_deleted_persons_clicks_go_and_none_comes_back() {
                  FOR EACH ROW EXECUTE FUNCTION slow()",
         )
         .await;
+    let delivery = bench.delivery.clone();
+    let token = link.clone();
+    let clicked = tokio::spawn(async move { delivery.click_with_test_time(&token).await });
+    until_lock_waiters(&bench, 1).await;
     let forget = async {
         let _ = committed!(bench, |conn| bench
             .delivery
@@ -372,9 +381,8 @@ async fn a_deleted_persons_clicks_go_and_none_comes_back() {
         until_lock_waiters(&bench, 2).await;
         gate.commit().await.unwrap();
     };
-    let (clicked, (), ()) =
-        tokio::join!(bench.delivery.click_with_test_time(&link), forget, release);
-    assert_eq!(clicked.unwrap(), SHOP);
+    let (clicked, (), ()) = tokio::join!(clicked, forget, release);
+    assert_eq!(clicked.unwrap().unwrap(), SHOP);
     assert_eq!(stored(&bench).await, []);
     bench
         .run("DROP TRIGGER slow ON delivery.click; DROP FUNCTION slow()")

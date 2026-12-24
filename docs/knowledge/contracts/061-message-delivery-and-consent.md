@@ -1075,10 +1075,10 @@ second, no record means yes and `withdrawn` means no.
 
 `lift_own_stop` is how somebody who turned everything optional off allows it again.
 
-`optional_mail` reads whether optional mail is stopped for the preference page. For a person,
-it returns `StoppedByThem` for their own stop on everything at any address, `Stopped` for a
-different live stop at their current address, or `NotStopped`. A contact gets `NotStopped`
-because the read has no proof and must not disclose that an address is stopped. It runs at
+`optional_mail` is for a signed-in person's preference page. For a person, it returns
+`StoppedByThem` for their own stop on everything at any address, `Stopped` for a different
+live stop at their current address, or `NotStopped`. A contact gets `NotStopped` because the
+read takes no proof and must not disclose that an address is stopped. It runs at
 read-committed isolation without person or address locks, so it does not wait behind a send and
 may be out of date. `lift_own_stop` checks again before changing anything. An erased person gets
 `PersonErased`.

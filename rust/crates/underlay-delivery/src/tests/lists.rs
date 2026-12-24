@@ -19,6 +19,7 @@ use crate::{
 
 pub(super) const READER: &str = "reader0@example.com";
 pub(super) const ERASURE: Uuid = Uuid::from_u128(0xe1);
+const PART_LOCK: i64 = 918_273_645_001;
 
 /// Nobody has to agree first, so that a list can be long.
 pub(super) async fn open_bench() -> Bench {
@@ -52,7 +53,52 @@ async fn until_waiting(bench: &Bench) {
         AND wait_event_type = 'Lock'";
     let started = Instant::now();
     while bench.count(waits).await == 0 {
-        assert!(started.elapsed() < Duration::from_secs(4), "nothing waited");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "calls did not reach the lock"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn until_lock_waiters_on(conn: &mut sqlx::PgConnection, at_least: i64) {
+    let started = Instant::now();
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+             AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        if waiting >= at_least {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "calls did not reach the lock"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn until_part_held_on(conn: &mut sqlx::PgConnection) {
+    let started = Instant::now();
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+             AND wait_event_type = 'Lock' AND wait_event = 'advisory'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "part did not reach its gate"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -63,25 +109,22 @@ fn slice(bench: &Bench) -> JoinHandle<()> {
     tokio::spawn(async move { delivery.send_group(GROUP, Uuid::nil()).await.unwrap() })
 }
 
-/// Make each part take half a second once it has its rows.
+/// Hold each part at a test-controlled lock once it has its rows.
 async fn slow_parts(bench: &Bench) {
     bench
         .run(
             "CREATE FUNCTION public.slow() RETURNS TRIGGER AS $$
-             BEGIN PERFORM pg_sleep(0.5); RETURN NULL; END; $$ LANGUAGE plpgsql;
+             BEGIN
+               IF EXISTS (SELECT FROM queued_rows WHERE status = 'queued') THEN
+                 PERFORM pg_advisory_xact_lock(918273645001);
+               END IF;
+               RETURN NULL;
+             END; $$ LANGUAGE plpgsql;
              CREATE TRIGGER slow AFTER UPDATE ON delivery.message
-             REFERENCING NEW TABLE AS after FOR EACH STATEMENT EXECUTE FUNCTION public.slow()",
+             REFERENCING NEW TABLE AS queued_rows
+             FOR EACH STATEMENT EXECUTE FUNCTION public.slow()",
         )
         .await;
-}
-
-async fn until_slow(bench: &Bench) {
-    let sleeps = "pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'";
-    let started = Instant::now();
-    while bench.count(sleeps).await == 0 {
-        assert!(started.elapsed() < Duration::from_secs(4), "no part began");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
 }
 
 #[tokio::test]
@@ -285,17 +328,35 @@ async fn a_deletion_finds_everyone_on_a_list_however_they_meet() {
         let mut tx = bench.pool().begin().await.unwrap();
         let (part, receipt);
         if part_first {
+            let mut gate = bench.pool().begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(PART_LOCK)
+                .execute(&mut *gate)
+                .await
+                .unwrap();
             part = slice(&bench);
-            until_slow(&bench).await;
+            until_part_held_on(&mut *gate).await;
             let start = bench.delivery.start_erasure(&mut tx, ERASURE, &subject);
-            receipt = start.await.unwrap();
+            let release = async {
+                until_lock_waiters_on(&mut *gate, 2).await;
+                gate.commit().await.unwrap();
+            };
+            let (started, ()) = tokio::join!(start, release);
+            receipt = started.unwrap();
             tx.commit().await.unwrap();
         } else {
             let start = bench.delivery.start_erasure(&mut tx, ERASURE, &subject);
             receipt = start.await.unwrap();
+            let mut gate = bench.pool().begin().await.unwrap();
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(PART_LOCK)
+                .execute(&mut *gate)
+                .await
+                .unwrap();
             part = slice(&bench);
-            until_slow(&bench).await;
+            until_part_held_on(&mut *gate).await;
             tx.commit().await.unwrap();
+            gate.commit().await.unwrap();
         }
         assert_eq!(receipt.tables[0].cancelled.len(), 1, "{part_first}");
         part.await.unwrap();
@@ -401,15 +462,25 @@ async fn a_deleted_contacts_address_is_not_kept_however_their_entry_ends() {
 #[ignore = "requires Postgres"]
 async fn cancelling_ends_a_list_that_is_being_queued() {
     let bench = open_bench().await;
+    let mut gate = bench.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(PART_LOCK)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     slow_parts(&bench).await;
     let who = readers(230);
     // One part has 200 rows and has not committed. The other 30 are only listed.
     queue(&bench, &who).await;
     let part = slice(&bench);
-    until_slow(&bench).await;
-    let started = Instant::now();
-    assert_eq!(cancel(&bench).await, 230);
-    assert!(started.elapsed() > Duration::from_millis(200), "it waited");
+    until_part_held_on(&mut *gate).await;
+    let cancelling = cancel(&bench);
+    let release = async {
+        until_lock_waiters_on(&mut *gate, 2).await;
+        gate.commit().await.unwrap();
+    };
+    let (cancelled, ()) = tokio::join!(cancelling, release);
+    assert_eq!(cancelled, 230);
     part.await.unwrap();
     bench.work().await;
     sweep(&bench).await;

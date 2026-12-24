@@ -214,7 +214,7 @@ impl Delivery {
     /// Let one concurrency test hold a count longer while it arranges an erasure.
     #[cfg(test)]
     pub(crate) async fn click_with_test_time(&self, token: &str) -> DeliveryResult<String> {
-        self.click_with_time(token, Duration::from_secs(5)).await
+        self.click_with_time(token, Duration::from_secs(30)).await
     }
 
     async fn click_with_time(&self, token: &str, count_time: Duration) -> DeliveryResult<String> {

@@ -86,9 +86,10 @@ impl fmt::Debug for StopLift {
 type Seen = (Uuid, DateTime<Utc>, Option<String>);
 
 impl Delivery {
-    /// Whether optional mail is stopped for this recipient. A person can learn about
-    /// their own stop at any address, or a stop at the address they use. A contact gets
-    /// `NotStopped`: this read has no proof with which to safely reveal an address stop.
+    /// Whether optional mail is stopped for a signed-in person. They can learn about their
+    /// own stop at any address, or a stop at the address they use. A contact gets
+    /// `NotStopped`: this read takes no proof with which to safely reveal an address stop.
+    /// Use it only on a signed-in person's preference page.
     ///
     /// This read takes no person or address locks, so it does not wait behind a send.
     /// Its answer may be out of date; [`lift_own_stop`](Self::lift_own_stop) checks again.
