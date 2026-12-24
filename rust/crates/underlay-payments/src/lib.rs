@@ -81,7 +81,7 @@ pub use settings::{
     DEFAULT_APPLIED_EVENT_DAYS, DEFAULT_IGNORED_EVENT_DAYS, MIN_EVENT_HISTORY_DAYS,
     RECOMMENDED_PAYMENT_DAYS,
 };
-pub use staff::{Actor, EventFilter, EventPage, EventRow, PaymentFilter, PaymentPage};
+pub use staff::{Actor, EventFilter, EventPage, EventRow, PaymentFilter, PaymentPage, RefundDay};
 pub use start::{retire_account, retire_closed_account};
 pub use stripe::{STRIPE_API_VERSION, STRIPE_CALL_TIME};
 #[cfg(feature = "subscriptions")]

@@ -28,6 +28,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Two staff reads for payments (additive, apart from one compile break).**
+  `EventFilter` gains `payment: Option<PaymentId>`, so `list_events` can list the
+  events of one payment; it combines with the other filters, and `total` follows it.
+  A struct literal without `..Default::default()` needs the new field.
+  `Payments::refunds_by_day` gives one row per UTC day and currency in
+  `[start, end)` with the refund count and their sum in minor units, counting
+  `pending` and `succeeded` refunds by `requested_at`; a range over 400 days, or
+  ending before it starts, returns `payments.invalid`. Neither read needs a
+  migration. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#staff-lists-one-payments-events-and-refunds-by-day).
 - **A campaign keeps its totals when its messages are cleaned up.** `group_counts` returns the
   same answer before and after message clean-up and after an erasure, because deleting a
   message of a group adds it to the new `delivery.group_total` in the same transaction

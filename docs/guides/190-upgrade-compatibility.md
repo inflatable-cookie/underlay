@@ -461,6 +461,35 @@ the invoice last read is marked uncollectible.
 
 Check with `effigy rust:test:db -- -p underlay-payments`.
 
+### Staff lists: one payment's events, and refunds by day
+
+These two reads are additive and need no migration. Use them instead of querying the
+`payment` tables from a staff screen.
+
+1. **Compile change:** `EventFilter` gains `payment: Option<PaymentId>`. A struct
+   literal that lists every field and has no `..Default::default()` needs the new
+   field. One built with `..Default::default()` needs nothing.
+2. Set `filter.payment` to one payment to list only its events. It combines with
+   `account`, `status`, `kind` and `event_id` (Stripe's ID), and `total` counts the
+   combined filter. The order stays newest first. There is no search box, sort
+   option or lookup by our own event ID: find one event by `event_id`.
+3. Call `refunds_by_day(&account, start, end)` for a chart of refunds by day. The
+   range is start-included and end-excluded, counted by `requested_at` in UTC. It
+   counts `pending` and `succeeded` refunds only, and gives one row per day and
+   currency that has any: `day`, `currency`, `count` and `total` in minor units.
+   Currencies are never added together, and days with none have no row, so fill the
+   gaps in your screen. A range over 400 days, or ending before it starts, returns
+   `payments.invalid`. Exactly 400 days is allowed, and an equal start and end
+   gives no rows. Each row holds nothing about a person.
+
+```rust
+let events = payments.list_events(
+    &EventFilter { payment: Some(id), ..Default::default() }, 50, 0).await?;
+let days = payments.refunds_by_day(&account, start, end).await?;
+```
+
+Check with `effigy rust:test:db -- -p underlay-payments`.
+
 ## Adopting the privacy register, step 1
 
 Additive, and not yet in a release. Do not pin it before Review A of
