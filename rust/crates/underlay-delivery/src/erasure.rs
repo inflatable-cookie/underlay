@@ -196,7 +196,7 @@ pub struct ErasureReceipt {
     pub kind: Option<&'static str>,
     /// When it was first done.
     pub at: DateTime<Utc>,
-    /// It was done before, so nothing changed now.
+    /// It was done before. Then `tables` has only rows that joined since.
     pub repeated: bool,
     pub tables: Vec<TableReceipt>,
 }
@@ -410,13 +410,70 @@ impl Delivery {
         }
 
         let given = subject.given(&keys)?;
-        let messages = self.mark_messages(conn, id, subject.person, &given).await?;
-        let events = mark_events(conn, id, &messages.marked, &given).await?;
-        let mut stops = mark_stops(conn, id, subject.person, &messages.marked, &given).await?;
-        let (consent, turned_off) = mark_consent(conn, id, subject.person, &given).await?;
+        let tables = self
+            .mark_all(conn, &keys, id, subject.person, &addresses, &given)
+            .await?;
+        Ok(receipt(at, false, tables))
+    }
+
+    /// Rows about this person that were written after their erasure started, by code that
+    /// did not check, join it now. [`erase`](Self::erase) then clears them, also those of a
+    /// kind that it cleared before.
+    pub async fn mark_late(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        person: Uuid,
+    ) -> DeliveryResult<()> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self.mark_late_in(conn, id, person).await;
+        entered.leave(conn, result).await
+    }
+
+    async fn mark_late_in(
+        &self,
+        conn: &mut PgConnection,
+        id: Uuid,
+        person: Uuid,
+    ) -> DeliveryResult<()> {
+        let keys = self.live_keys(conn).await?;
+        lock_people(conn, Some(person)).await?;
+        let addresses = consent_addresses(conn, Some(person)).await?;
+        lock_addresses(conn, &addresses).await?;
+        lock_list_shared(conn).await?;
+        // Null once its history is over.
+        let whose: Option<Uuid> = sqlx::query_scalar(
+            "SELECT person_id FROM delivery.erasure WHERE id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DeliveryError::ErasureNotStarted)?;
+        if whose.is_some_and(|whose| whose != person) {
+            return Err(DeliveryError::ErasureDiffers);
+        }
+        self.mark_all(conn, &keys, id, Some(person), &[], &Given::default())
+            .await?;
+        Ok(())
+    }
+
+    /// Mark what is theirs and in no erasure yet. Needs the locks of a start.
+    async fn mark_all(
+        &self,
+        conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
+        id: Uuid,
+        person: Option<Uuid>,
+        addresses: &[CanonicalAddress],
+        given: &Given,
+    ) -> DeliveryResult<Vec<TableReceipt>> {
+        let messages = self.mark_messages(conn, id, person, given).await?;
+        let events = mark_events(conn, id, &messages.marked, given).await?;
+        let mut stops = mark_stops(conn, id, person, &messages.marked, given).await?;
+        let (consent, turned_off) = mark_consent(conn, id, person, given).await?;
         for (address, purpose, since) in turned_off {
             let own = [address];
-            for canonical in own.iter().chain(&addresses) {
+            for canonical in own.iter().chain(addresses) {
                 let stop = NewStop {
                     at: At::Address(canonical),
                     address: None,
@@ -428,16 +485,15 @@ impl Delivery {
                     message: None,
                     stopped_at: Some(since),
                 };
-                let kept = crate::stops::keep(conn, &keys, &stop).await?;
+                let kept = crate::stops::keep(conn, keys, &stop).await?;
                 if !kept.repeated {
                     stops.added.push(kept.id);
                 }
             }
         }
-        let tokens = mark_tokens(conn, id, subject.person, &messages.marked, &given).await?;
-        let throttles = mark_throttles(conn, id, subject.person, &messages.marked, &given).await?;
-        let tables = vec![messages, events, stops, consent, tokens, throttles];
-        Ok(receipt(at, false, tables))
+        let tokens = mark_tokens(conn, id, person, &messages.marked, given).await?;
+        let throttles = mark_throttles(conn, id, person, &messages.marked, given).await?;
+        Ok(vec![messages, events, stops, consent, tokens, throttles])
     }
 
     /// Leave the receipt, including the start time that old stops still use.
@@ -535,7 +591,7 @@ impl Delivery {
                 continue;
             }
             for id in erasures {
-                clear_kind(&mut tx, id, kind).await?;
+                let _ = clear_kind(&mut tx, id, kind).await?;
             }
             tx.commit().await?;
         }
@@ -634,25 +690,20 @@ impl Delivery {
         .bind(word)
         .fetch_optional(&mut *conn)
         .await?;
-        let (at, tables) = match (first, kind) {
-            (Some(at), EraseKind::Messages) => (at, clear_messages(conn, id).await?),
-            (Some(at), EraseKind::Stops) => (at, vec![clear_stops(conn, id).await?]),
-            (Some(at), EraseKind::Consent { keep_until }) => {
-                (at, vec![clear_consent(conn, id, keep_until).await?])
-            }
-            (Some(at), EraseKind::Tokens) => (at, vec![clear_tokens(conn, id).await?]),
-            (Some(at), EraseKind::InApp) => (at, clear_in_app(conn, id).await?),
-            (Some(at), EraseKind::Throttles) => (at, vec![clear_throttles(conn, id).await?]),
-            (None, _) => {
-                let at = sqlx::query_scalar(
+        // Rows may have joined since the first time.
+        let mut tables = clear_kind(conn, id, kind).await?;
+        let at = match first {
+            Some(at) => at,
+            None => {
+                tables.retain(|table| !(table.cleared.is_empty() && table.deleted.is_empty()));
+                sqlx::query_scalar(
                     "SELECT cleared_at FROM delivery.erasure_kind
                      WHERE erasure_id = $1 AND kind = $2",
                 )
                 .bind(id)
                 .bind(word)
                 .fetch_one(conn)
-                .await?;
-                (at, Vec::new())
+                .await?
             }
         };
         Ok(ErasureReceipt {
@@ -816,14 +867,20 @@ async fn may_clear(
     }
 }
 
-/// Clear what joined late. Needs the lock of the erasure.
-async fn clear_kind(conn: &mut PgConnection, id: Uuid, kind: EraseKind) -> DeliveryResult<()> {
-    match kind {
-        EraseKind::Messages => drop(clear_messages(conn, id).await?),
-        EraseKind::Tokens => drop(clear_tokens(conn, id).await?),
-        _ => drop(clear_throttles(conn, id).await?),
-    }
-    Ok(())
+/// Clear what is marked and not cleared yet. Needs the lock of the erasure.
+async fn clear_kind(
+    conn: &mut PgConnection,
+    id: Uuid,
+    kind: EraseKind,
+) -> DeliveryResult<Vec<TableReceipt>> {
+    Ok(match kind {
+        EraseKind::Messages => clear_messages(conn, id).await?,
+        EraseKind::Stops => vec![clear_stops(conn, id).await?],
+        EraseKind::Consent { keep_until } => vec![clear_consent(conn, id, keep_until).await?],
+        EraseKind::Tokens => vec![clear_tokens(conn, id).await?],
+        EraseKind::InApp => clear_in_app(conn, id).await?,
+        EraseKind::Throttles => vec![clear_throttles(conn, id).await?],
+    })
 }
 
 /// Let those messages join their erasure, as if its start had matched them, before they end.
@@ -874,7 +931,7 @@ pub(crate) async fn join_erased(
                 continue;
             }
             if may_clear(conn, guard, kind.class()).await? {
-                clear_kind(conn, id, kind).await?;
+                let _ = clear_kind(conn, id, kind).await?;
             }
         }
     }
@@ -1205,7 +1262,7 @@ async fn clear_consent(
             "UPDATE delivery.consent_record
              SET forgotten_at = clock_timestamp(), keep_until = $2, person_id = NULL,
                  address = NULL, actor = NULL, evidence = NULL, import_key = NULL
-             WHERE erasure_id = $1 RETURNING id",
+             WHERE erasure_id = $1 AND forgotten_at IS NULL RETURNING id",
         )
         .bind(id)
         .bind(keep_until)
@@ -1229,7 +1286,7 @@ async fn clear_consent(
 async fn clear_tokens(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {
     let mut cleared: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE delivery.unsubscribe_token SET person_id = NULL, address = NULL
-         WHERE erasure_id = $1 RETURNING id",
+         WHERE erasure_id = $1 AND num_nonnulls(person_id, address) > 0 RETURNING id",
     )
     .bind(id)
     .fetch_all(conn)
@@ -1280,7 +1337,9 @@ async fn clear_messages(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec
     let mut events: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE delivery.provider_event
          SET provider_message_id = NULL, address_hash = NULL, address_key_id = NULL
-         WHERE erasure_id = $1 RETURNING id",
+         WHERE erasure_id = $1
+             AND num_nonnulls(provider_message_id, address_hash, address_key_id) > 0
+         RETURNING id",
     )
     .bind(id)
     .fetch_all(conn)
@@ -1305,7 +1364,9 @@ async fn clear_messages(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec
 async fn clear_stops(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {
     let stops: Vec<(Uuid, bool)> = sqlx::query_as(
         "SELECT id, released_at IS NOT NULL FROM delivery.suppression
-         WHERE erasure_id = $1 ORDER BY id FOR UPDATE",
+         WHERE erasure_id = $1
+             AND (released_at IS NOT NULL OR num_nonnulls(address, person_id, message_id) > 0)
+         ORDER BY id FOR UPDATE",
     )
     .bind(id)
     .fetch_all(&mut *conn)

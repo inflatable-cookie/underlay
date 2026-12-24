@@ -324,10 +324,7 @@ impl<'a> Rows<'a> {
             let name = quote(cleared.column.name);
             let table = entry.table.name;
             let found = self.catalog.column(table, cleared.column.name);
-            let is_fixed = found.is_none_or(|found| {
-                found.nullable
-                    || !{ found.default_sql.as_deref() }.is_some_and(|sql| sql.contains('('))
-            });
+            let is_fixed = found.is_none_or(|found| found.nullable || !found.default_changes());
             let is_json = found.is_some_and(|found| found.type_name == "json");
             // Postgres cannot compare two values of plain `json`.
             let cast = if is_json { "::jsonb" } else { "" };

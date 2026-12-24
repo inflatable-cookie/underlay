@@ -6,9 +6,11 @@ use uuid::Uuid;
 
 use super::bench::{Storage, BY};
 use super::exports::time;
-use super::office::{everything_of, nick, Does, Mail, Office, HOST, WAIT};
+use super::office::{everything_of, nick, register, Does, Mail, Office, HOST, WAIT};
 use super::requests::code;
-use crate::{Approval, Concern, KnownAs, KnownAsKind, PrivacyAlert, RequestKind, RequestState};
+use crate::{
+    Approval, Concern, KnownAs, KnownAsKind, OnDelete, PrivacyAlert, RequestKind, RequestState,
+};
 
 pub(super) const ANN: Uuid = Uuid::from_u128(0xa11);
 pub(super) const CAT: Uuid = Uuid::from_u128(0xca7);
@@ -710,5 +712,32 @@ async fn someone_with_no_account_loses_only_what_is_shown_to_be_theirs() {
     // Its row no longer says who it was.
     let named = "privacy.request WHERE known_as IS NOT NULL";
     assert_eq!(office.bench().count(named).await, 0);
+    office.done().await;
+}
+
+/// What a colleague read under the new rules does not make the old plan good.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_plan_from_before_the_rules_changed_never_passes() {
+    let mut office = Office::open().await;
+    office.join(ANN, "ann").await;
+    let mut old = register();
+    old.change("acme.customers", |class| {
+        class.on_delete = OnDelete::Keep { reason: "a test" };
+    });
+    office.restart_with(old, 0).await;
+    let request = office.ask(Some(ANN), Vec::new()).await;
+    let first = office.privacy().plan(request, BY).await.unwrap();
+    office.restart_at(0).await;
+    let approve = |version, read_at| office.privacy().approve(request, version, read_at, BY);
+    let refused = approve(first.version, first.read_at).await;
+    assert_eq!(code(refused), "privacy.look_again");
+    let colleague = Uuid::from_u128(0xc0);
+    let new = office.privacy().plan(request, colleague).await.unwrap();
+    let refused = approve(first.version, first.read_at).await;
+    assert_eq!(code(refused), "privacy.stale");
+    // To read it again under the same rules takes nothing from the colleague.
+    office.privacy().plan(request, BY).await.unwrap();
+    approve(new.version, new.read_at).await.unwrap();
     office.done().await;
 }

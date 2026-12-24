@@ -766,6 +766,19 @@ fn check_blank(entry: &Entry<'_>, catalog: &Catalog, found: &mut Findings) {
         } else if default == "none" && !is_json {
             found.add(Problem::BlankHasNoValue, format!("{table}.{name}"));
         }
+        // On a row that still leads to them, nobody could tell a late value from a cleared
+        // one. An account has no late row.
+        let leads_by = entry.table.leads_to.columns();
+        let stays = |by: &&str| !matches!(marked(by), Some(OnBlank::Cleared | OnBlank::OwnCode));
+        let still_leads = { leads_by.first() }.is_some_and(stays);
+        let still_leads = still_leads && table != "auth.users";
+        let changes = !column.nullable && !is_json && column.default_changes();
+        let is_unseen = changes && still_leads && default != "worked_out";
+        found.add_if(
+            is_unseen,
+            Problem::BlankHasNoValue,
+            format!("{table}.{name}"),
+        );
     }
 
     let rules = || {

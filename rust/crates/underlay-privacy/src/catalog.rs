@@ -123,6 +123,28 @@ pub(crate) struct FoundColumn {
     pub default_sql: Option<String>,
 }
 
+impl FoundColumn {
+    /// May its default be another value the next time? Any call counts, and so does the time.
+    pub fn default_changes(&self) -> bool {
+        // Not what is inside quotes, or the size of a type, as in `''::varchar(10)`.
+        let sql: String = { self.default_sql.as_deref().unwrap_or_default() }
+            .split('\'')
+            .step_by(2)
+            .collect();
+        let is_name = |c: char| c.is_alphanumeric() || c == '_' || c == '"';
+        let calls = sql.match_indices('(').any(|(at, _)| {
+            let before = &sql[..at];
+            let is_size = { before.rsplit_once("::") }
+                .is_some_and(|(_, of)| of.chars().all(|c| is_name(c) || c == ' ' || c == '.'));
+            before.ends_with(is_name) && !is_size
+        });
+        let is_time = ["CURRENT_", "LOCALTIME"]
+            .iter()
+            .any(|word| sql.contains(word));
+        calls || is_time || self.default_kind == "always_new"
+    }
+}
+
 #[derive(Debug, FromRow)]
 pub(crate) struct ForeignKey {
     pub table_name: String,

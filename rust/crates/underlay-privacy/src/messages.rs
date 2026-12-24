@@ -9,6 +9,7 @@ use underlay_delivery::{Delivery, DeliveryError, EraseKind, Subject, SubjectAddr
 use underlay_email::EmailAddress;
 use uuid::Uuid;
 
+use crate::approve::is_own;
 use crate::class::{Limit, Period};
 use crate::deletion::{Leaving, OutsideId, Part, PartError};
 use crate::requests::KnownAsKind;
@@ -60,6 +61,29 @@ impl From<DeliveryError> for PartError {
     }
 }
 
+/// Who the erasure is of, if they have rows here. Without the `person`, that is whoever had
+/// the addresses that are not the account's own.
+fn subject(who: &Leaving, person: Option<Uuid>) -> Result<Option<Subject>, PartError> {
+    let mut addresses = Vec::new();
+    for one in &who.known_as {
+        let is_theirs = person == who.person || !is_own(one);
+        if one.kind == KnownAsKind::Address && one.is_proved() && is_theirs {
+            let given = SubjectAddress::new(address(&one.value)?);
+            addresses.push(match (one.from, one.to) {
+                (Some(from), Some(to)) => given.theirs(from, to),
+                _ => given,
+            });
+        }
+    }
+    let mut addresses = addresses.into_iter();
+    let first = match person {
+        Some(person) => Some(Subject::person(person)),
+        // None if they are known only by an old ID, which no message has.
+        None => addresses.next().map(Subject::contact),
+    };
+    Ok(first.map(|first| addresses.fold(first, Subject::with_address)))
+}
+
 fn address(value: &str) -> Result<EmailAddress, PartError> {
     EmailAddress::new(value).map_err(|_| PartError::Failed("delivery.address_unusable"))
 }
@@ -94,29 +118,22 @@ impl Part for Messages {
         conn: &mut PgConnection,
         who: &Leaving,
     ) -> Result<Vec<OutsideId>, PartError> {
-        let mut addresses = Vec::new();
-        for one in &who.known_as {
-            if one.kind == KnownAsKind::Address && one.is_proved() {
-                let given = SubjectAddress::new(address(&one.value)?);
-                addresses.push(match (one.from, one.to) {
-                    (Some(from), Some(to)) => given.theirs(from, to),
-                    _ => given,
-                });
-            }
-        }
-        let mut addresses = addresses.into_iter();
-        let subject = match (who.person, addresses.next()) {
-            (Some(person), first) => first
-                .into_iter()
-                .fold(Subject::person(person), Subject::with_address),
-            (None, Some(first)) => Subject::contact(first),
-            // Known only by an old ID, which no message has.
-            (None, None) => return Ok(Vec::new()),
+        let Some(whole) = subject(who, who.person)? else {
+            return Ok(Vec::new());
         };
-        let subject = addresses.fold(subject, Subject::with_address);
-        let _ = { &self.delivery }
-            .start_erasure(conn, who.erasure, &subject)
-            .await?;
+        let started = self.delivery.start_erasure(conn, who.erasure, &whole);
+        match started.await {
+            // Another deletion of theirs finished before this one was found in the log. This
+            // one adds only what it knew besides, as if they had no account.
+            Err(DeliveryError::ErasureExists { .. }) if who.restoring => {
+                if let Some(rest) = subject(who, None)? {
+                    let _ = { &self.delivery }
+                        .start_erasure(conn, who.erasure, &rest)
+                        .await?;
+                }
+            }
+            started => drop(started?),
+        }
         Ok(Vec::new())
     }
 
@@ -137,6 +154,13 @@ impl Part for Messages {
             "delivery.throttles" => EraseKind::Throttles,
             _ => return Err(PartError::Failed("cannot_clear")),
         };
+        // Something may have written about them after the start.
+        if let Some(person) = who.person {
+            match self.delivery.mark_late(conn, who.erasure, person).await {
+                Err(DeliveryError::ErasureNotStarted) => return Ok(BTreeMap::new()),
+                marked => marked?,
+            }
+        }
         let receipt = match self.delivery.erase(conn, who.erasure, kind).await {
             // There was nothing to stop, so nothing to clear.
             Err(DeliveryError::ErasureNotStarted) => return Ok(BTreeMap::new()),

@@ -365,7 +365,9 @@ It compares the register with the real database. In a product's tests it fails i
   belongs to a class, which refreshes it after clearing
 - a class lacks a rule, or a `Keep` has neither a time limit nor a reason for having none
 - `Blank` would fail: a column with neither null nor a default, or a unique rule that two
-  blanked rows would break. A class with its own code for that column passes
+  blanked rows would break. So does a default that differs each time, such as a random or a
+  current one, on a row that still names the person: nobody could tell a late value from a
+  cleared one. Let the column be null. A class with its own code for that column passes
 - a personal column on a `Blank` row is neither cleared nor said to stay
 - a class that is cleared has a table that leads to nobody, a table in no class has a personal
   column or points at a class, or a type that is never exported is marked for export
@@ -597,7 +599,7 @@ A stale `If-Match` gets the product's usual 412.
   and that has not started is closed instead, as `replaced`.
 - An address is saved without spaces around it. One with a space inside is refused, and so is a
   domain that is not ASCII: write it in its `xn--` form. An account that spells the domain the
-  other way still counts as using the address.
+  other way still counts as using the address, and a row that does is found.
 - An address counts as theirs only if they proved it. Others that
   [`subject_addresses`](061-message-delivery-and-consent.md#whose-rows) finds are shown to
   staff, because one may be a typing mistake that belongs to a stranger. Counting as theirs
@@ -620,7 +622,8 @@ A person's approval covers only concerns recorded at least a minute before they 
 appears before the start, or a class's deletion rule changes, the request goes back to
 `checked` for a new plan and approval. It keeps its warning and waiting time, so frequent
 releases cannot put a deletion off for ever. Nor can the app approve what nobody has planned:
-`approve` needs the plan's `version` and `read_at`, and refuses with `privacy.look_again` if a rule changed since.
+`approve` needs the plan's `version` and `read_at`, and refuses with `privacy.look_again` if a rule changed since. A
+plan read under changed rules has a new `version`, so an older one never passes.
 
 If there is nobody to warn, the first approval only says so. A second one goes ahead without.
 
@@ -935,7 +938,8 @@ back, even if it then crashes. It:
    `erasure_id`, `started_at` and confirmed times, and without the checks it passed the first
    time. It first closes that person's other open requests as `replaced`. If one of them started
    already, that one takes over the account and the logged IDs. The logged one then clears only what
-   an address or old ID that it alone knew leads to, or is closed if there is none. The request and its
+   an address or old ID that it alone knew leads to, or is closed if there is none. That holds
+   too if the other one has already finished. The request and its
    steps are made from the entry if the backup lacks them. Someone missing from the backup has
    no account to close, and the rest of the start still runs
 6. **adds the logged `outside_ids` to each step,** beside any the restored rows give, in that

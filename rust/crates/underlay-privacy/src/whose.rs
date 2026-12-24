@@ -6,7 +6,7 @@ use uuid::Uuid;
 use crate::catalog::Catalog;
 use crate::class::{About, Also, LeadsTo, Table};
 use crate::register::Entry;
-use crate::requests::KnownAs;
+use crate::requests::{KnownAs, KnownAsKind};
 use crate::rows::{condition, quote, target_of};
 
 /// The one whose rows are looked for, as the values of `$1`, `$2` and `$3`.
@@ -19,9 +19,21 @@ pub(crate) struct Whom {
 
 impl Whom {
     pub fn new(request: Uuid, person: Option<Uuid>, known_as: &[KnownAs]) -> Self {
+        // A row may have a domain in letters that are not ASCII. Requests have only `xn--`.
+        let in_letters = |one: &KnownAs| {
+            let (name, domain) = one.value.rsplit_once('@')?;
+            let (letters, result) = idna::domain_to_unicode(domain);
+            let is_other = result.is_ok() && !letters.eq_ignore_ascii_case(domain);
+            (one.kind == KnownAsKind::Address && is_other).then(|| KnownAs {
+                value: format!("{name}@{letters}"),
+                ..one.clone()
+            })
+        };
+        let mut all = known_as.to_vec();
+        all.extend(known_as.iter().filter_map(in_letters));
         Self {
             person: person.map(|person| person.to_string()),
-            known_as: Json(known_as.to_vec()),
+            known_as: Json(all),
             request,
         }
     }

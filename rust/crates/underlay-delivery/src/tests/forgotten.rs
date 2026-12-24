@@ -303,3 +303,54 @@ async fn what_joins_an_erasure_late_is_cleared_with_its_kind() {
     nothing_names_them(&bench, "held").await;
     bench.done().await;
 }
+
+/// Code that did not check wrote about the person after every kind was cleared.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_row_that_was_written_late_joins_and_is_cleared_once() {
+    let bench = open_bench().await;
+    let person = Uuid::from_u128(7);
+    let who = Subject::person(person);
+    let mark =
+        async |whose| committed!(bench, |conn| bench.delivery.mark_late(conn, ERASURE, whose));
+    let early = mark(person).await;
+    assert!(matches!(early, Err(DeliveryError::ErasureNotStarted)));
+    let first = committed!(bench, |conn| {
+        bench.delivery.forget_person(conn, ERASURE, &who, None)
+    });
+    let _ = first.unwrap();
+    let late = format!(
+        "INSERT INTO delivery.throttle_claim (id, person_id, throttle_key, state, reserved_at)
+         VALUES (gen_random_uuid(), '{person}', 'late', 'released', now());
+         INSERT INTO delivery.consent_record (id, person_id, purpose, decision, decided_at,
+             place, action, evidence, imported)
+         VALUES (gen_random_uuid(), '{person}', 'offers', 'granted', now(), 'x', 'imported',
+             'late', true)"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(late))
+        .execute(bench.pool())
+        .await
+        .unwrap();
+    let another = mark(Uuid::from_u128(8)).await;
+    assert!(matches!(another, Err(DeliveryError::ErasureDiffers)));
+    let kinds = [
+        EraseKind::Throttles,
+        EraseKind::Consent { keep_until: None },
+    ];
+    // Not marked yet, so not cleared. Then once, and nothing the next time.
+    for (marks, rows) in [(false, 0), (true, 1), (true, 0)] {
+        if marks {
+            mark(person).await.unwrap();
+        }
+        for kind in kinds {
+            let again = committed!(bench, |conn| bench.delivery.erase(conn, ERASURE, kind));
+            let again = again.unwrap();
+            assert!(again.repeated);
+            let tables = again.tables.iter();
+            let touched: usize = tables.map(|t| t.cleared.len() + t.deleted.len()).sum();
+            assert_eq!(touched, rows, "{kind:?}");
+        }
+    }
+    assert!(!everything(&bench).await.contains("late"));
+    bench.done().await;
+}

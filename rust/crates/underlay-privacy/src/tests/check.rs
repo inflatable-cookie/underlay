@@ -239,9 +239,13 @@ async fn a_personal_column_nobody_blanked_is_named() {
 
 /// `acme.a` as a blanked class whose `value` column is marked as `value` says.
 fn blanked(value: crate::Column) -> Register {
+    blanked_with(Kind::Person.stays(), value)
+}
+
+fn blanked_with(person: crate::Column, value: crate::Column) -> Register {
     let table = Table::new("acme.a", LeadsTo::Person("person_id"))
         .columns("id centre", Kind::Plain)
-        .columns("person_id", Kind::Person.stays())
+        .columns("person_id", person)
         .columns("value", value);
     let mut class = decided("a", table);
     class.on_delete = OnDelete::Blank;
@@ -264,6 +268,11 @@ async fn a_column_that_cannot_be_blanked_is_named() {
         "TEXT NOT NULL",
         "acme.needed",
         "TEXT GENERATED ALWAYS AS (centre || 'x') STORED",
+        // Nobody could tell a late value from a cleared one.
+        "UUID NOT NULL DEFAULT gen_random_uuid()",
+        "TEXT NOT NULL DEFAULT md5(random()::text)",
+        "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "BIGINT GENERATED ALWAYS AS IDENTITY",
     ] {
         let sql = sql(value);
         bench.expect(&sql, &blanked(mark.clone()), &no_value).await;
@@ -273,7 +282,8 @@ async fn a_column_that_cannot_be_blanked_is_named() {
     for value in [
         "TEXT",
         "TEXT NOT NULL DEFAULT ''",
-        "BIGINT GENERATED ALWAYS AS IDENTITY",
+        "TEXT NOT NULL DEFAULT '(none)'",
+        "VARCHAR(20) NOT NULL DEFAULT ''::varchar(20)",
     ] {
         bench.expect(&sql(value), &blanked(mark.clone()), &[]).await;
     }
@@ -318,11 +328,17 @@ async fn a_unique_rule_two_blanked_rows_would_break_is_named() {
         ("TEXT", "(value)"),
         ("TEXT", "(centre, value)"),
         (empty, "(id, value)"),
-        ("UUID NOT NULL DEFAULT gen_random_uuid()", "(value)"),
         (empty, "(centre)"),
     ] {
         bench.expect(&sql(value, &unique(on)), &register, &[]).await;
     }
+    // Always new, so no two are alike. A row that names nobody any more may have it.
+    let new = "UUID NOT NULL DEFAULT gen_random_uuid()";
+    let mark = Kind::Personal.blanked();
+    let nameless = blanked_with(Kind::Person.blanked(), mark);
+    bench
+        .expect(&sql(new, &unique("(value)")), &nameless, &[])
+        .await;
     bench.done().await;
 }
 

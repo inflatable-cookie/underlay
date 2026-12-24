@@ -779,3 +779,53 @@ fn two_classes_that_lead_through_each_other_end_every_search() {
     assert!(register.covers("acme.two", &[], one));
     assert!(!register.covers("acme.other", &[], one));
 }
+
+/// A late value is seen by its difference from the default, also from one with a bracket.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_late_value_in_a_column_that_cannot_be_null_is_cleared() {
+    let table = Table::new("acme.pref", LeadsTo::Person("person_id"))
+        .columns("id", Kind::Plain)
+        .columns("person_id", Kind::Person.stays())
+        .columns("nickname short", Kind::Personal.blanked());
+    let insert = |word: &str| {
+        format!(
+            "INSERT INTO acme.pref (person_id, nickname, short) VALUES ('ANN', '{word}', '{word}')"
+        )
+    };
+    let office = with(
+        "CREATE TABLE acme.pref (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID,
+             nickname TEXT NOT NULL DEFAULT '(none)',
+             short VARCHAR(20) NOT NULL DEFAULT ''::varchar(20))",
+        &insert("ann-first"),
+        vec![blanked("acme.prefs", table)],
+    )
+    .await;
+    let request = office.waited(ANN).await;
+    office.run(request).await;
+    let late = insert("ann-second").replace("ANN", &ANN.to_string());
+    office.bench().run(late).await;
+    assert_eq!(office.turns(request).await, Done);
+    assert_eq!(office.find("ann-(first|second)").await, []);
+    office.done().await;
+}
+
+/// All that they had was a subscription that ended.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn the_proof_counts_a_subscription() {
+    let office = Office::open().await;
+    office.join(ANN, "ann").await;
+    let only = format!(
+        "DELETE FROM payment.refund; DELETE FROM payment.payment;
+         INSERT INTO payment.subscription (id, account_id, source, status, person_id, ended_at)
+         VALUES (gen_random_uuid(), '{BY}', 'found', 'canceled', '{ANN}', now())"
+    );
+    office.bench().run(only).await;
+    let request = office.waited(ANN).await;
+    assert_eq!(office.turns(request).await, Done);
+    let proof = "privacy.step WHERE class = 'payment.link' AND action = 'blanked'
+        AND counts = '{\"payment.subscription\": 1}'";
+    assert_eq!(office.bench().count(proof).await, 1);
+    office.done().await;
+}

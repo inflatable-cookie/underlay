@@ -589,3 +589,103 @@ async fn a_class_that_is_kept_from_now_on_does_not_keep_the_deletion_open() {
     assert_eq!(office.bench().count("acme.customer").await, 1);
     office.done().await;
 }
+
+/// Rows of contract 061 that come after their kind was cleared, by code that did not ask.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn late_records_of_messages_are_cleared_too() {
+    let late = [
+        (
+            "message",
+            "(id, dedupe_hash, dedupe_key_id, channel, kind, purpose, inputs, person_id, address,
+                 address_hash, address_key_id, expires_at, status, status_at)
+             VALUES (gen_random_uuid(), 'x', 'dedupe-1', 'email', 'service', 'p',
+                 '{\"a\": \"ann-late\"}', 'ANN', 'ann-late@example.com', 'h', 'address-1', now(),
+                 'sent', now())",
+        ),
+        (
+            "suppression",
+            "(id, address, address_hash, address_key_id, scope, reason, source, person_id,
+                 stopped_at)
+             VALUES (gen_random_uuid(), 'ann-late@example.com', 'z', 'address-1', 'all',
+                 'unsubscribed', 'import', 'ANN', now())",
+        ),
+        (
+            "unsubscribe_token",
+            "(id, token_hash, person_id, address, address_hash, address_key_id, purpose, expires_at)
+             VALUES (gen_random_uuid(), 'z', 'ANN', 'ann-late@example.com', 'z', 'address-1', 'p',
+                 now() + interval '1 day')",
+        ),
+        (
+            "throttle_claim",
+            "(id, person_id, throttle_key, state, reserved_at)
+             VALUES (gen_random_uuid(), 'ANN', 'ann-late', 'released', now())",
+        ),
+        (
+            "consent_record",
+            "(id, person_id, purpose, decision, decided_at, place, action, evidence, imported)
+             VALUES (gen_random_uuid(), 'ANN', 'p', 'granted', now(), 'x', 'imported',
+                 'ann-late', true)",
+        ),
+    ];
+    // The second time, the erasure has forgotten whose it was.
+    for forgotten in [false, true] {
+        let office = Office::open().await;
+        office.join(ANN, "ann").await;
+        let request = office.waited(ANN).await;
+        office.run(request).await;
+        if forgotten {
+            let compact = "UPDATE delivery.erasure SET person_id = NULL";
+            office.bench().run(compact).await;
+        }
+        for (table, row) in late {
+            let row = row.replace("ANN", &ANN.to_string());
+            let sql = format!("INSERT INTO delivery.{table} {row}");
+            office.bench().run(sql).await;
+        }
+        assert_eq!(office.turns(request).await, Done);
+        assert_eq!(office.find("ann-late").await, []);
+        let named = office.find(&ANN.to_string()).await;
+        let named: Vec<_> = named.iter().map(|(table, _)| table.as_str()).collect();
+        let known = ["acme.left_us", "auth.users", "delivery.erasure"];
+        assert_eq!(named, known[..3 - usize::from(forgotten)]);
+        office.done().await;
+    }
+}
+
+/// The row of a file comes between the look at the files and the clearing of the rows.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_file_that_comes_during_the_clearing_is_logged_first() {
+    let office = Office::open().await;
+    office.join(ANN, "ann").await;
+    office.bench().files.save("ann/late.pdf", b"x");
+    let request = office.waited(ANN).await;
+    // The job can read this table, and has to wait before it changes it.
+    let mut writer = office.bench().pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE acme.answer IN SHARE MODE")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let writes = async {
+        let waiting = "pg_locks WHERE NOT granted AND relation = 'acme.answer'::regclass";
+        while office.bench().count(waiting).await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        sqlx::query(
+            "INSERT INTO acme.answer (id, person_id, written_at, words, file_key)
+             VALUES (gen_random_uuid(), $1, now(), 'ann-late', 'ann/late.pdf')",
+        )
+        .bind(ANN)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+        writer.commit().await.unwrap();
+    };
+    tokio::join!(office.run(request), writes);
+    office.finish(request).await;
+    office.assert_gone(ANN, "ann").await;
+    let parts = [1, 2].map(|part| format!("privacy-log/start/{request}/{part}"));
+    assert_eq!(office.bench().log.names(), parts);
+    office.done().await;
+}

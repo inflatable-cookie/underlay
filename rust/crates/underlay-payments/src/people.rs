@@ -33,6 +33,16 @@ pub struct ErasureReceipt {
     pub subscriptions: Vec<SubscriptionId>,
 }
 
+impl ErasureReceipt {
+    /// How many subscriptions it cleared. None without the `subscriptions` feature.
+    pub fn subscription_count(&self) -> usize {
+        #[cfg(feature = "subscriptions")]
+        return self.subscriptions.len();
+        #[cfg(not(feature = "subscriptions"))]
+        0
+    }
+}
+
 /// Everything stored about one person's payments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PersonPayments {

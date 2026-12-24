@@ -549,6 +549,10 @@ and is refused whole if a hold keeps any kind. It runs step 1, then `erase` for 
 one transaction. It has no rules of its own. Consent kept as evidence names nobody, so when
 its date comes, anyone's hold on consent keeps it until the hold ends.
 
+**Rows that come late.** Code that does not check may still write about the person after the
+start. `mark_late` lets those rows join the erasure, by the person alone. `erase` then clears
+them, also those of a kind that it cleared before. Privacy calls both each time it clears.
+
 An erasure cannot be undone. A product with a cooling-off period waits before starting
 one. Someone who comes back is a new person or contact, with new consent.
 
@@ -653,7 +657,7 @@ deletion commit together. It does not keep the row IDs beside the person. A held
 no receipt.
 
 **A repeat is safe.** Calls for one erasure wait for each other. The same ID and kind
-changes nothing and returns empty lists with the time it was first done. The same ID
+returns the time it was first done, and lists only rows that joined since, which it clears. The same ID
 never reaches rows made by someone who came back later. Times are not stored, so a repeat
 does not compare them. If the first call rolled back,
 the repeat does the whole job. The same ID with a different person or addresses is
@@ -1458,7 +1462,10 @@ impl Delivery {
     /// Stops all sending and marks the rows. Must come before `erase`.
     pub async fn start_erasure(&self, conn: &mut PgConnection, id: ErasureId,
         subject: &Subject) -> DeliveryResult<ErasureReceipt>;
-    /// Clears one kind.
+    /// Rows about them that were written since join the erasure.
+    pub async fn mark_late(&self, conn: &mut PgConnection, id: ErasureId, person: Uuid)
+        -> DeliveryResult<()>;
+    /// Clears one kind. Again, it clears only rows that joined since.
     pub async fn erase(&self, conn: &mut PgConnection, id: ErasureId,
         kind: EraseKind) -> DeliveryResult<ErasureReceipt>;
     /// `start_erasure`, then `erase` for every kind. `keep_consent_until` is

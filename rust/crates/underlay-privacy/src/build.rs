@@ -278,15 +278,22 @@ impl Privacy {
         )
         .fetch_all(self.pool())
         .await?;
+        // One that is locked keeps no other waiting.
+        let mut result = Ok(());
         for request in open {
-            let mut tx = self.begin_quick().await?;
-            // Two watches at once would each make one. Locked in the order of the flows.
-            let locked = Locked::read(&mut tx, request).await?;
-            // It may be over since the list was made.
-            if locked.is_to_build() && !has_job(&mut tx, EXPORT, request).await? {
-                queue(&mut tx, EXPORT, request).await?;
-                tx.commit().await?;
-            }
+            result = result.and(self.give_export_a_job(request).await);
+        }
+        result
+    }
+
+    async fn give_export_a_job(&self, request: Uuid) -> PrivacyResult<()> {
+        let mut tx = self.begin_quick().await?;
+        // Two watches at once would each make one. Locked in the order of the flows.
+        let locked = Locked::read(&mut tx, request).await?;
+        // It may be over since the list was made.
+        if locked.is_to_build() && !has_job(&mut tx, EXPORT, request).await? {
+            queue(&mut tx, EXPORT, request).await?;
+            tx.commit().await?;
         }
         Ok(())
     }

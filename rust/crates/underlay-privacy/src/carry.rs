@@ -337,6 +337,10 @@ impl Privacy {
             }
             None => {
                 let gone = rows.clear(&mut tx, &of, step.counts.is_none()).await?;
+                if { gone.files.iter() }.any(|file| !files.contains(file)) {
+                    // Its row came since we looked. Undo this, and log the file first.
+                    return Ok(false);
+                }
                 files.extend(gone.files);
                 gone.rows
             }

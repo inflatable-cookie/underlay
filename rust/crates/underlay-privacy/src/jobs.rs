@@ -180,15 +180,20 @@ impl Privacy {
                 }
                 result = result.and(logged);
             }
-            let mut tx = self.begin_quick().await?;
-            // Two watches at once would each make one.
-            let locked = Locked::read(&mut tx, request).await?;
-            if !locked.is_over() && !has_job(&mut tx, DELETION, request).await? {
-                Self::queue_deletion(&mut tx, request).await?;
-                tx.commit().await?;
-            }
+            result = result.and(self.give_deletion_a_job(request).await);
         }
         result.and(self.forget_late().await)
+    }
+
+    async fn give_deletion_a_job(&self, request: Uuid) -> PrivacyResult<()> {
+        let mut tx = self.begin_quick().await?;
+        // Two watches at once would each make one.
+        let locked = Locked::read(&mut tx, request).await?;
+        if !locked.is_over() && !has_job(&mut tx, DELETION, request).await? {
+            Self::queue_deletion(&mut tx, request).await?;
+            tx.commit().await?;
+        }
+        Ok(())
     }
 
     async fn watch_holds(&self) -> PrivacyResult<()> {

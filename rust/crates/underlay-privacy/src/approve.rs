@@ -229,18 +229,24 @@ impl Privacy {
                 texts.map(|(_, column)| format!("{}.{}", entry.table.name, column.name))
             })
             .collect::<BTreeSet<_>>();
+        let mut version = deletion.version;
         if deletion.state == RequestState::Checked {
-            sqlx::query("UPDATE privacy.request SET register_hash = $2 WHERE id = $1")
-                .bind(request)
-                .bind(self.register().deletion_rules())
-                .execute(&mut *tx)
-                .await?;
+            // A plan that someone else read under other rules must not pass for this one.
+            version = sqlx::query_scalar(
+                "UPDATE privacy.request SET register_hash = $2, version = version
+                     + CASE WHEN register_hash <> $2 THEN 1 ELSE 0 END
+                 WHERE id = $1 RETURNING version",
+            )
+            .bind(request)
+            .bind(self.register().deletion_rules())
+            .fetch_one(&mut *tx)
+            .await?;
         }
         self.tell(&mut tx, by.into(), "plan_opened", request, json!({}))
             .await?;
         tx.commit().await?;
         Ok(DeletionPlan {
-            version: deletion.version,
+            version,
             read_at: deletion.now,
             classes,
             concerns,

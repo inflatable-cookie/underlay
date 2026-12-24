@@ -71,7 +71,13 @@ impl Part for PaymentLinks {
         // Kept nowhere, or it would lead from the payments to this request.
         let once = ErasureId(Uuid::new_v4());
         let receipt = self.0.forget_person(conn, once, person).await?;
-        let rows = i64::try_from(receipt.payments.len()).unwrap_or(i64::MAX);
-        Ok(BTreeMap::from([("payment.payment".to_owned(), rows)]))
+        let rows = |many: usize| i64::try_from(many).unwrap_or(i64::MAX);
+        Ok(BTreeMap::from([
+            ("payment.payment".to_owned(), rows(receipt.payments.len())),
+            (
+                "payment.subscription".to_owned(),
+                rows(receipt.subscription_count()),
+            ),
+        ]))
     }
 }

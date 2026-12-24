@@ -3,8 +3,8 @@
 
 use uuid::Uuid;
 
-use super::bench::Storage;
-use super::deleting::ANN;
+use super::bench::{Storage, BY};
+use super::deleting::{ANN, CAT};
 use super::exports::proved;
 use super::going_back::{restore, Backup};
 use super::office::{Does, Office, WAIT};
@@ -246,4 +246,67 @@ async fn what_only_the_first_of_two_deletions_knew_goes_too() {
     office.assert_gone(ANN, "ann").await;
     backup.drop().await;
     office.done().await;
+}
+
+/// The door was opened without the log, so she was deleted again. Then the log is found.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_first_start_that_is_found_after_the_second_one_ended_shuts_nobody_out() {
+    for shell_gone in [false, true] {
+        let mut office = Office::open().await;
+        office.join(ANN, "ann").await;
+        office.join(CAT, "cat").await;
+        let backup = Backup::take(&office).await;
+        // Only the first deletion knew this one, and the provider did not remove it.
+        office.acme.crm.lock().unwrap().insert("ann-late".into());
+        let late =
+            format!("INSERT INTO acme.customer (person_id, crm_id) VALUES ('{ANN}', 'ann-late')");
+        office.bench().run(late).await;
+        office.acme.does("clear_outside", Does::Fails);
+        let first = office.waited(ANN).await;
+        office.run(first).await;
+        office.acme.does("clear_outside", Does::Works);
+        let cats = office.waited(CAT).await;
+        office.finish(cats).await;
+        let old = std::mem::take(&mut *office.bench().log.files.lock().unwrap());
+        assert_eq!(old.len(), 2);
+
+        backup.put_back().await;
+        office.bench().log.does(Storage::Fails);
+        office.restart_at(1).await;
+        let opened = office.privacy().open_without_log(BY, "it burnt down").await;
+        opened.unwrap();
+        office.bench().log.does(Storage::Works);
+        office.privacy().watch().await.unwrap();
+        let second = office.waited(ANN).await;
+        office.finish(second).await;
+        if shell_gone {
+            let clean = "DELETE FROM acme.left_us; UPDATE delivery.erasure SET person_id = NULL";
+            office.bench().run(clean).await;
+            office.privacy().run_schedule().await.unwrap();
+            let shell = format!("auth.users WHERE id = '{ANN}'");
+            assert_eq!(office.bench().count(&shell).await, 0);
+        }
+
+        for (name, body) in &old {
+            office.bench().log.save(name, body);
+        }
+        office.privacy().watch().await.unwrap();
+        assert!(!office.privacy().is_open_now().await.unwrap());
+        office.restart_at(2).await;
+        restore(&office).await;
+        assert!(office.privacy().is_open_now().await.unwrap());
+        assert!(office.acme.crm.lock().unwrap().is_empty());
+        office.finish(first).await;
+        office.finish(cats).await;
+        office.assert_gone(CAT, "cat").await;
+        if shell_gone {
+            let words = "acme.note WHERE words = 'ann-words'";
+            assert_eq!(office.bench().count(words).await, 0);
+        } else {
+            office.assert_gone(ANN, "ann").await;
+        }
+        backup.drop().await;
+        office.done().await;
+    }
 }
