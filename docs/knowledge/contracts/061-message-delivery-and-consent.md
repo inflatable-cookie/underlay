@@ -533,14 +533,15 @@ one. Someone who comes back is a new person or contact, with new consent.
 A row belongs to the erasure if it names the person. A row that names nobody belongs
 only if its address or hash matches one given, under any kept key, **and** it was
 created within the time given for that address. An address given with no time matches
-no such rows: it only gets the stops above. An address can have earlier and later
+no such rows: it only gets the stops above, and [what still waits](#while-a-kind-is-held) for
+that address is not sent. An address can have earlier and later
 owners, so [contract
 063](063-privacy-requests-retention-and-audit.md#rows-that-name-nobody) says who may
 give a time. The time runs from its start until just before its end, and is compared with
 `created_at`, `received_at` for an event or `decided_at` for consent. The start marks the rows it matched, and only
 [late news](#while-a-kind-is-held) is looked up by address again. A throttle claim is compared
 by `reserved_at`.
-Attempts, clicks, matched events, throttle claims and stops a message caused follow their message, unless
+Attempts, clicks, matched events, unsubscribe tokens, throttle claims and stops a message caused follow their message, unless
 the stop names someone else. A row that names someone else
 is never touched, even at the same address. A row already in another erasure stays with
 that one.
@@ -584,6 +585,12 @@ that rather than lose it.
 
 - **Nothing sends.** The check stops any message that is part of an erasure. An open
   attempt that ends in `try_later` or `not_ready` becomes `cancelled`, not `queued`.
+- **What waits for a contact joins late.** An erasure given their address with no time marks
+  none of their messages. So before each attempt, and before a message waits again or ends
+  unsent, Underlay looks for an erasure given that address since the message was saved. If
+  there is one, the message joins it, does not go, and is cleared with its kinds. What the
+  provider has accepted stays as it is. A `busy` answer means that the erasure is being
+  cleared at that moment.
 - **Nothing new starts.** `queue`, `send_code` and agreeing to a purpose refuse the
   person with `person_erased`. A contact's message with no row
   here yet is refused if it is from before an erasure that was given its address. That is so
@@ -605,7 +612,8 @@ that rather than lose it.
 start sees the message and cancels it, or `queue` sees the erasure and refuses. A
 contact cannot be told from one who came back, so a message queued for that address
 after the start is treated as new. The product may have decided on it from data read
-before the deletion. For a contact, the product's own `check` is therefore the guarantee.
+before the deletion. For a contact's message queued after the start, the product's own `check` is
+therefore the guarantee.
 For a group's list, [the list lock](#locks) does the same for everyone in it at once.
 
 ### Receipt
@@ -964,7 +972,7 @@ Tokens last two years by default and at least one.
 | Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional`, `person_erased`, `address_not_proved` |
 | Same answer again | Agreeing to new wording, or with a newer proof, adds a row. An exact repeat adds nothing. A withdrawal always adds a row |
 | Agreeing | Lifts the owner's own `unsubscribed` stops for that purpose, at every address. Never one on `optional`, a bounce, a complaint or an operator block. The answer says if a stop on all optional mail is still in force, and whether it is their own, so that the page can offer to [lift it](#lifting-a-stop-on-everything) |
-| Withdrawing | Always works, whatever the wording version. A version that is not known is left out of the record. Adds the owner's own stop at that address. During an erasure it adds only the stop, by hash |
+| Withdrawing | Always works, whatever the wording version. A version that is not known is left out of the record. Adds the owner's own stop at that address. During an erasure it adds only the stop, by hash. It needs no proof, so a contact's answer never says if anything else stops their mail |
 | Crash | All or nothing |
 
 **Proof of the address.** Otherwise anyone could type someone's address into a form, sign
@@ -1705,6 +1713,8 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - two groups handed over at once
 - a contact deleted with no time given, however their entry ends: no row, callback or list
   names them
+- the same for a message that is `queued`, waits for another try, or is in a call when they are
+  deleted, and for a code between two tries
 - a list being saved against an erasure, in both orders, for an account and a contact, and a
   part against an erasure
 - a code to someone on a list of 20,000 while it is being saved
@@ -1815,6 +1825,10 @@ finding is open.
 - Nobody could lift that stop. Now [only they can](#lifting-a-stop-on-everything).
 - After an erasure that gave no time, a deleted contact's address stayed on their entry in a
   campaign's list, and was still returned.
+- After such an erasure, a contact was still sent what was already `queued` or waiting for
+  another try. It is now [cancelled and cleared](#while-a-kind-is-held).
+- Turning a purpose off, which needs no proof, told whoever asked if a contact's address had a
+  stop on all optional mail.
 - An unsubscribe link for a purpose that had become service mail answered 503, which asks a mail
   provider to try again. It now answers 410.
 
@@ -1824,8 +1838,6 @@ finding is open.
   unusable. They get nothing.
 - A code that an event settles between two tries reports `NotSent`, though it may have arrived.
 - An erasure keeps the deleted person's ID until step 6 clears it.
-- An erasure that gives no time does not stop a contact's message that is already `queued`. The
-  product's `check` does.
 
 **Left to the product:** who may release a stop, run an export or start a campaign, with an audit
 row for each; whether each purpose is service or optional, its rule and its channels; and the words

@@ -14,9 +14,10 @@ use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
 use crate::delivery::{begin, Delivery, Recipient};
+use crate::erasure::{erased_contacts, join_erased};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::jobs::{caught, enqueue_group, is_group_live, send_is_due};
-use crate::keys::{LiveKeys, Lookup};
+use crate::keys::Lookup;
 use crate::limits::settle_claims;
 use crate::locks::{enter, lock_list, Isolation};
 use crate::product::{MessageChange, Template};
@@ -452,7 +453,7 @@ impl Delivery {
         .bind(group)
         .fetch_all(&mut *conn)
         .await?;
-        forget_erased(conn, &keys, &waiting).await?;
+        join_erased(conn, &keys, &waiting).await?;
         let cancelled: Vec<Cancelled> = sqlx::query_as(
             "WITH waiting AS (
                  SELECT m.id, EXISTS (
@@ -656,7 +657,7 @@ impl Delivery {
         if own.is_none() {
             return Ok(());
         }
-        forget_erased(&mut tx, &keys, &[id]).await?;
+        join_erased(&mut tx, &keys, &[id]).await?;
         if let Some(entry) = Stored::read(&mut tx, id).await? {
             self.end(&mut tx, &entry, status, reason).await?;
         }
@@ -833,75 +834,6 @@ async fn leave_out_erased(
     .bind(contacts)
     .bind(&every.keys)
     .bind(&every.hashes)
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
-/// The `listed` contacts among these whose address was given to an erasure since the list
-/// was saved, each with the latest one. With no time, that erasure marked no row.
-///
-/// Compared under every key, because either hash may be older than a new one.
-async fn erased_contacts(
-    conn: &mut PgConnection,
-    keys: &LiveKeys<'_>,
-    ids: &[Uuid],
-) -> DeliveryResult<Vec<(Uuid, Uuid)>> {
-    let contacts: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, address FROM delivery.message m
-         WHERE id = ANY($1) AND status = 'listed' AND person_id IS NULL
-             AND address IS NOT NULL AND erasure_id IS NULL
-             AND EXISTS (SELECT FROM delivery.erasure e WHERE e.started_at >= m.created_at)",
-    )
-    .bind(ids)
-    .fetch_all(&mut *conn)
-    .await?;
-    let (mut entries, mut every) = (Vec::new(), Lookup::default());
-    for (id, address) in contacts {
-        let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
-        let lookup = keys.address_lookup([&CanonicalAddress::new(&address)?]);
-        entries.extend(lookup.keys.iter().map(|_| id));
-        every.keys.extend(lookup.keys);
-        every.hashes.extend(lookup.hashes);
-    }
-    if entries.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(sqlx::query_as(
-        "SELECT DISTINCT ON (m.id) m.id, e.id
-         FROM unnest($1::uuid[], $2::text[], $3::bytea[]) AS g (id, key, hash)
-         JOIN delivery.message m ON m.id = g.id
-         JOIN delivery.erasure_address a ON a.address_key_id = g.key AND a.address_hash = g.hash
-         JOIN delivery.erasure e ON e.id = a.erasure_id AND e.started_at >= m.created_at
-         ORDER BY m.id, e.started_at DESC, e.id",
-    )
-    .bind(&entries)
-    .bind(&every.keys)
-    .bind(&every.hashes)
-    .fetch_all(conn)
-    .await?)
-}
-
-/// Clear those entries before they end, so that nobody is told the address again. Needs the
-/// locks of the rows.
-pub(crate) async fn forget_erased(
-    conn: &mut PgConnection,
-    keys: &LiveKeys<'_>,
-    ids: &[Uuid],
-) -> DeliveryResult<()> {
-    let (entries, erasures): (Vec<_>, Vec<_>) =
-        erased_contacts(conn, keys, ids).await?.into_iter().unzip();
-    if entries.is_empty() {
-        return Ok(());
-    }
-    sqlx::query(
-        "UPDATE delivery.message m
-         SET erasure_id = gone.erasure, forgotten_at = clock_timestamp(), address = NULL,
-             inputs = NULL
-         FROM unnest($1::uuid[], $2::uuid[]) AS gone (id, erasure) WHERE m.id = gone.id",
-    )
-    .bind(&entries)
-    .bind(&erasures)
     .execute(conn)
     .await?;
     Ok(())

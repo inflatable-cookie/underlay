@@ -18,7 +18,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   address. `Delivery` gains `lift_own_stop` and `current_lift_wording`, and `PurposeList` gains
   `lifting_with`. `Released::optional` says whether all optional mail is still stopped, and
   `ConsentEntry::purpose` is `None` for a lift. After a lift each purpose needs a new yes. An
-  unsubscribe link for a purpose that has become service mail answers 410 instead of 503. Copy the
+  unsubscribe link for a purpose that has become service mail answers 410 instead of 503. A
+  contact deleted by an address with no time is no longer sent what was already waiting. Copy the
   new migration `0003_record_lifted_stops.sql` (`DELIVERY_LIFT_SQL`). See the
   [adoption steps](../docs/guides/190-upgrade-compatibility.md#consent-and-unsubscribe).
 - **Account stored shapes, step 1 of the shared sign-in flows (additive, apart from

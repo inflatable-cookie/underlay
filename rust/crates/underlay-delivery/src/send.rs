@@ -15,10 +15,12 @@ use uuid::Uuid;
 use crate::address::CanonicalAddress;
 use crate::clicks::MessageLinks;
 use crate::delivery::{begin, canonical_all, once_more, Delivery};
+use crate::erasure::join_erased;
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::{message_kind, MAX_LOOKS};
 use crate::groups::GROUP_CANCELLED;
 use crate::jobs::enqueue;
+use crate::keys::LiveKeys;
 use crate::limits::{settle_claims, take, Claimant};
 use crate::links::Named;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
@@ -106,6 +108,20 @@ impl Stored {
             .await?;
         let now = Self::read(conn, self.id).await?;
         Ok(now.filter(|now| now.person_id == self.person_id && now.address == self.address))
+    }
+
+    /// Read it again as part of an erasure, if a contact asked to be deleted since it was
+    /// saved. An address given with no time marks no row, so each step looks. Needs the
+    /// locks of the row and the address.
+    async fn unless_erased(
+        self,
+        conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
+    ) -> DeliveryResult<Self> {
+        if self.person_id.is_some() || !join_erased(conn, keys, &[self.id]).await? {
+            return Ok(self);
+        }
+        Ok(Self::read(conn, self.id).await?.unwrap_or(self))
     }
 
     /// Lock the row if nobody else has it.
@@ -351,6 +367,7 @@ impl Delivery {
         if !message.is_waiting() || open {
             return Ok(Looked::Done(None));
         }
+        let message = message.unless_erased(conn, &keys).await?;
 
         let purposes = StoredPurposes::read(conn).await?;
         let kind = message_kind(&message.kind);
@@ -752,6 +769,12 @@ impl Delivery {
         .await?;
 
         if message.status == MessageStatus::Sending.as_str() && !late {
+            // What was accepted has gone. Anything else ends here, or waits again.
+            let message = if matches!(outcome, DeliveryOutcome::Accepted { .. }) {
+                message
+            } else {
+                message.unless_erased(conn, &keys).await?
+            };
             self.follow(conn, &message, outcome, next).await?;
         } else if ["unknown", "queued", "sending"].contains(&message.status.as_str())
             && matches!(outcome, DeliveryOutcome::Accepted { .. })
@@ -880,7 +903,7 @@ impl Delivery {
         let mut tx = begin(&self.pool).await?;
         let conn = &mut *tx;
         let _entered = enter(conn, Isolation::ReadCommitted).await?;
-        self.live_keys(conn).await?;
+        let keys = self.live_keys(conn).await?;
         let Some(seen) = Stored::read(conn, id).await? else {
             return Ok(Looked::Done(()));
         };
@@ -898,14 +921,19 @@ impl Delivery {
         if open || !waits || !over || held {
             return Ok(Looked::Done(()));
         }
+        let message = message.unless_erased(conn, &keys).await?;
+        let erased = message.erasure_id.is_some();
         let status = if doubt {
             MessageStatus::Unknown
+        } else if erased {
+            MessageStatus::Cancelled
         } else if message.is_code {
             MessageStatus::Failed
         } else {
             MessageStatus::Expired
         };
-        self.end(conn, &message, status, gave_up).await?;
+        let reason = if erased { Some(ERASED) } else { gave_up };
+        self.end(conn, &message, status, reason).await?;
         tx.commit().await?;
         Ok(Looked::Done(()))
     }

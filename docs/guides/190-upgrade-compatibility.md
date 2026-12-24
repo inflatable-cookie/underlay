@@ -112,7 +112,7 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
    IP only requests that get a 404. You may also limit repeats of one link, generously.
 8. On deletion, `start_erasure` turns withdrawals here into stops, so stop doing that
    yourself. A contact's own yes is deleted only if the address is given with its time.
-   Without one it stays and still allows mail. The export's `others` flag shows staff that
+   Without one it stays and still allows mail, but what was already waiting for them is cancelled. The export's `others` flag shows staff that
    such rows exist.
 9. A stop on everything (`Stop::unsubscribed_from_all`) follows the person to any address, and
    only they can lift it. Name the words with `PurposeList::lifting_with` and publish them. When
@@ -121,7 +121,7 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
    for whoever is signed in, or for a contact with a fresh proof, and never for support. It starts
    nothing: ask again for each purpose, because an older yes no longer counts.
    `OptionalMail::Stopped` means that something else stops their mail, which support can look at.
-   Show neither on a public form. In `ConsentEntry`, `purpose` is now `None` for a lift.
+   Show neither on a public form: only to somebody who is signed in or has proved the address. In `ConsentEntry`, `purpose` is now `None` for a lift.
 
 **Choices from an older system.** Call `import_choice` for each, newest first for each person,
 with its own date and a key that never changes. Use a different key for each purpose. Leave out what is not known. A withdrawal

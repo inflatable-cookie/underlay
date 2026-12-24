@@ -8,6 +8,7 @@ mod consent;
 mod database;
 mod erasure;
 mod events;
+mod forgotten;
 mod groups;
 mod in_app;
 mod keys;

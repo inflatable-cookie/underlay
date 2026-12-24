@@ -201,7 +201,8 @@ impl ReleaseReason {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Released {
     pub stops: Vec<Uuid>,
-    /// Whether a stop on all optional mail is still in force for them.
+    /// Whether a stop on all optional mail is still in force for them. Always `NotStopped`
+    /// when a contact turns something off, because that needs no proof of the address.
     pub optional: OptionalMail,
 }
 

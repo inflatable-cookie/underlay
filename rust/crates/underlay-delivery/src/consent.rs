@@ -493,7 +493,8 @@ impl Delivery {
     ///
     /// Agreeing never lifts a stop on everything. [`Released::optional`] says if one is in
     /// force, so that the page can offer [`lift_own_stop`](Self::lift_own_stop). It tells
-    /// something about the address, so show it only to somebody who has proved that.
+    /// something about the address, so show it only to somebody who has proved that. For a
+    /// contact who turns something off it is always `NotStopped`.
     ///
     /// A public form must give the same reply whatever comes back, an error
     /// included, except for `WordingOutOfDate`, which says nothing about anyone.
@@ -550,12 +551,15 @@ impl Delivery {
             evidence: None,
         };
         self.withdraw(conn, &keys, &withdrawal).await?;
-        Ok(Released {
-            stops: Vec::new(),
-            optional: self
+        let mut released = Released::default();
+        // A contact proves nothing to stop their mail, so an answer about the address could
+        // go to anybody.
+        if who.person.is_some() {
+            released.optional = self
                 .optional_mail(conn, &keys, who.person, &canonical)
-                .await?,
-        })
+                .await?;
+        }
+        Ok(released)
     }
 
     /// Needs the person's lock.

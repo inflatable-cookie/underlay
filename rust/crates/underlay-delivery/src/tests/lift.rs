@@ -13,9 +13,9 @@ use super::groups;
 use super::product::{address, app_bench, bench, committed, event, Bench, ANN, BO};
 use super::stops::suppress;
 use crate::{
-    AddressProof, AgreedBy, Decision, Delivery, DeliveryError, DeliveryResult, EventKind,
-    OptionalMail, Recipient, ReleaseReason, Released, Stop, StopCheck, StopLift, StopOwner,
-    Subject, SuppressionSource,
+    AddressProof, AgreedBy, ConsentChange, Decision, Delivery, DeliveryError, DeliveryResult,
+    EventKind, OptionalMail, Recipient, ReleaseReason, Released, Stop, StopCheck, StopLift,
+    StopOwner, Subject, SuppressionSource, WithdrawnBy,
 };
 
 const OLD: &str = "ann@example.com";
@@ -120,6 +120,33 @@ async fn a_no_to_everything_follows_the_person_to_a_new_address() {
     assert_eq!(check().await.unwrap(), StopCheck::Clear);
     committed!(bench, |conn| tips.suppress(conn, &old)).unwrap();
     assert_eq!(check().await.unwrap(), StopCheck::Stopped);
+    bench.done().await;
+}
+
+/// Turning something off needs no proof, so the answer must not tell a stranger about the
+/// address.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn turning_a_purpose_off_says_nothing_about_an_unproved_address() {
+    let bench = bench().await;
+    let by = || WithdrawnBy::SwitchedOff;
+    let off = |who| ConsentChange::withdraw(who, NEWS, by(), "web:form");
+    let answer = async |who| {
+        let change = off(who);
+        committed!(bench, |conn| bench.delivery.record_consent(conn, &change)).unwrap()
+    };
+    let contact = || Recipient::contact(address(OLD));
+    let fresh = answer(contact()).await;
+    suppress(&bench, anns(OLD)).await.unwrap();
+    suppress(
+        &bench,
+        all_off(OLD, StopOwner::Contact, SuppressionSource::Link),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer(contact()).await, fresh);
+    let signed_in = answer(Recipient::person(ANN, Some(address(OLD)))).await;
+    assert_eq!(signed_in.optional, OptionalMail::StoppedByThem);
     bench.done().await;
 }
 

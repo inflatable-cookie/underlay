@@ -17,11 +17,11 @@ use crate::{
     Purpose, PurposeList, PurposeRule, PurposeShape, Recipient, Subject, SubjectAddress, Template,
 };
 
-const READER: &str = "reader0@example.com";
-const ERASURE: Uuid = Uuid::from_u128(0xe1);
+pub(super) const READER: &str = "reader0@example.com";
+pub(super) const ERASURE: Uuid = Uuid::from_u128(0xe1);
 
 /// Nobody has to agree first, so that a list can be long.
-async fn open_bench() -> Bench {
+pub(super) async fn open_bench() -> Bench {
     let open = PurposeShape::optional(PurposeRule::AllowedUntilStopped, &[Channel::Email]);
     let mut acme = Acme::new();
     acme.list = PurposeList::new(
@@ -161,7 +161,7 @@ fn subjects() -> [(Recipient, Subject, bool); 3] {
     ]
 }
 
-async fn forget_erasures(bench: &Bench) {
+pub(super) async fn forget_erasures(bench: &Bench) {
     clear(bench).await;
     bench
         .run(
