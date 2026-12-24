@@ -3,12 +3,15 @@ import type { ErrorEnvelope } from "./envelopes";
 export class UnderlayHttpError extends Error {
   readonly status: number;
   readonly envelope?: ErrorEnvelope;
+  /** Seconds to wait, from `Retry-After`. The API has to expose it to a page on another origin. */
+  readonly retryAfter?: number;
 
-  constructor(status: number, message: string, envelope?: ErrorEnvelope) {
+  constructor(status: number, message: string, envelope?: ErrorEnvelope, retryAfter?: number) {
     super(message);
     this.name = "UnderlayHttpError";
     this.status = status;
     this.envelope = envelope;
+    this.retryAfter = retryAfter;
   }
 
   /**

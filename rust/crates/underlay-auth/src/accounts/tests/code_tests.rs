@@ -81,10 +81,13 @@ impl Mailbox {
 
     /// The last code sent to an address, and the attempt ID in the message.
     pub fn last(&self, address: &str) -> (String, Option<Uuid>) {
-        let sent = self.sent.lock().unwrap();
-        let last = sent.iter().rev().find(|code| code.address == address);
-        let last = last.expect("no code was sent there");
-        (last.code.expose().to_string(), last.attempt_id)
+        // Let go of the lock before the panic, or every later test of a mailbox that is shared fails.
+        let last = {
+            let sent = self.sent.lock().unwrap();
+            let last = sent.iter().rev().find(|code| code.address == address);
+            last.map(|code| (code.code.expose().to_string(), code.attempt_id))
+        };
+        last.expect("no code was sent there")
     }
 
     /// The last code sent for one purpose, if there is one.

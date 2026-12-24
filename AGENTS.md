@@ -101,6 +101,7 @@ effigy fmt:ts:check -- ts/src/client/format.ts  # read-only formatting check
 effigy check:coverage-route  # fake-tool proof of the coverage wrapper's Oxide route
 effigy test:unit         # vitest, filter {args} to the touched code
 effigy test:components   # vitest component config
+effigy test:browser      # account flows in Chromium against the real handlers; needs Docker
 effigy test --plan       # when the test shape is what you need to know
 effigy qa:docs           # docs checks when docs changed
 # Use targeted raw tool commands only when Effigy does not cover the path
