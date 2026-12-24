@@ -947,6 +947,8 @@ With your own `AccountMailer`:
    return an error if that fails. Do not commit, and do not send or call anything else
    there: the change can still roll back. Store `content` as JSON and keep `address` as it is.
    `account` says whose it is, for your export and deletion.
+   For `AddressTaken`, wait for no lock on that account or its rows. The person who asked is
+   waiting for the reply, and a delay would tell them that the address has an account.
 3. Send those rows from a job of your own, each once, and give up after a few days.
 
 For everyone:
@@ -957,6 +959,18 @@ For everyone:
 2. `change_email_start` no longer returns `delivery` or refuses with `NotSent`, because either
    would show that the address is free. Tell the person to ask again if no code comes.
 3. Remove any other sending of these notices after your own commit, or people get two.
+4. An address that mail cannot go to, such as `ann@localhost`, is now refused with
+   `auth.bad_request`. With `CodeMailer`, an account that already has one can change nothing
+   that sends a notice, and support cannot move it either. Look for them before you deploy:
+
+   ```sql
+   SELECT id FROM auth.users
+   WHERE btrim(email) !~ '^[^@[:space:]]+@[^@.[:space:]]+([.][^@.[:space:]]+)+$';
+   ```
+
+   Correct each one yourself, once you know who it belongs to. In one transaction, set the
+   right `email` in lower case, set `email_verified_at` to `NULL`, and call `security_changed` with
+   `SessionEffect::EndAll`. No notice is sent, because there is nowhere to send it.
 
 Way back: the previous build. Notices still waiting then are not sent, and expire.
 

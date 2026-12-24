@@ -5,6 +5,7 @@
 
 use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
+use underlay_email::EmailAddress;
 
 use super::codes::{claim_locked, needs_transaction, CheckedCode, CodeSent};
 use super::live::{passkey_is_second_factor, Enrolled, StoredSession};
@@ -103,14 +104,15 @@ pub(super) async fn account_holding(
 }
 
 /// Whether folded text could be one address. A mail provider may read a list, or
-/// ignore a stray character, where a product's own rules see something else.
+/// ignore a stray character, where a product's own rules see something else. An address
+/// that mail cannot go to is refused too: no notice could be saved for an account with it.
 pub(super) fn can_be_an_address(address: &str) -> bool {
     let odd = |c: char| c.is_whitespace() || c.is_control() || "\"(),:;<>[\\]".contains(c);
     address.len() <= 254
         && !address.contains(odd)
-        && address.split_once('@').is_some_and(|(name, domain)| {
-            !name.is_empty() && !domain.is_empty() && !domain.contains('@')
-        })
+        && EmailAddress::new(address)
+            .and_then(|address| address.with_ascii_domain())
+            .is_ok()
 }
 
 impl<P: AccountProduct> Accounts<P> {

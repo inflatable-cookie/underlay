@@ -16,7 +16,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `Result`. `Notice`, `Accounts::send_notice` and the `notice` fields are gone. "Address
   taken" now belongs to the account that has the address. `change_email_start` no longer
   waits for the code to be sent or returns `delivery`, because either would show that an
-  address is free. Codes are still never stored. See the
+  address is free. An address that mail cannot go to, such as `ann@localhost`, is refused,
+  and an account that already has one must be corrected first. Codes are still never stored.
+  See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-notices-are-saved).
 - **Underlay keeps a campaign's audience (breaking for unreleased `queue_group`).**
   `Delivery::queue_group` takes a `GroupMessage` and the whole audience once, with no size

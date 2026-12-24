@@ -214,7 +214,7 @@ impl<P: AccountProduct> Accounts<P> {
         self.insert_challenge(&mut tx, owner, locked.version(), &challenge)
             .await?;
         // Saved for a free address too, and then undone. Otherwise the time it takes, or
-        // its failure, would tell the two apart.
+        // its failure, would tell the two apart. The mailer waits for no lock of the owner's.
         let mut trial = (*tx).begin().await?;
         let owner = holder.unwrap_or(account);
         let content = NoticeContent::AddressTaken;

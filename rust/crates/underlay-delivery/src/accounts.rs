@@ -111,9 +111,11 @@ where
         // A new key each time: a change that is tried again was rolled back with its notice.
         let key = Uuid::now_v7().to_string();
         let message = ServiceMessage::new(key, &self.purpose, who, at, template);
-        self.delivery
-            .queue(conn, &message.until(at + NOTICE_LASTS))
-            .await?;
+        let message = message.until(at + NOTICE_LASTS);
+        if notice.content == NoticeContent::AddressTaken {
+            return self.delivery.queue_unseen(conn, &message).await;
+        }
+        self.delivery.queue(conn, &message).await?;
         Ok(())
     }
 }
@@ -143,12 +145,6 @@ where
     async fn save_notice(&self, conn: &mut PgConnection, notice: &AccountNotice) -> AuthResult<()> {
         match self.queue(conn, notice).await {
             Ok(()) => Ok(()),
-            // No mail can ever go there. Refusing would leave an account that nobody, not
-            // even support, could change.
-            Err(DeliveryError::Address(_)) => {
-                tracing::warn!("an account notice has an address that mail cannot go to");
-                Ok(())
-            }
             // Its owner is leaving, and nothing of theirs has changed. Whoever asked must
             // not be able to tell.
             Err(DeliveryError::PersonErased) if notice.content == NoticeContent::AddressTaken => {

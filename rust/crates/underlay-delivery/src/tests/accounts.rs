@@ -1,6 +1,7 @@
 //! A code from the account flows to the provider and back, on real Postgres.
 
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use sqlx::PgConnection;
@@ -20,7 +21,7 @@ use super::locks::{call, ready_for_calls, CALLS, INBOX};
 use super::product::{address, app_bench, bench, settings, started_with, Bench, ANN, BO};
 use super::send::{everything, not_ready, try_later};
 use super::stops::suppress;
-use crate::{CodeMailer, DeliveryError, EraseKind, SavedNotice, Stop, Subject};
+use crate::{CodeMailer, DeliveryError, EraseKind, Recipient, SavedNotice, Stop, Subject};
 
 const SHAPES: &str =
     include_str!("../../../underlay-auth/migrations/0004_account_stored_shapes.sql");
@@ -382,7 +383,7 @@ async fn a_notice_outlasts_the_provider_and_has_the_stops_and_holds_of_service_m
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Postgres"]
-async fn a_stop_or_a_bad_address_keeps_a_notice_back_and_not_the_change() {
+async fn a_stop_keeps_a_notice_back_and_a_notice_that_cannot_be_saved_undoes_the_change() {
     let bench = with_accounts(bench().await).await;
     let mailer = mailer(&bench.delivery);
     let to = "ann@example.com";
@@ -396,21 +397,46 @@ async fn a_stop_or_a_bad_address_keeps_a_notice_back_and_not_the_change() {
     finish(&bench, &bench.delivery).await;
     let stopped = ("skipped".into(), Some("suppressed".into()));
     assert_eq!(rows(&bench).await, [stopped]);
-    // Nothing could ever go there, and the account must not be stuck.
-    change(&bench, &mailer, ANN, "nobody", content.clone())
-        .await
-        .unwrap();
-    assert_eq!(rows(&bench).await.len(), 1);
     assert_eq!(bench.provider.sent(), 0);
-    assert_eq!(changes(&bench).await, 2);
+    assert_eq!(changes(&bench).await, 1);
 
-    // Anything else that keeps it from being saved undoes the change.
+    // No mail can go to these.
+    for to in ["nobody", "ann@localhost", "ann@acme..example"] {
+        let error = change(&bench, &mailer, ANN, to, content.clone()).await;
+        let error = format!("{:?}", error.unwrap_err());
+        assert!(error.contains("delivery.address"), "{error}");
+        assert!(!error.contains(to), "{error}");
+    }
+    assert_eq!(changes(&bench).await, 1);
+    // Nor can support move an account that has one, or give it one.
+    bench
+        .run("UPDATE auth.users SET email = 'ann@localhost' WHERE email LIKE 'ann@%'")
+        .await;
+    let accounts = accounts(&bench);
+    let mut tx = bench.pool().begin().await.unwrap();
+    let moved = accounts.change_email(&mut tx, Uuid::from(ANN), "new@example.com");
+    let moved = moved.await;
+    assert!(matches!(moved, Err(FlowError::Unavailable(_))), "{moved:?}");
+    tx.rollback().await.unwrap();
+    let still = "auth.users WHERE email = 'ann@localhost'";
+    assert_eq!(bench.count(still).await, 1);
+    let mut tx = bench.pool().begin().await.unwrap();
+    let moved = accounts.change_email(&mut tx, Uuid::from(BO), "bo@localhost");
+    let moved = moved.await;
+    assert!(
+        matches!(&moved, Err(FlowError::Refused(refusal)) if refusal.code == "auth.bad_request"),
+        "{moved:?}"
+    );
+    drop(tx);
+    assert_eq!(rows(&bench).await.len(), 1);
+
+    // Anything else that keeps it from being saved undoes the change too.
     let wrong = CodeMailer::new(bench.delivery.clone(), "nothing", render).unwrap();
     let error = change(&bench, &wrong, ANN, to, content).await.unwrap_err();
     let error = format!("{error:?}");
     assert!(error.contains("delivery.purpose_unknown"), "{error}");
     assert!(!error.contains(to), "{error}");
-    assert_eq!(changes(&bench).await, 2);
+    assert_eq!(changes(&bench).await, 1);
     // A product that does not know notices finds out at start-up.
     bench.acme.no_template.store(true, Ordering::Relaxed);
     let error = CodeMailer::new(bench.delivery.clone(), "sign_in", render).err();
@@ -502,6 +528,38 @@ async fn a_notice_is_exported_and_erased_with_the_account_it_belongs_to() {
     bench.done().await;
 }
 
+/// "Address taken" does not take the lock that every other message does. An erasure at the
+/// same moment still leaves none of it behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Postgres"]
+async fn an_erasure_misses_no_notice_that_an_address_is_taken() {
+    let bench = with_accounts(bench().await).await;
+    let mailer = mailer(&bench.delivery);
+    let (bos, bo) = ("bo@example.com", Subject::person(BO));
+    for round in 0..20 {
+        let erased = async {
+            let mut tx = bench.pool().begin().await.unwrap();
+            let id = uuid::Uuid::from_u128(1);
+            let done = bench.delivery.forget_person(&mut tx, id, &bo, None).await;
+            let _ = done.unwrap();
+            tx.commit().await.unwrap();
+        };
+        let taken = || change(&bench, &mailer, BO, bos, NoticeContent::AddressTaken);
+        let ((), one, two) = tokio::join!(erased, taken(), taken());
+        one.unwrap();
+        two.unwrap();
+        let left = "delivery.message WHERE person_id IS NOT NULL OR address IS NOT NULL";
+        assert_eq!(bench.count(left).await, 0, "{round}");
+        bench
+            .run(
+                "DELETE FROM delivery.message; DELETE FROM delivery.erasure_kind;
+                 DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure",
+            )
+            .await;
+    }
+    bench.done().await;
+}
+
 /// Ann's account row first and the notice last, against each call the crate has.
 #[tokio::test]
 #[ignore = "requires Postgres"]
@@ -512,11 +570,13 @@ async fn a_change_that_saves_a_notice_can_meet_every_call() {
         ready_for_calls(&bench).await;
         for round in 0..3 {
             let content = NoticeContent::RecoveryCodeUsed { left: round };
-            let (one, two, other_way) = tokio::join!(
+            let (one, two, taken, other_way) = tokio::join!(
                 change(&bench, &mailer, ANN, INBOX, content.clone()),
                 change(&bench, &mailer, ANN, INBOX, content),
+                change(&bench, &mailer, BO, INBOX, NoticeContent::AddressTaken),
                 call(&bench, other, round),
             );
+            taken.unwrap();
             assert!(other_way.is_ok(), "{other}: {other_way:?}");
             for saved in [one, two] {
                 // Only an erasure keeps a change from happening.
@@ -537,37 +597,10 @@ async fn a_change_that_saves_a_notice_can_meet_every_call() {
 #[ignore = "requires Postgres"]
 async fn an_address_change_tells_the_old_address_or_the_one_who_has_the_new_one() {
     let bench = with_accounts(bench().await).await;
-    bench
-        .run(
-            "INSERT INTO auth.credential (id, user_id, type, secret_encrypted, metadata)
-             VALUES (gen_random_uuid(), '00000000-0000-0000-0000-0000000000a1', 'password',
-                     'x', '{}');
-             UPDATE auth.users SET email_verified_at = now()",
-        )
-        .await;
-    let accounts = accounts(&bench);
-    let me = caller();
-    let ann = Uuid::from(ANN);
-    let tx = accounts.begin().await.unwrap();
-    let new = NewSession {
-        caller: me.clone(),
-        account: ann,
-        security_version: Some(0),
-        proofs: SignInProofs::Password { second: None },
-        second_factor_requested: false,
-        auth_outcome: AuthOutcome::Signin,
-    };
-    let session = accounts.start_session(tx, new).await.unwrap().session;
-    let purpose = Purpose::EmailChange;
-    let action = Action {
-        account: ann,
-        session,
-        purpose: &purpose,
-        target: None,
-    };
+    let mover = Mover::new(&bench).await;
 
     // By turns, an address that Bo has and one that is free.
-    let mut quickest = [std::time::Duration::MAX; 2];
+    let mut quickest = [Duration::MAX; 2];
     let mut started = None;
     let mut codes = Vec::new();
     for turn in 0..3 {
@@ -575,21 +608,12 @@ async fn an_address_change_tells_the_old_address_or_the_one_who_has_the_new_one(
             .iter()
             .zip(&mut quickest)
         {
-            bench.run("DELETE FROM auth.rate_limit_counters").await;
-            let sent = accounts.request_code(&me, ann, &purpose, None).await;
-            assert_eq!(sent.unwrap().delivery, Told::Accepted);
-            let code = heard(&bench).pop().unwrap().1;
-            let proof = accounts.prove_by_code(&me, &action, &code).await;
-            let (seen, proof) = (updated(&bench).await, proof.unwrap().id);
+            let (proof, code) = mover.prove(&bench).await;
             codes.push(code);
-            let clock = std::time::Instant::now();
-            let start = accounts
-                .change_email_start(&me, ann, session, proof, seen, to)
-                .await
-                .unwrap();
-            *quickest = clock.elapsed().min(*quickest);
-            started = Some(start.challenge_id);
-            accounts.finish_sending().await;
+            let (start, took) = mover.start(&bench, proof, to).await;
+            *quickest = took.min(*quickest);
+            started = Some(start);
+            mover.accounts.finish_sending().await;
             let notices = rows(&bench).await.len();
             assert_eq!(notices, turn + 1, "only Bo is told");
             if *to == "new@example.com" {
@@ -618,11 +642,12 @@ async fn an_address_change_tells_the_old_address_or_the_one_who_has_the_new_one(
 
     // The account moves, and the process stops. The old address is told by the next one.
     let code = codes.last().unwrap();
+    let (accounts, ann) = (&mover.accounts, Uuid::from(ANN));
     accounts
-        .change_email_finish(&me, ann, session, started.unwrap(), code)
+        .change_email_finish(&caller(), ann, mover.session, started.unwrap(), code)
         .await
         .unwrap();
-    drop(accounts);
+    drop(mover);
     assert_eq!(
         bench
             .count("auth.users WHERE email = 'new@example.com'")
@@ -647,6 +672,136 @@ async fn an_address_change_tells_the_old_address_or_the_one_who_has_the_new_one(
     .unwrap();
     assert!(!bos.concat().contains(&ANN.to_string()) && !bos.concat().contains("ann@"));
     bench.done().await;
+}
+
+/// Nothing that holds up Bo's account or mail may show in what Ann waits for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Postgres"]
+async fn a_busy_owner_does_not_show_that_an_address_is_taken() {
+    let bench = with_accounts(bench().await).await;
+    let mover = Mover::new(&bench).await;
+    let (bos, free) = ("bo@example.com", "new@example.com");
+    let bo = Recipient::person(BO, Some(address(bos)));
+
+    // Bo's account row and every lock of Bo's mail, for longer than anyone waits.
+    let mut quickest = [Duration::MAX; 2];
+    for _ in 0..2 {
+        for (to, quickest) in [bos, free].into_iter().zip(&mut quickest) {
+            let (proof, _) = mover.prove(&bench).await;
+            let mut busy = bench.pool().begin().await.unwrap();
+            sqlx::query("SELECT FROM auth.users WHERE id = $1 FOR UPDATE")
+                .bind(BO)
+                .execute(&mut *busy)
+                .await
+                .unwrap();
+            let who = std::slice::from_ref(&bo);
+            bench
+                .delivery
+                .lock_recipients(&mut busy, who)
+                .await
+                .unwrap();
+            let (_, took) = mover.start(&bench, proof, to).await;
+            *quickest = took.min(*quickest);
+            busy.rollback().await.unwrap();
+            mover.accounts.finish_sending().await;
+            heard(&bench);
+        }
+    }
+    let [taken, not] = quickest;
+    println!("with a busy owner: taken {taken:?}, free {not:?}");
+    assert!(
+        taken.abs_diff(not) * 3 < taken.min(not),
+        "{taken:?} {not:?}"
+    );
+    assert_eq!(rows(&bench).await.len(), 2);
+
+    // An erasure of Bo's holds up both, because it holds a lock that everyone shares.
+    for to in [bos, free] {
+        let (proof, _) = mover.prove(&bench).await;
+        let mut erasing = bench.pool().begin().await.unwrap();
+        let (id, who) = (uuid::Uuid::from_u128(1), Subject::person(BO));
+        let _ = bench
+            .delivery
+            .start_erasure(&mut erasing, id, &who)
+            .await
+            .unwrap();
+        let waited = async {
+            let waits = "pg_locks l JOIN pg_database d ON d.oid = l.database
+                WHERE l.locktype = 'advisory' AND NOT l.granted AND d.datname = current_database()";
+            while bench.count(waits).await == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            erasing.rollback().await.unwrap();
+        };
+        let both = async { tokio::join!(mover.start(&bench, proof, to), waited) };
+        tokio::time::timeout(Duration::from_secs(30), both)
+            .await
+            .unwrap_or_else(|_| panic!("{to} did not wait"));
+        mover.accounts.finish_sending().await;
+        heard(&bench);
+    }
+    drop(mover);
+    bench.done().await;
+}
+
+/// Ann, signed in and about to move her account.
+struct Mover {
+    accounts: Accounts<Members>,
+    session: Uuid,
+}
+
+impl Mover {
+    async fn new(bench: &Bench) -> Self {
+        bench
+            .run(
+                "INSERT INTO auth.credential (id, user_id, type, secret_encrypted, metadata)
+                 VALUES (gen_random_uuid(), '00000000-0000-0000-0000-0000000000a1', 'password',
+                         'x', '{}');
+                 UPDATE auth.users SET email_verified_at = now()",
+            )
+            .await;
+        let accounts = accounts(bench);
+        let tx = accounts.begin().await.unwrap();
+        let new = NewSession {
+            caller: caller(),
+            account: Uuid::from(ANN),
+            security_version: Some(0),
+            proofs: SignInProofs::Password { second: None },
+            second_factor_requested: false,
+            auth_outcome: AuthOutcome::Signin,
+        };
+        let session = accounts.start_session(tx, new).await.unwrap().session;
+        Self { accounts, session }
+    }
+
+    /// A proof for one change, and the code that earned it.
+    async fn prove(&self, bench: &Bench) -> (Uuid, String) {
+        bench.run("DELETE FROM auth.rate_limit_counters").await;
+        let (accounts, me, account) = (&self.accounts, caller(), Uuid::from(ANN));
+        let purpose = Purpose::EmailChange;
+        let sent = accounts.request_code(&me, account, &purpose, None).await;
+        assert_eq!(sent.unwrap().delivery, Told::Accepted);
+        let code = heard(bench).pop().unwrap().1;
+        let action = Action {
+            account,
+            session: self.session,
+            purpose: &purpose,
+            target: None,
+        };
+        let proof = accounts.prove_by_code(&me, &action, &code).await;
+        (proof.unwrap().id, code)
+    }
+
+    /// The open change, and how long the reply took.
+    async fn start(&self, bench: &Bench, proof: Uuid, to: &str) -> (Uuid, Duration) {
+        let seen = updated(bench).await;
+        let clock = Instant::now();
+        let started = self
+            .accounts
+            .change_email_start(&caller(), ANN.into(), self.session, proof, seen, to)
+            .await;
+        (started.unwrap().challenge_id, clock.elapsed())
+    }
 }
 
 async fn updated(bench: &Bench) -> chrono::DateTime<chrono::Utc> {

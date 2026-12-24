@@ -860,7 +860,9 @@ States: `none` → `code sent` → `signed in` (new or existing account), or
 
 - **Text that cannot be one address** is refused at start with `auth.bad_request`: a
   space, a control character, a list, or no single `@`. A mail provider may read those
-  differently from the product's gate.
+  differently from the product's gate. So is a domain mail cannot go to, such as
+  `localhost`. An account with one could never have a notice saved, so nothing about it
+  could change. A new address, from its owner or from support, has the same rule.
 - **An authenticator or recovery code** sent for an address with no authenticator is
   wrong, so the reply is `auth.2fa_invalid`. An account that may not sign in this way
   gets `auth.email_entry.invalid`, whatever the second code was or however many were tried.
@@ -1562,10 +1564,9 @@ address cannot be used, because it was taken in the meantime.
   the same transaction. So the time it takes, or a failure to save it, is the same for both.
 - The reply does not wait for the code, and never says that it could not be sent, because
   only a free address has one. Someone who gets no code asks again.
-- What is left: saving waits its turn if something else is changing the owner's mail at
-  that moment. An asker can cause that, by asking for a reset too, but only for a few
-  milliseconds, which the hash and the network hide. A longer wait, up to five seconds with
-  `underlay-delivery`, needs the owner's own change or deletion to be running.
+- Saving it waits for no lock of the owner's, or a busy owner would show. With
+  `underlay-delivery` it can wait for [a lock everyone shares](061-message-delivery-and-consent.md#locks),
+  and then does so for both.
 
 If two rows fit, the lower one applies.
 

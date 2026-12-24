@@ -28,6 +28,9 @@ pub trait AccountMailer: Send + Sync + 'static {
     ///
     /// Only write to the database here, and do not commit. The transaction may still roll
     /// back, or be tried again with a new notice. An error undoes the change.
+    ///
+    /// For [`AddressTaken`](NoticeContent::AddressTaken), wait for no lock of the account's.
+    /// Whoever asked is waiting for the reply, and could tell that the account exists.
     async fn save_notice(&self, conn: &mut PgConnection, notice: &AccountNotice) -> AuthResult<()>;
 }
 

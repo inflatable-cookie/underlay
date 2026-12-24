@@ -481,6 +481,10 @@ each other for good. Take locks in this order, and skip what a call does not nee
   either finds the new rows, or has committed before `queue_group` looks for erasures. The
   lock is held until the product commits, so `queue_group` is the only call here in its
   transaction and comes last in it. An erasure that meets it waits that long.
+- **"Address taken".** This one [notice](#account-notices) takes the list lock in place of the
+  person and address locks. Whoever asked is waiting, and must not see that its owner is busy.
+  An erasure finds it, or is seen by it, as with a group's list. While an erasure or a group's
+  list holds that lock, an address change waits, whether the address is taken or not.
 - **Queueing a list** in parts locks only the rows it moves, and skips any that are locked.
   An erasure or a cancel finds an entry whether it is `listed` or `queued`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
@@ -599,7 +603,8 @@ start sees the message and cancels it, or `queue` sees the erasure and refuses. 
 contact cannot be told from one who came back, so a message queued for that address
 after the start is treated as new. The product may have decided on it from data read
 before the deletion. For a contact, the product's own `check` is therefore the guarantee.
-For a group's list, [the list lock](#locks) does the same for everyone in it at once.
+For a group's list, [the list lock](#locks) does the same for everyone in it at once, and
+for an "address taken" notice too.
 
 ### Receipt
 
@@ -767,9 +772,11 @@ retries, stops, restore hold, pause and sweep of other service mail.
   [usual tries](#send-and-retry), over about 36 minutes.
 - **Once.** Each has a new dedupe key. A change that is tried again was rolled back with its
   first notice. An `unknown` outcome is not sent again, as with any message.
-- **When it cannot be saved** the change is undone, with two exceptions. An address no mail
-  can go to is logged and left out, or nobody could ever change that account. And "address
-  taken" is left out if the owner is being deleted, so that the asker sees no difference.
+- **When it cannot be saved** the change is undone. That includes an address mail cannot go
+  to, which only an account made by older code can have. The product
+  [corrects it](../../guides/190-upgrade-compatibility.md#unreleased-account-notices-are-saved).
+  The one exception is "address taken", which is left out if the owner is being deleted, so
+  that the asker sees no difference.
 - **After a restore** it waits like other service mail, and a release closes what was saved
   before it.
 
@@ -1702,7 +1709,7 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 | An imported choice or stop overriding newer history | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and release times |
 | Renaming or loosening a purpose to restart mail | [The stored purpose list](#purposes-deliverypurpose) |
 | Sending the rest of a cancelled campaign | [The stored group](#campaigns-automations-and-in-app-messages) |
-| Mailing, or keeping, someone who is deleted while a campaign's list is saved | [The list lock](#locks) |
+| Mailing, or keeping, someone who is deleted while a campaign's list, or an "address taken" notice, is saved | [The list lock](#locks) |
 | Deadlock, or a decision made on data read before a stop | [Locks](#locks) |
 | Content that adds recipients or changes stream | [One recipient, and no product headers](#adapters) |
 | A forged event blocking someone's codes | [Genuine events only](#adapters) |
