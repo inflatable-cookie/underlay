@@ -68,9 +68,9 @@ pub use crate::context::{
 };
 pub use crate::cookies::{
     clear_auth_cookies, clear_csrf_cookie, clear_csrf_token_cookie, csrf_token_cookie,
-    extract_csrf_token, extract_refresh_token, extract_refresh_token_default, set_auth_cookies,
-    set_csrf_cookie, AuthCookieConfig, AuthCookieError, CookieDomain, CookieName, CookiePath,
-    SameSite,
+    extract_cookie_value, extract_csrf_token, extract_refresh_token, extract_refresh_token_default,
+    set_auth_cookies, set_csrf_cookie, AuthCookieConfig, AuthCookieError, CookieDomain, CookieName,
+    CookiePath, SameSite,
 };
 pub use crate::cors::{
     admin_cors_config, admin_cors_layer, admin_cors_layer_from_env, admin_cors_layer_with_headers,

@@ -47,6 +47,8 @@ macro_rules! stored_text {
 ///
 /// Stored in `auth.session.auth_methods` and `auth.verification_session.method`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = SignInMethodKind))]
 #[non_exhaustive]
 pub enum Method {
     #[serde(rename = "password")]
@@ -81,6 +83,7 @@ pub struct SessionProof {
 
 /// Stored in `auth.session.device_kind`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     #[default]
@@ -273,6 +276,7 @@ pub struct SecurityAlert {
 
 /// Whether a sign-in created the account.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AuthOutcome {
     Signup,
@@ -405,10 +409,18 @@ pub struct PendingCode {
     pub attempt_id: Uuid,
 }
 
+/// An account's address, for its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountEmail {
+    pub address: String,
+    pub verified: bool,
+}
+
 /// A session that has just started. `tokens` is redacted when printed.
 #[derive(Debug, Clone)]
 pub struct SignedIn {
     pub account: Uuid,
+    pub email: AccountEmail,
     pub session: Uuid,
     pub tokens: Tokens,
     pub access_token_expires_at: DateTime<Utc>,

@@ -12,7 +12,8 @@
 //! passkeys. It sets, changes and resets passwords, moves an account to another address,
 //! and has the functions for support staff. With a
 //! [`GoogleOAuthService`](crate::oauth::GoogleOAuthService) it signs people in with Google,
-//! and adds, shows and removes the link.
+//! and adds, shows and removes the link. With the `accounts-http` feature, [`http`] has the
+//! Axum handlers, which are the server half of step 10.
 
 mod action_proofs;
 mod address;
@@ -26,9 +27,12 @@ mod ending;
 mod factor_setup;
 mod google;
 mod google_link;
+#[cfg(feature = "accounts-http")]
+pub mod http;
 mod limits;
 mod live;
 mod mailer;
+mod methods;
 mod passkey_setup;
 mod passkeys;
 mod password;
@@ -60,6 +64,7 @@ pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor
 pub use google::{GoogleCallback, GoogleStart};
 pub use google_link::GoogleLink;
 pub use mailer::{AccountCode, AccountMailer, AccountNotice, MailError, NoticeContent, SecretCode};
+pub use methods::{SignInMethod, SignInMethods};
 pub use passkey_setup::{PasskeyAdded, PasskeyCreation};
 pub use passkeys::PasskeyChallenge;
 pub use password_change::{ChangeWith, PasswordReset};
@@ -79,11 +84,11 @@ pub use settings::{AccountSettings, CodeSettings, PasswordSettings, SettingsErro
 pub use start::NewSession;
 pub use support::{AddressMoved, TwoFactorReset};
 pub use types::{
-    AccountChange, AccountEvent, AuthOutcome, Caller, DeviceKind, EmailFactor, FactorSetup,
-    FirstProof, FlowError, Method, PendingCode, PendingLogin, PendingSetup, ProductPurpose,
-    ProductRefusal, ProvedIdentity, Purpose, Refusal, SecondFactor, SecondFactorState,
-    SecurityAlert, SecurityAlertKind, SessionProof, SignIn, SignInPolicy, SignedIn, SignedInEvent,
-    UnknownStoredValue,
+    AccountChange, AccountEmail, AccountEvent, AuthOutcome, Caller, DeviceKind, EmailFactor,
+    FactorSetup, FirstProof, FlowError, Method, PendingCode, PendingLogin, PendingSetup,
+    ProductPurpose, ProductRefusal, ProvedIdentity, Purpose, Refusal, SecondFactor,
+    SecondFactorState, SecurityAlert, SecurityAlertKind, SessionProof, SignIn, SignInPolicy,
+    SignedIn, SignedInEvent, UnknownStoredValue,
 };
 
 #[cfg(test)]
@@ -173,3 +178,19 @@ mod authenticator_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/passkey_tests.rs"]
 mod passkey_tests;
+
+#[cfg(all(test, feature = "state-postgres", feature = "accounts-http"))]
+#[path = "tests/http_client.rs"]
+mod http_client;
+
+#[cfg(all(test, feature = "state-postgres", feature = "accounts-http"))]
+#[path = "tests/http_tests.rs"]
+mod http_tests;
+
+#[cfg(all(test, feature = "state-postgres", feature = "accounts-http"))]
+#[path = "tests/http_app_tests.rs"]
+mod http_app_tests;
+
+#[cfg(all(test, feature = "accounts-http", feature = "openapi"))]
+#[path = "tests/http_openapi_tests.rs"]
+mod http_openapi_tests;
