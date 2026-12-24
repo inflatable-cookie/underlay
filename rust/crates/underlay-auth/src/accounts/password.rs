@@ -15,7 +15,7 @@ use super::live::Enrolled;
 use super::product::AccountProduct;
 use super::proofs::{fold_address, SignInProofs};
 use super::refusal::{limited_by, refused, with_retry, Stop};
-use super::second_step::{email_leads_to, NewChallenge, Waiting};
+use super::second_step::{email_leads_to, Kept, NewChallenge, Owner, Waiting};
 use super::service::{refuse_status, Accounts, LockedAccount};
 use super::start::NewSession;
 use super::types::{
@@ -342,9 +342,10 @@ impl<P: AccountProduct> Accounts<P> {
                 let challenge = NewChallenge {
                     id,
                     waiting: Waiting::Authenticator,
-                    attempts: 0,
+                    kept: Kept::default(),
+                    expires_at: None,
                 };
-                self.insert_challenge(&mut tx, caller, &locked, &challenge)
+                self.insert_challenge(&mut tx, Owner::Browser(caller), &locked, &challenge)
                     .await?;
                 match next {
                     Next::Authenticator { or_email } => Accepted::Waiting(PendingLogin {

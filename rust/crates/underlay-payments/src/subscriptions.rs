@@ -333,6 +333,21 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &SubscriptionRow) -> Paym
     }
 }
 
+/// Take a lost row's ID for a new one. False if another read just did.
+pub(crate) async fn claim(conn: &mut PgConnection, row: &SubscriptionRow) -> PaymentResult<bool> {
+    let made = sqlx::query(
+        "INSERT INTO payment.subscription (id, account_id, source, status)
+         VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+    )
+    .bind(row.view.id)
+    .bind(row.account_id)
+    .bind(row.source.as_str())
+    .bind(&row.word)
+    .execute(conn)
+    .await?;
+    Ok(made.rows_affected() == 1)
+}
+
 /// Which subscription each of these payments is for.
 pub(crate) async fn links_of(
     conn: &mut PgConnection,
@@ -484,7 +499,7 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &
     view.items = read.items();
     view.collection_method = (read.collection_method.as_deref()).and_then(CollectionMethod::parse);
     view.cancel_at = read.cancel_at();
-    let mut counted = (payments.iter()).filter(|payment| !is_replaced(payment, payments));
+    let mut counted = (payments.iter()).filter(|payment| !is_replaced(payment, payments, picture));
     let latest = counted.next();
     // The latest may be for a small change, made after a renewal that failed or
     // was given back. With none, nothing is owed: Stripe has yet to bill, or did
@@ -501,7 +516,13 @@ pub(crate) fn work_out(row: &mut SubscriptionRow, picture: &Picture, payments: &
 }
 
 /// Is this one void, and the same time paid for in another way?
-fn is_replaced(void: &Row, payments: &[&Row]) -> bool {
+///
+/// A renewal that was paid before a plan changed does not pay for the change.
+fn is_replaced(void: &Row, payments: &[&Row], picture: &Picture) -> bool {
+    let made = |row: &Row| {
+        let mut objects = row.view.objects.iter();
+        objects.find_map(|object| Some(picture.invoices.get(&object.id)?.invoice.created.0))
+    };
     let period = |row: &Row| {
         let link = row.link.as_ref()?;
         link.period_start.zip(link.period_end)
@@ -515,6 +536,7 @@ fn is_replaced(void: &Row, payments: &[&Row]) -> bool {
             && !is_change(row)
             && period(row).is_some()
             && period(row) == period(void)
+            && (!is_change(void) || made(row) >= made(void))
     };
     void.view.status == PaymentStatus::Ended && payments.iter().any(replaces)
 }

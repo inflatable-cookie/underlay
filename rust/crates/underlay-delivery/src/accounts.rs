@@ -45,9 +45,10 @@ where
         // No catch-all: a new kind of message must be decided here, not dropped.
         let ends_at = match &message.content {
             MessageContent::Code { expires_at, .. } => *expires_at,
-            MessageContent::AddressVerified { .. } | MessageContent::MethodAdded { .. } => {
-                Utc::now() + NOTICE_LASTS
-            }
+            MessageContent::AddressVerified { .. }
+            | MessageContent::MethodAdded { .. }
+            | MessageContent::MethodRemoved { .. }
+            | MessageContent::RecoveryCodeUsed { .. } => Utc::now() + NOTICE_LASTS,
         };
         let to = EmailAddress::new(&message.address).map_err(|_| crate::AddressError)?;
         let account = message.account.map(underlay_core::Uuid::into_inner);

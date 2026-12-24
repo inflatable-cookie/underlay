@@ -103,6 +103,10 @@ impl AccountProduct for Acme {
                 ..open_policy()
             },
             "staff" => SignInPolicy::default(),
+            "googler" => SignInPolicy {
+                email_entry: false,
+                ..open_policy()
+            },
             "nothing" => SignInPolicy {
                 password: false,
                 passkey: false,

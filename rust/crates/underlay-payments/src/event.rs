@@ -4,6 +4,10 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::receive::kind_is_subscription;
+use crate::rows::HAS_SUBSCRIPTIONS;
+use crate::stripe::Listed;
+
 /// The largest event that is read.
 pub const MAX_EVENT_BYTES: usize = 256 * 1024;
 
@@ -70,6 +74,12 @@ const OURS: [&str; 56] = [
     "refund.updated",
 ];
 
+/// The kinds this build can apply.
+pub(crate) fn kinds_we_apply() -> impl Iterator<Item = &'static str> {
+    let applies = |kind: &&str| HAS_SUBSCRIPTIONS || !kind_is_subscription(kind);
+    OURS.into_iter().filter(applies)
+}
+
 /// Is this a kind Underlay uses?
 pub(crate) fn is_ours(kind: &str) -> bool {
     OURS.contains(&kind)
@@ -96,7 +106,8 @@ pub(crate) fn is_plain_kind(kind: &str) -> bool {
 /// What is taken from an event. The rest is dropped as it is read.
 ///
 /// `object_id` may name a customer, so it is stored only for [our kinds](is_ours).
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "Envelope")]
 pub(crate) struct EventFacts {
     pub id: String,
     pub kind: String,
@@ -138,8 +149,14 @@ pub(crate) struct Unreadable {
     pub event_id: Option<String>,
 }
 
+impl Listed for EventFacts {
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 pub(crate) fn read(body: &[u8]) -> Result<EventFacts, Unreadable> {
-    facts(body).ok_or_else(|| {
+    serde_json::from_slice(body).map_err(|_| {
         #[derive(Deserialize)]
         struct OnlyId {
             id: String,
@@ -153,22 +170,28 @@ pub(crate) fn read(body: &[u8]) -> Result<EventFacts, Unreadable> {
     })
 }
 
-fn facts(body: &[u8]) -> Option<EventFacts> {
-    let event: Envelope = serde_json::from_slice(body).ok()?;
-    let object_id = match event.data.object.id {
-        Value::String(id) if is_plain_id(&id) => Some(id),
-        _ => None,
-    };
-    let readable = event.object == "event"
-        && is_plain_id(&event.id)
-        && is_plain_kind(&event.kind)
-        && (object_id.is_some() || !is_ours(&event.kind));
-    readable.then_some(EventFacts {
-        occurred_at: DateTime::from_timestamp(event.created, 0)?,
-        id: event.id,
-        kind: event.kind,
-        live: event.livemode,
-        account: event.account,
-        object_id,
-    })
+impl TryFrom<Envelope> for EventFacts {
+    type Error = &'static str;
+
+    fn try_from(event: Envelope) -> Result<Self, Self::Error> {
+        let object_id = match event.data.object.id {
+            Value::String(id) if is_plain_id(&id) => Some(id),
+            _ => None,
+        };
+        let readable = event.object == "event"
+            && is_plain_id(&event.id)
+            && is_plain_kind(&event.kind)
+            && (object_id.is_some() || !is_ours(&event.kind));
+        if !readable {
+            return Err("not an event");
+        }
+        Ok(Self {
+            occurred_at: DateTime::from_timestamp(event.created, 0).ok_or("not a time")?,
+            id: event.id,
+            kind: event.kind,
+            live: event.livemode,
+            account: event.account,
+            object_id,
+        })
+    }
 }

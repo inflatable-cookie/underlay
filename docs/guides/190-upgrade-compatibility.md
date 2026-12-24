@@ -159,9 +159,11 @@ and rebuild your disposable database. A live-system move needs its own design.
 2. Implement `PaymentProduct`. Set access from the current view using `kept()`, so a
    refund or dispute counts even if the payment is settled. The callback can be called
    again with the same facts. For `Why::Restore`, put access right without sending a receipt.
+   For `Why::CatchUp`, do all that you do for `Why::Event`.
 3. Put the product in `PaymentSettings::product`. Call `Payments::start` before serving
    requests or starting workers. Give it an audit table and an `AlertSink` that reaches
-   staff. Register the job handlers in every worker and schedule `sweep_task()`.
+   staff. Register the job handlers in every worker and schedule `sweep_task()`. It also starts the
+   hourly [catch-up](#catching-up-on-missed-events). Without it, nobody can be asked to pay after two hours.
 4. Pass the Stripe signature header and the exact body to `receive`, or mount
    `receive_request` with the `axum` feature. Answer 200 after the event and its job are
    stored. Keep the body out of logs and storage.
@@ -173,14 +175,48 @@ and rebuild your disposable database. A live-system move needs its own design.
    An event about an unrecognised payment still gets recorded. Staff can review its
    unmatched flag and use `match_record` when they know which record it belongs to.
 7. Call `forget_person` in the deletion transaction and include `export_person` in your
-   export. After a restore, raise the same restore number used by Delivery before
-   starting any process. Reconcile payments before lifting the hold.
+   export. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
 
 Keep test payments in Stripe's test mode until the relevant cases pass the
 [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate).
 Use the `testing` feature's `ScriptedStripe` and `EventSigner` in tests.
 Check with `effigy rust:test:db -- -p underlay-payments`. To test without subscriptions,
 run `oxide test -p underlay-payments --no-default-features --lib --tests -- --ignored --test-threads=1`.
+
+### Catching up on missed events
+
+Every hour and at each start, the payment jobs ask Stripe for what never arrived. There is no
+migration and nothing more to schedule. If you already run an earlier build:
+
+1. Handle `Why::CatchUp`, and `payments.held` from every call that asks for money. Say that
+   payment will be back in a moment.
+2. Expect a short hold after **every** start, until the first run finishes. It takes seconds,
+   but it needs a worker, so start the workers with the web processes.
+3. Expect a longer hold after the first start with this build. The marker is as old as the account's
+   row. If that is over 29 days, everything made at Stripe since is read again. Do it at a quiet time.
+4. A restricted key needs read access for events, checkouts, invoices, payment intents, refunds,
+   disputes and, if you use them, subscriptions.
+5. Send `payments.events_missed`, `payments.long_gap` and `payments.catch_up_late` to staff. All
+   three mean that nobody can pay for now.
+6. Show staff `left_over`. A hold lifts by itself once that is empty. If something in it can never
+   be read, staff look at it in Stripe and call `lift_hold`.
+7. With `subscriptions` turned off again, a live subscription still stops `forget_person` and
+   `retire_account`. Cancel it at Stripe, and turn the feature on to record that.
+
+To go back, release any held account, then run the earlier build.
+
+### Restoring a backup of payments
+
+1. Stop every process. Restore the database.
+2. Raise the restore number, the same one that Delivery uses, and start again. The account is held.
+3. Wait until `left_over` says `is_caught_up` and lists no `events`.
+4. Run the deletions made since the backup again.
+5. Clear what `left_over` still lists. Match each payment or subscription that was paid with
+   `match_record` or `match_subscription`. Expire each open checkout at Stripe.
+6. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
+
+If you forget to raise the number, the account is still held until everything is read, but receipts
+may go out twice.
 
 ### Subscriptions
 
@@ -380,7 +416,7 @@ back with the code. Release that before the server change. Then:
    | You have | Call |
    | --- | --- |
    | A code after a password | `request_code` with `Purpose::Login`, `check_code`, then `claim_code` between `begin` and `start_session` |
-   | A sensitive action | `request_code` and `prove_by_code`, or `give_proof` for a password, authenticator or passkey you checked. Then `claim_proof` in the action's transaction |
+   | A sensitive action | `request_code` and `prove_by_code`, `prove_by_authenticator`, or `give_proof` for a password or passkey you checked. Then `claim_proof` in the action's transaction |
    | A password reset | `reset_start`, `reset_verify`, then `claim_reset_proof` in the transaction that stores the password |
    | A reset sent by support, or an invitation | `send_reset_code`. Put the message's `attempt_id` in the link |
    | An address for optional mail | `contact_confirm_start`, `contact_confirm_check`, then `claim_contact` in the transaction that records consent. Text that is not one address is `auth.bad_request` |
@@ -428,8 +464,8 @@ Then, in one release:
    writes nothing. `created` fills your columns, gives the account its role and uses up
    an invitation. Both can run again if a request is tried twice.
 2. If anyone has an authenticator, add `.with_authenticator(totp, cipher)` where you
-   build `Accounts`, with the `TotpService` and `SecretCipher` you use now. The stored
-   secret must be the Base32 text in the `enc:v1:` format.
+   build `Accounts`, with the `TotpService` and `SecretCipher` you use now. Secrets
+   stored in plain text have to be [encrypted](#unreleased-authenticator) first.
 3. Replace your email entry with `email_entry_start` and `email_entry_finish`. Show what
    `first_proof` says was removed.
 4. Call `address_proved` in your own reset and Google code:
@@ -508,11 +544,11 @@ Then, in one release:
    second step works only from the ones that gave the password. Every wrong password now
    takes as long as your strongest stored hash needs, so check that none costs far more
    than the rest. In your own code that sets passwords, hash with `Argon2Hasher::default()`.
-3. In your code that adds an authenticator or passkey, open the transaction with `begin`
-   and call `add_factor_in_session` in place of `may_add_method`. After
-   `NeedsFactorSetup`, call `add_factor_at_sign_in`. Check the first code or passkey,
-   store it, and end with `second_factor_added`. That raises or starts the session, so
-   remove your own call for that, and your own message to the person.
+3. Move authenticators to the [flows below](#unreleased-authenticator). In your code that
+   adds a passkey, open the transaction with `begin` and call `add_factor_in_session` in
+   place of `may_add_method`. After `NeedsFactorSetup`, call `add_factor_at_sign_in`. Check
+   the passkey, store it, and end with `second_factor_added`. That raises or starts the
+   session, so remove your own call for that, and your own message to the person.
 4. When you create an account that needs a second factor, grant a role that does, or reset
    someone's second factor after checking who they are, call `open_factor_setup` in the
    same transaction. Email the person. If it stays closed, show what it returns to whoever
@@ -545,6 +581,47 @@ contract says.
 Way back: the previous build, with `0005` left in place. Passwords, lockout and sessions
 work in both, and the old build ignores the window, so it locks nobody out. Someone halfway through a second step
 starts again. Going forward again, run `open_factor_setup_for_existing` once more.
+
+## Unreleased: authenticator
+
+Additive, with no migration, but a mailer that matches every message kind has two more to
+handle. `Accounts` sets up and turns off authenticators, gives recovery codes, encrypts
+stored secrets, and raises a session by code, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-two-factor).
+
+First, teach your web apps to ask for a proof before turning an authenticator off, and
+before setting one up when the sign-in is more than 15 minutes old.
+
+Then, in one release:
+
+1. Build `Accounts` with `with_authenticator`, and stop start-up if the key is not set.
+   If anyone has an authenticator, pass the settings and key it was set up with. If your
+   secrets are encrypted in another way, turn them into Base32 text in the same release,
+   and let the next point encrypt them.
+2. At start-up, before you serve anyone, call `encrypt_authenticator_secrets` and stop if
+   it fails. It encrypts secrets stored as Base32, with or without `plain:` in front, and
+   checks that the key opens the rest. It also deletes authenticators that were never
+   finished. Run it again after an interruption. Print its error with `{:?}`: that names
+   the row, never the secret. Backups made before this still hold the plain text.
+3. Replace your own code:
+
+   | You have | Call |
+   | --- | --- |
+   | Set-up when signed in | `start_authenticator`, `finish_authenticator` |
+   | Set-up after `NeedsFactorSetup` | `start_authenticator_at_sign_in`, `finish_authenticator_at_sign_in` |
+   | Turning it off | `prove_by_authenticator` for `AuthenticatorRemove`, then `remove_authenticator` |
+   | Opening an area with a code | `raise_by_authenticator`, or `raise_by_email_start` and `raise_by_email_finish` where the policy accepts email |
+   | Confirming an action with a code | `prove_by_authenticator` in place of `give_proof` |
+
+   Finish returns ten recovery codes and new tokens. Show the codes once and store the
+   tokens. Never log or cache the replies of start and finish.
+4. Remove your own count of guesses, and your own messages about these changes. There is no
+   call for new recovery codes: the person turns the authenticator off and on again.
+5. Handle `MessageContent::MethodRemoved` and `RecoveryCodeUsed` in your mailer. Neither has
+   a code. `CodeMailer` passes both to your render function.
+6. Handle `auth.last_mfa_factor`: the person adds a passkey first, or asks support.
+
+A support reset of someone's second factor is still your own code.
 
 ## Upgrading to 0.21.5
 

@@ -232,6 +232,16 @@ impl ScriptedStripe {
         }
     }
 
+    /// Everything put here, by ID.
+    #[cfg(all(test, feature = "subscriptions"))]
+    pub(crate) fn objects(&self) -> HashMap<String, Value> {
+        let script = locked(&self.script);
+        let objects = script.objects.iter();
+        objects
+            .filter_map(|object| Some((object["id"].as_str()?.to_owned(), object.clone())))
+            .collect()
+    }
+
     /// Put at most this many in each page of a list.
     #[cfg(test)]
     pub(crate) fn set_page(&self, page: usize) {
@@ -361,6 +371,32 @@ impl Script {
             .collect();
         let after = filters.iter().find(|(name, _)| *name == "starting_after");
         let after = after.map(|(_, after)| *after);
+        let is_between = |object: &Value| {
+            let made = object["created"].as_i64();
+            filters.iter().all(|(name, value)| {
+                let value: Option<i64> = value.parse().ok();
+                match *name {
+                    "created[gte]" => made >= value,
+                    "created[lte]" => made <= value,
+                    _ => true,
+                }
+            })
+        };
+        if path == "/v1/events" {
+            let kinds: Vec<&str> = (filters.iter())
+                .filter(|(name, _)| *name == "types[]")
+                .map(|(_, kind)| *kind)
+                .collect();
+            assert!(kinds.len() <= 20, "Stripe takes 20 kinds at most");
+            let mut events: Vec<&Value> = (self.events.values())
+                .filter(|event| kinds.iter().any(|kind| event["type"] == *kind))
+                .filter(|event| is_between(event))
+                .collect();
+            events.sort_by_key(|event| {
+                std::cmp::Reverse((event["created"].as_i64(), event["id"].to_string()))
+            });
+            return Some(self.list(&events, after));
+        }
         // Lists that Stripe keeps inside another object.
         let whole = |id: &str| self.objects.iter().find(|object| object["id"] == id);
         if let Some(invoice) = path
@@ -401,9 +437,7 @@ impl Script {
         let every_status = filters.contains(&("status", "all"));
         let matches = |object: &&Value| {
             filters.iter().all(|(name, value)| match *name {
-                "created[gte]" => value
-                    .parse()
-                    .is_ok_and(|since: i64| object["created"].as_i64() >= Some(since)),
+                "created[gte]" | "created[lte]" => is_between(object),
                 "payment[type]" => object["payment"]["type"] == *value,
                 "payment[payment_intent]" => object["payment"]["payment_intent"] == *value,
                 "limit" | "starting_after" => true,

@@ -60,6 +60,15 @@ pub enum PaymentProblem {
     /// Stripe refused our key while a payment was being read. Nothing is applied
     /// until it is fixed. At most once an hour.
     ReadRefused,
+    /// Catch-up found an event that is over an hour old and never reached us.
+    /// The account is held until it is read.
+    EventsMissed,
+    /// We were away for longer than Stripe keeps events, so everything made
+    /// since is being read. The account is held until that is done.
+    LongGap,
+    /// Catch-up fails, and last finished over two hours ago. The account is held
+    /// until it finishes. At most once an hour.
+    CatchUpLate,
     /// A payment now has a flag that staff should see at once.
     PaymentFlagged { payment: PaymentId, flag: Attention },
     /// So does a subscription.
@@ -88,6 +97,9 @@ impl PaymentProblem {
             Self::EventDiffers { .. } => "payments.event_differs",
             Self::EventStuck { .. } => "payments.event_stuck",
             Self::ReadRefused => "payments.read_refused",
+            Self::EventsMissed => "payments.events_missed",
+            Self::LongGap => "payments.long_gap",
+            Self::CatchUpLate => "payments.catch_up_late",
             Self::PaymentFlagged { flag, .. } | Self::SubscriptionFlagged { flag, .. } => {
                 match flag {
                     Attention::Unmatched => "payments.unmatched",
@@ -145,6 +157,8 @@ pub(crate) struct RefusalWatch {
     refused_alert: Option<Instant>,
     too_large_alert: Option<Instant>,
     read_alert: Option<Instant>,
+    late_alert: Option<Instant>,
+    gap_alert: Option<Instant>,
 }
 
 impl RefusalWatch {
@@ -162,6 +176,16 @@ impl RefusalWatch {
     /// Note a read that Stripe refused. True if staff should hear about it.
     pub(crate) fn read_refused(&mut self, now: Instant) -> bool {
         not_lately(&mut self.read_alert, now)
+    }
+
+    /// Note a late catch-up that failed. True if staff should hear about it.
+    pub(crate) fn late(&mut self, now: Instant) -> bool {
+        not_lately(&mut self.late_alert, now)
+    }
+
+    /// Note a run over a long gap. True if staff should hear about it.
+    pub(crate) fn long_gap(&mut self, now: Instant) -> bool {
+        not_lately(&mut self.gap_alert, now)
     }
 
     /// Note an event that was too large. True if staff should hear about it.

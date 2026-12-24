@@ -71,6 +71,10 @@ pub enum MessageContent {
     AddressVerified { methods: Vec<Method> },
     /// This method was added to the account. If it was not them, they need to act now.
     MethodAdded { method: Method },
+    /// This method was removed from the account.
+    MethodRemoved { method: Method },
+    /// A recovery code was used in place of the authenticator. `left` still work.
+    RecoveryCodeUsed { left: usize },
 }
 
 impl MessageContent {
@@ -80,11 +84,14 @@ impl MessageContent {
             Self::Code { purpose, .. } => purpose.as_str(),
             Self::AddressVerified { .. } => "address_verified",
             Self::MethodAdded { .. } => "method_added",
+            Self::MethodRemoved { .. } => "method_removed",
+            Self::RecoveryCodeUsed { .. } => "recovery_code_used",
         }
     }
 }
 
-/// A code in the clear. It exists only between being made and being sent.
+/// A code or secret in the clear. It exists only between being made and being sent or
+/// shown.
 pub struct SecretCode(String);
 
 impl SecretCode {
@@ -92,7 +99,7 @@ impl SecretCode {
         Self(code)
     }
 
-    /// For the message itself, and nothing else.
+    /// For the message or the page itself, and nothing else.
     pub fn expose(&self) -> &str {
         &self.0
     }

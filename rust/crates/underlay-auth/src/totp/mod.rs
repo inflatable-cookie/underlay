@@ -6,7 +6,8 @@
 //! - verifying TOTP codes with a time window
 //! - generating and verifying backup codes (hashed)
 //!
-//! Storage, encryption, and credential association are owned by the app.
+//! `accounts` stores and encrypts what these make. An app that uses only these helpers
+//! does that itself.
 
 mod algorithm;
 mod backup_codes;

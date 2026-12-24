@@ -52,6 +52,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `require_second_factor`, and that code, `auth.email_not_verified` and
   `auth.recent_sign_in_required` have status 403. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-password-sign-in).
+- **Authenticators, step 6 of the shared sign-in flows (additive, apart from two new
+  message kinds).** `Accounts` gains `start_authenticator` and `finish_authenticator` in a
+  session, the same two `_at_sign_in`, and `remove_authenticator`; `prove_by_authenticator`;
+  `raise_by_authenticator`, `raise_by_email_start` and `raise_by_email_finish`; and
+  `encrypt_authenticator_secrets` for start-up. `with_authenticator` now refuses secrets
+  stored in plain text, whatever its cipher allows. Mailers get
+  `MessageContent::MethodRemoved` and `RecoveryCodeUsed`, which `CodeMailer` sends, and
+  which stop a mailer that matches every kind from compiling until it handles them. See
+  the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-authenticator).
 - **Notices through `CodeMailer`, and review fixes (additive).** `CodeMailer` sends the
   address-verified notice as well as codes, through `send_code`, so it has the same
   stops, restore hold and outcomes; it does not survive a crash. `MessageContent` is no
@@ -122,7 +131,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - **Payment events and subscriptions (additive to the last release).**
   `underlay-payments` verifies and queues Stripe events and applies the current Stripe state
   through `PaymentProduct`. It provides the payment asking flow, Stripe ID lookup, refunds,
-  disputes, support actions, the restore hold, erasure and export. The optional
+  disputes, support actions, the restore hold, erasure and export. It asks Stripe every hour, and
+  at each start, for events that never arrived, and holds the account while something may be
+  missing. The optional
   `subscriptions` feature adds the subscription migration and hook.
   `underlay-core` adds the `secret` feature, `underlay-db` adds `RestoreNumber`, and
   `underlay-privacy` adds `payments_with_subscriptions`. Leave Checkout recovery links off.
