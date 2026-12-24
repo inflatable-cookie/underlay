@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+- Body-mode account calls refuse a refresh cookie even when its value is empty.
+
 ### Changed
 
 - **The Google sign-in cookie is a `__Host-` cookie when cookies are secure.** The
