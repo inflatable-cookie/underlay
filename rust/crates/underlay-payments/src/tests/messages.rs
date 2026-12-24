@@ -175,7 +175,7 @@ async fn delete(shop: &Shop, person: Uuid) -> Result<(), Undone> {
     let receipts = post
         .forget_person(&mut tx, Uuid::now_v7(), &subject, None)
         .await?;
-    assert_eq!(receipts.len(), 5);
+    assert_eq!(receipts.len(), 7);
     tx.commit().await.unwrap();
     Ok(())
 }

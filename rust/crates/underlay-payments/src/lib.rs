@@ -16,13 +16,15 @@
 //!
 //! Every hour, and at each start, the same jobs ask Stripe for anything that
 //! never arrived. Nobody is asked to pay while something may be missing, so
-//! [`Payments::is_held`] is true for a moment after each start. Clean-up is a
-//! later step. See
+//! [`Payments::is_held`] is true for a moment after each start. Old applied and
+//! ignored events are cleaned up on the same schedule; removing old payments
+//! stays off until Q-012 is settled. See
 //! [contract 062](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/062-payment-event-intake.md).
 
 mod alerts;
 mod ask;
 mod catch_up;
+mod cleanup;
 mod error;
 mod event;
 mod figures;
@@ -65,6 +67,7 @@ use uuid::Uuid;
 pub use alerts::{AlertSink, PaymentAlert, PaymentProblem};
 pub use ask::{AskKey, Asked, ExpectedPayment, PAYMENT_ID_METADATA};
 pub use catch_up::LeftOver;
+pub use cleanup::Removed;
 pub use error::{DatabaseError, HookError, PaymentError, PaymentResult, PaymentSetupError};
 pub use event::MAX_EVENT_BYTES;
 pub use jobs::sweep_task;
@@ -73,7 +76,11 @@ pub use receive::EventId;
 #[cfg(feature = "subscriptions")]
 pub use schema::SUBSCRIPTION_TABLES_SQL;
 pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL};
-pub use settings::{AccountMustBe, AccountName, AccountSettings, PaymentSettings, UnknownMustBe};
+pub use settings::{
+    AccountMustBe, AccountName, AccountSettings, KeepSettings, PaymentSettings, UnknownMustBe,
+    DEFAULT_APPLIED_EVENT_DAYS, DEFAULT_IGNORED_EVENT_DAYS, MIN_EVENT_HISTORY_DAYS,
+    RECOMMENDED_PAYMENT_DAYS,
+};
 pub use staff::{Actor, EventFilter, EventPage, EventRow, PaymentFilter, PaymentPage};
 pub use start::{retire_account, retire_closed_account};
 pub use stripe::{STRIPE_API_VERSION, STRIPE_CALL_TIME};
@@ -114,6 +121,7 @@ struct Inner {
     restore_number: RestoreNumber,
     audit: AuditTable,
     delete_guard: Option<Arc<dyn DeleteGuard>>,
+    keep: KeepSettings,
     alerts: Arc<dyn AlertSink>,
     /// When this process started, by the database's clock.
     started: DateTime<Utc>,

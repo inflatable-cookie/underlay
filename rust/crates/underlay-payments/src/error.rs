@@ -94,6 +94,8 @@ pub enum PaymentError {
     StripeUnreadable,
     #[error("payments.account_unchecked: Stripe has not confirmed our key since start-up")]
     AccountUnchecked,
+    #[error("payments.cleanup_disabled: removing old payments stays off until Q-012 is settled")]
+    CleanupDisabled,
     #[error("payments.hook_failed: {0}")]
     Hook(HookError),
     #[error("payments.database: {0}")]
@@ -143,6 +145,7 @@ impl PaymentError {
             Self::StripeUnclear => "payments.stripe_unclear",
             Self::StripeUnreadable => "payments.stripe_unreadable",
             Self::AccountUnchecked => "payments.account_unchecked",
+            Self::CleanupDisabled => "payments.cleanup_disabled",
             Self::Hook(_) => "payments.hook_failed",
             Self::Database(_) => "payments.database",
         }
