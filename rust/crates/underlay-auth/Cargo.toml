@@ -30,6 +30,10 @@ ratelimit-postgres = ["ratelimit", "dep:sqlx", "dep:underlay-db"]
 # A scripted Google, for tests only.
 testing = ["accounts", "tokio/io-util", "tokio/net", "tokio/rt", "tokio/sync"]
 
+[[test]]
+name = "scripted_google"
+required-features = ["testing"]
+
 [dependencies]
 aes-gcm = { workspace = true }
 async-trait = { workspace = true }

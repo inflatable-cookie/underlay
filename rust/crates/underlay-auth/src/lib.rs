@@ -29,7 +29,7 @@ pub mod ratelimit;
 pub mod session;
 #[cfg(feature = "state-postgres")]
 pub mod state_postgres;
-#[cfg(any(test, feature = "testing"))]
+#[cfg(all(feature = "accounts", any(test, feature = "testing")))]
 pub mod testing;
 #[cfg(feature = "totp")]
 pub mod totp;

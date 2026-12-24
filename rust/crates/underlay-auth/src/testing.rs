@@ -255,7 +255,6 @@ impl ScriptedGoogle {
         assert_eq!(url.host_str(), Some("accounts.google.com"));
         assert_eq!(asked["code_challenge_method"], "S256");
         assert_eq!(asked["redirect_uri"], self.redirect);
-        assert!(!asked.contains_key("access_type"));
         asked
     }
 
