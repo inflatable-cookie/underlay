@@ -62,7 +62,7 @@ fn an_app_publishes_them_in_its_own_document() {
     for status in ["signed_in", "second_factor", "factor_setup", "email_code"] {
         assert!(sign_in.contains(status), "{status} in {sign_in}");
     }
-    assert!(named("EmailEntryFinish").contains("Answers"));
+    assert!(named("EmailEntryFinish").contains("age_confirmed"));
     assert_eq!(schemas["AttemptStarted"]["required"], json!(["attempt_id"]));
     let kinds = &schemas["SignInMethodKind"]["enum"];
     assert!(kinds.as_array().unwrap().contains(&json!("email_totp")));

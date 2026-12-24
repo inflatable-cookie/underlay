@@ -114,4 +114,5 @@ fn printing_a_sign_in_hides_its_tokens() {
     };
     let printed = format!("{:?}", SignIn::Done(signed_in));
     assert!(!printed.contains("access-value") && !printed.contains("refresh-value"));
+    assert!(!printed.contains("acme.example"), "{printed}");
 }

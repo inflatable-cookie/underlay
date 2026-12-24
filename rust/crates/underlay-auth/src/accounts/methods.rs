@@ -19,8 +19,9 @@ pub struct SignInMethods {
     pub methods: Vec<SignInMethod>,
 }
 
-/// One of them. It holds no secret, hash or WebAuthn credential ID.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One of them. It holds no secret, hash or WebAuthn credential ID,
+/// and the label is not printed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignInMethod {
     /// The ID of its row, which renames or removes a passkey.
     pub id: Uuid,
@@ -29,6 +30,15 @@ pub struct SignInMethod {
     pub label: Option<String>,
     pub added_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+}
+
+impl std::fmt::Debug for SignInMethod {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SignInMethod")
+            .field("id", &self.id)
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
 }
 
 impl AccountEmail {

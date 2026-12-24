@@ -409,11 +409,19 @@ pub struct PendingCode {
     pub attempt_id: Uuid,
 }
 
-/// An account's address, for its owner.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An account's address, for its owner. The address is not printed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountEmail {
     pub address: String,
     pub verified: bool,
+}
+
+impl std::fmt::Debug for AccountEmail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountEmail")
+            .field("verified", &self.verified)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A session that has just started. `tokens` is redacted when printed.
