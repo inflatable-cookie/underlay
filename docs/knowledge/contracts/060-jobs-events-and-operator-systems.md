@@ -437,7 +437,7 @@ Core pieces:
 - `EmailAddress`
 - `Email`
 - `EmailBuilder`
-- `SendResult`
+- `DeliveryOutcome`
 - `EmailAdapter`
 - `EmailManager`
 - `EmailManagerConfig`

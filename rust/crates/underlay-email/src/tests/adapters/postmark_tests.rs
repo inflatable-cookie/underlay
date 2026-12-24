@@ -14,7 +14,7 @@ use crate::tests_support::{
     body, closed_port, optional_mail, provider, sender, service_mail, Play, Seen, RECIPIENT,
     SECRET_CODE,
 };
-use crate::{AccountCheck, EmailManager, MailStream, MailStreams};
+use crate::{AccountCheck, MailStream, MailStreams};
 
 const TOKEN: &str = "super-secret-postmark-token";
 const ACCEPTED: &str = r#"{
@@ -455,148 +455,15 @@ async fn a_huge_reply_is_not_read_to_the_end() {
 
 // `send`, which stays until the closing release of contract 061.
 
-fn email() -> Email {
-    Email::builder()
-        .from(sender())
-        .to(EmailAddress::new(RECIPIENT).unwrap())
-        .reply_to(EmailAddress::new("office@example.com").unwrap())
-        .subject("Hello")
-        .text_body("Text")
-        .html_body("<p>HTML</p>")
-        .header("List-Unsubscribe", "<https://app.example.com/u>")
-        .build()
-        .unwrap()
-}
-
-async fn send(play: Play) -> EmailResult<SendResult> {
-    let (url, _) = provider(play).await;
-    adapter(&url).send(&email()).await
-}
-
-#[tokio::test]
-async fn sends_the_message_and_returns_postmarks_message_id() {
-    let (url, seen) = provider(Play::Reply(200, ACCEPTED.into())).await;
-    let email = email();
-    let result = adapter(&url).send(&email).await.unwrap();
-    assert!(result.success);
-    assert_eq!(result.email_id, email.id);
-    assert_eq!(
-        result.message_id.as_deref(),
-        Some("0a129aee-e1cd-480d-b08d-4f48548ff48d")
-    );
-
-    let seen = seen.lock().unwrap();
-    assert!(seen[0].contains(&format!("{TOKEN_HEADER}: {TOKEN}")));
-    assert_eq!(
-        body(&seen[0]),
-        json!({
-            "From": "Acme <sender@example.com>",
-            "To": RECIPIENT,
-            "ReplyTo": "office@example.com",
-            "Subject": "Hello",
-            "TextBody": "Text",
-            "HtmlBody": "<p>HTML</p>",
-            "Headers": [{ "Name": "List-Unsubscribe", "Value": "<https://app.example.com/u>" }],
-            "MessageStream": "outbound",
-        })
-    );
-}
-
-#[tokio::test]
-async fn each_manager_stays_on_its_own_stream() {
-    let (url, seen) = provider(Play::Reply(200, ACCEPTED.into())).await;
-    let manager = |stream: &str| {
-        EmailManager::new(
-            Arc::new(PostmarkAdapter::new(&config(&url, stream)).unwrap()),
-            sender(),
-        )
-    };
-    manager("broadcast").send(&email()).await.unwrap();
-    manager("outbound")
-        .send_email(
-            EmailAddress::new(RECIPIENT).unwrap(),
-            "Code",
-            "123456",
-            None,
-        )
-        .await
-        .unwrap();
-
-    let streams: Vec<_> = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|request| body(request)["MessageStream"].clone())
-        .collect();
-    assert_eq!(streams, ["broadcast", "outbound"]);
-}
-
-#[tokio::test]
-async fn postmark_errors_map_to_email_errors() {
-    let reply = |status, code| Play::Reply(status, refusal(code));
-    assert!(matches!(
-        send(reply(401, 10)).await,
-        Err(EmailError::AuthenticationFailed(_))
-    ));
-    assert!(matches!(
-        send(reply(429, 0)).await,
-        Err(EmailError::RateLimited(_))
-    ));
-    assert!(matches!(
-        send(reply(422, 406)).await,
-        Err(EmailError::Rejected(message)) if message == "Postmark error 406 (HTTP 422)"
-    ));
-    assert!(matches!(
-        send(reply(422, 300)).await,
-        Err(EmailError::Rejected(_))
-    ));
-    assert!(matches!(
-        send(reply(422, 400)).await,
-        Err(EmailError::ConfigError(_))
-    ));
-    assert!(matches!(
-        send(reply(503, 100)).await,
-        Err(EmailError::AdapterUnavailable(_))
-    ));
-    assert!(matches!(
-        send(Play::Reply(500, "oops".into())).await,
-        Err(EmailError::TransportError(_))
-    ));
-    assert!(matches!(
-        send(Play::Reply(200, r#"{ "ErrorCode": 0 }"#.into())).await,
-        Err(EmailError::TransportError(_))
-    ));
-}
-
-#[tokio::test]
-async fn a_slow_reply_times_out_after_one_attempt() {
-    let (url, seen) = provider(Play::Silence).await;
-    let config = config(&url, "outbound").with_timeout(Duration::from_millis(200));
-    let error = PostmarkAdapter::new(&config)
-        .unwrap()
-        .send(&email())
-        .await
-        .unwrap_err();
-    assert!(matches!(error, EmailError::TransportError(_)), "{error}");
-    assert_eq!(seen.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn an_unreachable_server_is_a_connection_failure() {
-    let url = format!("http://{}", closed_port().await);
-    let error = adapter(&url).send(&email()).await.unwrap_err();
-    assert!(matches!(error, EmailError::ConnectionFailed(_)), "{error}");
-}
-
 #[tokio::test]
 async fn the_token_never_reaches_debug_output_or_errors() {
     let config = config("http://127.0.0.1:1", "outbound");
     let adapter = PostmarkAdapter::new(&config).unwrap();
-    let error = adapter.send(&email()).await.unwrap_err();
+    let outcome = adapter.deliver(&sender(), &service_mail()).await;
     for text in [
         format!("{config:?}"),
         format!("{adapter:?}"),
-        format!("{error} {error:?}"),
+        format!("{outcome:?}"),
     ] {
         assert!(!text.contains(TOKEN), "{text}");
     }
@@ -607,35 +474,4 @@ async fn the_token_never_reaches_debug_output_or_errors() {
     assert!(!format!("{error:?}").contains(TOKEN));
     assert!(PostmarkAdapter::new(&PostmarkConfig::new(" ", "outbound")).is_err());
     assert!(PostmarkAdapter::new(&PostmarkConfig::new(TOKEN, " ")).is_err());
-}
-
-#[tokio::test]
-async fn unsafe_headers_are_refused_before_any_request() {
-    let (url, seen) = provider(Play::Reply(200, ACCEPTED.into())).await;
-    let adapter = adapter(&url);
-    for (name, value) in [
-        ("X-Note", "one\r\nBcc: victim@example.com"),
-        ("Bad Name", "value"),
-        ("", "value"),
-        ("Subject", "override"),
-        ("X-PM-Message-Stream", "broadcast"),
-    ] {
-        let mut email = email();
-        email.headers.insert(name.into(), value.into());
-        assert!(
-            matches!(adapter.send(&email).await, Err(EmailError::ConfigError(_))),
-            "{name}"
-        );
-    }
-    let mut duplicate = email();
-    duplicate.headers.insert("X-Note".into(), "a".into());
-    duplicate.headers.insert("x-note".into(), "b".into());
-    assert!(adapter.send(&duplicate).await.is_err());
-    let mut subject = email();
-    subject.subject = "Hi\nBcc: victim@example.com".into();
-    assert!(adapter.send(&subject).await.is_err());
-    let mut recipient = email();
-    recipient.to[0].name = Some("A\r\nB".into());
-    assert!(adapter.send(&recipient).await.is_err());
-    assert!(seen.lock().unwrap().is_empty());
 }

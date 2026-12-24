@@ -60,7 +60,15 @@ pub(crate) const EXPORTED: &[(&str, &[&str])] = &[
     ),
     (
         "click",
-        &["id", "message_id", "link", "first_at", "last_at", "count"],
+        &[
+            "id",
+            "message_id",
+            "link",
+            "first_at",
+            "last_at",
+            "count",
+            "expires_at",
+        ],
     ),
     (
         "provider_event",

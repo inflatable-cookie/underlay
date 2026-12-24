@@ -264,6 +264,8 @@ fn click() -> Table {
         // The condition says which class, so the message is always in the same one.
         .columns("message_id", Plain.same_class())
         .columns("link first_at last_at", Personal.exported())
+        .columns("expires_at", Plain)
+        .counts_from("expires_at")
         .rows_deleted()
 }
 
@@ -389,12 +391,12 @@ pub fn messages(history: Period) -> Tables {
                             "address_hash actor evidence import_key erasure_id",
                             Personal,
                         )
+                        .counts_from("keep_until")
                         .delete_trigger("consent_record_keep"),
                 ],
                 on_delete: OnDelete::Delete,
-                limit: Limit::None {
-                    why: "It shows what was agreed to, for as long as we rely on it.",
-                },
+                // The delivery rule applies this only to forgotten evidence.
+                limit: Limit::After(Period::Days(0)),
                 export: Export::Marked,
                 hold: CanHold::Yes,
                 ..Class::unsorted("delivery.consent")
@@ -413,7 +415,7 @@ pub fn messages(history: Period) -> Tables {
                 .columns("message_id", MayLose.stays())
                 .counts_from("expires_at")],
                 on_delete: OnDelete::Blank,
-                limit: Limit::After(Period::Days(1)),
+                limit: Limit::After(Period::Days(0)),
                 export: Export::LeftOut {
                     why: "They are the secret links in old emails.",
                 },

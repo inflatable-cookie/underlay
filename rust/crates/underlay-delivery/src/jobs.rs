@@ -256,7 +256,7 @@ impl Delivery {
             }
         }
         self.wake_groups().await?;
-        self.delete_kept_consent().await?;
+        self.compact_erasures().await?;
         recovered
     }
 

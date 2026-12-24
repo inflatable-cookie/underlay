@@ -5,18 +5,14 @@ use crate::types::EmailAddress;
 async fn test_noop_adapter() {
     let adapter = NoopAdapter::new();
     assert_eq!(adapter.name(), "noop");
-
-    let email = Email::builder()
-        .from(EmailAddress::new("sender@example.com").unwrap())
-        .to(EmailAddress::new("recipient@example.com").unwrap())
-        .subject("Test")
-        .text_body("Hello")
-        .build()
-        .unwrap();
-
-    let result = adapter.send(&email).await.unwrap();
-    assert!(result.success);
-    assert_eq!(result.message_id, Some("noop".to_string()));
+    let mail = crate::tests_support::service_mail();
+    let from = EmailAddress::new("sender@example.com").unwrap();
+    assert_eq!(
+        adapter.deliver(&from, &mail).await,
+        DeliveryOutcome::Accepted {
+            provider_message_id: Some(format!("noop-{}", mail.message_id())),
+        }
+    );
 }
 
 #[tokio::test]

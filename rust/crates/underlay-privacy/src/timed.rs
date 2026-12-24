@@ -23,13 +23,8 @@ const BATCH: i64 = 500;
 const FEW: i64 = 20;
 
 /// Tables that other code of Underlay's own deletes from: sign-in codes and limits by
-/// their hourly jobs, messages by contract 061 once built, and proof by step 5.
-const NOT_FROM_HERE: [&str; 4] = [
-    "auth.email_code",
-    "auth.rate_limit_counters",
-    "delivery.",
-    "privacy.",
-];
+/// their hourly jobs, and proof by step 5. Delivery provides its own rules for this schedule.
+const NOT_FROM_HERE: [&str; 3] = ["auth.email_code", "auth.rate_limit_counters", "privacy."];
 
 /// Your own code for a class whose old rows must go in an order, or in two places at
 /// once. Both calls are in the schedule's transaction. `remove` has the hold lock.
@@ -115,6 +110,8 @@ impl Privacy {
                 NOT_FROM_HERE
                     .iter()
                     .any(|name| table.name.starts_with(name))
+                    || (table.name.starts_with("delivery.")
+                        && !self.settings().own_code.contains_key(class.name))
             })
         };
         let mut classes: Vec<&Class> = { self.register().classes() }

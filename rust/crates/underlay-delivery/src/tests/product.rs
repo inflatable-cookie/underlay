@@ -11,9 +11,8 @@ use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 use underlay_email::{
-    AccountCheck, AdapterSupport, DeliveryOutcome, Email, EmailAdapter, EmailAddress, EmailContent,
-    EmailError, EmailResult, MailStream, MailStreams, MessageLookup, OutgoingEmail, ProviderEvent,
-    ProviderStops, SendResult,
+    AccountCheck, AdapterSupport, DeliveryOutcome, EmailAdapter, EmailAddress, EmailContent,
+    MailStream, MailStreams, MessageLookup, OutgoingEmail, ProviderEvent, ProviderStops,
 };
 use underlay_jobs::postgres::JobRepository;
 use underlay_jobs::{JobRegistry, JobRunner, ShutdownController};
@@ -28,7 +27,7 @@ use crate::{
     DeliveryResult, EventKind, HashKeys, MessageChange, MessageLinks, MessageRef, Purpose,
     PurposeList, PurposeRule, PurposeShape, QuietHours, RestoreNumber, SendSettings, StopCheck,
     Template, Throttle, UnsubscribeSettings, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL,
-    DELIVERY_TABLES_SQL,
+    DELIVERY_RETENTION_SQL, DELIVERY_TABLES_SQL,
 };
 
 /// Accounts for the delivery fixtures.
@@ -284,9 +283,6 @@ impl Provider {
 
 #[async_trait]
 impl EmailAdapter for Provider {
-    async fn send(&self, _: &Email) -> EmailResult<SendResult> {
-        Err(EmailError::Rejected("sends nothing".into()))
-    }
     fn name(&self) -> &'static str {
         "postmark"
     }
@@ -348,6 +344,7 @@ pub(super) struct Bench {
 pub(super) fn settings(restore: i32) -> SendSettings {
     SendSettings {
         restore: RestoreNumber::new(restore).unwrap(),
+        history_days: 30,
         unsubscribe: Some(UnsubscribeSettings::new(vec![b'u'; 32], LINK).unwrap()),
         clicks: Some(ClickSettings::new(vec![b'c'; 32], CLICK).unwrap()),
         shutdown: ShutdownController::new().receiver(),
@@ -409,6 +406,7 @@ pub(super) async fn fresh(acme: Acme, how: SendSettings) -> Bench {
             DELIVERY_TABLES_SQL,
             DELIVERY_LIST_SQL,
             DELIVERY_LIFT_SQL,
+            DELIVERY_RETENTION_SQL,
         ])
         .collect();
     let db = database(&files).await;
