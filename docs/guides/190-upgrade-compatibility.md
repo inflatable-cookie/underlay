@@ -383,6 +383,39 @@ take this version.
 **Way back:** the previous build, with the old jobs on. Only do it while no hold is live, unless
 those jobs call `may_delete`.
 
+## Adopting requests and exports, step 3
+
+Additive once step 2 is adopted, and not yet in a release. There is no migration. A deletion can
+be asked for, but nothing carries it out until step 4 of
+[contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+
+**Compile changes if you adopted step 2:** `PrivacySettings` needs `exports`, and `stores` needs
+an `EXPORTS` store, or `Privacy::start` fails. Register `Privacy`'s jobs again, for the job that
+builds a file.
+
+1. Run your register check. It has new findings: an exported JSON column must list its keys, and
+   an exported column on a table that leads to nobody is refused.
+2. **Read every `.exported()` mark again,** because from now on each one puts that column in
+   someone's file. Text that may be about other people is `Kind::OthersText`.
+3. Where a row names two people, such as who acted and whom it was about, give the entry its
+   second way with `Table::also`, and mark each exported column `about_first` or `about_second`.
+   Read [what the check cannot see](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#what-the-check-cannot-see).
+4. Make a private bucket for exports. Do not back it up, and give it a rule that expires
+   everything after 30 days. A store of your own needs `put_file_create_only`,
+   `signed_download_url` and `delete`, and one that a `File` column names needs `get_to_file`.
+   A worker needs free temporary disk for the largest export. S3 takes files up to 5 GB.
+5. Implement `TellReady` to queue a message that says the file is ready, with no link in it.
+6. Build the request page. Give an action proof for `RequestKind::purpose`: with no target for
+   `ask`, and with the request's ID as the target for `open_export`.
+7. Send the link with `private, no-store`, and keep it out of logs and analytics.
+8. Build the staff pages, and decide who may use them: `ask_for`, `confirm_identity`, `refuse`,
+   `open_requests` and `open_request` do not check who calls. The colleague named as `reader`
+   reads the file for other people's data before passing it on.
+9. Send the new alerts to staff: `ExportFailed`, `RequestDue` and `JsonUnlisted`.
+10. Export a made-up person, and read the file for anyone else's data.
+
+**Way back:** the previous build. Empty the export bucket first, or let its rule do it.
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames
@@ -691,6 +724,55 @@ Then, in one release:
 6. Handle `auth.last_mfa_factor`: the person adds a passkey first, or asks support.
 
 A support reset of someone's second factor is still your own code.
+
+## Unreleased: passkeys
+
+Additive. Removing a passkey needs auth migration `0006`, because it moves the passkey to
+`auth.removed_credential`. `Accounts` adds, renames and removes passkeys, signs people in
+with them, and uses them to confirm an action or raise a session, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-passkeys). The
+`accounts` feature now includes `webauthn-danger-state`.
+
+First, teach your web apps to ask for a proof for `passkey_remove`, which names the passkey,
+and for `passkey_add` when the sign-in is more than 15 minutes old.
+
+Then, in one release:
+
+1. Build `Accounts` with `with_passkeys`, and the same RP ID as before: another one makes
+   every passkey useless. List every site that shares it with
+   `with_additional_rp_origins`. `with_mailer` is needed too. Its secret also makes the
+   decoys, so keep it the same in every process and over time.
+2. Pass the request's `Origin` header in `Caller::origin`, unchanged. Without it every start
+   is `auth.forbidden`.
+3. Check what you store. `secret_encrypted` holds a `StoredPasskey` as JSON, and `metadata`
+   the `CredentialMetadata::Passkey` that goes with it. Convert anything else in the same
+   release. The user handle must be the account's ID, as `start_passkey_registration` sets
+   it.
+4. Replace your own code, and delete its challenges with it:
+
+   | You have | Call |
+   | --- | --- |
+   | Sign-in, with an address or the browser's picker | `passkey_start`, `passkey_finish` |
+   | Adding when signed in | `add_passkey_start`, `add_passkey_finish` |
+   | Adding after `NeedsFactorSetup` | `add_passkey_at_sign_in_start`, `add_passkey_at_sign_in_finish` |
+   | Confirming an action | `prove_by_passkey_start`, `prove_by_passkey_finish` in place of `give_proof` |
+   | Opening an area | `raise_by_passkey_start`, `raise_by_passkey_finish` |
+   | Renaming, removing | `rename_passkey`, `remove_passkey` |
+
+   Send `options` to the browser with the challenge ID, and the ID back with its answer. Any
+   answer uses the challenge up, so start again after a refusal. Finishing an add gives new
+   tokens unless it returns `FactorAdded::Kept`.
+5. Remove your own messages about added and removed passkeys.
+6. To accept only passkeys that work without an address, set
+   `with_discoverable_passkeys_required(true)`. Those already added keep working.
+
+Sign-ins started from one IP are limited to `guesses_per_ip` an hour, in a count of their
+own. A page that offers autofill starts one each time it opens, so raise it where many
+people share an IP.
+
+The `webauthn` module now returns `auth.passkey_counter_regression` when a counter goes
+back. Before, its finish calls returned `auth.passkey_authentication_failed`. Handle both if
+you still call it yourself.
 
 ## Upgrading to 0.21.5
 

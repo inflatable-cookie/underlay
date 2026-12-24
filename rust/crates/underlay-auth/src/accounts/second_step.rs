@@ -4,6 +4,9 @@
 //! Setting up an authenticator in a session keeps its challenge here too. Each try
 //! is counted before the code is checked. It is deleted by the transaction that it lets
 //! through, so it works once.
+//!
+//! Passkeys keep theirs here as well, but any answer uses one up: see
+//! [`take_challenge`](Accounts::take_challenge).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,6 +18,7 @@ use super::codes::{claim_locked, close_codes, CheckedCode, NewCode};
 use super::limits::source;
 use super::live::Enrolled;
 use super::mailer::{AccountMessage, MessageContent};
+use super::passkeys::PasskeyAsked;
 use super::product::AccountProduct;
 use super::proofs::{EmailedCode, PasswordSecond, SignInProofs};
 use super::refusal::{limited_by, refused, with_retry, Stop};
@@ -36,6 +40,12 @@ pub(super) enum Waiting {
     FactorSetup,
     /// The first code from an authenticator being set up in a session.
     AuthenticatorSetup,
+    /// An answer from a passkey: a new one, or one that signs in, confirms an action or
+    /// raises a session. Each kind is its own, so none passes for another.
+    PasskeyAdd,
+    PasskeySignIn,
+    PasskeyProof,
+    PasskeyRaise,
 }
 
 impl Waiting {
@@ -45,6 +55,10 @@ impl Waiting {
             Self::EmailCode => "accounts.second_factor_email",
             Self::FactorSetup => "accounts.factor_setup",
             Self::AuthenticatorSetup => "accounts.authenticator_setup",
+            Self::PasskeyAdd => "accounts.passkey_add",
+            Self::PasskeySignIn => "accounts.passkey_sign_in",
+            Self::PasskeyProof => "accounts.passkey_proof",
+            Self::PasskeyRaise => "accounts.passkey_raise",
         }
     }
 
@@ -52,7 +66,12 @@ impl Waiting {
         match self {
             Self::Authenticator => 5,
             Self::EmailCode => 10,
-            Self::FactorSetup | Self::AuthenticatorSetup => 15,
+            Self::FactorSetup
+            | Self::AuthenticatorSetup
+            | Self::PasskeyAdd
+            | Self::PasskeySignIn
+            | Self::PasskeyProof
+            | Self::PasskeyRaise => 15,
         }
     }
 }
@@ -65,6 +84,8 @@ pub(super) enum Owner<'a> {
     /// The browser that gave the password.
     Browser(&'a Caller),
     Session(Uuid),
+    /// Whoever has its ID. Only for a passkey sign-in, where the signature says who it is.
+    Anyone,
 }
 
 fn kinds(waiting: &[Waiting]) -> Vec<&'static str> {
@@ -88,6 +109,9 @@ pub(super) struct Kept {
     pub secret: Option<String>,
     /// What allowed the set-up to start, in a session.
     pub by: Option<Method>,
+    /// What a passkey is being asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey: Option<PasskeyAsked>,
 }
 
 /// A challenge that has just been used up.
@@ -249,7 +273,7 @@ impl<P: AccountProduct> Accounts<P> {
                     kept: Kept::default(),
                     expires_at: None,
                 };
-                self.insert_challenge(&mut tx, owner, &locked, &challenge)
+                self.insert_challenge(&mut tx, owner, locked.version(), &challenge)
                     .await?;
                 SignIn::NeedsFactorSetup(PendingSetup {
                     setup_state_id: challenge.id,
@@ -342,7 +366,7 @@ impl<P: AccountProduct> Accounts<P> {
             kept: if next == id { kept } else { Kept::default() },
             expires_at: None,
         };
-        self.insert_challenge(&mut tx, owner, &locked, &challenge)
+        self.insert_challenge(&mut tx, owner, locked.version(), &challenge)
             .await?;
         close_codes(&mut tx, account, &Purpose::Login).await?;
         let expires_at = self
@@ -374,6 +398,7 @@ impl<P: AccountProduct> Accounts<P> {
                 Ok((Some(browser), None))
             }
             Owner::Session(session) => Ok((None, Some(session.into_inner()))),
+            Owner::Anyone => Ok((None, None)),
         }
     }
 
@@ -381,7 +406,7 @@ impl<P: AccountProduct> Accounts<P> {
         &self,
         conn: &mut PgConnection,
         owner: Owner<'_>,
-        locked: &LockedAccount,
+        account: Option<(Uuid, i32)>,
         new: &NewChallenge,
     ) -> Result<DateTime<Utc>, Stop> {
         let (browser, session) = self.owner(owner)?;
@@ -398,8 +423,8 @@ impl<P: AccountProduct> Accounts<P> {
             "#,
         )
         .bind(new.id.into_inner())
-        .bind(locked.id.into_inner())
-        .bind(locked.security_version)
+        .bind(account.map(|(id, _)| id.into_inner()))
+        .bind(account.map(|(_, version)| version))
         .bind(new.waiting.as_str())
         .bind(Json(&new.kept))
         .bind(new.waiting.minutes())
@@ -409,6 +434,66 @@ impl<P: AccountProduct> Accounts<P> {
         .fetch_one(conn)
         .await?;
         Ok(expires_at)
+    }
+
+    /// Forget what this browser or session started before and did not finish.
+    pub(super) async fn forget_challenges(
+        &self,
+        conn: &mut PgConnection,
+        owner: Owner<'_>,
+        account: Uuid,
+        waiting: Waiting,
+    ) -> Result<(), Stop> {
+        let (browser, session) = self.owner(owner)?;
+        sqlx::query(
+            "DELETE FROM auth.state WHERE user_id = $1 AND state_type = $2 \
+               AND state ->> 'browser' IS NOT DISTINCT FROM $3 \
+               AND session_id IS NOT DISTINCT FROM $4",
+        )
+        .bind(account.into_inner())
+        .bind(waiting.as_str())
+        .bind(browser)
+        .bind(session)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Use a passkey challenge up before its answer is looked at. This commits by itself,
+    /// so an answer that fails cannot be tried again, and nothing is locked while the
+    /// signature is checked.
+    pub(super) async fn take_challenge(
+        &self,
+        owner: Owner<'_>,
+        id: Uuid,
+        account: Option<Uuid>,
+        waiting: Waiting,
+    ) -> Result<Taken, FlowError> {
+        let (browser, session) = self.owner(owner)?;
+        let taken: Option<(Option<RawUuid>, Option<i32>, Json<Kept>)> = sqlx::query_as(
+            "DELETE FROM auth.state \
+             WHERE id = $1 AND state_type = $2 \
+               AND state ->> 'browser' IS NOT DISTINCT FROM $3 \
+               AND session_id IS NOT DISTINCT FROM $4 \
+               AND ($5::uuid IS NULL OR user_id = $5) AND expires_at > clock_timestamp() \
+             RETURNING user_id, security_version, state",
+        )
+        .bind(id.into_inner())
+        .bind(waiting.as_str())
+        .bind(browser)
+        .bind(session)
+        .bind(account.map(Uuid::into_inner))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(Stop::from)?;
+        let (account, version, Json(kept)) = taken.ok_or_else(|| invalid("challenge_missing"))?;
+        Ok(Taken {
+            account: account.map(Uuid::from).zip(version),
+            by: kept.by,
+            asked: kept
+                .passkey
+                .ok_or_else(|| invalid("challenge_asks_no_passkey"))?,
+        })
     }
 
     /// Read a challenge, and count `tries` at it in the same statement, which commits by
@@ -529,6 +614,14 @@ impl<P: AccountProduct> Accounts<P> {
             expires_at,
         })
     }
+}
+
+/// A passkey challenge that has just been used up.
+pub(super) struct Taken {
+    /// Whose it was, and their security version then.
+    pub account: Option<(Uuid, i32)>,
+    pub by: Option<Method>,
+    pub asked: PasskeyAsked,
 }
 
 pub(super) struct Challenge {

@@ -232,6 +232,13 @@ impl Enrolled {
         self.authenticator || (passkey_is_second_factor(policy) && !self.passkeys.is_empty())
     }
 
+    /// [`has_second_factor`](Self::has_second_factor) that can be used now. A passkey may
+    /// be left from before the policy stopped allowing them.
+    pub(super) fn can_prove_second_factor(&self, policy: &SignInPolicy) -> bool {
+        self.authenticator
+            || (policy.passkey && passkey_is_second_factor(policy) && !self.passkeys.is_empty())
+    }
+
     /// Every method, one entry for each.
     pub(super) fn methods(&self) -> Vec<Method> {
         let one = |there: bool, method| there.then_some(method);

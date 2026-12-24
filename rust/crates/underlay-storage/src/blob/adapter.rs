@@ -152,6 +152,35 @@ pub trait BlobAdapter: Send + Sync {
         )))
     }
 
+    /// [`put_bytes_create_only`](Self::put_bytes_create_only) for an object of any size.
+    /// Reads `file` from its start, and never whole into memory.
+    ///
+    /// The default implementation refuses with [`BlobError::Unsupported`].
+    async fn put_file_create_only(
+        &self,
+        key: &str,
+        file: std::fs::File,
+        content_type: &str,
+    ) -> BlobResult<StoredObject> {
+        let _ = (key, file, content_type);
+        Err(BlobError::Unsupported(format!(
+            "{} adapter does not implement exclusive create from a file",
+            self.name()
+        )))
+    }
+
+    /// Write an object of any size to the end of `to`, never whole into memory, and return
+    /// its size. After an error `to` may hold part of it.
+    ///
+    /// The default implementation refuses with [`BlobError::Unsupported`].
+    async fn get_to_file(&self, key: &str, to: std::fs::File) -> BlobResult<u64> {
+        let _ = (key, to);
+        Err(BlobError::Unsupported(format!(
+            "{} adapter does not implement reading to a file",
+            self.name()
+        )))
+    }
+
     /// Every object key that starts with `prefix`, in order, however many there
     /// are. An error means nothing is known, never that the list is short.
     ///

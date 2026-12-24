@@ -210,11 +210,12 @@ pub(super) fn check_target(purpose: &Purpose, target: Option<&str>) -> Result<()
 }
 
 impl<P: AccountProduct> Accounts<P> {
-    /// Add what emailed codes need. Without it, every method that makes or checks a
-    /// code is [`FlowError::Unavailable`].
+    /// Add what emailed codes, messages and public limits need. Without it, every method
+    /// that uses one is [`FlowError::Unavailable`].
     ///
     /// `limit_secret` is at least 32 random bytes, the same in every process. It
-    /// hides addresses in the hourly counts, and changing it starts them again.
+    /// hides addresses in the hourly counts, and makes the passkeys shown for an address
+    /// that has none. Changing it starts the counts again, and changes those passkeys.
     ///
     /// It hashes once, so it takes a moment. Call it at start-up.
     ///
@@ -244,7 +245,8 @@ impl<P: AccountProduct> Accounts<P> {
     pub(super) fn parts(&self) -> Result<&Arc<CodeParts>, FlowError> {
         self.codes.as_ref().ok_or_else(|| {
             FlowError::Unavailable(AuthError::Internal(
-                "emailed codes need `Accounts::with_mailer`".into(),
+                "emailed codes, public limits and passkey decoys need `Accounts::with_mailer`"
+                    .into(),
             ))
         })
     }

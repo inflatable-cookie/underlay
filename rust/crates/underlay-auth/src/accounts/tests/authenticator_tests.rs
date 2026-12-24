@@ -523,6 +523,27 @@ async fn turning_it_off_leaves_nobody_as_if_they_still_had_it() {
 
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_passkey_the_policy_no_longer_allows_keeps_no_session_raised() {
+    let world = World::new().await;
+    let (accounts, _) = whole(world.accounts.clone());
+    let robin = member(&world, "robin", &["keyless"]).await;
+    let phone = Phone::add(&world, robin.id).await;
+    world.add_method(robin.id, "passkey").await;
+    let session = world.sign_in_two(&robin).await.session;
+    assert_eq!(world.area(robin.id, session).await, "ok");
+
+    let typed = phone.next(&world).await;
+    let action = remove(robin.id, session);
+    let proof = accounts.prove_by_authenticator(me(), &action, &typed).await;
+    let proof = proof.unwrap().id;
+    let off = accounts.remove_authenticator(me(), robin.id, session, proof);
+    assert_eq!(code(&off.await), "ok");
+    assert_eq!(world.area(robin.id, session).await, PROVE);
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn turning_it_off_needs_a_proof_that_counts_and_works_once() {
     let world = World::new().await;
     let pool = world.pool();

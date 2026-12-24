@@ -38,7 +38,8 @@ pub struct CodeSettings {
     /// Public sends per hour from one IP, to any address. Default 60. Raise it if
     /// many people share one office's IP.
     pub sends_per_ip: u32,
-    /// Public guesses per hour from one IP, at codes and passwords. Default 120.
+    /// Public guesses per hour from one IP, at codes and passwords. Default 120. Passkey
+    /// sign-ins started from it have a count of their own, with the same limit.
     pub guesses_per_ip: u32,
     /// Authenticator and recovery codes one account may try in an hour, wherever they
     /// are asked for. Default 10, from 5 to 30.
@@ -170,6 +171,7 @@ pub struct AccountSettings {
     codes: CodeSettings,
     passwords: PasswordSettings,
     factor_setup_window: Duration,
+    require_discoverable_passkeys: bool,
 }
 
 impl Default for AccountSettings {
@@ -183,6 +185,7 @@ impl Default for AccountSettings {
             codes: CodeSettings::default(),
             passwords: PasswordSettings::default(),
             factor_setup_window: 7 * 24 * HOUR,
+            require_discoverable_passkeys: false,
         }
     }
 }
@@ -243,6 +246,18 @@ impl AccountSettings {
     pub fn with_factor_setup_window(mut self, window: Duration) -> Self {
         self.factor_setup_window = window;
         self
+    }
+
+    /// Ask only for passkeys that the browser's picker can find without an address.
+    /// Default: `false`, which prefers them. Passkeys already added work either way.
+    #[must_use]
+    pub fn with_discoverable_passkeys_required(mut self, required: bool) -> Self {
+        self.require_discoverable_passkeys = required;
+        self
+    }
+
+    pub(super) fn require_discoverable_passkeys(&self) -> bool {
+        self.require_discoverable_passkeys
     }
 
     pub(super) fn passwords(&self) -> &PasswordSettings {

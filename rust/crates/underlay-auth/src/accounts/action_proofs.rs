@@ -106,7 +106,7 @@ pub(super) fn email_counts(
     }
 }
 
-fn check_action(action: &Action<'_>) -> Result<(), FlowError> {
+pub(super) fn check_action(action: &Action<'_>) -> Result<(), FlowError> {
     if !action.purpose.is_action() {
         return Err(refused("auth.bad_request", "purpose_gives_no_proof"));
     }
@@ -216,7 +216,8 @@ impl<P: AccountProduct> Accounts<P> {
 
     /// Give an action proof for a password or passkey the product's own code has
     /// checked. For an authenticator, call
-    /// [`prove_by_authenticator`](Self::prove_by_authenticator).
+    /// [`prove_by_authenticator`](Self::prove_by_authenticator), and for a passkey
+    /// [`prove_by_passkey_start`](Self::prove_by_passkey_start).
     ///
     /// Call it in the transaction that claims the challenge or authenticator step,
     /// and call [`lock_accounts`](super::lock_accounts) in that first. Otherwise a
@@ -295,7 +296,7 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(session)
     }
 
-    async fn earn(
+    pub(super) async fn earn(
         &self,
         conn: &mut PgConnection,
         action: &Action<'_>,
@@ -322,7 +323,7 @@ impl<P: AccountProduct> Accounts<P> {
     }
 
     /// The account's rules for changing its methods, as they stand now.
-    async fn check_counts(
+    pub(super) async fn check_counts(
         &self,
         conn: &mut PgConnection,
         action: &Action<'_>,

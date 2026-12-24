@@ -1,4 +1,4 @@
-//! The two jobs. A product registers both with its workers and its scheduler.
+//! The jobs. A product registers all with its workers, and two with its scheduler.
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -8,6 +8,7 @@ use underlay_jobs::{
 };
 use uuid::Uuid;
 
+use crate::build::EXPORT;
 use crate::error::PrivacyResult;
 use crate::start::PrivacyAlert;
 use crate::Privacy;
@@ -41,6 +42,23 @@ impl JobHandler for Schedule {
     }
 }
 
+struct BuildExport(Privacy);
+
+#[async_trait]
+impl JobHandler for BuildExport {
+    fn job_type(&self) -> &'static str {
+        EXPORT
+    }
+
+    async fn handle(&self, job: Job) -> Result<(), JobHandlerError> {
+        let request = job.payload["request"].as_str().map(Uuid::parse_str);
+        let Some(Ok(request)) = request else {
+            return Err(JobHandlerError::permanent("the job names no request"));
+        };
+        answer(self.0.build_export(request).await)
+    }
+}
+
 fn answer(result: PrivacyResult<()>) -> Result<(), JobHandlerError> {
     result.map_err(|error| JobHandlerError::new(error.to_string()))
 }
@@ -57,6 +75,7 @@ impl Privacy {
     pub fn register_jobs(&self, registry: &mut JobRegistry) {
         registry.register(Watch(self.clone()));
         registry.register(Schedule(self.clone()));
+        registry.register(BuildExport(self.clone()));
     }
 
     /// Every 10 minutes. If it stops for 2 hours, deletes stop too. It must go on while
@@ -71,7 +90,7 @@ impl Privacy {
     }
 
     /// Log holds that are not logged yet, check the outside log, delete files no row
-    /// names, and alert about what is late.
+    /// names, look after requests, and alert about what is late.
     ///
     /// # Errors
     ///
@@ -79,9 +98,10 @@ impl Privacy {
     pub async fn watch(&self) -> PrivacyResult<()> {
         let holds = self.watch_holds().await;
         let log = self.check_log().await;
+        let requests = self.watch_requests().await;
         let files = self.remove_files().await;
         let running = self.check_running().await;
-        holds.and(log).and(files).and(running)
+        holds.and(log).and(requests).and(files).and(running)
     }
 
     async fn watch_holds(&self) -> PrivacyResult<()> {

@@ -7,8 +7,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use aws_sdk_s3::presigning::PresigningConfig;
+use aws_sdk_s3::primitives::{ByteStream, Length};
 use aws_sdk_s3::Client;
 use chrono::{DateTime, Utc};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::OnceCell;
 use tracing::warn;
 
@@ -293,8 +295,53 @@ impl BlobAdapter for S3Adapter {
         data: &[u8],
         content_type: &str,
     ) -> BlobResult<StoredObject> {
-        self.put_object_create_only(key, data, content_type, None)
+        self.put_object_create_only(key, Body::copy(data)?, content_type, None)
             .await
+    }
+
+    /// One PUT, which S3 limits to 5 GB.
+    async fn put_file_create_only(
+        &self,
+        key: &str,
+        file: std::fs::File,
+        content_type: &str,
+    ) -> BlobResult<StoredObject> {
+        let mut file = tokio::fs::File::from_std(file);
+        let size = file.metadata().await?.len();
+        file.rewind().await?;
+        let bytes = ByteStream::read_from()
+            .file(file)
+            .length(Length::Exact(size))
+            .build()
+            .await
+            .map_err(|error| BlobError::IoError(error.to_string()))?;
+        self.put_object_create_only(key, Body { bytes, size }, content_type, None)
+            .await
+    }
+
+    async fn get_to_file(&self, key: &str, to: std::fs::File) -> BlobResult<u64> {
+        let request = self.client.get_object().bucket(self.config.bucket());
+        let response = { request.key(key).send() }
+            .await
+            .map_err(|e| Self::redacted_transport_error(&e, key, "get_object"))?;
+        let expected = response.content_length();
+        let mut body = response.body;
+        let mut to = tokio::fs::File::from_std(to);
+        let mut size = 0;
+        while let Some(chunk) = body.try_next().await.map_err(|e| {
+            warn!(operation = "get_object.body", error = %e, "S3 response body read failed");
+            BlobError::DownloadFailed("failed to read object body".to_string())
+        })? {
+            to.write_all(&chunk).await?;
+            size += chunk.len() as u64;
+        }
+        to.flush().await?;
+        if expected.is_some_and(|expected| u64::try_from(expected) != Ok(size)) {
+            return Err(BlobError::DownloadFailed(
+                "the object stopped before its end".to_string(),
+            ));
+        }
+        Ok(size)
     }
 
     async fn put_bytes_create_only_owned(
@@ -304,7 +351,7 @@ impl BlobAdapter for S3Adapter {
         content_type: &str,
         facts: &OwnedPublicationFacts,
     ) -> BlobResult<StoredObject> {
-        self.put_object_create_only(key, data, content_type, Some(facts))
+        self.put_object_create_only(key, Body::copy(data)?, content_type, Some(facts))
             .await
     }
 
@@ -365,7 +412,7 @@ impl S3Adapter {
     async fn put_object_create_only(
         &self,
         key: &str,
-        data: &[u8],
+        body: Body,
         content_type: &str,
         owned: Option<&OwnedPublicationFacts>,
     ) -> BlobResult<StoredObject> {
@@ -373,12 +420,9 @@ impl S3Adapter {
         // one conditional PUT to the destination, never a HEAD or
         // create-bucket call first. Verified promotion only ever targets a
         // bucket that already received the staging upload.
-        let content_length = i64::try_from(data.len())
+        let Body { bytes, size } = body;
+        let content_length = i64::try_from(size)
             .map_err(|_| BlobError::UploadFailed("object length exceeds i64::MAX".to_string()))?;
-        let size = u64::try_from(data.len())
-            .map_err(|_| BlobError::UploadFailed("object length exceeds u64::MAX".to_string()))?;
-
-        let body = aws_sdk_s3::primitives::ByteStream::from(data.to_vec());
 
         let mut request = self
             .client
@@ -391,7 +435,7 @@ impl S3Adapter {
             .if_none_match("*")
             .content_type(content_type)
             .content_length(content_length)
-            .body(body);
+            .body(bytes);
 
         if let Some(facts) = owned {
             for (meta_key, meta_value) in facts.metadata_pairs() {
@@ -422,6 +466,23 @@ impl S3Adapter {
                 }
             }
         }
+    }
+}
+
+/// What one PUT sends.
+struct Body {
+    bytes: ByteStream,
+    size: u64,
+}
+
+impl Body {
+    fn copy(data: &[u8]) -> BlobResult<Self> {
+        let size = u64::try_from(data.len())
+            .map_err(|_| BlobError::UploadFailed("object length exceeds u64::MAX".to_string()))?;
+        Ok(Self {
+            bytes: ByteStream::from(data.to_vec()),
+            size,
+        })
     }
 }
 

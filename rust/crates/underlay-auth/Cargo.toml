@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = []
-accounts = ["session", "hashing", "ratelimit-postgres", "totp", "dep:sqlx", "underlay-core/secret", "uuid/v4"]
+accounts = ["session", "hashing", "ratelimit-postgres", "totp", "dep:sqlx", "underlay-core/secret", "uuid/v4", "webauthn-danger-state"]
 axum = ["dep:axum"]
 config = ["dep:underlay-config"]
 hashing = ["dep:argon2", "dep:getrandom"]
@@ -63,6 +63,8 @@ webauthn-rs = { version = "0.6.2", features = ["conditional-ui"], optional = tru
 zxcvbn = { version = "3", optional = true }
 
 [dev-dependencies]
+p256 = { version = "0.14", features = ["ecdsa"] }
+sha2 = { workspace = true }
 tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }

@@ -1,8 +1,8 @@
 # Contract: Privacy Requests, Retention and Audit
 
-Status: decided 2026-12-23. Steps 1 and 2 of the [build steps](#build-steps) are built: the
-tables, the register and its check, holds and their outside log, timed deletion, file removal
-and the door. Nothing exports or deletes a person yet. Until a step lands, products keep
+Status: decided 2026-12-23. Steps 1 to 3 of the [build steps](#build-steps) are built: the
+tables, the register and its check, holds and their outside log, timed deletion, file removal,
+the door, requests and exports. Nothing deletes a person yet. Until a step lands, products keep
 running their own.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
@@ -48,8 +48,8 @@ kept with that product, not in this public file.
 These are the hardest to change after launch, so they come first. Step 1 creates all of them,
 in a `privacy` schema, in [the
 migration](../../../rust/crates/underlay-privacy/migrations/0001_create_privacy_tables.sql).
-Step 2 [adds two times](../../../rust/crates/underlay-privacy/migrations/0002_add_door_times.sql)
-to the restore mark.
+Step 2 [adds](../../../rust/crates/underlay-privacy/migrations/0002_add_door_times.sql)
+`shut_at`, `log_read_at` and `timed_since` to the restore mark.
 The [growth rules in contract 030](030-auth-and-session-systems.md#stored-shapes) apply.
 
 Times are `TIMESTAMPTZ`. Every table has `created_at` (not null, default `now()`) and, unless
@@ -284,6 +284,44 @@ A class with such rows names the column that says when one was written. `known_a
 if there is a `person_id`, once no unfinished class needs it. Messages are marked with the
 erasure ID at the start and counted by it, never by address.
 
+### Rows about two people
+
+Some rows are about two people, such as an audit row that says who acted and whom it was
+about. A table can name **a second way to a person, with a condition:** a column that holds
+their ID, and SQL that says when it does. Acme's audit table:
+
+```rust
+Table::new("acme.audit_log", LeadsTo::Person("actor_id"))
+    .also("resource_id", "resource_type = 'account'")
+    .columns("actor_id resource_id", Kind::Person)
+    .columns("action occurred_at", Kind::Plain.exported())
+    .columns("ip_address", Kind::Personal.exported().about_first())
+    .columns("changes", Kind::Personal.exported().about_second())
+```
+
+- **An export finds the row through either.** It never shows the other person's ID, or a column
+  marked as about them. A `Plain` column is about nobody, so both see it. Someone who is both
+  sees it all.
+- **Every other exported column must say whom it is about,** or the check fails.
+- **A hold on either person keeps the row.** If neither way names anyone, it is a [row that names
+  nobody](#rows-that-name-nobody). Code that deletes such a row asks `may_delete` for each of
+  them.
+- **Timed deletion does not change,** apart from those holds. A second way is not part of a
+  rule, so adding one needs no new dry run.
+- **Step 4's deletion** will find the row through either, and never delete it. It will clear the
+  columns about the person being deleted, their ID, and any that do not say whom they are about.
+  What is about the other person stays, with the row.
+
+The check refuses a second way if:
+
+- its column is gone or is not `Person`, or its condition does not run
+- it can never apply, as far as Postgres can tell from the condition and the table's rules
+- the table has no first way of its own, or the two are the same column
+- a person's deletion would delete the row, because it is also the other person's
+- another table leads to a person through this one, because nobody could say to which
+
+A table about one person needs no change.
+
 ### Columns on another part's table
 
 **The part whose migration makes a table owns its rows, and only that part deletes them.** A
@@ -329,6 +367,9 @@ It compares the register with the real database. In a product's tests it fails i
 - a personal column on a `Blank` row is neither cleared nor said to stay
 - a class that is cleared has a table that leads to nobody, a table in no class has a personal
   column or points at a class, or a type that is never exported is marked for export
+- an exported column holds JSON and is neither `Plain` nor `Json`, or a class that exports marked
+  columns has no table that leads to a person
+- a [second way to a person](#rows-about-two-people) is wrong
 - JSON has a file's key inside, where the job that deletes files could not see it
 - a class with a period has a table with no date column that neither hangs on another of its
   rows nor is marked `untimed`. That mark is for rows with no age, such as work still to do,
@@ -379,18 +420,20 @@ People must look for these when they review a register:
 - a `CHECK` that a blanked row would break, or an update trigger that copies the old values.
   Underlay's tests clear a real row in each table it blanks; a product should do the same
 - whether the conditions on a shared table send each row to exactly one class
+- whether a second way's condition is right, and whom each column is about. A misspelt value
+  looks like one no row has yet, unless a `CHECK` lists the values
 - a link to a person with no foreign key, and who uses it
 - a delete that does not [ask first](#asking-before-a-delete)
 - an ordinary view, which stores nothing but may show personal data
 
 ### What Underlay registers
 
-| Part | Classes | Clear and export |
+| Part | Classes | Who clears |
 | --- | --- | --- |
 | Sign-in | Records: `session`, `login_attempt`, `security_alert_event`. Methods: `credential`, `totp_credential`, `removed_credential`. Account: `users`. These three can each be held. Challenges, which cannot: `email_code`, `state`, `verification_session`. Limits: `rate_limit_counters`, by time only | [Contract 030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account), one class at a time |
 | Profile | `account.user_profile` | This crate |
-| Messages | One per [kind](061-message-delivery-and-consent.md#kinds). The erasure tables, by time only | `start_erasure`, `erase`, `export_subject` |
-| Payments | Payment link | `forget_person`, `export_person` |
+| Messages | One per [kind](061-message-delivery-and-consent.md#kinds). The erasure tables, by time only | `start_erasure`, `erase` |
+| Payments | Payment link | `forget_person` |
 | Jobs, events, errors, captured mail | The `platform` tables, by time only | Kept for days. Free text, such as an error message, is `OthersText` |
 | Audit | The product's audit table | IP and the person's own details blanked. The row stays for its period |
 | This crate | Requests with their steps and export files, holds, files to remove. Scheduled runs, by time only | This crate |
@@ -438,8 +481,9 @@ database. After that it is refused with `privacy.not_asked`.
   and removing a Google sign-in clears the address Google vouched for.
 - It comes before the caller locks its own rows. Code that holds a later lock, such as a
   payment hook, leaves the delete to a job.
-- **So clearing any kind of one person's delivery records by an address waits for anyone's hold** on that
-  kind. Without an address, only their own rows are touched, and only their own hold matters.
+- **So clearing one person's delivery records by an address waits for anyone's hold** on that
+  kind. This is decided: it is the safe side, and holds are rare. Without an address, only
+  their own rows are touched, and only their own hold matters.
 - The clean-up in contracts 030, 060 and 061 moves to [this schedule](#timed-deletion), a batch
   at a time under the hold lock. Until an app moves a class, its old job asks for everyone at
   once, so one person's hold pauses that whole job.
@@ -500,9 +544,9 @@ A row written for a bare address after the start is treated as new, as contract 
 
 ## Flows
 
-One job moves each request along. It carries only the request ID. An hourly sweep finds
-requests with work left and no job. It also retries starts and holds that were not logged,
-which alert after 10 minutes.
+One job moves each request along. It carries only the request ID. The watch, every 10 minutes,
+finds requests with work left and no job for an hour. It also retries starts and holds that were
+not logged, which alert after 10 minutes.
 
 | State | Next |
 | --- | --- |
@@ -521,8 +565,10 @@ A stale `If-Match` gets the product's usual 412.
 - **Signed in:** an [action proof](030-auth-and-session-systems.md#flow-one-time-codes) for
   `product.privacy_export` or `product.privacy_deletion`. `ask` claims it with the account
   locked, in the transaction that saves the request as `checked`.
-- **Cannot sign in:** account recovery first. If that fails, staff check, and record how.
-- **No account:** staff check that they control the address.
+- **Cannot sign in:** account recovery first. If that fails, staff save the request with
+  `ask_for`, check who it is, and record how with `confirm_identity`.
+- **No account:** the same, and staff check that they control the address. Staff name the one
+  colleague who may fetch the file.
 - **Someone acting for them:** staff check both people and the authority.
 - The reply is a reference, which shows only state and dates and works after the account is
   gone. A second open request gets `privacy.already_asked`.
@@ -573,30 +619,42 @@ in the register, not a refused request.
 
 ### Export
 
-In one repeatable-read, read-only transaction, every part writes its rows for the person. They
-stream to a private file: a ZIP with JSON, and a page that lists every class as included,
-empty, or left out and why. The person is told it is ready, with no link in the mail.
+One repeatable-read, read-only transaction reads every class whose export is `Marked`, straight
+from the register. So no part has export code of its own, and a column is in the file only
+because the register says so. Rows go one at a time into a private temporary file: a ZIP with a
+JSON file for each table, and a page that lists every class as included, empty, or left out and
+why. The person is told it is ready, with no link in the mail.
+
+- **Whose rows.** Those that lead to the person, by [either way](#rows-about-two-people), and
+  those written to an address or old ID inside a time staff confirmed. Nothing else.
+- **JSON** gives only its listed keys. The page says which columns had others, and it alerts.
+- **A stored file** named by an exported `File` column goes in too, read after the transaction
+  ends. One dropped since then is still there for the [settling time](#settings). One that is
+  missing, or storage that fails, fails the export.
+- **It waits, whole,** while the register differs from the database or the door is shut.
 
 **Left out,** and named on the page with how to ask staff for the rest:
 
-- text that may be about other people
+- text that may be about other people, secrets, and any other personal column not marked for
+  export
 - rows with their address that [name nobody](#rows-that-name-nobody) and are not shown to be
   theirs. For someone with no account, a named staff member also reads the file before passing
   it on
 - copies at providers, with what they hold
 
 **Fetching.** Only the person, signed in, or the staff member in `reader_id`, with a fresh
-proof for `product.privacy_export` whose target is the request. `open_export` claims it in its
-own transaction, then streams through the app with `private, no-store`, or gives a store link
-that lasts at most 5 minutes.
+proof for `product.privacy_export` whose target is the request's ID. `open_export` claims it in
+its own transaction, audits it, and gives a store link that lasts at most 5 minutes. Anyone
+else gets `privacy.not_found`, as if there were no request. A suspended account cannot fetch.
 
-**Keeping.** The file goes after 7 days. Its private storage area is not backed up, and has
-**its own expiry rule of 30 days,** because after a restore nothing here remembers a file built
-since the backup.
+**Keeping.** The file goes after 7 days, or as soon as its account is closed. Its private storage
+area is not backed up, and has **its own expiry rule of 30 days,** because after a restore
+nothing here remembers a file built since the backup.
 
-**If it fails,** the half-made file goes to `file_removal` and it is built again. At its due
-date it alerts, and staff or the person can close it. A deletion cannot start while an export
-is unfinished, and the start removes a finished one.
+**If it fails,** the half-made file goes to `file_removal`, it alerts, and it is built again under
+a new key. At its due date it alerts, and staff or the person can close it. Closing it drops
+whatever was built. A deletion cannot start while an export is unfinished, and the start removes
+a finished one.
 
 ### Delete
 
@@ -822,24 +880,26 @@ never open it or free a held row. Remove the file to open it again.
 1. reads the whole log, and stops if an entry cannot be opened or the register does not match
 2. adds back each missing hold, and lists them. One that ended since the backup is live until
    someone ends it again, which is the safe side
-3. sends each approved deletion that had not started, and has no entry, back to `checked`, with
+3. closes each export whose identity was checked, as `restored`, and drops every export file,
+   because either may have been refused or withdrawn since the backup. People ask again
+4. sends each approved deletion that had not started, and has no entry, back to `checked`, with
    a new warning and wait. So one withdrawn since the backup is not simply carried out
-4. runs the start again for each entry the database has not started, with its first
+5. runs the start again for each entry the database has not started, with its first
    `erasure_id`, `started_at` and confirmed times, and without the checks it passed the first
    time. It first closes that person's other open requests as `replaced`. The request and its
    steps are made from the entry if the backup lacks them. Someone missing from the backup has
    no account to close, and the rest of the start still runs
-5. **adds the logged `outside_ids` to each step,** beside any the restored rows give, in that
+6. **adds the logged `outside_ids` to each step,** beside any the restored rows give, in that
    same transaction. So a Stripe customer or file made after the backup is still removed, though
    no row or account here mentions it. A start the database already has gets them too if its
    `log_parts` is behind, and a step already `cleared` or `done` goes back to `waiting`. `log_parts` becomes
    the last part's number. An ID the log lacks goes in the next part before anything is cleared
-6. clears, as [above](#delete). A provider step runs from its saved IDs alone
-7. saves the number and opens the door, once every part in the log is in the database, and
+7. clears, as [above](#delete). A provider step runs from its saved IDs alone
+8. saves the number and opens the door, once every part in the log is in the database, and
    nothing is left to clear but held classes and providers that have not answered
 
 If the log cannot be read, the door stays shut unless someone opens it with a named, audited
-override. If log and database are both lost, that is a personal data breach to assess.
+override, which closes exports in the same way. If log and database are both lost, that is a personal data breach to assess.
 Requests, approvals and withdrawals made since the backup are always lost, and the product
 tells people to ask again.
 
@@ -870,7 +930,7 @@ together, and `renamed` gives a class an old name. `Privacy::start` makes the st
 and `paused_by` says why work must wait.
 
 A **`Part`** owns some classes. `Tables` does all of it from `Class` alone; a product writes
-its own only when order or a provider matters.
+its own only when order or a provider matters. An export needs only `Tables`.
 
 | `Part` | |
 | --- | --- |
@@ -880,10 +940,11 @@ its own only when order or a provider matters.
 | `stop` | In the start: stop what is waiting to happen. Returns the IDs for providers and the storage keys. Someone with no rows is not an error |
 | `clear_outside` | Outside any transaction: delete a provider's copy |
 | `count` | Rows still to clear, rows kept by rule, and rows that name nobody and may be someone else's. Only the first are leftovers |
-| `clear`, `export` | One class for one person, on the open transaction |
+| `clear` | One class for one person, on the open transaction |
 | `remove_old` | One batch older than a cutoff, without held rows, as a dry or real run. Built as the trait `RemoveOld` |
 
-The product also supplies `replaced_addresses` (those an account gave up since a given time),
+The product also supplies `TellReady` (queues the message that an export is ready, in the
+transaction that finishes it), `replaced_addresses` (those an account gave up since a given time),
 `warn` (queues the warning through contract 061 and returns the message IDs), `due` (who is due
 under a whole-people rule, or whether one person still is) and [`before_delete`](#imports),
 which does nothing by default.
@@ -893,8 +954,10 @@ which does nothing by default.
 - in the caller's transaction: `ask`, `may_delete(conn, class, person)`, where no person means
   a row that names nobody or rows of everyone, and `still_here(conn, person)`. `name_file` and
   `drop_file` need no `Privacy`
-- for staff or the person: `confirm_identity`, `plan`, `approve`, `refuse`, `withdraw`,
-  `open_export`, `place_hold`, `end_hold`, `confirm_run`
+- for the person: `request_status`, `withdraw`, `open_export`
+- for staff: `ask_for`, `open_requests`, `open_request`, which is audited because it shows who it
+  is about, `confirm_identity`, `plan`, `approve`, `refuse`, `open_export`, `place_hold`,
+  `end_hold`, `confirm_run`
 - for operators: `run_schedule`, `restore`, `not_restored`, `open_without_log`
 - for the app: `register_jobs`, the two tasks that schedule them, `is_open` and the `door`
 
@@ -921,7 +984,9 @@ All three are invented to test the seam.
 | Reply to requests within | 30 days | 30 at most. Alerts 7 days before |
 | Cooling-off | 7 days | 0–14. At least 3 when nobody approves |
 | Who approves | None. The product must choose | `nobody` or `one_person` |
-| Settling time | 1 hour | Longer than any job lease or request |
+| Settling time | 1 hour | Longer than any job lease or request. An upload may take half of it, and at most 20 minutes |
+| How to ask staff, and what providers hold | None. The product must write both | Shown on the export's page |
+| Export store | None. The product must set it | Private, not backed up, with its own expiry of 30 days |
 | Oldest backup kept; keep proof for | None. The product must set both | Proof outlives the outside log |
 | Restore number | 0 | The same value as contract 061 |
 | Outside log and its secret | None. The product must set both | At least 32 random bytes. Each environment needs its own secret and its own storage, or one finds the other's holds missing and shuts its door |
@@ -943,7 +1008,7 @@ person is told when. Adoption is proved on the local stack, with made-up people.
 | --- | --- | --- | --- |
 | 1. Register (built) | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Nothing |
 | 2. Time and holds (built) | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
-| 3. Export | Requests, identity checks, the file. [030's export](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
+| 3. Export (built) | Requests, identity checks, the file, and [rows about two people](#rows-about-two-people) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
 | 4. Deletion | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |
 | 5. Clean up | Clean-up of old proof | A last comparison | Its old request tables |
 

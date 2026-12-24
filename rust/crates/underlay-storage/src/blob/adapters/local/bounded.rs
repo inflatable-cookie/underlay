@@ -104,8 +104,24 @@ pub(super) async fn read_bounded(key: &str, max_bytes: u64) -> BlobResult<Vec<u8
     ))
 }
 
+/// Copy `key` to the end of `to`, opened as [`read_bounded`] opens it.
+#[cfg(unix)]
+pub(super) async fn copy_to_file(
+    base_dir: &std::fs::File,
+    key: &str,
+    mut to: std::fs::File,
+) -> BlobResult<u64> {
+    let base_dir = base_dir.try_clone()?;
+    let key = key.to_string();
+    run_blocking(move || {
+        let mut file = imp::open_regular(base_dir, &key)?;
+        Ok(std::io::copy(&mut file, &mut to)?)
+    })
+    .await
+}
+
 /// Create `key` if and only if it does not already exist, then publish
-/// `data` to it. `key` is resolved relative to a duplicate of the
+/// `data` to it, and return its size. `key` is resolved relative to a duplicate of the
 /// adapter's pinned base-directory descriptor.
 ///
 /// The destination is never visible with partial content: `data` is
@@ -134,23 +150,22 @@ pub(super) async fn read_bounded(key: &str, max_bytes: u64) -> BlobResult<Vec<u8
 pub(super) async fn create_only(
     base_dir: &std::fs::File,
     key: &str,
-    data: &[u8],
+    mut data: impl std::io::Read + Send + 'static,
     owned: Option<OwnedPublicationFacts>,
-) -> BlobResult<()> {
+) -> BlobResult<u64> {
     let base_dir = base_dir
         .try_clone()
         .map_err(|e| crate::blob::error::BlobError::IoError(e.to_string()))?;
     let key = key.to_string();
-    let data = data.to_vec();
-    run_blocking(move || imp::create_only_sync(base_dir, &key, &data, owned.as_ref())).await
+    run_blocking(move || imp::create_only_sync(base_dir, &key, &mut data, owned.as_ref())).await
 }
 
 #[cfg(not(unix))]
 pub(super) async fn create_only(
     key: &str,
-    data: &[u8],
+    data: impl std::io::Read + Send + 'static,
     owned: Option<OwnedPublicationFacts>,
-) -> BlobResult<()> {
+) -> BlobResult<u64> {
     let _ = (key, data, owned);
     Err(crate::blob::error::BlobError::Unsupported(
         "local exclusive create requires no-follow open support unavailable on this platform"
@@ -192,7 +207,7 @@ pub(super) fn open_pinned_base_dir(
 mod imp {
     use std::ffi::{CString, OsStr};
     use std::fs::File;
-    use std::io::{self, Read, Write};
+    use std::io::{self, Read};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
     use std::path::Component;
@@ -400,16 +415,13 @@ mod imp {
         })
     }
 
-    pub(super) fn read_bounded_sync(
-        base_dir: File,
-        key: &str,
-        max_bytes: u64,
-    ) -> BlobResult<Vec<u8>> {
+    /// The file `key` names, refused if it is a symlink or not a regular file.
+    pub(super) fn open_regular(base_dir: File, key: &str) -> BlobResult<File> {
         let (parent, name) = descend_to_parent(base_dir, key, false)?;
 
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
         let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags, 0) };
-        let mut file = if fd >= 0 {
+        let file = if fd >= 0 {
             unsafe { File::from_raw_fd(fd) }
         } else {
             let err = io::Error::last_os_error();
@@ -433,7 +445,15 @@ mod imp {
                 "source is not a regular file".to_string(),
             ));
         }
+        Ok(file)
+    }
 
+    pub(super) fn read_bounded_sync(
+        base_dir: File,
+        key: &str,
+        max_bytes: u64,
+    ) -> BlobResult<Vec<u8>> {
+        let mut file = open_regular(base_dir, key)?;
         let cap = max_bytes.saturating_add(1);
         let mut buf = Vec::with_capacity(cap.min(8 * 1024 * 1024) as usize);
         (&mut file)
@@ -486,9 +506,9 @@ mod imp {
     pub(super) fn create_only_sync(
         base_dir: File,
         key: &str,
-        data: &[u8],
+        data: &mut dyn Read,
         owned: Option<&crate::blob::owned::OwnedPublicationFacts>,
-    ) -> BlobResult<()> {
+    ) -> BlobResult<u64> {
         let (parent, final_name) = descend_to_parent(base_dir, key, true)?;
         let parent_fd = parent.as_raw_fd();
 
@@ -506,10 +526,13 @@ mod imp {
             return Err(BlobError::IoError(io::Error::last_os_error().to_string()));
         };
 
-        if let Err(e) = temp_file.write_all(data) {
-            cleanup_temp(parent_fd, &temp_name);
-            return Err(BlobError::IoError(format!("failed to write file: {e}")));
-        }
+        let size = match io::copy(data, &mut temp_file) {
+            Ok(size) => size,
+            Err(e) => {
+                cleanup_temp(parent_fd, &temp_name);
+                return Err(BlobError::IoError(format!("failed to write file: {e}")));
+            }
+        };
         if let Some(facts) = owned {
             if let Err(err) = super::super::xattr::set_owned_facts(temp_file.as_raw_fd(), facts) {
                 super::super::xattr::log_xattr_failure(&err);
@@ -582,6 +605,6 @@ mod imp {
         // Best-effort, as documented on `cleanup_temp`.
         cleanup_temp(parent_fd, &temp_name);
 
-        Ok(())
+        Ok(size)
     }
 }
