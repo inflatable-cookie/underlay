@@ -437,8 +437,9 @@ Rules:
 
 - shared OAuth support is provider-agnostic at the boundary, even if Google is
   the first implementation
-- apps persist OAuth state between steps
-- apps own linking policy beyond the shared default service path
+- `Accounts` owns the whole [Google flow](#flow-google), and keeps its state itself
+- an app still on the older service persists OAuth state between steps, and owns
+  linking policy beyond the default path
 - Underlay owns the PKCE/state/token exchange mechanics and shared error
   mapping
 
@@ -583,7 +584,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 8 are built.
+Status: decided 2026-12-22. Steps 1 to 9 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -935,7 +936,7 @@ sign-in whose address differs from the account's proves nothing about it.
 
 **Who may set `email_verified_at`.** From step 1, only `address_proved`, or code that
 creates the account in the same transaction. From step 4, a product's own reset and
-Google code calls it too, until steps 8 and 9 replace them. Otherwise a password that
+Google code calls it too, until the product adopts steps 8 and 9. Otherwise a password that
 came from the mailbox could later pass for a separate proof, and older methods would
 never be cleared. The call says which of the two it was. For Google it also passes the
 version read when the account was found, and an old one is refused. Anything that changes
@@ -1402,17 +1403,23 @@ grants the role.
 States: `started` (15-minute challenge) → `returned` → `signed in` or `linked`,
 or `code sent` → `signed in`, or `refused`, `expired`.
 
-- **Start** sets a short-lived `HttpOnly`, `Secure`, `SameSite=Lax` cookie and stores
-  its hash in the challenge. A second start in the same browser reuses the cookie's
+- **Start** gives the browser an `HttpOnly`, `Secure`, `SameSite=Lax` cookie for 30
+  minutes, and stores its keyed hash in the challenge. The state and the PKCE verifier are
+  not stored: a keyed hash of the state finds the challenge, and the verifier is worked
+  out from the state and the cookie. A second start in the same browser reuses the cookie's
   value, so two tabs both work. A link challenge also stores the account and session,
   and claims any proof it needs.
 - **Finish** needs the state and the cookie. It claims the challenge, swaps the code
-  with Google and reads the profile. A client that is not a browser holds the
+  with Google and reads the profile, once and with nothing locked. The profile comes
+  straight from Google's userinfo endpoint over TLS, so no ID token is read. A client that is not a browser holds the
   cookie's value itself, under the rules for [body mode](#web).
 - **Known Google ID:** signs in to its account, whatever its address now is. Google's
   account ID is the key, never the address.
 - **Unknown Google ID:** joins the account with the same address, or creates one
   through the product's gate.
+- **What is kept:** Google's account ID, and the address if Google marks it verified, to
+  show the person. The address is in plain text, like the account's own. The ID and the
+  name wait with the challenge while a code is out. No Google token is kept.
 
 **When Google speaks for an address.** Only if Google marks it verified, and either it
 ends in `@gmail.com` or Google also returns a hosted domain (`hd`). Google
@@ -1442,7 +1449,7 @@ up), and the product's creation refusals.
 | Attack | Stopped by |
 | --- | --- |
 | Signing someone in to the attacker's account, or linking the attacker's Google account to theirs, by sending them a callback link | Finish needs the cookie from the browser that started. A link also needs the same session. One-use state and PKCE come on top |
-| Joining an account through an unverified Google address | Only an address Google marks verified can join or create |
+| Joining an account through an unverified Google address | Only an address Google speaks for can join or create without a code sent to it |
 | Former owner of an address using an old Google account | Google does not speak for that address, so a code to today's mailbox is needed too |
 | Mailbox thief joining their own Google account to keep access | Refused if there is a second factor. Otherwise the person is told, and can remove it |
 | Setting up an account on someone's address, then waiting for them to use Google | [First proof](#unproved-addresses) removes what was set up before, or is refused if a second factor is on |
@@ -1580,6 +1587,9 @@ and leaves the proof usable. Someone else's passkey gets the same reply.
 A missing `If-Match` gets the product's usual 428 reply. For the header it did send, the
 product passes the account's `updated_at`, which is compared with the account locked. A
 stale one is `resource.precondition_failed`, 412, and leaves the proof usable.
+Every write Underlay makes to `auth.users` moves `updated_at`, except counting wrong
+passwords and clearing that count. Otherwise a stranger who guesses at a password could
+keep making the owner's own change fail.
 
 | Attack | Stopped by |
 | --- | --- |
@@ -1896,7 +1906,7 @@ long as one lasts.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
   the first proof of an address, changing a password, new recovery codes, a two-factor reset and closing the account.
-  All of these are built except new recovery codes, removing a Google link and closing the account. For those, a product's own code calls `move_to_removed`.
+  All of these are built except new recovery codes and closing the account. For those, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working
@@ -2264,7 +2274,7 @@ mailer and the secret that hides addresses in the limit keys; without it, every 
 method is `Unavailable`. `with_authenticator` adds the key and settings that authenticators
 use; without it, whatever must set one up or check one is `Unavailable`.
 `with_passkeys` adds the RP ID and the sites, and passkeys need `with_mailer` too, whose
-secret makes the decoys. `encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
+secret makes the decoys. `with_google` adds the client, and needs `with_mailer` as well. `encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
 and fails if the key does not open the rest. Each flow method takes a `Caller`:
 
 - `email_entry_start`, `email_entry_finish`; `verify_email_start`,
@@ -2285,7 +2295,7 @@ and fails if the key does not open the rest. Each flow method takes a `Caller`:
   `finish_authenticator_at_sign_in`; `remove_authenticator`
 - `add_passkey_start`, `add_passkey_finish`; `add_passkey_at_sign_in_start`,
   `add_passkey_at_sign_in_finish`; `rename_passkey`, `remove_passkey`
-- `add_*` and `remove_*` for Google; `change_email_start`, `change_email_finish`
+- `add_google_start`, `add_google_finish`, `remove_google`; `change_email_start`, `change_email_finish`
 - `google_status`: linked or not, address and date; never tokens
 - `in_tx` forms for the product's admin work: `roles_changed`, `open_factor_setup`,
   `change_email`, `unlock`, `reset_two_factor`, `end_sessions`, `address_proved`.
@@ -2300,7 +2310,7 @@ The `in_tx` forms return what they changed, so the product can audit it: whether
 the account was locked, which factors were removed or found, how many passkeys, the
 IDs of the sessions ended, and whether the set-up window is open.
 
-Until step 9, code Underlay does not own yet starts and raises sessions like this:
+Until a product adopts the step that replaces it, its own code starts and raises sessions like this:
 
 1. Read `security_version` with the password hash, or from the challenge. Pass a null on
    as it is; it is refused.
@@ -2670,7 +2680,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 6. Authenticator (built) | Set-up, recovery codes, turning off, secret encryption, raise and `prove` by code | Set-up and turning off. Encrypts stored secrets at start-up |
 | 7. Passkeys (built) | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security (built) | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
-| 9. Google | Link, create, sign in, status, disconnect | Google routes |
+| 9. Google (built) | Link, create, sign in, status, disconnect | Google routes |
 | 10. Web | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
 | 11. Clean up | Retires replaced traits and the old email-code service. Breaking, so the closing release is a minor one | Drops the replaced code and limit tables, with their clean-up jobs and privacy entries |
 
@@ -2689,7 +2699,8 @@ Notes:
   adopts step 2 no sooner than one raise lifetime after step 1.
 - **Step 2** calls the session function from code Underlay does not own yet, so
   that code states which proofs it checked, for sign-in and for raises, and the
-  security version it read when it began. That trust ends at step 9.
+  security version it read when it began. That trust ends when a product adopts step 9,
+  and step 11 removes those calls.
 - **Step 2, product tables.** `security_changed` closes rows only in the shared tables.
   A product closes its own codes and proofs in the same place it calls it: until step 4
   for email entry, and until step 3 for the rest.
@@ -2722,12 +2733,13 @@ Notes:
   and scripts, moves first in a change of its own. A product may have closed the
   route before this step; either order works.
 - **Step 6** encrypts authenticator secrets only. State helpers that passkeys and Google
-  share stay in the product until step 9.
+  share stay in the product until it adopts step 9.
 - **Step 7** keeps passkeys in the shape the `webauthn` module already stores, so those added
   before still sign in. A product that stored another shape converts it in the same release.
 - **Step 8** needs web apps able to ask for a proof, by its own purpose, before the
   server moves. The same goes for adding and removing methods in steps 6, 7 and 9.
-- **Step 9** reads the hosted domain, and sets the browser cookie at start.
+- **Step 9** reads the hosted domain, and gives the browser its cookie at start. Google
+  links made before it keep working.
 - **Step 10.** A browser app that keeps its refresh token in the page moves to the
   cookie when it adopts the shared handlers.
 - **Step 11** starts once step 10 has passed its gate and Review B has no open

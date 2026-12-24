@@ -1199,7 +1199,9 @@ loop {
 
 ## OAuth2 (Google) Authentication
 
-Underlay provides `underlay_auth::oauth` for Google Sign-In with two service layers:
+New apps use the Google calls on `underlay_auth::accounts::Accounts`, which own the whole
+flow: see [the upgrade steps](./190-upgrade-compatibility.md#unreleased-google). What
+follows is the older way, with two service layers in `underlay_auth::oauth`:
 
 1. **`GoogleOAuthService`** - Low-level OAuth2 protocol helpers
 2. **`GoogleOAuthAppService`** - Higher-level service with repository integration for user/credential management
