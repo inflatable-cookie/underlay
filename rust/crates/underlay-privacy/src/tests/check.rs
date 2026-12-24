@@ -706,6 +706,69 @@ async fn a_key_that_would_block_a_deletion_is_refused() {
     bench.done().await;
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn kept_timed_rows_can_wait_for_each_other() {
+    let bench = Bench::new().await;
+    let make = |change: fn(&mut Class, &mut Class)| {
+        key(|a, b| {
+            for class in [&mut *a, &mut *b] {
+                class.on_delete = OnDelete::Keep { reason: "law" };
+                class.limit = Limit::After(Period::Days(30));
+                class.tables[0].counts_from = Some("id");
+            }
+            a.tables[0].columns[2].same_person = false;
+            change(a, b);
+        })
+    };
+    let at = "acme.a.b_id";
+    let blocks = [(at, KeyBlocksForEver), (at, KeyToOtherPerson)];
+    let sql = key_sql("ON DELETE RESTRICT");
+    bench.expect(&sql, &make(|_, _| {}), &[]).await;
+    bench
+        .expect(
+            &key_sql("ON DELETE CASCADE"),
+            &make(|_, _| {}),
+            &[(at, KeyDeletesRows)],
+        )
+        .await;
+    bench
+        .expect(
+            &key_sql("ON DELETE SET NULL"),
+            &make(|_, _| {}),
+            &[(at, KeyChangesRows)],
+        )
+        .await;
+    bench
+        .expect(
+            &sql,
+            &make(|a, _| a.limit = Limit::None { why: "law" }),
+            &blocks,
+        )
+        .await;
+    bench
+        .expect(
+            &sql,
+            &make(|a, _| a.limit = Limit::After(Period::Days(31))),
+            &blocks,
+        )
+        .await;
+    bench
+        .expect(&sql, &make(|_, b| b.on_delete = OnDelete::Delete), &blocks)
+        .await;
+    bench
+        .expect(&sql, &make(|_, b| b.after.clear()), &[(at, KeyOutOfOrder)])
+        .await;
+    bench
+        .expect(
+            &sql,
+            &make(|a, _| a.hold = CanHold::Yes),
+            &[(at, KeyHoldNotShared)],
+        )
+        .await;
+    bench.done().await;
+}
+
 /// A reply is in the same class as the post, and may be someone else's.
 #[tokio::test]
 #[ignore = "requires Postgres"]
@@ -832,15 +895,14 @@ async fn rows_that_go_by_time_alone_may_wait_for_each_other_and_nothing_more() {
         .expect(&set_null, &run(Kind::MayLose, |_| {}), &[])
         .await;
 
-    let blocks = [(at, KeyBlocksForEver), (at, KeyToOtherPerson)];
     let held = run(Kind::Plain, |class| class.hold = CanHold::Yes);
-    bench.expect(&sql(""), &held, &blocks).await;
+    bench.expect(&sql(""), &held, &[]).await;
     let names_someone = run(Kind::Plain, |class| {
         class.tables[0].leads_to = LeadsTo::Person("id");
     });
-    bench.expect(&sql(""), &names_someone, &blocks).await;
+    bench.expect(&sql(""), &names_someone, &[]).await;
 
-    // One other table that names people is enough: their deletion would wait.
+    // Kept rows that name people also wait only for timed deletion.
     let both = format!(
         "{} CREATE TABLE acme.note (id UUID, person_id UUID, at DATE);",
         sql("")
@@ -852,7 +914,7 @@ async fn rows_that_go_by_time_alone_may_wait_for_each_other_and_nothing_more() {
         class
     };
     let blames = mixed(owned("acme.note"));
-    bench.expect(&both, &blames, &blocks).await;
+    bench.expect(&both, &blames, &[]).await;
     let nobody = Table::new("acme.note", LeadsTo::Nobody).columns("id person_id", Kind::Plain);
     bench.expect(&both, &mixed(nobody), &[]).await;
     bench.done().await;

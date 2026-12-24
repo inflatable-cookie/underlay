@@ -10,7 +10,9 @@ use uuid::Uuid;
 
 use super::bench::{acme, answers, Bench, Storage, BY};
 use super::{decided, owned};
-use crate::{Held, Limit, OldRows, Period, PrivacyAlert, RemoveOld};
+use crate::{
+    Held, Kind, LeadsTo, Limit, OldRows, OnDelete, Period, PrivacyAlert, RemoveOld, Table,
+};
 
 const ANN: Uuid = Uuid::from_u128(0xa1);
 
@@ -33,6 +35,47 @@ async fn trusted() -> Bench {
     assert_eq!(run(&bench).await, None);
     bench.alerts();
     bench
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn kept_invoice_waits_for_younger_seat() {
+    let invoice = Table::new("acme.invoice", LeadsTo::Nobody)
+        .columns("id made_at", Kind::Plain)
+        .counts_from("made_at");
+    let seat = Table::new("acme.seat", LeadsTo::Person("person_id"))
+        .columns("id invoice_id made_at", Kind::Plain)
+        .columns("person_id", Kind::Person)
+        .counts_from("made_at");
+    let mut class = decided("acme.invoices", invoice);
+    class.tables.push(seat);
+    class.on_delete = OnDelete::Keep { reason: "law" };
+    class.limit = Limit::After(Period::Days(30));
+    let sql = "CREATE TABLE acme.invoice (id UUID PRIMARY KEY, made_at TIMESTAMPTZ);
+        CREATE TABLE acme.seat (id UUID PRIMARY KEY, invoice_id UUID NOT NULL REFERENCES acme.invoice(id) ON DELETE RESTRICT, person_id UUID, made_at TIMESTAMPTZ);";
+    let bench = Bench::with(acme(vec![class]), &[sql]).await;
+    let dry = run(&bench).await.unwrap();
+    confirm(&bench, dry).await;
+    assert_eq!(run(&bench).await, None);
+    bench.alerts();
+    bench.run("INSERT INTO acme.invoice VALUES ('00000000-0000-0000-0000-000000000001', now() - interval '40 days');
+        INSERT INTO acme.seat VALUES ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', NULL, now() - interval '5 days');").await;
+    assert_eq!(run(&bench).await, None);
+    assert_eq!(bench.count("acme.invoice").await, 1);
+    assert_eq!(bench.count("acme.seat").await, 1);
+    assert!(bench
+        .alerts()
+        .iter()
+        .any(|alert| matches!(alert, PrivacyAlert::RowsLeft { blocked: 1, .. })));
+    bench
+        .run("UPDATE acme.seat SET made_at = now() - interval '31 days'")
+        .await;
+    for _ in 0..2 {
+        assert_eq!(run(&bench).await, None);
+    }
+    assert_eq!(bench.count("acme.invoice").await, 0);
+    assert_eq!(bench.count("acme.seat").await, 0);
+    bench.done().await;
 }
 
 #[tokio::test]

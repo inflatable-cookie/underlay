@@ -6,7 +6,9 @@ use std::fmt;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::catalog::{Catalog, ForeignKey};
-use crate::class::{Also, CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete};
+use crate::class::{
+    Also, CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period,
+};
 use crate::register::{leads_to_person, Entry, Register};
 use crate::rows::{condition, hangs_on, quote};
 
@@ -226,6 +228,21 @@ impl Register {
         !leads && !by_key
     }
 
+    fn goes_by_time(&self, class: &Class) -> bool {
+        let mut current = class;
+        for _ in self.classes() {
+            match current.limit {
+                Limit::After(_) => return true,
+                Limit::WithRow(name) => match self.class(name) {
+                    Some(next) => current = next,
+                    None => return false,
+                },
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// The table of foreign keys in contract 063.
     fn check_key(&self, entries: &[Entry<'_>], key: &ForeignKey, found: &mut Findings) {
         let at = format!("{}.{}", key.table_name, key.columns.join("+"));
@@ -272,6 +289,15 @@ impl Register {
                 // Both rows go together, unless only the target is deleted.
                 let left_behind = target_goes && from.on_delete() != Some(OnDelete::Delete);
                 let together = own && same_person && !left_behind;
+                let kept_timed = refused.is_none()
+                    && matches!(from.on_delete(), Some(OnDelete::Keep { .. }))
+                    && matches!(to.on_delete(), Some(OnDelete::Keep { .. }))
+                    && self.goes_by_time(b)
+                    && match (a.limit, b.limit) {
+                        (Limit::After(a), Limit::After(b)) => period_no_longer(a, b),
+                        (Limit::WithRow(name), _) => name == b.name && hangs_on,
+                        _ => false,
+                    };
                 let waits = own && by_time_only && refused.is_none();
                 if only_blanked || together || waits || (stays_inside && !own) {
                     continue;
@@ -290,15 +316,24 @@ impl Register {
                     Some(OnDelete::Blank) => clears_key,
                     _ => false,
                 };
-                found.add_if(!lets_go, Problem::KeyBlocksForEver, &at);
+                found.add_if(!lets_go && !kept_timed, Problem::KeyBlocksForEver, &at);
                 let ordered = own || self.is_before(a.name, b.name);
                 found.add_if(!ordered, Problem::KeyOutOfOrder, &at);
-                let other = !same_person && !target_blanked;
+                let other = !same_person && !target_blanked && !kept_timed;
                 found.add_if(other, Problem::KeyToOtherPerson, &at);
                 let unshared = a.hold == CanHold::Yes && b.hold != CanHold::Yes;
                 found.add_if(unshared, Problem::KeyHoldNotShared, &at);
             }
         }
+    }
+}
+
+// Calendar months vary in length; mixed units pass only when their ordering is certain.
+fn period_no_longer(a: Period, b: Period) -> bool {
+    match (a, b) {
+        (Period::Days(a), Period::Days(b)) | (Period::Months(a), Period::Months(b)) => a <= b,
+        (Period::Days(a), Period::Months(b)) => u64::from(a) <= u64::from(b) * 28,
+        (Period::Months(a), Period::Days(b)) => u64::from(a) * 31 <= u64::from(b),
     }
 }
 
