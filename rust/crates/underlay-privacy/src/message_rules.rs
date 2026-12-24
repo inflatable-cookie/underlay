@@ -1,4 +1,5 @@
-//! Delivery's batches for the shared privacy schedule.
+//! Deleting old messages and what belongs to them, on the schedule. See
+//! [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#clean-up).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -6,41 +7,33 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Days, Utc};
 use sqlx::{AssertSqlSafe, PgConnection};
-use underlay_privacy::{parts, Held, OldRows, Period, PrivacySettings, RemoveOld, Tables};
+use underlay_delivery::lock_keys_shared;
 use uuid::Uuid;
 
-use crate::locks::lock_keys_shared;
-use crate::SendSettings;
+use crate::class::{Period, Tables};
+use crate::holds::Held;
+use crate::parts;
+use crate::rows::OldRows;
+use crate::timed::RemoveOld;
 
-impl SendSettings {
-    /// Add delivery's rules to the shared privacy schedule and return the part to
-    /// add to the privacy register. Both use this app's message history period.
-    pub fn privacy_retention(&self, privacy: &mut PrivacySettings) -> Tables {
-        privacy.own_code.extend(retention_rules(self.history_days));
-        parts::messages(Period::Days(self.history_days))
+/// Add the rules for `underlay-delivery`'s old rows to
+/// [`own_code`](crate::PrivacySettings::own_code), and return its part for the register. Give
+/// the `history_days` of the app's `SendSettings`.
+pub fn messages_by_time(
+    history_days: u32,
+    own_code: &mut BTreeMap<&'static str, Arc<dyn RemoveOld>>,
+) -> Tables {
+    let history = Days::new(u64::from(history_days));
+    let rules: [(_, &'static [Rule], _); 4] = [
+        ("delivery.messages", &[CLICK, EMAIL, EVENT], history),
+        ("delivery.in_app", &[IN_APP], Days::new(0)),
+        ("delivery.tokens", &[TOKEN], Days::new(0)),
+        ("delivery.consent", &[CONSENT], Days::new(0)),
+    ];
+    for (class, rules, history) in rules {
+        own_code.insert(class, Arc::new(Retention { rules, history }));
     }
-}
-
-pub(crate) fn retention_rules(history_days: u32) -> BTreeMap<&'static str, Arc<dyn RemoveOld>> {
-    [
-        ("delivery.messages", &[CLICK, EMAIL, EVENT][..]),
-        ("delivery.in_app", &[IN_APP][..]),
-        ("delivery.tokens", &[TOKEN][..]),
-        ("delivery.consent", &[CONSENT][..]),
-    ]
-    .into_iter()
-    .map(|(class, rules)| {
-        let history = if class == "delivery.messages" {
-            Days::new(u64::from(history_days))
-        } else {
-            Days::new(0)
-        };
-        (
-            class,
-            Arc::new(Retention { rules, history }) as Arc<dyn RemoveOld>,
-        )
-    })
-    .collect()
+    parts::messages(Period::Days(history_days))
 }
 
 struct Retention {

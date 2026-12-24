@@ -18,7 +18,7 @@ use crate::{
 pub(super) const ANN: Uuid = Uuid::from_u128(0xa1);
 pub(super) const BOB: Uuid = Uuid::from_u128(0xb0b);
 
-const ACME: &str = "
+pub(super) const NOTES: &str = "
     CREATE TABLE acme.note (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID, address TEXT,
         written_at TIMESTAMPTZ NOT NULL DEFAULT now(), words TEXT, remarks TEXT, pin TEXT,
@@ -27,7 +27,7 @@ const ACME: &str = "
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
         note_id UUID NOT NULL REFERENCES acme.note (id), words TEXT);";
 
-fn notes() -> Class {
+pub(super) fn notes() -> Class {
     let note = LeadsTo::PersonOrAddress {
         person: "person_id",
         address: "address",
@@ -73,17 +73,17 @@ pub(super) async fn bench() -> Bench {
         "INSERT INTO auth.users (id, email, status) VALUES
              ('{ANN}', 'ann@example.com', 'active'), ('{BOB}', 'bob@example.com', 'active');
          INSERT INTO delivery.hash_key (id, use, method, check_value)
-             VALUES ('k', 'address', 'm', 'v');
+             VALUES ('address-1', 'address', 'm', 'v');
          INSERT INTO delivery.purpose (key, kind, channels) VALUES ('p', 'service', '{{email}}');
          INSERT INTO payment.account (id, name, provider_account_id, mode, api_key_fingerprint,
              checked_at, caught_up_to) VALUES ('{BY}', 'a', 'x', 'test', 'f', now(), now());"
     );
-    let sql: Vec<_> = own.chain([ACME, EVENTS, people.as_str()]).collect();
+    let sql: Vec<_> = own.chain([NOTES, EVENTS, people.as_str()]).collect();
     Bench::with(Register::new(parts), &sql).await
 }
 
 /// One row in every table that shows something, each with a value that names `who`.
-async fn fill(bench: &Bench, id: Uuid, who: &str) {
+pub(super) async fn fill(bench: &Bench, id: Uuid, who: &str) {
     let rows = "
         UPDATE auth.users SET suspension_reason = 'WHO-reason' WHERE id = ID;
         INSERT INTO account.user_profile (user_id, full_name, display_name)
@@ -101,27 +101,30 @@ async fn fill(bench: &Bench, id: Uuid, who: &str) {
             VALUES ('ID', 'failed_login_burst', now(), now(), 1, 1, 0, '{\"a\": \"WHO-alert\"}');
         INSERT INTO delivery.message (id, dedupe_hash, dedupe_key_id, channel, kind, purpose,
             inputs, person_id, address, address_hash, address_key_id, expires_at, status, status_at)
-            VALUES (ID, 'WHO', 'k', 'email', 'service', 'p', '{\"a\": \"WHO-inputs\"}', ID,
-                'WHO@example.com', 'h', 'k', now(), 'sent', now());
+            VALUES (ROW, 'WHO', 'address-1', 'email', 'service', 'p', '{\"a\": \"WHO-inputs\"}', ID,
+                'WHO@example.com', 'h', 'address-1', now(), 'sent', now());
         INSERT INTO delivery.attempt (id, message_id, number, provider, stream, address,
             address_hash, address_key_id, started_at, lease_until)
-            VALUES (ID, ID, 1, 'x', 'x', 'WHO-attempt@example.com', 'h', 'k', now(), now());
+            VALUES (ROW, ROW, 1, 'x', 'x', 'WHO-attempt@example.com', 'h', 'address-1', now(), now());
         INSERT INTO delivery.click (id, message_id, link, count, first_at, last_at)
-            VALUES (ID, ID, 'WHO-link', 1, now(), now());
+            VALUES (ROW, ROW, 'WHO-link', 1, now(), now());
         INSERT INTO payment.payment (id, account_id, source, status, person_id, purpose)
-            VALUES (ID, 'BY', 'found', 'ended', ID, 'WHO-purpose');
+            VALUES (ROW, 'BY', 'found', 'ended', ID, 'WHO-purpose');
         INSERT INTO payment.refund (id, account_id, payment_id, amount, currency, status,
             requested_at, provider_refund_id)
-            VALUES (ID, 'BY', ID, 5, 'WHO', 'succeeded', now(), 'WHO-refund');
+            VALUES (ROW, 'BY', ROW, 5, 'WHO', 'succeeded', now(), 'WHO-refund');
         INSERT INTO acme.note (id, person_id, address, words, remarks, pin, extra, file_key)
             VALUES (ID, ID, 'WHO-note@example.com', 'WHO-words', 'WHO-remarks', 'WHO-pin',
                 '{\"colour\": \"WHO-colour\", \"tags\": [{\"name\": \"WHO-tag\", \"by\": \"WHO-by\"}],
                   \"about\": \"WHO-about\", \"new\": \"WHO-new\"}', 'WHO/photo.JPG');
         INSERT INTO acme.reply (note_id, words) VALUES (ID, 'WHO-reply');";
+    // A record that stays has an ID of its own.
+    let row = Uuid::from_u128(id.as_u128() + (1 << 80));
     let ip = if id == ANN { "192.0.2.1" } else { "192.0.2.2" };
     bench
         .run(
-            rows.replace("'ID'", &format!("'{id}'"))
+            rows.replace("ROW", &format!("'{row}'"))
+                .replace("'ID'", &format!("'{id}'"))
                 .replace("ID,", &format!("'{id}',"))
                 .replace("ID)", &format!("'{id}')"))
                 .replace("= ID", &format!("= '{id}'"))
@@ -519,5 +522,55 @@ async fn someone_we_hold_nothing_about_gets_an_empty_export() {
     let bench = bench().await;
     let files = written(&bench, subject(Some(Uuid::from_u128(9)), vec![])).await;
     assert_eq!(files.keys().collect::<Vec<_>>(), ["index.html"]);
+    bench.done().await;
+}
+
+/// Someone with no account is only in the list of a request. They get what we noted about it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn someone_with_no_account_gets_their_earlier_requests() {
+    let bench = bench().await;
+    let mine = "[{\"kind\": \"old_id\", \"value\": \"7\"},
+                 {\"kind\": \"address\", \"value\": \"Desk@example.com\"}]";
+    for (id, known_as, received, person) in [
+        (1, mine, "2025-02-15", "NULL".to_owned()),
+        (2, mine, "2025-01-15", "NULL".to_owned()),
+        (3, mine, "2025-02-15", format!("'{BOB}'")),
+        (
+            4,
+            "[{\"kind\": \"old_id\", \"value\": \"desk@example.com\"}]",
+            "2025-02-15",
+            "NULL".into(),
+        ),
+        (
+            5,
+            "[{\"kind\": \"address\", \"value\": \"other@example.com\"}]",
+            "2025-02-15",
+            "NULL".into(),
+        ),
+    ] {
+        let id = Uuid::from_u128(id);
+        bench
+            .run(format!(
+                "INSERT INTO privacy.request (id, kind, person_id, known_as, asked_by, state,
+                     received_at, due_at, checked_at, check_method)
+                 VALUES ('{id}', 'deletion', {person}, '{known_as}', 'staff', 'checked',
+                     '{received}Z', now(), now(), 'phone_call');
+                 INSERT INTO privacy.step (request_id, class, state, action, register_hash,
+                         cleared_at, counts)
+                     VALUES ('{id}', 'acme.notes', 'cleared', 'deleted', '\\x00', now(), '{{\"rows-{id}\": 1}}')"
+            ))
+            .await;
+    }
+    let known = proved("desk@example.com", Some(("2025-02-01", "2025-03-01")));
+    let files = written(&bench, subject(None, vec![known])).await;
+    let all: String = files.values().map(String::as_str).collect();
+    for id in 1..=5 {
+        let id = Uuid::from_u128(id);
+        let shown = id == Uuid::from_u128(1);
+        for words in [format!("\"{id}\""), format!("\"rows-{id}\"")] {
+            assert_eq!(all.contains(&words), shown, "{words}");
+        }
+    }
     bench.done().await;
 }

@@ -15,11 +15,12 @@ use crate::files::{drop_file, drop_files};
 use crate::holds::{has_accounts, lock_live_account};
 use crate::log::within;
 use crate::parts::EXPORTS;
-use crate::requests::{export_named, name_export, KnownAs, Locked, RequestState};
+use crate::requests::{export_named, name_export, KnownAs, Locked, RequestKind, RequestState};
 use crate::start::{By, PrivacyAlert};
 use crate::Privacy;
 
 pub(crate) const EXPORT: &str = "privacy.export";
+pub(crate) const DELETION: &str = "privacy.deletion";
 /// How long a finished file is kept.
 const KEPT_DAYS: i32 = 7;
 const TRIES: u32 = 5;
@@ -27,11 +28,27 @@ const TRIES: u32 = 5;
 const DROPS: i64 = 500;
 
 impl Privacy {
-    pub(crate) async fn queue_export(conn: &mut PgConnection, request: Uuid) -> PrivacyResult<()> {
-        let payload = json!({ "request": request });
-        let config = JobConfig::long_running_with_retries(TRIES);
-        JobRepository::enqueue_in_tx(conn, EXPORT, &payload, &config, None).await?;
-        Ok(())
+    /// Make the job that carries on with a request whose identity was checked.
+    pub(crate) async fn queue_request(
+        &self,
+        conn: &mut PgConnection,
+        kind: RequestKind,
+        request: Uuid,
+    ) -> PrivacyResult<()> {
+        match kind {
+            RequestKind::Export => queue(conn, EXPORT, request).await,
+            RequestKind::Deletion if self.allows_deletions() => {
+                Self::queue_deletion(conn, request).await
+            }
+            RequestKind::Deletion => Ok(()),
+        }
+    }
+
+    pub(crate) async fn queue_deletion(
+        conn: &mut PgConnection,
+        request: Uuid,
+    ) -> PrivacyResult<()> {
+        queue(conn, DELETION, request).await
     }
 
     /// Build a request's file and send it to storage. It does nothing if the request is
@@ -119,8 +136,7 @@ impl Privacy {
                 .await?;
             return Ok(None);
         }
-        let to_build = matches!(locked.state, RequestState::Checked | RequestState::Running);
-        Ok(to_build.then_some(locked))
+        Ok(locked.is_to_build().then_some(locked))
     }
 
     async fn next_key(&self, request: Uuid) -> PrivacyResult<Option<String>> {
@@ -243,12 +259,13 @@ impl Privacy {
             .bind(DROPS)
             .fetch_all(&mut *tx)
             .await?;
-        drop_files(&mut tx, over.into_iter().map(export_named).collect()).await?;
+        drop_files(&mut tx, over.into_iter().map(export_named).collect(), None).await?;
         tx.commit().await?;
 
         let due: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM privacy.request
-             WHERE closed_at IS NULL AND due_at < now() + interval '7 days' ORDER BY due_at",
+             WHERE closed_at IS NULL AND state <> 'held' AND due_at < now() + interval '7 days'
+             ORDER BY due_at",
         )
         .fetch_all(self.pool())
         .await?;
@@ -264,22 +281,38 @@ impl Privacy {
         for request in open {
             let mut tx = self.begin_quick().await?;
             // Two watches at once would each make one. Locked in the order of the flows.
-            Locked::read(&mut tx, request).await?;
-            let has_job: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM platform.job
-                 WHERE job_type = $1 AND payload ->> 'request' = $2::text
-                     AND (status IN ('pending', 'claimed', 'running')
-                         OR created_at > now() - interval '1 hour'))",
-            )
-            .bind(EXPORT)
-            .bind(request.to_string())
-            .fetch_one(&mut *tx)
-            .await?;
-            if !has_job {
-                Self::queue_export(&mut tx, request).await?;
+            let locked = Locked::read(&mut tx, request).await?;
+            // It may be over since the list was made.
+            if locked.is_to_build() && !has_job(&mut tx, EXPORT, request).await? {
+                queue(&mut tx, EXPORT, request).await?;
                 tx.commit().await?;
             }
         }
         Ok(())
     }
+}
+
+async fn queue(conn: &mut PgConnection, job: &str, request: Uuid) -> PrivacyResult<()> {
+    let payload = json!({ "request": request });
+    let config = JobConfig::long_running_with_retries(TRIES);
+    JobRepository::enqueue_in_tx(conn, job, &payload, &config, None).await?;
+    Ok(())
+}
+
+/// Does a request have a job, or did it within the hour? The request is locked.
+pub(crate) async fn has_job(
+    conn: &mut PgConnection,
+    job: &str,
+    request: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM platform.job
+         WHERE job_type = $1 AND payload ->> 'request' = $2::text
+             AND (status IN ('pending', 'claimed', 'running')
+                 OR created_at > now() - interval '1 hour'))",
+    )
+    .bind(job)
+    .bind(request.to_string())
+    .fetch_one(conn)
+    .await
 }

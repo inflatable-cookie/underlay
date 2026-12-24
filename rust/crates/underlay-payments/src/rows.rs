@@ -432,14 +432,25 @@ pub(crate) async fn ids_for_records(
 }
 
 /// Write the row, new or changed. Its links, refunds and disputes are written
-/// on their own.
+/// on their own. Those of a payment that gets another person are new to that person,
+/// so whoever looks at them sees it.
 pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()> {
     let view = &row.view;
     let record = view.record.as_ref();
     let expected = view.expected.as_ref();
     let flags: Vec<String> = view.flags.iter().map(ToString::to_string).collect();
     sqlx::query(
-        "INSERT INTO payment.payment AS p
+        "WITH gets_person AS (
+             SELECT id FROM payment.payment WHERE id = $1 AND person_id IS DISTINCT FROM $8
+                 AND $8 IS NOT NULL
+         ), refunds AS (
+             UPDATE payment.refund SET updated_at = now()
+             WHERE payment_id = (SELECT id FROM gets_person)
+         ), disputes AS (
+             UPDATE payment.dispute SET updated_at = now()
+             WHERE payment_id = (SELECT id FROM gets_person)
+         )
+         INSERT INTO payment.payment AS p
              (id, account_id, source, record_kind, record_id, purpose, asks_again, person_id,
               expected_currency, amount_expected, amount_rule, status, currency, amount_paid,
               amount_credit, amount_discount, amount_credited_back, paid_at, paid_outside,
@@ -554,16 +565,20 @@ pub(crate) async fn links(
 }
 
 /// Write a payment's refunds and disputes, moving any that another payment has.
+/// `updated_at` is when one last changed, not when it was last read.
 pub(crate) async fn save_given_back(conn: &mut PgConnection, row: &Row) -> PaymentResult<()> {
     for refund in &row.view.refunds {
         sqlx::query(
-            "INSERT INTO payment.refund
+            "INSERT INTO payment.refund AS r
                  (id, account_id, payment_id, provider_refund_id, amount, currency, status,
                   requested_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (account_id, provider_refund_id) DO UPDATE SET
                  payment_id = EXCLUDED.payment_id, amount = EXCLUDED.amount,
-                 currency = EXCLUDED.currency, status = EXCLUDED.status, updated_at = now()",
+                 currency = EXCLUDED.currency, status = EXCLUDED.status,
+                 updated_at = CASE WHEN (r.payment_id, r.amount, r.currency, r.status)
+                     IS DISTINCT FROM (EXCLUDED.payment_id, EXCLUDED.amount, EXCLUDED.currency,
+                         EXCLUDED.status) THEN now() ELSE r.updated_at END",
         )
         .bind(Uuid::now_v7())
         .bind(row.account_id)
@@ -578,7 +593,7 @@ pub(crate) async fn save_given_back(conn: &mut PgConnection, row: &Row) -> Payme
     }
     for dispute in &row.view.disputes {
         sqlx::query(
-            "INSERT INTO payment.dispute
+            "INSERT INTO payment.dispute AS d
                  (id, account_id, payment_id, provider_dispute_id, amount, currency, stage, status,
                   provider_status, reason, respond_by, opened_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
@@ -586,7 +601,13 @@ pub(crate) async fn save_given_back(conn: &mut PgConnection, row: &Row) -> Payme
                  payment_id = EXCLUDED.payment_id, amount = EXCLUDED.amount,
                  currency = EXCLUDED.currency, stage = EXCLUDED.stage, status = EXCLUDED.status,
                  provider_status = EXCLUDED.provider_status, reason = EXCLUDED.reason,
-                 respond_by = EXCLUDED.respond_by, updated_at = now()",
+                 respond_by = EXCLUDED.respond_by,
+                 updated_at = CASE WHEN (d.payment_id, d.amount, d.currency, d.stage, d.status,
+                         d.provider_status, d.reason, d.respond_by)
+                     IS DISTINCT FROM (EXCLUDED.payment_id, EXCLUDED.amount, EXCLUDED.currency,
+                         EXCLUDED.stage, EXCLUDED.status, EXCLUDED.provider_status,
+                         EXCLUDED.reason, EXCLUDED.respond_by)
+                     THEN now() ELSE d.updated_at END",
         )
         .bind(Uuid::now_v7())
         .bind(row.account_id)

@@ -131,6 +131,20 @@ pub enum LeadsTo {
     Nobody,
 }
 
+impl LeadsTo {
+    /// The row's own columns that say whose it is.
+    pub(crate) fn columns(&self) -> Vec<&'static str> {
+        match *self {
+            Self::Person(person) => vec![person],
+            Self::PersonOrAddress {
+                person, address, ..
+            } => vec![person, address],
+            Self::Row { key, .. } => vec![key],
+            Self::Nobody | Self::Unsorted => Vec::new(),
+        }
+    }
+}
+
 /// A second person some rows are about, such as whom an audit row says was changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Also {
@@ -309,6 +323,11 @@ impl From<Kind> for Column {
 }
 
 impl Column {
+    /// Does blanking its row change it?
+    pub(crate) fn is_blanked(&self) -> bool {
+        matches!(self.on_blank, Some(OnBlank::Cleared | OnBlank::OwnCode))
+    }
+
     pub fn exported(mut self) -> Self {
         self.exported = true;
         self

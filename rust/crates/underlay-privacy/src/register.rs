@@ -1,6 +1,7 @@
 //! Every part's classes, added together.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use crate::class::{Class, Column, LeadsTo, OnDelete, Table, Tables};
 
@@ -9,6 +10,8 @@ use crate::class::{Class, Column, LeadsTo, OnDelete, Table, Tables};
 pub struct Register {
     pub(crate) parts: Vec<Tables>,
     pub(crate) old_names: Vec<(&'static str, &'static str)>,
+    /// Worked out when it is first needed.
+    pub(crate) led_through: OnceLock<BTreeMap<&'static str, BTreeSet<&'static str>>>,
 }
 
 /// One table as one class lists it, with the columns that joined it.
@@ -39,6 +42,22 @@ impl Entry<'_> {
         })
     }
 
+    /// The columns by which these rows, or these columns, lead to someone.
+    pub fn leads_by(&self) -> Vec<&'static str> {
+        let mut by = self.table.leads_to.columns();
+        by.extend(self.table.also.map(|also| also.person));
+        by
+    }
+
+    /// Does a deletion of these take away what this column says?
+    fn takes(&self, column: &str) -> bool {
+        match self.on_delete() {
+            Some(OnDelete::Delete) => true,
+            Some(OnDelete::Blank) => self.column(column).is_some_and(Column::is_blanked),
+            _ => false,
+        }
+    }
+
     pub fn column(&self, name: &str) -> Option<&Column> {
         self.columns
             .iter()
@@ -52,6 +71,7 @@ impl Register {
         Self {
             parts,
             old_names: Vec::new(),
+            led_through: OnceLock::new(),
         }
     }
 
@@ -84,6 +104,59 @@ impl Register {
                 return names;
             }
         }
+    }
+
+    /// Classes whose rows, or columns on another class's rows, lead to a person only through
+    /// rows of this one, which a deletion takes the person off. They must be cleared first,
+    /// and what holds them holds it.
+    pub(crate) fn led_through(&self, class: &str) -> &BTreeSet<&'static str> {
+        const NONE: &BTreeSet<&str> = &BTreeSet::new();
+        let all = self.led_through.get_or_init(|| self.find_led_through());
+        all.get(class).unwrap_or(NONE)
+    }
+
+    fn find_led_through(&self) -> BTreeMap<&'static str, BTreeSet<&'static str>> {
+        let entries = self.entries();
+        let mut all: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        for entry in &entries {
+            let Some(class) = entry.class else { continue };
+            let mut takers = BTreeSet::new();
+            let mut ends = false;
+            // From row to row, with every class that may own the next one.
+            let mut hanging = vec![entry];
+            let mut seen = BTreeSet::new();
+            while let Some(one) = hanging.pop() {
+                // Classes that share a table by a condition have different rows of it.
+                let same_rows = entries.iter().filter(|other| {
+                    other.table.name == one.table.name
+                        && (std::ptr::eq(*other, one)
+                            || !(other.table.owns_rows && one.table.owns_rows))
+                });
+                let by = one.leads_by();
+                let taking = same_rows.filter(|other| by.iter().any(|by| other.takes(by)));
+                takers.extend(taking.filter_map(|other| Some(other.class?.name)));
+                let LeadsTo::Row { table, key } = one.table.leads_to else {
+                    ends = true;
+                    continue;
+                };
+                // The key may say that the next row is in the same class.
+                let stays = one.column(key).is_some_and(|key| key.same_class);
+                let inside = one.class.filter(|_| stays).map(|class| class.name);
+                if seen.insert((table, inside)) {
+                    hanging.extend(entries.iter().filter(|other| {
+                        other.table.owns_rows
+                            && other.table.name == table
+                            && inside.is_none_or(|inside| other.is_class(inside))
+                    }));
+                }
+            }
+            takers.remove(class.name);
+            // A chain that ends nowhere leads to nobody.
+            for other in takers.into_iter().filter(|_| ends) {
+                all.entry(other).or_default().insert(class.name);
+            }
+        }
+        all
     }
 
     pub(crate) fn classes(&self) -> impl Iterator<Item = &Class> {
@@ -123,6 +196,9 @@ impl Register {
     }
 }
 
+/// Sign-in methods move elsewhere when someone removes one, or an account closes.
+const MOVED: [&str; 2] = ["auth.credential", "auth.totp_credential"];
+
 /// Does following each row to the row it hangs on end at a person?
 pub(crate) fn leads_to_person(entries: &[Entry<'_>], table: &Table) -> bool {
     let mut leads_to = table.leads_to;
@@ -130,6 +206,11 @@ pub(crate) fn leads_to_person(entries: &[Entry<'_>], table: &Table) -> bool {
         match leads_to {
             LeadsTo::Person(_) | LeadsTo::PersonOrAddress { .. } => return true,
             LeadsTo::Nobody | LeadsTo::Unsorted => return false,
+            LeadsTo::Row { table: next, .. }
+                if MOVED.contains(&next) && !table.name.starts_with("auth.") =>
+            {
+                return false
+            }
             LeadsTo::Row { table, .. } => {
                 let Some(next) =
                     { entries.iter() }.find(|e| e.table.owns_rows && e.table.name == table)

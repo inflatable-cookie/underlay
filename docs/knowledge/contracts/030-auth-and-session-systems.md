@@ -1561,6 +1561,7 @@ address cannot be used, because it was taken in the meantime.
 
 - The notice belongs to the account that has the address, and does not say who asked. The
   asker's export must not hold somebody else's address, or show that it has an account.
+- The owner of a closed account, which can keep its address for a while, is sent nothing.
 - For a free address the same notice is saved, for the asker's own account, and undone in
   the same transaction. So the time it takes, or a failure to save it, is the same for both.
 - The reply does not wait for the code, and never says that it could not be sent, because
@@ -1924,7 +1925,7 @@ long as one lasts.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
   the first proof of an address, changing a password, new recovery codes, a two-factor reset and closing the account.
-  All of these are built except new recovery codes and closing the account. For those, a product's own code calls `move_to_removed`.
+  All of these are built except new recovery codes. For those, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working
@@ -2093,8 +2094,8 @@ step 11.
 #### Forgetting and exporting an account
 
 [Contract 063](063-privacy-requests-retention-and-audit.md) decides when. These three
-calls do the work for the tables above, in its transaction. They ship with its step 4, not
-with the build steps below. [Its export](063-privacy-requests-retention-and-audit.md#export)
+calls do the work for the tables above, in its transaction. They came with its step 4, not
+with the build steps below, and are functions beside `Accounts`, so they need no product type. [Its export](063-privacy-requests-retention-and-audit.md#export)
 needs no call here: it reads the columns that its register marks, and they are the ones in the
 last column below.
 

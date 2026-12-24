@@ -4,19 +4,35 @@
 //! effigy rust:test:db -- -p underlay-privacy
 //! ```
 
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod after_backup;
 mod bench;
 mod blanking;
 mod check;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod clearing;
 mod database;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod deleting;
 mod draft;
 mod exports;
 mod files;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod going_back;
 mod holds;
 mod log;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod meanwhile;
 mod names;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod office;
 mod parts;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod people;
 mod refusals;
 mod requests;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod shapes;
 mod sign_in;
 mod start;
 mod timed;

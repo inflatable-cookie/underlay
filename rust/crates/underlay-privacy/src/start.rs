@@ -1,18 +1,19 @@
 //! Starting up, the alerts, and the door that a restored database keeps shut.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use serde_json::{json, Value};
-use sqlx::{PgConnection, PgPool};
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry};
-use underlay_db::{lock_named, DeleteRefused, LockSide, HOLD_LOCK};
+use underlay_db::DeleteRefused;
 use underlay_storage::blob::BlobAdapter;
 use uuid::Uuid;
 
 use crate::check::{Finding, Problem};
+use crate::deletion::DeletionSettings;
 use crate::error::{PrivacyError, PrivacyResult};
 use crate::parts::EXPORTS;
 use crate::register::Register;
@@ -79,6 +80,23 @@ pub enum PrivacyAlert {
         table: &'static str,
         column: &'static str,
     },
+    /// Someone must look at its [`plan`](Privacy::plan) and approve it.
+    ApprovalNeeded(Uuid),
+    /// It is allowed, and something else has stopped it from starting: `address_in_use`,
+    /// `before_delete_refused`, `account_closed`, or `waiting` after a day.
+    DeletionStuck {
+        request: Uuid,
+        code: &'static str,
+    },
+    /// It has started, and clears nothing until the outside log has it.
+    StartNotLogged(Uuid),
+    /// It has failed 5 times, has rows again after 3 counts, or could still charge someone.
+    /// It is tried again.
+    ClassNotCleared {
+        request: Uuid,
+        class: String,
+        code: &'static str,
+    },
     /// It has failed 5 times or more, and is tried again.
     FileNotDeleted {
         store: String,
@@ -93,7 +111,8 @@ pub enum ShutBecause {
     /// The app has not run for over 6 hours. Raise the number if a backup was
     /// restored, or else call [`Privacy::not_restored`].
     NotSeen,
-    /// The outside log has a hold that this database lacks, so it was restored.
+    /// The outside log has a hold or a deletion that this database lacks, so it was
+    /// restored.
     HoldsMissing,
 }
 
@@ -127,9 +146,13 @@ pub trait AlertSink: Send + Sync {
     fn raise(&self, alert: PrivacyAlert);
 }
 
-/// Holds, timed deletion, files, requests and exports, for one app. Cheap to clone.
+/// Holds, timed deletion, files, requests, exports and deletions, for one app. Cheap to clone.
 #[derive(Clone)]
-pub struct Privacy(Arc<Inner>);
+pub struct Privacy(
+    Arc<Inner>,
+    /// This one is putting back what a restore forgot, so the shut door lets it through.
+    bool,
+);
 
 struct Inner {
     pool: PgPool,
@@ -139,6 +162,10 @@ struct Inner {
     alerts: Arc<dyn AlertSink>,
     raised: Mutex<Vec<(PrivacyAlert, Instant)>>,
     door: Mutex<Option<(Instant, bool)>>,
+    deletions: OnceLock<DeletionSettings>,
+    /// Set in each transaction of a restore, so that parts given this as their guard can
+    /// delete in it, and nobody else can.
+    pass: String,
     /// By the database's clock.
     started_at: DateTime<Utc>,
 }
@@ -174,7 +201,7 @@ impl Privacy {
         let (number, shut, started_at): (i32, Option<DateTime<Utc>>, DateTime<Utc>) =
             sqlx::query_as(SEEN).fetch_one(&mut *conn).await?;
         drop(conn);
-        let privacy = Self(Arc::new(Inner {
+        let inner = Arc::new(Inner {
             pool,
             register,
             findings,
@@ -182,8 +209,11 @@ impl Privacy {
             alerts,
             raised: Mutex::default(),
             door: Mutex::default(),
+            deletions: OnceLock::new(),
+            pass: Uuid::new_v4().to_string(),
             started_at,
-        }));
+        });
+        let privacy = Self(inner, false);
         if !privacy.0.findings.is_empty() {
             privacy.alert(PrivacyAlert::RegisterDiffers(privacy.0.findings.clone()));
         }
@@ -214,6 +244,52 @@ impl Privacy {
 
     pub(crate) fn settings(&self) -> &PrivacySettings {
         &self.0.settings
+    }
+
+    pub(crate) fn set_deletions(&self, settings: DeletionSettings) -> Result<(), ()> {
+        self.0.deletions.set(settings).map_err(|_| ())
+    }
+
+    pub(crate) fn allows_deletions(&self) -> bool {
+        self.0.deletions.get().is_some()
+    }
+
+    pub(crate) fn deletions(&self) -> PrivacyResult<&DeletionSettings> {
+        let settings = self.0.deletions.get();
+        settings.ok_or(PrivacyError::Invalid("call allow_deletions at start-up"))
+    }
+
+    /// The same, for the work of a restore.
+    pub(crate) fn restoring(&self) -> Self {
+        Self(self.0.clone(), true)
+    }
+
+    pub(crate) fn is_restoring(&self) -> bool {
+        self.1
+    }
+
+    /// Holds wait for these transactions, so none waits long for a locked row, or
+    /// spends seconds on compiling a query for a few rows.
+    pub(crate) async fn begin_quick(&self) -> PrivacyResult<Transaction<'static, Postgres>> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::raw_sql("SET LOCAL lock_timeout = '5s'; SET LOCAL jit = off")
+            .execute(&mut *tx)
+            .await?;
+        if self.is_restoring() {
+            sqlx::query("SELECT set_config('privacy.restoring', $1, TRUE)")
+                .bind(&self.0.pass)
+                .execute(&mut *tx)
+                .await?;
+        }
+        Ok(tx)
+    }
+
+    async fn has_pass(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+        let given: Option<String> =
+            sqlx::query_scalar("SELECT current_setting('privacy.restoring', TRUE)")
+                .fetch_one(conn)
+                .await?;
+        Ok(given.is_some_and(|given| given == self.0.pass))
     }
 
     pub(crate) fn exports(&self) -> &dyn BlobAdapter {
@@ -284,7 +360,7 @@ impl Privacy {
         open
     }
 
-    fn remember_door(&self, open: Option<bool>) {
+    pub(crate) fn remember_door(&self, open: Option<bool>) {
         let known = open.map(|open| (Instant::now(), open));
         *self.0.door.lock().expect("no code panics with it held") = known;
     }
@@ -292,9 +368,10 @@ impl Privacy {
     pub(crate) async fn check_open(&self, conn: &mut PgConnection) -> Result<(), DeleteRefused> {
         let (number, shut): (i32, bool) =
             sqlx::query_as("SELECT number, shut_at IS NOT NULL FROM privacy.restore_mark")
-                .fetch_one(conn)
+                .fetch_one(&mut *conn)
                 .await?;
-        if shut || !self.settings().restore.is_released(number) {
+        let is_shut = shut || !self.settings().restore.is_released(number);
+        if is_shut && !self.has_pass(conn).await? {
             return Err(DeleteRefused::Restoring);
         }
         Ok(())
@@ -312,137 +389,13 @@ impl Privacy {
              FROM privacy.restore_mark",
         )
         .bind(self.0.started_at)
-        .fetch_one(conn)
+        .fetch_one(&mut *conn)
         .await?;
-        if read {
+        if read || self.has_pass(conn).await? {
             Ok(())
         } else {
             Err(DeleteRefused::LogUnread)
         }
-    }
-
-    /// Put back every hold the outside log has and this database lacks, then open the
-    /// door. Raise the restore number in settings first. Safe to repeat.
-    ///
-    /// It closes each export whose identity was checked, as `restored`, and drops every
-    /// export file, because either may have been withdrawn since. People ask again.
-    ///
-    /// Returns the holds it put back. One that had ended since the backup is live
-    /// again until someone ends it.
-    ///
-    /// # Errors
-    ///
-    /// [`PrivacyError::RaiseNumber`] if settings still have the number of the last
-    /// restore. Nothing changes if the register differs, or the log cannot be read
-    /// whole.
-    pub async fn restore(&self, by: Uuid) -> PrivacyResult<Vec<Uuid>> {
-        let mut conn = self.pool().acquire().await?;
-        let number: i32 = sqlx::query_scalar("SELECT number FROM privacy.restore_mark")
-            .fetch_one(&mut *conn)
-            .await?;
-        if self.settings().restore.is_released(number) {
-            return match self.check_open(&mut conn).await {
-                Ok(()) => Ok(Vec::new()),
-                Err(_) => Err(PrivacyError::RaiseNumber),
-            };
-        }
-        if !self.register().differs(&mut conn).await?.is_empty() {
-            return Err(PrivacyError::Paused);
-        }
-        drop(conn);
-        let found = self.compare_log().await?;
-        if found.has_bad {
-            return Err(PrivacyError::LogEntryBad);
-        }
-        let mut tx = self.pool().begin().await?;
-        let exports = self.forget_exports(&mut tx).await?;
-        lock_named(&mut tx, &[HOLD_LOCK], LockSide::Alone).await?;
-        let holds: Vec<Uuid> = sqlx::query_scalar(
-            "INSERT INTO privacy.hold (id, class, tables, scope, person_id, reason, case_ref,
-                 review_on, placed_by, placed_at, logged_at)
-             SELECT l.id, l.class, l.tables, l.scope, l.person_id, l.reason, l.case_ref,
-                 l.review_on, l.placed_by, l.placed_at, l.placed_at
-             FROM unnest($1::jsonb[]) AS body
-             CROSS JOIN jsonb_populate_record(NULL::privacy.hold, body) AS l
-             ON CONFLICT (id) DO NOTHING RETURNING id",
-        )
-        .bind(found.missing)
-        .fetch_all(&mut *tx)
-        .await?;
-        let details = json!({ "holds": &holds, "exports_closed": exports });
-        self.open_door(&mut tx, by, "restored", details).await?;
-        tx.commit().await?;
-        self.remember_door(None);
-        Ok(holds)
-    }
-
-    /// The app was only switched off, and no backup was restored. Opens the door.
-    ///
-    /// # Errors
-    ///
-    /// Refused while the number in settings differs, the log cannot be read, or it has
-    /// a hold this database lacks. A planted entry must be removed first.
-    pub async fn not_restored(&self, by: Uuid) -> PrivacyResult<()> {
-        let found = self.compare_log().await?;
-        if !found.lacking.is_empty() {
-            return Err(PrivacyError::HoldsMissing);
-        }
-        let mut tx = self.pool().begin().await?;
-        let number: i32 = sqlx::query_scalar("SELECT number FROM privacy.restore_mark FOR UPDATE")
-            .fetch_one(&mut *tx)
-            .await?;
-        if !self.settings().restore.is_released(number) {
-            return Err(DeleteRefused::Restoring.into());
-        }
-        self.open_door(&mut tx, by, "not_restored", json!({}))
-            .await?;
-        tx.commit().await?;
-        self.remember_door(None);
-        Ok(())
-    }
-
-    /// Open the door although the outside log cannot be read, because it is lost. Any
-    /// hold placed since the backup is forgotten. Nothing is deleted until a log can be
-    /// read again. Exports go as in [`restore`](Self::restore).
-    ///
-    /// # Errors
-    ///
-    /// `reason` is empty, or the database did not answer.
-    pub async fn open_without_log(&self, by: Uuid, reason: &str) -> PrivacyResult<()> {
-        if reason.trim().is_empty() {
-            return Err(PrivacyError::ReasonMissing);
-        }
-        let mut tx = self.pool().begin().await?;
-        let exports = self.forget_exports(&mut tx).await?;
-        let details = json!({ "reason": reason, "exports_closed": exports });
-        self.open_door(&mut tx, by, "opened_without_log", details)
-            .await?;
-        sqlx::query("UPDATE privacy.restore_mark SET log_read_at = NULL")
-            .execute(&mut *tx)
-            .await?;
-        tx.commit().await?;
-        self.remember_door(None);
-        Ok(())
-    }
-
-    async fn open_door(
-        &self,
-        conn: &mut PgConnection,
-        by: Uuid,
-        action: &str,
-        mut details: Value,
-    ) -> PrivacyResult<()> {
-        let number = self.settings().restore.get();
-        sqlx::query(
-            "UPDATE privacy.restore_mark SET ready_at = CASE WHEN number = $1 THEN ready_at
-                 ELSE now() END, number = $1, shut_at = NULL, seen_at = now(), log_read_at = now()",
-        )
-        .bind(number)
-        .execute(&mut *conn)
-        .await?;
-        details["restore_number"] = number.into();
-        let about = ("privacy.restore_mark", Uuid::nil());
-        self.audit(conn, by, action, about, details).await
     }
 }
 

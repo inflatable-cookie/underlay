@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::json;
-use sqlx::{AssertSqlSafe, FromRow, PgConnection, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, FromRow, PgConnection};
 use underlay_db::{lock_named, LockSide};
 use uuid::Uuid;
 
@@ -71,13 +71,13 @@ pub struct WaitingRun {
 }
 
 #[derive(FromRow)]
-struct Run {
-    id: Uuid,
-    rule: String,
-    cutoff: DateTime<Utc>,
+pub(crate) struct Run {
+    pub id: Uuid,
+    pub rule: String,
+    pub cutoff: DateTime<Utc>,
     /// The most it may delete.
-    planned: i64,
-    deleted: i64,
+    pub planned: i64,
+    pub deleted: i64,
     undated: i64,
     blocked: i64,
 }
@@ -99,6 +99,74 @@ const CONFIRMED: &str = "SELECT id, cutoff FROM privacy.schedule_run r
 
 const LAST_RULE: &str = "SELECT rule FROM privacy.schedule_run
     WHERE class = $1 AND NOT dry_run AND result = 'done' ORDER BY started_at DESC LIMIT 1";
+
+/// A run that is about to be saved, for a class or a rule about people.
+pub(crate) struct NewRun<'a> {
+    pub class: &'static str,
+    pub rule: &'a str,
+    pub cutoff: DateTime<Utc>,
+    pub confirmed: Option<Uuid>,
+    pub is_new_rule: bool,
+}
+
+pub(crate) enum Begun {
+    /// Carry on with the one that a crash left.
+    Unfinished,
+    New {
+        /// The run someone confirmed for this rule, and its cutoff.
+        confirmed: Option<(Uuid, DateTime<Utc>)>,
+        last_rule: Option<String>,
+        /// One with another rule was left unfinished, and is over now.
+        left_over: bool,
+    },
+}
+
+/// Two workers at once share one run.
+pub(crate) async fn begin_run(
+    conn: &mut PgConnection,
+    class: &str,
+    rule: &str,
+) -> PrivacyResult<Begun> {
+    let planning = format!("privacy.run:{class}");
+    lock_named(conn, &[&planning], LockSide::Alone).await?;
+    let unfinished = unfinished(conn, class).await?;
+    let left_over = unfinished.is_some();
+    if let Some(run) = unfinished {
+        if run.rule == rule {
+            return Ok(Begun::Unfinished);
+        }
+        finish(conn, run.id, "failed").await?;
+    }
+    let confirmed = sqlx::query_as(CONFIRMED).bind(class).bind(rule);
+    let confirmed = confirmed.fetch_optional(&mut *conn).await?;
+    let last_rule = sqlx::query_scalar(LAST_RULE).bind(class);
+    Ok(Begun::New {
+        confirmed,
+        last_rule: last_rule.fetch_optional(conn).await?,
+        left_over,
+    })
+}
+
+pub(crate) async fn unfinished(
+    conn: &mut PgConnection,
+    class: &str,
+) -> Result<Option<Run>, sqlx::Error> {
+    let run = sqlx::query_as(UNFINISHED).bind(class);
+    run.fetch_optional(conn).await
+}
+
+pub(crate) async fn note_deleted(
+    conn: &mut PgConnection,
+    run: Uuid,
+    deleted: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE privacy.schedule_run SET deleted = deleted + $2 WHERE id = $1")
+        .bind(run)
+        .bind(deleted)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
 
 impl Privacy {
     /// Classes whose old rows this schedule deletes, each after those it says go first.
@@ -132,7 +200,8 @@ impl Privacy {
         rows.rule(self.settings().own_code.contains_key(class.name))
     }
 
-    /// Delete what is older than its class allows. Run it once a day.
+    /// Delete what is older than its class allows, ask to delete each person whose time is
+    /// up, and remove the empty rows of accounts that nothing needs. Run it once a day.
     ///
     /// The first run of a new or changed rule only counts, and so does one that finds
     /// more than 20 rows and more than 10% of its class. Each then waits for
@@ -163,7 +232,7 @@ impl Privacy {
                 self.alert(PrivacyAlert::RunFailed { class: class.name });
             }
         }
-        Ok(())
+        self.run_people().await
     }
 
     async fn run_class(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<()> {
@@ -172,16 +241,6 @@ impl Privacy {
             while self.delete_batch(class, rows, &mut position).await? {}
         }
         Ok(())
-    }
-
-    /// A new hold waits for these transactions, so none waits long for a locked row, or
-    /// spends seconds on compiling a query for a few rows.
-    pub(crate) async fn begin_quick(&self) -> PrivacyResult<Transaction<'static, Postgres>> {
-        let mut tx = self.pool().begin().await?;
-        sqlx::raw_sql("SET LOCAL lock_timeout = '5s'; SET LOCAL jit = off")
-            .execute(&mut *tx)
-            .await?;
-        Ok(tx)
     }
 
     /// Carry on with an unfinished run or make one. False if it may delete nothing.
@@ -193,41 +252,50 @@ impl Privacy {
         let held = self.held(&mut asking, class).await?;
         asking.commit().await?;
         let mut tx = self.begin_quick().await?;
-        // Two workers at once share one run.
-        let planning = format!("privacy.run:{}", class.name);
-        lock_named(&mut tx, &[&planning], LockSide::Alone).await?;
-        let unfinished: Option<Run> = sqlx::query_as(UNFINISHED)
-            .bind(class.name)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if let Some(run) = unfinished {
-            if run.rule == rule {
-                return Ok(true);
+        let (confirmed, last_rule) = match begin_run(&mut tx, class.name, &rule).await? {
+            Begun::Unfinished => return Ok(true),
+            Begun::New {
+                confirmed,
+                last_rule,
+                left_over,
+            } => {
+                if left_over {
+                    refresh(&mut tx, rows).await?;
+                }
+                (confirmed, last_rule)
             }
-            finish(&mut tx, run.id, "failed").await?;
-            refresh(&mut tx, rows).await?;
-        }
-
-        let confirmed: Option<(Uuid, DateTime<Utc>)> = sqlx::query_as(CONFIRMED)
-            .bind(class.name)
-            .bind(&rule)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let last_rule: Option<String> = sqlx::query_scalar(LAST_RULE)
-            .bind(class.name)
-            .fetch_optional(&mut *tx)
-            .await?;
+        };
         let cutoff = match confirmed {
             Some((_, cutoff)) => cutoff,
-            None => cutoff(&mut tx, class).await?,
+            None => cutoff(&mut tx, class.limit).await?,
         };
         let count = match self.settings().own_code.get(class.name) {
             Some(own) => own.count(&mut tx, cutoff, &held).await?,
             None => rows.count_old(&mut tx, cutoff, &held).await?,
         };
-        let dry_run = confirmed.is_none() && last_rule.as_deref() != Some(&rule);
+        let new = NewRun {
+            class: class.name,
+            rule: &rule,
+            cutoff,
+            confirmed: confirmed.map(|(run, _)| run),
+            is_new_rule: last_rule.as_deref() != Some(&rule),
+        };
+        let may_delete = self.save_run(&mut tx, &new, count).await?;
+        tx.commit().await?;
+        Ok(may_delete)
+    }
+
+    /// Save a run with what it found. False if it must delete nothing, because its rule is
+    /// new or it found too many.
+    pub(crate) async fn save_run(
+        &self,
+        conn: &mut PgConnection,
+        new: &NewRun<'_>,
+        count: OldRows,
+    ) -> PrivacyResult<bool> {
+        let dry_run = new.confirmed.is_none() && new.is_new_rule;
         let going = count.deletable();
-        let too_many = confirmed.is_none() && going > FEW && going > count.total / 10;
+        let too_many = new.confirmed.is_none() && going > FEW && going > count.total / 10;
         let result = match (dry_run, too_many) {
             (true, _) => Some("done"),
             (false, true) => Some("too_many"),
@@ -240,9 +308,9 @@ impl Privacy {
                  CASE WHEN $5::text IS NOT NULL THEN clock_timestamp() END,
                  $5, $6, $7, $8, $9, $10, $11) RETURNING id",
         )
-        .bind(class.name)
-        .bind(&rule)
-        .bind(cutoff)
+        .bind(new.class)
+        .bind(new.rule)
+        .bind(new.cutoff)
         .bind(dry_run)
         .bind(result)
         .bind(count.total)
@@ -250,14 +318,13 @@ impl Privacy {
         .bind(count.held)
         .bind(count.blocked)
         .bind(count.undated)
-        .bind(confirmed.map(|(run, _)| run))
-        .fetch_one(&mut *tx)
+        .bind(new.confirmed)
+        .fetch_one(conn)
         .await?;
-        tx.commit().await?;
         if result.is_some() {
             self.alert(PrivacyAlert::RunNeedsConfirming {
                 run: id,
-                class: class.name,
+                class: new.class,
             });
         }
         Ok(result.is_none())
@@ -273,10 +340,7 @@ impl Privacy {
         let mut tx = self.begin_quick().await?;
         // Read again for every batch, so a hold placed between two is seen.
         let held = self.held(&mut tx, class).await?;
-        let run: Option<Run> = sqlx::query_as(UNFINISHED)
-            .bind(class.name)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let run = unfinished(&mut tx, class.name).await?;
         // Another worker finished it.
         let Some(run) = run else { return Ok(false) };
         // Or a newer build, with another rule, began its own.
@@ -294,11 +358,7 @@ impl Privacy {
             None => { rows.delete_old(&mut tx, run.cutoff, &held, at_most, position) }.await?,
         };
         if let Some(deleted) = deleted {
-            sqlx::query("UPDATE privacy.schedule_run SET deleted = deleted + $2 WHERE id = $1")
-                .bind(run.id)
-                .bind(deleted)
-                .execute(&mut *tx)
-                .await?;
+            note_deleted(&mut tx, run.id, deleted).await?;
             tx.commit().await?;
             return Ok(true);
         }
@@ -383,9 +443,12 @@ impl Privacy {
     /// counts from its own first try, or from when this first saw it. What other classes
     /// do says nothing about it.
     pub(crate) async fn check_running(&self) -> PrivacyResult<()> {
-        let classes: Vec<&'static str> = { self.timed_classes().iter() }
+        let mut classes: Vec<&'static str> = { self.timed_classes().iter() }
             .map(|class| class.name)
             .collect();
+        if let Ok(settings) = self.deletions() {
+            classes.extend(settings.people.iter().map(|rule| rule.name));
+        }
         sqlx::query(
             "UPDATE privacy.restore_mark SET timed_since = timed_since || (
                  SELECT jsonb_object_agg(name, now()) FROM unnest($1::text[]) AS name
@@ -416,7 +479,7 @@ impl Privacy {
     }
 }
 
-async fn refresh(conn: &mut PgConnection, rows: &Rows<'_>) -> Result<(), sqlx::Error> {
+pub(crate) async fn refresh(conn: &mut PgConnection, rows: &Rows<'_>) -> Result<(), sqlx::Error> {
     for view in rows.views() {
         let sql = format!("REFRESH MATERIALIZED VIEW {}", quote(view));
         sqlx::query(AssertSqlSafe(sql)).execute(&mut *conn).await?;
@@ -424,7 +487,11 @@ async fn refresh(conn: &mut PgConnection, rows: &Rows<'_>) -> Result<(), sqlx::E
     Ok(())
 }
 
-async fn finish(conn: &mut PgConnection, run: Uuid, result: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn finish(
+    conn: &mut PgConnection,
+    run: Uuid,
+    result: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE privacy.schedule_run SET finished_at = clock_timestamp(), result = $2 WHERE id = $1",
     )
@@ -436,8 +503,11 @@ async fn finish(conn: &mut PgConnection, run: Uuid, result: &str) -> Result<(), 
 }
 
 /// The database's time, less the period in calendar units.
-async fn cutoff(conn: &mut PgConnection, class: &Class) -> Result<DateTime<Utc>, sqlx::Error> {
-    let (months, days) = match class.limit {
+pub(crate) async fn cutoff(
+    conn: &mut PgConnection,
+    limit: Limit,
+) -> Result<DateTime<Utc>, sqlx::Error> {
+    let (months, days) = match limit {
         Limit::After(Period::Months(months)) => (months, 0),
         Limit::After(Period::Days(days)) => (0, days),
         _ => unreachable!("only a class with a period is timed"),

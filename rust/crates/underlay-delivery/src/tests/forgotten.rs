@@ -11,9 +11,11 @@ use tokio::sync::Notify;
 use underlay_email::DeliveryOutcome;
 use uuid::Uuid;
 
+use super::erasure::Holds;
 use super::groups::{cancel, queue as queue_list, sweep};
+use super::held;
 use super::lists::{forget_erasures, open_bench, ERASURE, READER};
-use super::product::{accepted, address, committed, Act, Bench};
+use super::product::{accepted, address, committed, settings, started_with, Act, Bench};
 use super::send::{code, everything, refused, try_later, unknown};
 use crate::{
     CodeOutcome, DeliveryError, EraseKind, OptionalMessage, Recipient, ServiceMessage, Subject,
@@ -99,6 +101,34 @@ async fn fresh(bench: &Bench) {
     forget_erasures(bench).await;
     bench.run("DELETE FROM delivery.throttle_claim").await;
     bench.acme.changes.lock().unwrap().clear();
+}
+
+/// A hold was placed after the erasure had cleared its kinds. The message names nobody, so it
+/// might be about whoever the hold is for.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn what_joins_late_is_not_sent_and_stays_while_a_hold_keeps_it() {
+    let mut bench = open_bench().await;
+    fresh(&bench).await;
+    let message = queue_offer(&bench, READER).await;
+    forget(&bench).await;
+    let whole = "delivery.message WHERE address IS NOT NULL AND erasure_id IS NOT NULL
+        AND forgotten_at IS NULL";
+    // The second time the hold is on something else, so this one is over.
+    for (class, left) in [("delivery.messages", 1), ("delivery.stops", 0)] {
+        let mut settings = settings(0);
+        settings.delete_guard = Some(Arc::new(Holds(class, Vec::new())));
+        let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
+        let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
+        bench.delivery = started.unwrap();
+        bench.work().await;
+        assert_eq!(ended(&bench, message).await, is("cancelled", "erased"));
+        bench.delivery.sweep().await.unwrap();
+        assert_eq!(bench.count(whole).await, left);
+    }
+    assert_eq!(calls(&bench, READER), 0);
+    nothing_names_them(&bench, "after the hold").await;
+    bench.done().await;
 }
 
 #[tokio::test]

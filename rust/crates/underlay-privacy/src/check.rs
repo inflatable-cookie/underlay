@@ -6,9 +6,7 @@ use std::fmt;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::catalog::{Catalog, ForeignKey};
-use crate::class::{
-    Also, CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period,
-};
+use crate::class::{Also, CanHold, Class, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period};
 use crate::register::{leads_to_person, Entry, Register};
 use crate::rows::{condition, hangs_on, quote};
 
@@ -50,6 +48,7 @@ pub enum Problem {
     FileInJson,
     SecondPersonMisplaced,
     SecondPersonNeverApplies,
+    TakesAnothersWay,
 }
 
 impl Problem {
@@ -78,13 +77,20 @@ impl Problem {
             Self::KeyToOtherPerson => {
                 "is a key to a row that may be another person's, so one could block the other"
             }
-            Self::KeyHoldNotShared => "is a key from a class that can be held to one that cannot",
+            Self::KeyHoldNotShared => {
+                "is a key from a class that can be held to one that its hold does not keep: let \
+                 that one be held, and list this class in its order"
+            }
             Self::SecondPersonMisplaced => {
                 "names a second person, which needs a first in another column, rows that stay \
                  when either goes, and no other table that leads through it"
             }
             Self::SecondPersonNeverApplies => {
                 "names a second person by a condition that does not run, or can never be true"
+            }
+            Self::TakesAnothersWay => {
+                "says whose another class's columns are, and is blanked for someone else: name it \
+                 as the second person of the class that blanks it"
             }
             Self::FileInJson => "has a storage key inside JSON: give it a column of its own",
         }
@@ -127,6 +133,7 @@ impl Register {
             let never = self.points_at_nothing(&entries, entry, &catalog);
             found.add_if(never, Problem::Undecided, entry.table.name);
             check_blank(entry, &catalog, &mut found);
+            check_way(&entries, entry, &catalog, &mut found);
             check_json(entry, &catalog, &mut found);
             if let Some(also) = entry.table.also {
                 check_second(&entries, entry, also, &mut found);
@@ -148,7 +155,7 @@ impl Register {
         let mut seen = BTreeSet::new();
         let mut next = vec![later];
         while let Some(class) = next.pop().and_then(|name| self.class(name)) {
-            for name in &class.after {
+            for name in class.after.iter().chain(self.led_through(class.name)) {
                 if *name == earlier {
                     return true;
                 }
@@ -312,7 +319,7 @@ impl Register {
                 if !deletes {
                     continue;
                 }
-                let clears_key = columns.iter().any(|column| is_blanked(column));
+                let clears_key = columns.iter().any(|column| column.is_blanked());
                 let lets_go = match from.on_delete() {
                     Some(OnDelete::Delete) => true,
                     Some(OnDelete::Blank) => clears_key,
@@ -323,7 +330,8 @@ impl Register {
                 found.add_if(!ordered, Problem::KeyOutOfOrder, &at);
                 let other = !same_person && !target_blanked && !kept_timed;
                 found.add_if(other, Problem::KeyToOtherPerson, &at);
-                let unshared = a.hold == CanHold::Yes && b.hold != CanHold::Yes;
+                let is_kept = || self.kept_with(b).iter().any(|one| one.name == a.name);
+                let unshared = a.hold == CanHold::Yes && (b.hold != CanHold::Yes || !is_kept());
                 found.add_if(unshared, Problem::KeyHoldNotShared, &at);
             }
         }
@@ -337,10 +345,6 @@ fn period_no_longer(a: Period, b: Period) -> bool {
         (Period::Days(a), Period::Months(b)) => u64::from(a) <= u64::from(b) * 28,
         (Period::Months(a), Period::Days(b)) => u64::from(a) * 31 <= u64::from(b),
     }
-}
-
-fn is_blanked(column: &Column) -> bool {
-    matches!(column.on_blank, Some(OnBlank::Cleared | OnBlank::OwnCode))
 }
 
 /// A reason with no words is no reason.
@@ -566,7 +570,12 @@ fn check_second(entries: &[Entry<'_>], entry: &Entry<'_>, also: Also, found: &mu
         LeadsTo::PersonOrAddress { person, .. } => Some(person),
         _ => None,
     };
-    let is_person = |name: &str| { entry.column(name) }.is_none_or(|c| c.kind == Kind::Person);
+    // For columns on another part's table, the owner may be the one that lists it. Two
+    // owners each list all of it.
+    let is_person = |name: &str| {
+        let listed = { entries.iter() }.filter(|other| other.table.name == table.name);
+        { listed.filter_map(|other| other.column(name)) }.all(|c| c.kind == Kind::Person)
+    };
     for name in first.into_iter().chain([also.person]) {
         let at = format!("{}.{name}", table.name);
         found.add_if(!is_person(name), Problem::Undecided, at);
@@ -658,9 +667,69 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
             let forgotten = !plain && column.on_blank.is_none();
             found.add_if(forgotten, Problem::Undecided, &at);
         } else {
-            found.add_if(is_blanked(column), Problem::Undecided, &at);
+            found.add_if(column.is_blanked(), Problem::Undecided, &at);
         }
     }
+}
+
+/// Could something else than this person's deletion take away how the rows lead to them?
+fn check_way(entries: &[Entry<'_>], entry: &Entry<'_>, catalog: &Catalog, found: &mut Findings) {
+    let table = entry.table;
+    let same_rows = entries.iter().filter(|other| {
+        other.table.name == table.name && !(other.table.owns_rows && table.owns_rows)
+    });
+    for other in same_rows.filter(|other| blanks(other)) {
+        for by in entry.leads_by() {
+            let taken = other.column(by).is_some_and(|by| by.is_blanked());
+            let wrong = taken && !other.leads_by().contains(&by);
+            found.add_if(
+                wrong,
+                Problem::TakesAnothersWay,
+                format!("{}.{by}", table.name),
+            );
+        }
+    }
+    let LeadsTo::Row { key, table: to } = table.leads_to else {
+        return;
+    };
+    // The key may empty when the row it points at goes. Then this one must go along.
+    let listed = entries
+        .iter()
+        .filter(|other| other.table.name == table.name);
+    let may_lose =
+        { listed.filter_map(|other| other.column(key)) }.any(|c| c.kind == Kind::MayLose);
+    let empties = catalog.foreign_keys.iter().any(|fk| {
+        fk.table_name == table.name
+            && fk.target == to
+            && fk.columns.iter().any(|column| column == key)
+            && matches!(fk.on_delete.as_str(), "n" | "d")
+    });
+    // Columns on another part's row go with that row.
+    let rows = || {
+        { entries.iter() }.filter(|row| {
+            row.table.name == table.name
+                && row.table.owns_rows
+                && (!table.owns_rows || std::ptr::eq(*row, entry))
+        })
+    };
+    let goes_along = |row: &Entry<'_>, target: &Entry<'_>| {
+        let undated = row.table.counts_from.is_none() && !row.table.untimed;
+        undated
+            && row.class.zip(target.class).is_some_and(|(ours, its)| {
+                ours.name == its.name
+                    || matches!(ours.limit, Limit::WithRow(name) if name == its.name)
+            })
+    };
+    // One that is only ever blanked empties no key.
+    let goes = |target: &&Entry<'_>| {
+        let is_untimed = { target.class }.is_some_and(|c| matches!(c.limit, Limit::None { .. }));
+        !(is_untimed && blanks(target))
+    };
+    let targets = { entries.iter() }.filter(|e| e.table.owns_rows && e.table.name == to);
+    let left = { targets.filter(goes) }.any(|target| !rows().all(|row| goes_along(row, target)));
+    let stays = (may_lose || empties) && left;
+    let at = format!("{}.{key}", table.name);
+    found.add_if(stays, Problem::LeadsToNobody, at);
 }
 
 /// Would clearing the marked columns fail?

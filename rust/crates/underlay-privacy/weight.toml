@@ -1,6 +1,8 @@
 # Allowed direct third-party normal dependencies.
 [features]
-no-default-features = ["aes-gcm", "async-trait", "chrono", "futures-util", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
-default = ["aes-gcm", "async-trait", "chrono", "futures-util", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
-axum = ["aes-gcm", "async-trait", "axum", "chrono", "futures-util", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
-cli = ["aes-gcm", "async-trait", "chrono", "futures-util", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
+no-default-features = ["aes-gcm", "async-trait", "chrono", "futures-util", "idna", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
+default = ["aes-gcm", "async-trait", "chrono", "futures-util", "idna", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
+axum = ["aes-gcm", "async-trait", "axum", "chrono", "futures-util", "idna", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
+cli = ["aes-gcm", "async-trait", "chrono", "futures-util", "idna", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
+messages = ["aes-gcm", "async-trait", "chrono", "futures-util", "idna", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]
+payments = ["aes-gcm", "async-trait", "chrono", "futures-util", "idna", "rand", "serde", "serde_json", "sha2", "sqlx", "tempfile", "thiserror", "tokio", "tracing", "uuid", "zip"]

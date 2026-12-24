@@ -71,7 +71,7 @@ pub use cleanup::Removed;
 pub use error::{DatabaseError, HookError, PaymentError, PaymentResult, PaymentSetupError};
 pub use event::MAX_EVENT_BYTES;
 pub use jobs::sweep_task;
-pub use people::{ErasureId, ErasureReceipt, PersonPayments};
+pub use people::{BeforeForgetting, ErasureId, ErasureReceipt, PersonPayments};
 pub use receive::EventId;
 #[cfg(feature = "subscriptions")]
 pub use schema::SUBSCRIPTION_TABLES_SQL;

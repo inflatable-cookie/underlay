@@ -612,7 +612,9 @@ that rather than lose it.
 - **What waits for a contact joins late.** An erasure given their address with no time marks
   none of their messages. So before each attempt, and before a message waits again or ends
   unsent, Underlay looks for an erasure given that address since the message was saved. If
-  there is one, the message joins it, does not go, and is cleared with its kinds. What the
+  there is one, the message joins it, does not go, and is cleared with its kinds. If a kind is
+  cleared already, that is at once, unless anyone's hold keeps it: such a message names nobody.
+  Then a sweep clears it once the hold is over. The same goes while the door is shut. What the
   provider has accepted stays as it is. A `busy` answer means that the erasure is being
   cleared at that moment.
 - **Nothing new starts.** `queue`, `send_code` and agreeing to a purpose refuse the

@@ -453,7 +453,7 @@ impl Delivery {
         .bind(group)
         .fetch_all(&mut *conn)
         .await?;
-        join_erased(conn, &keys, &waiting).await?;
+        join_erased(conn, self.settings.delete_guard.as_deref(), &keys, &waiting).await?;
         let cancelled: Vec<Cancelled> = sqlx::query_as(
             "WITH waiting AS (
                  SELECT m.id, EXISTS (
@@ -657,7 +657,7 @@ impl Delivery {
         if own.is_none() {
             return Ok(());
         }
-        join_erased(&mut tx, &keys, &[id]).await?;
+        join_erased(&mut tx, self.settings.delete_guard.as_deref(), &keys, &[id]).await?;
         if let Some(entry) = Stored::read(&mut tx, id).await? {
             self.end(&mut tx, &entry, status, reason).await?;
         }

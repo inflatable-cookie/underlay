@@ -21,6 +21,7 @@ mod address_change;
 mod alerts;
 mod authenticator;
 mod authenticator_setup;
+mod closing;
 mod codes;
 mod email_entry;
 mod ending;
@@ -58,6 +59,7 @@ pub use action_proofs::{Action, ActionProof, ProvedReset, StatedProof};
 pub use address::{address_is_free, AddressProof, AddressProved};
 pub use address_change::AddressChangeStarted;
 pub use authenticator_setup::{AuthenticatorOn, AuthenticatorSetup};
+pub use closing::{close_account, forget_account, remove_shell, AccountRecords};
 pub use codes::{claim_code, CheckedCode, CodeSent, Delivery};
 pub use ending::{settle_ended_sessions, EndedSession, SessionSummary};
 pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor};
@@ -170,6 +172,10 @@ mod google_link_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/removed_tests.rs"]
 mod removed_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/closing_tests.rs"]
+mod closing_tests;
 
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/authenticator_tests.rs"]

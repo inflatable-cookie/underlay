@@ -38,7 +38,8 @@ const COLUMNS: &str = from_tables!(
                 THEN 'always_new'
             WHEN d.oid IS NOT NULL OR y.typdefault IS NOT NULL THEN 'fixed'
             ELSE 'none'
-        END AS default_kind
+        END AS default_kind,
+        coalesce(pg_get_expr(d.adbin, d.adrelid), y.typdefault) AS default_sql
     FROM named t
     JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
     JOIN pg_catalog.pg_type y ON y.oid = a.atttypid
@@ -118,6 +119,8 @@ pub(crate) struct FoundColumn {
     pub nullable: bool,
     pub type_name: String,
     pub default_kind: String,
+    /// As Postgres would write it.
+    pub default_sql: Option<String>,
 }
 
 #[derive(Debug, FromRow)]
@@ -173,6 +176,12 @@ impl Catalog {
 
     pub fn has_column(&self, table: &str, column: &str) -> bool {
         self.type_of(table, column).is_some()
+    }
+
+    pub fn column(&self, table: &str, column: &str) -> Option<&FoundColumn> {
+        self.columns
+            .iter()
+            .find(|found| found.table_name == table && found.name == column)
     }
 
     pub fn type_of<'a>(&'a self, table: &'a str, column: &str) -> Option<&'a str> {

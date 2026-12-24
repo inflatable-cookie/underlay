@@ -84,8 +84,8 @@ async fn set_wait(conn: &mut PgConnection, wait: &str) -> DeliveryResult<()> {
     Ok(())
 }
 
-/// Shared by everything that reads or writes a hash. Always the first lock.
-pub(crate) async fn lock_keys_shared(conn: &mut PgConnection) -> DeliveryResult<()> {
+/// Shared by everything that reads, writes or deletes a hash. Always the first lock.
+pub async fn lock_keys_shared(conn: &mut PgConnection) -> DeliveryResult<()> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(number("keys", b""))
         .execute(conn)

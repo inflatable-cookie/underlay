@@ -257,6 +257,7 @@ impl Delivery {
         }
         self.wake_groups().await?;
         self.compact_erasures().await?;
+        self.clear_late().await?;
         recovered
     }
 

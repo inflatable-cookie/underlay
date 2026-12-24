@@ -32,7 +32,7 @@ pub(super) const AUDIT: &str = "CREATE SCHEMA acme;
         details JSONB NOT NULL DEFAULT '{}', correlation_id TEXT, ip_address TEXT
     );";
 
-const TABLES: &str = "
+pub(super) const ANSWERS: &str = "
     CREATE TABLE acme.answer (
         id UUID PRIMARY KEY DEFAULT gen_random_uuid(), person_id UUID, written_at TIMESTAMPTZ,
         reply_to UUID REFERENCES acme.answer (id), words TEXT, file_key TEXT);
@@ -102,6 +102,10 @@ pub(super) enum Storage {
     Hangs,
     /// It does what it was asked, and the answer is lost.
     LosesAnswers,
+    /// It reads, and saves nothing.
+    CannotSave,
+    /// It reads and saves, and does not say that it saved.
+    SavesAndFails,
 }
 
 /// Storage in memory.
@@ -138,7 +142,9 @@ impl Store {
         let lost = || Err(BlobError::TransportError("no answer".into()));
         let does = *self.does.lock().unwrap();
         match does {
-            Storage::Works => work(&mut self.files.lock().unwrap()),
+            Storage::Works | Storage::CannotSave | Storage::SavesAndFails => {
+                work(&mut self.files.lock().unwrap())
+            }
             Storage::Fails => lost(),
             Storage::Hangs => std::future::pending().await,
             Storage::LosesAnswers => {
@@ -206,14 +212,23 @@ impl BlobAdapter for Store {
         data: &[u8],
         kind: &str,
     ) -> BlobResult<StoredObject> {
-        self.call(|files| {
+        let does = *self.does.lock().unwrap();
+        let lost = || Err(BlobError::TransportError("no answer".into()));
+        if does == Storage::CannotSave {
+            return lost();
+        }
+        let saved = self.call(|files| {
             if files.contains_key(key) {
                 return Err(BlobError::DestinationExists(key.to_owned()));
             }
             files.insert(key.to_owned(), data.to_vec());
             Ok(StoredObject::new("memory", "b", key, 0, kind))
-        })
-        .await
+        });
+        let saved = saved.await;
+        if does == Storage::SavesAndFails {
+            return lost();
+        }
+        saved
     }
 
     async fn put_file_create_only(
@@ -295,7 +310,7 @@ pub(super) const SECRET: &[u8] = &[7; 32];
 
 impl Bench {
     pub(super) async fn new() -> Self {
-        Self::with(acme(vec![answers(30)]), &[TABLES]).await
+        Self::with(acme(vec![answers(30)]), &[ANSWERS]).await
     }
 
     pub(super) async fn with(register: Register, sql: &[&str]) -> Self {

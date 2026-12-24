@@ -101,7 +101,8 @@ allows extras, so an older build runs against a newer schema.
 In the tables below:
 
 - Times are `TIMESTAMPTZ`. "Now" is a default of `now()`. Every table has `created_at`
-  (not null, now), and every table with changing rows has `updated_at` (the same).
+  (not null, now), and every table with changing rows has `updated_at` (the same). On a refund or dispute it moves
+  only when something changed, or its payment got another person.
 - Amounts are `BIGINT`, whole numbers in the currency's smallest unit, and `CHECK`ed not
   negative. A currency is three small letters, `CHECK`ed, in a column beside its amount.
 - **No foreign key leaves the schema,** so deleting a user can never delete a payment. A
@@ -398,6 +399,10 @@ relies on this section.
 - **Its ID is used for nothing else.** If the same ID were kept beside the person anywhere,
   such as in contract 061's erasure, the link would not be gone. Running a deletion again after a
   restore takes a new ID.
+- **`before_forgetting`** says, without a lock, if they can still be charged, and since when
+  they have an open dispute or a pending refund. That is when the newest of them last changed, or
+  when its payment became theirs, so an approval never covers one that nobody saw. Contract 063
+  asks it before it starts.
 - **It refuses** with `payments.subscription_live` while they have a subscription that can
   still charge. That includes an `expected` one once it has been asked for, because someone
   could still finish that checkout and be charged every month with nobody attached. So does an

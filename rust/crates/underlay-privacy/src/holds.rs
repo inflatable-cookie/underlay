@@ -44,6 +44,9 @@ pub struct PlacedHold {
     pub nameless: i64,
     /// Every class it keeps rows of.
     pub covers: Vec<&'static str>,
+    /// It may be too late for some of it: this person's deletion has cleared the class
+    /// already, or has begun to ask a provider to.
+    pub too_late: bool,
 }
 
 /// A live hold, for staff. It cannot be printed.
@@ -93,7 +96,8 @@ impl Register {
     /// Does a hold on the class called `held`, with these tables, keep rows of `class`?
     pub(crate) fn covers(&self, held: &str, tables: &[String], class: &Class) -> bool {
         // A newer build may have placed it, so it could be about anything.
-        !self.knows(held) || self.reaches(held, tables, class, &mut BTreeSet::new())
+        !self.knows(held) || { self.kept_with(class).iter() }
+            .any(|one| self.is_under(held, tables, one))
     }
 
     /// Is it the class itself, or has one of the held tables moved to it?
@@ -107,37 +111,34 @@ impl Register {
             .any(|name| has(class, name) && !stayed(name))
     }
 
-    /// Is it held itself, or do rows of a class that is point at these, or are that
-    /// class's columns on these?
-    fn reaches(
-        &self,
-        held: &str,
-        tables: &[String],
-        class: &Class,
-        seen: &mut BTreeSet<&'static str>,
-    ) -> bool {
-        if self.is_under(held, tables, class) {
-            return true;
+    /// The class, and every other whose held rows keep some of its own: those rows point at
+    /// these, lead to a person through them, or are that class's columns on them.
+    pub(crate) fn kept_with<'a>(&'a self, class: &'a Class) -> Vec<&'a Class> {
+        let mut all = vec![class];
+        let mut seen = BTreeSet::from([class.name]);
+        let mut at = 0;
+        while let Some(class) = all.get(at).copied() {
+            at += 1;
+            let led = self.led_through(class.name);
+            // If its rows stay, nothing that points at them is touched.
+            let rows_go = !matches!(class.limit, Limit::None { .. })
+                || class.on_delete == OnDelete::Delete
+                || class.tables.iter().any(|table| table.deletes_rows);
+            let is_on_ours = |column: &Table| {
+                let mut ours = class.tables.iter();
+                !column.owns_rows && ours.any(|row| row.owns_rows && row.name == column.name)
+            };
+            let goes_with = |other: &Class| {
+                other.tables.iter().any(is_on_ours)
+                    || class.after.contains(&other.name)
+                    || matches!(other.limit, Limit::WithRow(name) if name == class.name)
+            };
+            // Those that lead through these would lead to nobody any more, though kept.
+            let more = { self.classes() }
+                .filter(|other| led.contains(other.name) || (rows_go && goes_with(other)));
+            all.extend(more.filter(|other| seen.insert(other.name)));
         }
-        // Its rows stay, so nothing that points at them is touched.
-        let rows_go = !matches!(class.limit, Limit::None { .. })
-            || class.on_delete == OnDelete::Delete
-            || class.tables.iter().any(|table| table.deletes_rows);
-        if !rows_go || !seen.insert(class.name) {
-            return false;
-        }
-        let is_on_ours = |column: &Table| {
-            let mut ours = class.tables.iter();
-            !column.owns_rows && ours.any(|row| row.owns_rows && row.name == column.name)
-        };
-        let goes_with = |other: &Class| {
-            other.tables.iter().any(is_on_ours)
-                || class.after.contains(&other.name)
-                || matches!(other.limit, Limit::WithRow(name) if name == class.name)
-        };
-        self.classes()
-            .filter(|other| goes_with(other))
-            .any(|other| self.reaches(held, tables, other, seen))
+        all
     }
 
     fn held(&self, class: &Class, holds: &[LiveHold]) -> Held {
@@ -208,7 +209,21 @@ impl Privacy {
         lock_named(&mut tx, &[HOLD_LOCK], LockSide::Alone).await?;
         self.check_open(&mut tx).await?;
         let (all, theirs, nameless) = rows.whose(&mut tx, new.person).await?;
-        let covered = if new.person.is_some() { theirs } else { all };
+        let mut covered = if new.person.is_some() { theirs } else { all };
+        let names: Vec<_> = self.register().names_of(class.name).into_iter().collect();
+        let (copies, too_late): (i64, bool) = sqlx::query_as(
+            "SELECT coalesce(sum(jsonb_array_length(coalesce(s.outside_ids -> 'ids', '[]'))), 0)
+                     ::bigint,
+                 coalesce(bool_or(s.cleared_at IS NOT NULL OR s.calling_at IS NOT NULL), FALSE)
+             FROM privacy.step s JOIN privacy.request r ON r.id = s.request_id
+             WHERE s.class = ANY ($1) AND r.closed_at IS NULL
+                 AND ($2::uuid IS NULL OR r.person_id = $2)",
+        )
+        .bind(&names)
+        .bind(new.person)
+        .fetch_one(&mut *tx)
+        .await?;
+        covered += copies;
         let for_later = new.future_rows
             && match new.person {
                 Some(person) => has_live_account(&mut tx, person).await?,
@@ -256,6 +271,7 @@ impl Privacy {
             rows: covered,
             nameless,
             covers: covers.map(|other| other.name).collect(),
+            too_late,
         };
         // Whatever went wrong, the hold is saved, and the caller must hear that.
         match self.log_hold(id).await {
@@ -267,7 +283,8 @@ impl Privacy {
         }
     }
 
-    /// End a hold. Ending one that has ended changes nothing.
+    /// End a hold, and wake the deletions that wait. Ending one that has ended changes
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -306,6 +323,15 @@ impl Privacy {
             json!({ "reason": reason }),
         )
         .await?;
+        let waiting: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM privacy.request r WHERE state IN ('running', 'held')
+                 AND EXISTS (SELECT FROM privacy.step WHERE request_id = r.id AND state = 'held')",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for request in waiting {
+            Self::queue_deletion(&mut tx, request).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -339,6 +365,28 @@ pub(crate) async fn lock_live_account(
     );
     let live: Option<bool> = live.bind(person).fetch_optional(conn).await?;
     Ok(live == Some(true))
+}
+
+/// Is this person still here? Call it first in any transaction that writes about someone
+/// outside their own live session, such as a job or a webhook. They cannot be deleted
+/// until it ends.
+///
+/// If you will change the account itself, call `lock_accounts` instead: two that share this
+/// lock could each wait for the other.
+///
+/// # Errors
+///
+/// [`PrivacyError::PersonGone`] if the account is closed or gone. Write nothing.
+pub async fn still_here(conn: &mut PgConnection, person: Uuid) -> PrivacyResult<()> {
+    let live: Option<bool> =
+        sqlx::query_scalar("SELECT status <> 'deleted' FROM auth.users WHERE id = $1 FOR SHARE")
+            .bind(person)
+            .fetch_optional(conn)
+            .await?;
+    match live {
+        Some(true) => Ok(()),
+        _ => Err(PrivacyError::PersonGone),
+    }
 }
 
 async fn has_live_account(conn: &mut PgConnection, person: Uuid) -> Result<bool, sqlx::Error> {

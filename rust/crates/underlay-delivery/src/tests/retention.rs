@@ -1,8 +1,11 @@
 //! History and key rotation against real Postgres.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use chrono::{DateTime, TimeDelta, Utc};
 use sqlx::PgPool;
-use underlay_privacy::Held;
+use underlay_privacy::{messages_by_time, Held, RemoveOld};
 use uuid::Uuid;
 
 use super::consent::agreed;
@@ -13,9 +16,15 @@ use crate::{EventKind, HashKey, KeyUse, Recipient, StopCheck, Subject};
 const TO: &str = "ann@example.com";
 const NEWS: &str = "newsletter";
 
+pub(super) fn rules() -> BTreeMap<&'static str, Arc<dyn RemoveOld>> {
+    let mut rules = BTreeMap::new();
+    messages_by_time(30, &mut rules);
+    rules
+}
+
 async fn remove(pool: &PgPool, class: &str, cutoff: DateTime<Utc>, held: Held) -> i64 {
     let mut tx = pool.begin().await.unwrap();
-    let removed = crate::retention::retention_rules(30)[class]
+    let removed = rules()[class]
         .remove(&mut tx, cutoff, &held, 100)
         .await
         .unwrap();
@@ -274,7 +283,7 @@ async fn concurrent_batches_skip_locked_rows_and_restart_after_a_killed_backend(
         .execute(&mut *lock)
         .await
         .unwrap();
-    let rules = crate::retention::retention_rules(30);
+    let rules = rules();
     let rule = &rules["delivery.messages"];
     let nobody = Held::People(vec![]);
     let mut killed = pool.begin().await.unwrap();
@@ -511,7 +520,6 @@ async fn an_erasure_loses_its_subject_only_after_all_kinds_and_the_last_clearanc
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_until_release() {
-    use std::sync::Arc;
     use std::time::Duration;
 
     use underlay_db::audit::AuditTable;
@@ -586,7 +594,7 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
     let register = Register::new(vec![
         parts::privacy(Period::Months(72)),
         parts::sqlx_migrations(),
-        settings(0).privacy_retention(&mut privacy_settings),
+        messages_by_time(settings(0).history_days, &mut privacy_settings.own_code),
         Tables {
             part: "audit",
             plain: vec![Table::new("public.audit_log", LeadsTo::Nobody)

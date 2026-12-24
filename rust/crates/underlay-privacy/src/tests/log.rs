@@ -218,10 +218,10 @@ async fn a_restore_nobody_announced_shuts_the_door_until_its_holds_are_back() {
 
             bench.restart_at(1).await;
             assert_eq!(bench.may_delete("acme.answers", Some(ANN)).await, SHUT);
-            assert_eq!(bench.privacy.restore(BY).await.unwrap(), [hold]);
+            assert_eq!(bench.privacy.restore(BY).await.unwrap().holds, [hold]);
             assert!(bench.privacy.is_open().await);
             assert_eq!(bench.may_delete("acme.answers", Some(ANN)).await, HELD);
-            assert!(bench.privacy.restore(BY).await.unwrap().is_empty());
+            assert!(bench.privacy.restore(BY).await.unwrap().holds.is_empty());
             bench.alerts();
             bench.privacy.watch().await.unwrap();
             assert_eq!(bench.alerts(), []);
@@ -250,7 +250,7 @@ async fn an_entry_that_expires_after_a_restore_is_not_missed() {
     bench.restart_at(1).await;
     // Twice at once, and it is put back once.
     let (one, two) = tokio::join!(bench.privacy.restore(BY), bench.privacy.restore(BY));
-    let done = [one, two].into_iter().flatten().flatten();
+    let done = [one, two].into_iter().flatten().flat_map(|done| done.holds);
     assert_eq!(done.collect::<Vec<_>>(), [hold]);
     bench.alerts();
     bench.privacy.watch().await.unwrap();
@@ -358,7 +358,6 @@ async fn a_check_that_overlaps_a_restore_does_not_shut_the_door_again() {
     bench.done().await;
 }
 
-/// The restore saves everything at once, so every crash is one before the end.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_restore_that_fails_leaves_the_door_shut_and_can_be_repeated() {
@@ -390,17 +389,19 @@ async fn a_restore_that_fails_leaves_the_door_shut_and_can_be_repeated() {
     bench
         .run("ALTER TABLE acme.hidden RENAME TO audit_log")
         .await;
-    // It fails after the holds were saved, at its last statement.
+    // It fails at its last statement. The holds are back, and the door is still shut.
     bench
         .run("ALTER TABLE acme.audit_log ADD CONSTRAINT stop CHECK (action <> 'privacy.restored')")
         .await;
     bench.privacy.restore(BY).await.unwrap_err();
-    assert_eq!(bench.count("privacy.hold").await, 0);
+    assert_eq!(bench.count("privacy.hold").await, 1);
     assert!(!bench.privacy.is_open().await);
     bench
         .run("ALTER TABLE acme.audit_log DROP CONSTRAINT stop")
         .await;
-    assert_eq!(bench.privacy.restore(BY).await.unwrap(), [hold]);
+    assert!(bench.privacy.restore(BY).await.unwrap().holds.is_empty());
+    let told = format!("acme.audit_log WHERE details -> 'holds' = '[\"{hold}\"]'");
+    assert_eq!(bench.count(&told).await, 1);
 
     // A second restore of the same backup.
     go_back(&bench, "1 minute").await;
@@ -408,7 +409,7 @@ async fn a_restore_that_fails_leaves_the_door_shut_and_can_be_repeated() {
         .run("UPDATE privacy.restore_mark SET number = 0")
         .await;
     bench.restart_at(2).await;
-    assert_eq!(bench.privacy.restore(BY).await.unwrap(), [hold]);
+    assert_eq!(bench.privacy.restore(BY).await.unwrap().holds, [hold]);
     assert_eq!(
         bench.count("privacy.restore_mark WHERE number = 2").await,
         1
@@ -429,7 +430,7 @@ async fn a_hold_that_ended_since_the_backup_is_live_again() {
         .run("UPDATE privacy.hold SET ended_at = NULL, ended_by = NULL, end_reason = NULL")
         .await;
     bench.restart_at(1).await;
-    assert!(bench.privacy.restore(BY).await.unwrap().is_empty());
+    assert!(bench.privacy.restore(BY).await.unwrap().holds.is_empty());
     assert_eq!(bench.may_delete("acme.answers", Some(ANN)).await, HELD);
     bench.privacy.end_hold(hold, BY, "settled").await.unwrap();
     assert_eq!(bench.may_delete("acme.answers", Some(ANN)).await, Ok(()));
@@ -437,7 +438,7 @@ async fn a_hold_that_ended_since_the_backup_is_live_again() {
     // Or lacks it.
     go_back(&bench, "1 minute").await;
     bench.restart_at(2).await;
-    assert_eq!(bench.privacy.restore(BY).await.unwrap(), [hold]);
+    assert_eq!(bench.privacy.restore(BY).await.unwrap().holds, [hold]);
     bench.done().await;
 }
 

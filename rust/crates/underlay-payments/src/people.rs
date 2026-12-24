@@ -1,6 +1,7 @@
 //! Clearing or exporting a person. See
 //! [contract 062](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/062-payment-event-intake.md#personal-data-and-deleting-a-person).
 
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgConnection;
 use underlay_db::ask_before_delete;
@@ -42,7 +43,69 @@ pub struct PersonPayments {
     pub subscriptions: Vec<SubscriptionView>,
 }
 
+/// What to look at before a person is deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeforeForgetting {
+    /// They have a subscription that can still charge, or a checkout for one, so
+    /// [`Payments::forget_person`] would refuse.
+    pub can_still_charge: bool,
+    /// When an open dispute last changed, or its payment became theirs. The bank may want
+    /// evidence.
+    pub open_dispute: Option<DateTime<Utc>>,
+    /// The same for a refund that has not gone through.
+    pub pending_refund: Option<DateTime<Utc>>,
+}
+
 impl Payments {
+    /// Is there anything about this person's money that a deletion should wait for? It
+    /// reads, and locks nothing.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer.
+    pub async fn before_forgetting(
+        &self,
+        conn: &mut PgConnection,
+        person: Uuid,
+    ) -> PaymentResult<BeforeForgetting> {
+        let can_still_charge = self.can_still_charge(conn, person).await?;
+        let (open_dispute, pending_refund) = sqlx::query_as(
+            "SELECT (SELECT max(d.updated_at) FROM payment.dispute d
+                     JOIN payment.payment p ON p.id = d.payment_id
+                     WHERE p.person_id = $1 AND d.status = 'open'),
+                 (SELECT max(r.updated_at) FROM payment.refund r
+                     JOIN payment.payment p ON p.id = r.payment_id
+                     WHERE p.person_id = $1 AND r.status = 'pending')",
+        )
+        .bind(person)
+        .fetch_one(conn)
+        .await?;
+        Ok(BeforeForgetting {
+            can_still_charge,
+            open_dispute,
+            pending_refund,
+        })
+    }
+
+    /// As [`forget_person`](Self::forget_person) asks it, without its locks.
+    async fn can_still_charge(&self, conn: &mut PgConnection, person: Uuid) -> PaymentResult<bool> {
+        if !rows::has_subscription_table(conn).await? {
+            return Ok(false);
+        }
+        let ids: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM payment.subscription WHERE person_id = $1")
+                .bind(person)
+                .fetch_all(&mut *conn)
+                .await?;
+        let rows = subscriptions::load(conn, ids, Lock::No).await?;
+        for row in rows.values().filter(|row| row.is_live()) {
+            if self.hold(conn, row.account_id).await?.is_on() || row.is_asked_for() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Clear a person from every payment and subscription. The amounts, dates and records stay.
     ///
     /// Call it in the transaction that deletes them, once

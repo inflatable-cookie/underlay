@@ -288,7 +288,11 @@ fn a_hold_follows_a_class_that_is_renamed_split_or_loses_a_table() {
     // Nobody said that marks moved, but their table did.
     let moved = new(vec![class("acme.old", answer()), class("acme.b", mark())]);
     assert_eq!(holds(&moved, "acme.old", &both), ["acme.old", "acme.b"]);
-    assert_eq!(holds(&moved, "acme.b", &["acme.mark"]), ["acme.b"]);
+    // A mark leads to its person through the answer, so that stays too.
+    assert_eq!(
+        holds(&moved, "acme.b", &["acme.mark"]),
+        ["acme.old", "acme.b"]
+    );
 
     // Nor what the moved rows now go with.
     let mut marks = class("acme.b", mark());

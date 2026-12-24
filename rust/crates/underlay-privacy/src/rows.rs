@@ -40,6 +40,7 @@ pub(crate) struct Rows<'a> {
     pub(crate) class: &'a Class,
     pub(crate) entries: Vec<Entry<'a>>,
     keys: &'a [ForeignKey],
+    pub(crate) catalog: &'a Catalog,
     /// How rows point at those that this class deletes.
     pub(crate) links: Vec<Link<'a>>,
 }
@@ -143,6 +144,7 @@ impl<'a> Rows<'a> {
             class,
             entries: register.entries(),
             keys: &catalog.foreign_keys,
+            catalog,
             links: Vec::new(),
         };
         rows.links = rows.find_links();
@@ -205,7 +207,7 @@ impl<'a> Rows<'a> {
         links
     }
 
-    fn own(&self) -> impl Iterator<Item = &Entry<'a>> {
+    pub(crate) fn own(&self) -> impl Iterator<Item = &Entry<'a>> {
         self.entries.iter().filter(|e| e.is_class(self.class.name))
     }
 

@@ -111,6 +111,44 @@ async fn the_check_refuses_a_second_way_that_is_wrong() {
     db.cleanup().await.unwrap();
 }
 
+/// One part lists the rows, and another only the columns it added. Either may be wrong.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_second_person_in_another_parts_table_must_be_one_there_too() {
+    let db = super::database(&["CREATE SCHEMA acme", EVENTS]).await;
+    let mut conn = db.pool().acquire().await.unwrap();
+    let ours = || {
+        let mut table = event();
+        table.columns.retain(|column| column.name == "changes");
+        let mut class = events(table.columns_only());
+        class.name = "acme.changes";
+        class.limit = Limit::None { why: "a test" };
+        class
+    };
+    for (kind, expected) in [
+        (Kind::Person, vec![]),
+        (
+            Kind::Personal,
+            vec![("acme.event.about_id".to_owned(), Problem::Undecided)],
+        ),
+    ] {
+        let mut theirs = event();
+        theirs.also = None;
+        for column in &mut theirs.columns {
+            column.about = None;
+            if column.name == "about_id" {
+                column.kind = kind.clone();
+            }
+        }
+        theirs.columns.retain(|column| column.name != "changes");
+        let classes = vec![events(theirs), ours()];
+        let found = findings(&mut conn, &register(classes)).await;
+        assert_eq!(found, expected);
+    }
+    drop(conn);
+    db.cleanup().await.unwrap();
+}
+
 /// Or an export could show one person's details to the other.
 #[tokio::test]
 #[ignore = "requires Postgres"]

@@ -8,7 +8,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgConnection;
-use underlay_db::{ask_before_delete, DeleteRefused};
+use underlay_db::{ask_before_delete, DeleteGuard, DeleteRefused};
 use underlay_email::EmailAddress;
 use uuid::Uuid;
 
@@ -459,16 +459,9 @@ impl Delivery {
         .fetch_optional(&mut *tx)
         .await?;
         let Some(cutoff) = cutoff else { return Ok(()) };
-        match ask_before_delete(
-            self.settings.delete_guard.as_deref(),
-            &mut tx,
-            "delivery.erasures",
-            None,
-        )
-        .await
-        {
-            Err(DeleteRefused::Held) => return Ok(()),
-            asked => asked?,
+        let guard = self.settings.delete_guard.as_deref();
+        if !may_clear(&mut tx, guard, "delivery.erasures").await? {
+            return Ok(());
         }
         let keys = self.live_keys(&mut tx).await?;
         // An erasure that is old enough can only join an older contact message.
@@ -528,6 +521,24 @@ impl Delivery {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Clear what joined an erasure late, while a hold or a shut door kept its kind.
+    pub(crate) async fn clear_late(&self) -> DeliveryResult<()> {
+        for (kind, waiting) in LATE {
+            let mut tx = begin(&self.pool).await?;
+            let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
+            let erasures: Vec<Uuid> = sqlx::query_scalar(waiting).fetch_all(&mut *tx).await?;
+            let guard = self.settings.delete_guard.as_deref();
+            if erasures.is_empty() || !may_clear(&mut tx, guard, kind.class()).await? {
+                continue;
+            }
+            for id in erasures {
+                clear_kind(&mut tx, id, kind).await?;
+            }
+            tx.commit().await?;
+        }
         Ok(())
     }
 
@@ -756,10 +767,73 @@ pub(crate) async fn erased_contacts(
     .await?)
 }
 
+/// The kinds that a message which joins late has rows of, and the erasures that still have
+/// some although the kind was cleared.
+const LATE: [(EraseKind, &str); 3] = [
+    (
+        EraseKind::Messages,
+        "SELECT id FROM delivery.erasure e
+         WHERE EXISTS (SELECT FROM delivery.message m WHERE m.erasure_id = e.id
+                 AND m.forgotten_at IS NULL AND m.channel <> 'in_app')
+             AND EXISTS (SELECT FROM delivery.erasure_kind k
+                 WHERE k.erasure_id = e.id AND k.kind = 'messages')
+         ORDER BY id LIMIT 100 FOR SHARE SKIP LOCKED",
+    ),
+    (
+        EraseKind::Tokens,
+        "SELECT id FROM delivery.erasure e
+         WHERE EXISTS (SELECT FROM delivery.unsubscribe_token t WHERE t.erasure_id = e.id
+                 AND num_nonnulls(t.person_id, t.address) > 0)
+             AND EXISTS (SELECT FROM delivery.erasure_kind k
+                 WHERE k.erasure_id = e.id AND k.kind = 'tokens')
+         ORDER BY id LIMIT 100 FOR SHARE SKIP LOCKED",
+    ),
+    (
+        EraseKind::Throttles,
+        "SELECT id FROM delivery.erasure e
+         WHERE EXISTS (SELECT FROM delivery.throttle_claim c WHERE c.erasure_id = e.id)
+             AND EXISTS (SELECT FROM delivery.erasure_kind k
+                 WHERE k.erasure_id = e.id AND k.kind = 'throttles')
+         ORDER BY id LIMIT 100 FOR SHARE SKIP LOCKED",
+    ),
+];
+
+/// May what this class still has of deleted contacts be cleared now? If not, it waits.
+async fn may_clear(
+    conn: &mut PgConnection,
+    guard: Option<&dyn DeleteGuard>,
+    class: &'static str,
+) -> DeliveryResult<bool> {
+    match ask_before_delete(guard, conn, class, None).await {
+        Ok(()) => Ok(true),
+        Err(DeleteRefused::Held | DeleteRefused::Restoring | DeleteRefused::LogUnread) => Ok(false),
+        // This process was set up wrongly. What was asked of it must still end.
+        Err(error @ (DeleteRefused::NoGuard | DeleteRefused::UnknownClass)) => {
+            tracing::error!(%error, "what is left of deleted contacts cannot be cleared");
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Clear what joined late. Needs the lock of the erasure.
+async fn clear_kind(conn: &mut PgConnection, id: Uuid, kind: EraseKind) -> DeliveryResult<()> {
+    match kind {
+        EraseKind::Messages => drop(clear_messages(conn, id).await?),
+        EraseKind::Tokens => drop(clear_tokens(conn, id).await?),
+        _ => drop(clear_throttles(conn, id).await?),
+    }
+    Ok(())
+}
+
 /// Let those messages join their erasure, as if its start had matched them, before they end.
 /// Nobody is then told the address again. Needs the locks of the rows. Whether any joined.
+///
+/// They name nobody, so while anyone's hold keeps a kind they join it and are not cleared.
+/// Nothing sends them, and [`Delivery::clear_late`] clears them once it may.
 pub(crate) async fn join_erased(
     conn: &mut PgConnection,
+    guard: Option<&dyn DeleteGuard>,
     keys: &LiveKeys<'_>,
     ids: &[Uuid],
 ) -> DeliveryResult<bool> {
@@ -795,15 +869,13 @@ pub(crate) async fn join_erased(
                 .bind(id)
                 .fetch_all(&mut *conn)
                 .await?;
-        let is_cleared = |kind: ErasureKind| cleared.iter().any(|word| word == kind.as_str());
-        if is_cleared(ErasureKind::Messages) {
-            clear_messages(conn, id).await?;
-        }
-        if is_cleared(ErasureKind::Tokens) {
-            clear_tokens(conn, id).await?;
-        }
-        if is_cleared(ErasureKind::Throttles) {
-            clear_throttles(conn, id).await?;
+        for (kind, _) in LATE {
+            if !cleared.iter().any(|word| word == kind.stored().as_str()) {
+                continue;
+            }
+            if may_clear(conn, guard, kind.class()).await? {
+                clear_kind(conn, id, kind).await?;
+            }
         }
     }
     Ok(!joining.is_empty())
