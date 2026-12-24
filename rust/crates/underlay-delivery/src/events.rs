@@ -11,6 +11,7 @@ use crate::consent::{Withdrawal, PROVIDER_EVENT};
 use crate::delivery::{begin, once_more, Delivery};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::LiveKeys;
+use crate::limits::settle_claims;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, MessageChange};
 use crate::purposes::StoredPurposes;
@@ -192,6 +193,7 @@ impl Delivery {
             .bind(reason)
             .execute(&mut *conn)
             .await?;
+            settle_claims(conn, &[message.id]).await?;
         }
         if event != EventKind::ProviderUnblocked {
             let outcome = if blocked {

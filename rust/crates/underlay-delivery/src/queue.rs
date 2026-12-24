@@ -20,7 +20,7 @@ use crate::product::Template;
 use crate::purposes::StoredPurposes;
 use crate::restore::is_forgotten;
 use crate::stops::{erasure_of, lock_erasures, Erasures};
-use crate::words::MessageStatus;
+use crate::words::{Channel, MessageStatus};
 
 /// How long service mail is worth sending, unless the product says.
 const SERVICE_END: TimeDelta = TimeDelta::hours(24);
@@ -126,18 +126,26 @@ impl Delivery {
         conn: &mut PgConnection,
         message: &ServiceMessage,
     ) -> DeliveryResult<Queued> {
+        let (key, sent, template) = (&message.key, &message.sent, &message.template);
+        let kind = Some(MessageKind::Service);
         let entered = enter(conn, Isolation::ReadCommitted).await?;
-        let result = self.queue_in(conn, message).await;
+        let result = self
+            .queue_in(conn, key, sent, template, Channel::Email, kind)
+            .await;
         entered.leave(conn, result).await
     }
 
-    async fn queue_in(
+    /// `kind` is the one the caller can take. `None` takes whichever the purpose has.
+    pub(crate) async fn queue_in(
         &self,
         conn: &mut PgConnection,
-        message: &ServiceMessage,
+        key: &str,
+        sent: &Sent,
+        template: &Template,
+        channel: Channel,
+        kind: Option<MessageKind>,
     ) -> DeliveryResult<Queued> {
-        let (key, sent, template) = (&message.key, &message.sent, &message.template);
-        let (keys, canonical) = self.lock_sent(conn, sent).await?;
+        let (keys, canonical, kind) = self.lock_sent(conn, sent, channel, kind).await?;
         self.knows(template)?;
         let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
         lock_erasures(conn, erasures.iter().copied()).await?;
@@ -148,9 +156,9 @@ impl Delivery {
             if !erasures.is_empty() {
                 return Err(DeliveryError::PersonErased);
             }
-            let kind = MessageKind::Service;
             let new = NewMessage {
                 key: Some(key),
+                channel,
                 kind,
                 group: None,
                 sent,
@@ -165,7 +173,7 @@ impl Delivery {
             let Some(id) = new.insert(conn, &keys).await? else {
                 continue;
             };
-            enqueue(conn, id, None).await?;
+            enqueue(conn, id, kind, None).await?;
             return Ok(Queued { id, new: true });
         }
         Err(DeliveryError::Busy)
@@ -176,15 +184,18 @@ impl Delivery {
         &self,
         conn: &mut PgConnection,
         sent: &Sent,
-    ) -> DeliveryResult<(LiveKeys<'_>, Option<CanonicalAddress>)> {
+        channel: Channel,
+        kind: Option<MessageKind>,
+    ) -> DeliveryResult<(LiveKeys<'_>, Option<CanonicalAddress>, MessageKind)> {
         let mut canonical = canonical_all(&sent.who.address)?;
         let keys = self.live_keys(conn).await?;
         lock_people(conn, sent.who.person).await?;
         lock_addresses(conn, &canonical).await?;
         let purposes = StoredPurposes::read(conn).await?;
-        self.purposes
-            .for_email(&purposes, &sent.purpose, MessageKind::Service)?;
-        Ok((keys, canonical.pop()))
+        let kind = self
+            .purposes
+            .for_new(&purposes, &sent.purpose, channel, kind)?;
+        Ok((keys, canonical.pop(), kind))
     }
 
     pub(crate) fn knows(&self, template: &Template) -> DeliveryResult<()> {
@@ -266,6 +277,7 @@ pub(crate) async fn find(
 pub(crate) struct NewMessage<'a> {
     /// A code has none, because nothing may ever find and repeat it.
     pub(crate) key: Option<&'a str>,
+    pub(crate) channel: Channel,
     pub(crate) kind: MessageKind,
     pub(crate) group: Option<Uuid>,
     pub(crate) sent: &'a Sent,
@@ -294,7 +306,7 @@ impl NewMessage<'_> {
                   template_version, inputs, is_code, person_id, address, address_hash,
                   address_key_id, expires_at, status, reason, status_at, erasure_id,
                   group_id)
-             VALUES ($1, $2, $3, 'email', $17, $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
+             VALUES ($1, $2, $3, $18, $17, $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
                  $12, $13, $14, clock_timestamp(), $15, $16)
              ON CONFLICT DO NOTHING RETURNING id",
         )
@@ -315,6 +327,7 @@ impl NewMessage<'_> {
         .bind(self.erasure)
         .bind(self.group)
         .bind(self.kind.as_str())
+        .bind(self.channel.as_str())
         .fetch_optional(conn)
         .await?)
     }

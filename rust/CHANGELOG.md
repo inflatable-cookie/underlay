@@ -124,6 +124,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   change nothing until they adopt the new entry points. See
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
+- **Automations and in-app messages, step 5 of message delivery.** `Delivery` gains
+  `queue_optional`, `queue_in_app`, `in_app` and `mark_read`. `Check` gains `show`, `quiet` and
+  `throttle`, with `QuietHours` and `Throttle`. `EraseKind` gains `InApp` and `Throttles`, which
+  `forget_person` and `export_subject` include. A waiting optional message is skipped as
+  `purpose_off` once its purpose is retired or loses its channel. An account notice from
+  `CodeMailer` ends by the database's clock. `jiff` is a new dependency, for time zones. There is no new
+  migration. See the
+  [adoption steps](../docs/guides/190-upgrade-compatibility.md#automations-and-in-app-messages).
 - **Campaigns, step 4 of message delivery.** `Delivery` gains `queue_group`,
   `cancel_group` and `group_counts` for optional mail that goes once to each person, and
   sends it with the consent, stop and unsubscribe rules. `SendSettings::clicks` and

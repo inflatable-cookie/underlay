@@ -13,7 +13,8 @@ use underlay_auth::AuthResult;
 use underlay_core::Uuid;
 use underlay_email::{DeliveryOutcome, EmailContent, OutcomeReason};
 
-use super::product::{address, bench, Bench, ANN};
+use super::held;
+use super::product::{address, bench, settings, started_with, Bench, ANN};
 use super::send::everything;
 use super::stops::suppress;
 use crate::{CodeMailer, DeliveryError, Stop};
@@ -183,6 +184,45 @@ fn notice(to: &str) -> AccountMessage {
         content: MessageContent::AddressVerified {
             methods: vec![Method::Password, Method::Google],
         },
+    }
+}
+
+/// The database's clock is ahead of ours or behind it. A notice still has its ten minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Postgres"]
+async fn a_notice_ends_by_the_clock_it_is_compared_with() {
+    for skew in ["10 minutes", "-10 minutes", "0 minutes"] {
+        let bench = bench().await;
+        let name = bench.db.database_name();
+        let shim = format!(
+            "CREATE SCHEMA skewed;
+             CREATE FUNCTION skewed.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE
+                 AS $$ SELECT pg_catalog.clock_timestamp() + interval '{skew}' $$;
+             ALTER DATABASE \"{name}\" SET search_path = skewed, pg_catalog, public"
+        );
+        let shim = sqlx::raw_sql(sqlx::AssertSqlSafe(shim));
+        shim.execute(bench.pool()).await.unwrap();
+        let options = (*bench.pool().connect_options()).clone();
+        let pool = sqlx::PgPool::connect_with(options).await.unwrap();
+        let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
+        let delivery = started_with(&pool, held(None), acme, provider, settings(0)).await;
+        let mailer = CodeMailer::new(delivery.unwrap(), "sign_in", render);
+        assert_eq!(
+            mailer.send(notice("ann@example.com")).await,
+            Ok(()),
+            "{skew}"
+        );
+        assert_eq!(bench.provider.sent(), 1, "{skew}");
+        let left: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM expires_at - clock_timestamp())::float8
+             FROM delivery.message",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!((560.0..=600.0).contains(&left), "{skew}: {left}");
+        pool.close().await;
+        bench.done().await;
     }
 }
 
