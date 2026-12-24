@@ -392,7 +392,7 @@ same person's. It applies even then if the class deletes the target and keeps A'
 
 - **A kept row may wait for another kept row to go by time.** The key must neither
   cascade nor set a value. Both rows must be kept on a person's deletion, the target
-  must have a time limit, and the pointing row must have a limit no longer than the
+  must have a time limit, neither table may be `untimed`, and the pointing row must have a limit no longer than the
   target's, or go with that target. The pointing class still precedes the target's,
   and a hold on the pointing class must also hold the target. A later-dated pointing
   row can leave the target `blocked` until a later run.

@@ -290,6 +290,8 @@ impl Register {
                 let left_behind = target_goes && from.on_delete() != Some(OnDelete::Delete);
                 let together = own && same_person && !left_behind;
                 let kept_timed = refused.is_none()
+                    && !from.table.untimed
+                    && !to.table.untimed
                     && matches!(from.on_delete(), Some(OnDelete::Keep { .. }))
                     && matches!(to.on_delete(), Some(OnDelete::Keep { .. }))
                     && self.goes_by_time(b)

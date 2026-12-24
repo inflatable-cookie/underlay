@@ -754,6 +754,12 @@ async fn kept_timed_rows_can_wait_for_each_other() {
         )
         .await;
     bench
+        .expect(&sql, &make(|a, _| a.tables[0].untimed = true), &blocks)
+        .await;
+    bench
+        .expect(&sql, &make(|_, b| b.tables[0].untimed = true), &blocks)
+        .await;
+    bench
         .expect(&sql, &make(|_, b| b.on_delete = OnDelete::Delete), &blocks)
         .await;
     bench
