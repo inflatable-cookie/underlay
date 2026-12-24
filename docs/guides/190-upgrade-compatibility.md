@@ -1158,9 +1158,14 @@ let routes = Router::new()
    alert.
 3. If your pages are on another origin, let CORS allow credentials and the headers
    `x-csrf-token`, `x-auth-token-mode` and `if-match`, and expose `etag` and `retry-after`.
-4. Mount `refresh`, `sign_out` and the sign-in Google handlers under the cookie path, which is
-   `/v1/auth` unless you change it. The browser sends the cookies nowhere else. The two that
-   link a Google account need it too.
+4. Mount `refresh` and `sign_out` under the refresh cookie path, which is
+   `/v1/auth` unless you change it. The browser sends the refresh cookie nowhere else.
+   Mount the Google handlers, the two that link a Google account too, on the API host.
+   When cookies are secure their callback cookie is `__Host-{prefix}google_sign_in`
+   with `Secure`, `Path=/` and no `Domain`, so the browser sends it back on any path
+   there, and no proxy needs to rewrite cookie paths or domains for it. Over plain
+   HTTP it keeps the plain `{prefix}google_sign_in` name on the refresh cookie's
+   path instead, so mount the Google handlers under that path then.
 5. Teach your web apps to:
    - get a token from `csrf_token` and send it as `x-csrf-token` with a refresh and a
      sign-out
@@ -1174,7 +1179,8 @@ let routes = Router::new()
    Google's `cookie` value too. Send it back in the body of the next start, the finish and the
    confirm. They must not send `Origin`, `Sec-Fetch-Site` or the refresh cookie.
 7. For a device several people use, add `Extension(DeviceKind::Shared)` to its requests, on
-   `csrf_token` and `refresh` too. You decide which devices those are.
+   `csrf_token`, `refresh` and the Google starts too, so their cookies have no `Max-Age`.
+   You decide which devices those are.
 8. If live clients know other error codes, give the route `Extension(Renames(&[…]))`. A rename
    matches a code, and a reason if you name one, and changes only the code and status sent.
    Reasons are in the log. A body that cannot be read is always `auth.validation_failed`.
