@@ -58,9 +58,14 @@ struct PaymentJob {
     is_subscription: bool,
 }
 
+/// A worker stops any of our jobs after this many seconds.
+const TIMEOUT: u32 = 300;
+/// After twice that, whoever had the job is gone.
+const STALLED_AFTER: i64 = 2 * TIMEOUT as i64;
+
 /// One call may ask Stripe many things, each within its own limit.
 fn config() -> JobConfig {
-    JobConfig::with_retries(5).with_timeout(300)
+    JobConfig::with_retries(5).with_timeout(TIMEOUT)
 }
 
 async fn queue(
@@ -75,11 +80,15 @@ async fn queue(
         .map_err(|_| PaymentError::Invalid("a job could not be written down"))?;
     JobRepository::enqueue_in_tx(conn, job, &payload, &config, at)
         .await
-        .map_err(|error| match error {
-            RepoError::Database(error) => error.into(),
-            _ => PaymentError::Busy,
-        })?;
+        .map_err(from_queue)?;
     Ok(())
+}
+
+fn from_queue(error: RepoError) -> PaymentError {
+    match error {
+        RepoError::Database(error) => error.into(),
+        _ => PaymentError::Busy,
+    }
 }
 
 pub(crate) async fn queue_event(
@@ -107,15 +116,20 @@ pub(crate) async fn queue_catch_up(
     queue(conn, CATCH_UP, &CatchUpJob { account, run }, None).await
 }
 
-/// The schedule that picks up whatever a crash left without a job, and starts
-/// the hourly catch-up. Without it, nobody can be asked to pay for long.
+/// The schedule that picks up whatever a crash left, and starts the hourly
+/// catch-up. Without it, nobody can be asked to pay for long.
+///
+/// It may overlap itself. Otherwise a sweep whose worker was killed would stop
+/// every later one, and only a sweep recovers our jobs.
 pub fn sweep_task() -> ScheduledTaskDefinition {
     ScheduledTaskDefinition {
         name: SWEEP,
         job_type: SWEEP,
         schedule: "0 */5 * * * *",
         payload: json!({}),
-        config: JobConfig::with_retries(1).with_timeout(300),
+        config: JobConfig::with_retries(1)
+            .with_timeout(TIMEOUT)
+            .allow_overlap(),
     }
 }
 
@@ -517,14 +531,36 @@ impl Payments {
         Ok(())
     }
 
-    /// Queue whatever is due and has no job.
+    /// Recover jobs whose worker is gone, then queue whatever is due and has none.
     pub(crate) async fn sweep(&self) -> PaymentResult<()> {
+        // A job that cannot be recovered does not stop the rest.
+        let recovered = self.recover_stalled().await;
         for live in self.inner.accounts.values() {
             self.sweep_events(live.id).await?;
             self.sweep_behind(live.id).await?;
             self.sweep_catch_up(live.id).await?;
         }
-        Ok(())
+        recovered
+    }
+
+    /// Give back each of our jobs that has outlived its timeout, as when its
+    /// worker was killed. Until then it counts as running, so nothing replaces it.
+    ///
+    /// A worker that was only paused may still come back. It no longer owns the
+    /// job, and what it read is thrown away if anything newer has been applied.
+    async fn recover_stalled(&self) -> PaymentResult<()> {
+        let jobs = JobRepository::new(self.inner.pool.clone());
+        let stalled = jobs.find_stalled(STALLED_AFTER).await.map_err(from_queue)?;
+        let mut result = Ok(());
+        for job in stalled {
+            if ![EVENT, PAYMENT, SWEEP, CATCH_UP].contains(&job.job_type.as_str()) {
+                continue;
+            }
+            // It looks again, so a job that has a new worker keeps it.
+            let reset = jobs.reset_if_stalled(job.id, STALLED_AFTER).await;
+            result = result.and(reset.map_err(from_queue));
+        }
+        result
     }
 
     async fn sweep_events(&self, account: Uuid) -> PaymentResult<()> {

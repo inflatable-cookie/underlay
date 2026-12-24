@@ -493,7 +493,10 @@ impl Payments {
 
     /// Start the hourly run, or one that a crash lost.
     pub(crate) async fn sweep_catch_up(&self, account: Uuid) -> PaymentResult<()> {
-        let mut conn = self.inner.pool.acquire().await?;
+        let mut tx = self.inner.pool.begin_with(BEGIN).await?;
+        locks::enter(&mut tx).await?;
+        // Two sweeps can overlap. Only one of them starts a run.
+        lock_account(&mut tx, account).await?;
         let is_due: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM payment.account WHERE id = $1 AND retired_at IS NULL
                      AND (caught_up_to < now() - interval '1 hour' OR caught_up_to < $2))
@@ -504,12 +507,14 @@ impl Payments {
         .bind(account)
         .bind(self.inner.started)
         .bind(jobs::CATCH_UP)
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *tx)
         .await?;
         if is_due {
-            return jobs::queue_catch_up(&mut conn, account, None).await;
+            jobs::queue_catch_up(&mut tx, account, None).await?;
+            tx.commit().await?;
+            return Ok(());
         }
-        drop(conn);
+        drop(tx);
         self.catch_up_if_clear(account).await
     }
 }

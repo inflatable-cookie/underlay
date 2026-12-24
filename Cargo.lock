@@ -2358,6 +2358,7 @@ dependencies = [
  "http 1.5.0",
  "http-body",
  "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]

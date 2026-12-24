@@ -164,6 +164,8 @@ and rebuild your disposable database. A live-system move needs its own design.
    requests or starting workers. Give it an audit table and an `AlertSink` that reaches
    staff. Register the job handlers in every worker and schedule `sweep_task()`. It also starts the
    hourly [catch-up](#catching-up-on-missed-events). Without it, nobody can be asked to pay after two hours.
+   It also [recovers our jobs](../knowledge/contracts/062-payment-event-intake.md#when-a-worker-is-killed) when a
+   worker is killed. A schedule of your own for it must allow overlap.
 4. Pass the Stripe signature header and the exact body to `receive`, or mount
    `receive_request` with the `axum` feature. Answer 200 after the event and its job are
    stored. Keep the body out of logs and storage.
@@ -175,7 +177,8 @@ and rebuild your disposable database. A live-system move needs its own design.
    An event about an unrecognised payment still gets recorded. Staff can review its
    unmatched flag and use `match_record` when they know which record it belongs to.
 7. Call `forget_person` in the deletion transaction and include `export_person` in your
-   export. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
+   export. First cancel every subscription the customer has at Stripe, and close their open checkouts
+   and invoices. `forget_person` cannot refuse for a subscription flagged `unmatched`. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
 
 Keep test payments in Stripe's test mode until the relevant cases pass the
 [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate).
@@ -213,10 +216,17 @@ To go back, release any held account, then run the earlier build.
 4. Run the deletions made since the backup again.
 5. Clear what `left_over` still lists. Match each payment or subscription that was paid with
    `match_record` or `match_subscription`. Expire each open checkout at Stripe.
-6. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
+6. Go through every other payment and subscription flagged `unmatched`. A match made since the backup
+   is forgotten, so make it again. Otherwise its record looks unpaid and can be asked for twice. If
+   that says `payments.record_busy`, call `find_asked` or `find_asked_subscription` on the record's
+   own one first.
+7. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
 
-If you forget to raise the number, the account is still held until everything is read, but receipts
-may go out twice.
+Begin no new deletion before step 7. A subscription whose row was lost does not say whose it is, so
+`forget_person` cannot refuse for it.
+
+Always raise the number. Without it the account is held only until everything is read, and then
+lifts by itself. Receipts may go out twice, and nobody is told to make the matches in step 6 again.
 
 ### Subscriptions
 
@@ -263,8 +273,9 @@ then recorded as unmatched. Before the first sale:
   exact start and end. If you collect the money outside the subscription, access stays off until the
   next renewal. Give it yourself.
 
-Once you have sold one, leave the feature on. With it off, `forget_person` no longer refuses for a
-live subscription, an export leaves them out, and `subscription_changed` misses refunds.
+Once you have sold one, leave the feature on. With it off, their news is not read, so
+`forget_person` goes on refusing for one that has since been cancelled, an export leaves them out,
+and `subscription_changed` misses refunds.
 
 ## Adopting the privacy register, step 1
 

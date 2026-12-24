@@ -494,14 +494,26 @@ async fn a_live_account_applies_nothing_until_its_key_is_confirmed() {
 
     let account = shop.stripe.account_id();
     let reply = |body: serde_json::Value| crate::testing::Play::Reply(200, body.to_string());
-    shop.stripe.play(
-        "/v1/account",
-        reply(json!({ "id": account, "object": "account" })),
-    );
-    shop.stripe.play(
-        "/v1/balance",
-        reply(json!({ "object": "balance", "livemode": true })),
-    );
+    let say = |account: &str, is_live: bool| {
+        shop.stripe.play(
+            "/v1/account",
+            reply(json!({ "id": account, "object": "account" })),
+        );
+        shop.stripe.play(
+            "/v1/balance",
+            reply(json!({ "object": "balance", "livemode": is_live })),
+        );
+    };
+    // An answer about another account or mode confirms nothing.
+    for (account, is_live) in [("acct_other", true), (account.as_str(), false)] {
+        say(account, is_live);
+        shop.run_later().await;
+        assert!(!shop.payments.is_confirmed(&super::main_account()).unwrap());
+        let event = &shop.events().await[0];
+        assert_eq!(event.reason.as_deref(), Some("account_unchecked"));
+        assert_eq!(shop.view(id).await.status, PaymentStatus::Open);
+    }
+    say(&account, true);
     shop.run_later().await;
     assert!(shop.payments.is_confirmed(&super::main_account()).unwrap());
     assert_eq!(shop.view(id).await.status, PaymentStatus::Paid);

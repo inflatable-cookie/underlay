@@ -235,6 +235,8 @@ Rules:
   for retry instead of consuming or dead-lettering the last attempt. Timed
   runner claims refresh `heartbeat_at` through `JobStore::heartbeat_claimed`;
   `reset_stalled` does not reset a timed running claim whose heartbeat is fresh
+- `reset_if_stalled` looks at the job's age again with the row locked, so a job that has a new
+  worker since `find_stalled` listed it keeps that worker
 - `begin_shutdown_drain` atomically restores a running timed claim to a fenced
   pending row, records its recovered claim identity/configured fence timeout,
   and writes the durable shutdown marker in one transaction

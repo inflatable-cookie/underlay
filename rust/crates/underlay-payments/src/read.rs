@@ -417,16 +417,16 @@ impl Payments {
         Ok(Applied::Done(found))
     }
 
-    /// Raise an alert for each alerting flag that was not there before.
+    /// Raise an alert for each alerting flag that was not there before, and for
+    /// money that arrives on something already unmatched.
     pub(crate) fn alert_new_flags(&self, before: &Rows, now: &Rows) {
+        let taken = |row: &Row| row.view.taken().map_or(0, |taken| taken.amount);
         for (id, row) in now {
-            let had = |flag| {
-                before
-                    .get(id)
-                    .is_some_and(|old| old.view.flags.contains(flag))
-            };
+            let old = before.get(id);
+            let has_more = old.is_some_and(|old| taken(row) > taken(old));
             for flag in row.view.flags.iter().filter(|flag| flag.alerts()) {
-                if !had(flag) {
+                let had = old.is_some_and(|old| old.view.flags.contains(flag));
+                if !had || (*flag == Attention::Unmatched && has_more) {
                     self.alert(
                         &row.view.account,
                         PaymentProblem::PaymentFlagged {

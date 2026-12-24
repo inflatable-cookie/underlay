@@ -1,6 +1,6 @@
 //! The route handler, as a product would mount it.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -74,5 +74,30 @@ async fn a_route_answers_for_each_result_with_no_body() {
     assert_eq!(bench.alerts.take(), ["payments.event_too_large"]);
     let full = vec![b' '; MAX_EVENT_BYTES];
     assert_eq!(send(works(), &[&signature], full).await.0, 401);
+    bench.db.cleanup().await.unwrap();
+}
+
+/// Someone sends without end. We stop reading at the limit, not when they do.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_body_without_end_is_not_read() {
+    const CHUNK: usize = 64 * 1024;
+    let bench = Bench::start().await;
+    let (mut sender, endless) = http_body_util::channel::Channel::<Bytes>::new(1);
+    let sending = tokio::spawn(async move {
+        let mut sent = 0;
+        while sent < 20 * MAX_EVENT_BYTES {
+            let chunk = Bytes::from(vec![b' '; CHUNK]);
+            if sender.send_data(chunk).await.is_err() {
+                break;
+            }
+            sent += CHUNK;
+        }
+        sent
+    });
+    let answer = send(app(&bench), &["t=1"], Body::new(endless)).await;
+    assert_eq!(answer, (StatusCode::PAYLOAD_TOO_LARGE, 0));
+    let sent = sending.await.unwrap();
+    assert!(sent <= MAX_EVENT_BYTES + 4 * CHUNK, "{sent}");
     bench.db.cleanup().await.unwrap();
 }
