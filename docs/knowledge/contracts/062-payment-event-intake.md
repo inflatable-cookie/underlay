@@ -1196,6 +1196,10 @@ impl Payments {
     /// For staff.
     pub async fn list_payments(&self, filter: &PaymentFilter, limit: u32, offset: u64)
         -> PaymentResult<PaymentPage>;
+    /// For staff. One row per UTC day and currency in `[start, end)`.
+    pub async fn refunds_by_day(&self, account: &AccountName,
+        start: DateTime<Utc>, end: DateTime<Utc>)
+        -> PaymentResult<Vec<RefundDay>>;
     /// The job handlers. The product also schedules `sweep_task()`.
     pub fn register_jobs(&self, registry: &mut JobRegistry);
     pub async fn replay(&self, event: EventId, by: Actor, reason: &str)
@@ -1246,6 +1250,21 @@ recorded replies from it. The endpoint's own version does not matter, because on
 object's ID is taken from an event.
 
 **TypeScript:** generated types for the staff lists only.
+
+Staff lists read no `payment` table from the product. `list_events` filters combine:
+account, status, kind, Stripe's event ID, and one payment (`EventFilter.payment`, our
+`PaymentId`). `total` counts what the combined filter matches, and the order stays
+newest first. There is no free-text search, no sort option and no lookup by our own
+event ID: an app finds one event by `event_id`.
+
+`refunds_by_day(account, start, end)` reads `[start, end)` by each refund's
+`requested_at`, in UTC, for that account only. It counts `pending` and `succeeded`
+refunds and no others, and gives one `RefundDay` per day and currency that has any:
+the day, the currency, how many, and their sum in minor units. Currencies are never
+added together, days with none have no row, and the product fills its own gaps. A
+range longer than 400 days, or one that ends before it starts, is refused with
+`payments.invalid`; an equal start and end gives no rows. A `RefundDay` holds nothing
+about a person. Neither read needs a migration.
 
 ### Left in products
 
@@ -1467,6 +1486,11 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - Stripe answers 429 for three days: no try is used up, and other payments go on
 - an unmatched payment alerts when it is found and again when it is paid
 - each staff action needs a reason, and leaves one audit row with who, what and why
+- the events of one payment: a second payment in the same account and events naming no
+  payment are left out, `total` follows the filter, and the filter combines with `status`
+- refunds by day: either side of midnight UTC, two currencies on one day, a failed (and a
+  cancelled) refund and another account left out, the exact start and end instants, and
+  each refused range (over 400 days, ending before it starts)
 - a crash between two event lists leaves `caught_up_to` where it was
 - a worker killed in an event, a read, catch-up and the sweep, with the product recovering nothing.
   A job taken 9 minutes ago is left alone, and a paused worker that comes back changes nothing

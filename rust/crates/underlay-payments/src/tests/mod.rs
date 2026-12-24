@@ -30,6 +30,7 @@ mod review;
 #[cfg(feature = "subscriptions")]
 mod second_subscription_by_published_description;
 mod shop;
+mod staff;
 mod start;
 #[cfg(feature = "subscriptions")]
 mod subscribing_by_published_description;
