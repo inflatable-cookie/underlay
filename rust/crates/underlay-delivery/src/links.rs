@@ -304,8 +304,9 @@ impl Delivery {
     ///
     /// # Errors
     ///
-    /// `TokenUnknown`, or `TokenExpired`: show another way to turn mail off. After any
-    /// other error nothing was changed, and they can press again.
+    /// `TokenUnknown`, or `TokenExpired`: show another way to turn mail off.
+    /// `NotOptional`: these are service messages now and cannot be stopped here. Say so, and
+    /// not that anything was turned off. After any other error nothing was changed, and they can press again.
     pub async fn unsubscribe(&self, token: &str) -> DeliveryResult<Unsubscribed> {
         for _ in 0..MAX_LOOKS {
             if let Some(done) = once_more!(self.try_unsubscribe(token))? {
@@ -393,6 +394,8 @@ impl Delivery {
         if found.expired {
             return Err(DeliveryError::TokenExpired);
         }
+        // The purpose may have become service mail since the link was sent.
+        optional_chain(conn, &found.purpose).await?;
         Ok(found)
     }
 }

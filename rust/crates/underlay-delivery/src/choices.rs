@@ -172,7 +172,7 @@ impl Delivery {
                 person,
                 address: (address, &canonical),
                 proved_at: old.proved_at,
-                purpose: &old.purpose,
+                purpose: Some(&old.purpose),
                 decision: old.decision,
                 wording: old.wording.as_ref(),
                 decided_at: old.decided_at,

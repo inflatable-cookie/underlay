@@ -37,9 +37,10 @@ work on Nightfire 1.0.
 ## Adopting message delivery
 
 Start with an empty database. Copy
-[`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql)
-and
+[`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql)
+and
+[`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original `0001`
 was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -52,7 +53,9 @@ and rebuild your disposable database. A live-system move needs its own design.
 3. Implement `DeliveryProduct` with a versioned purpose list, `has_template`, `render`
    and `check`. Give a message the same rendered content on every attempt. Call
    `Delivery::start` with the streams, keys and `SendSettings` before starting workers.
-4. Call `register_jobs` in each worker and schedule `sweep_task()`. Call `queue` in the
+4. Call `register_jobs` in each worker and schedule `sweep_task()`. It also [recovers our
+   jobs](../knowledge/contracts/061-message-delivery-and-consent.md#when-a-worker-is-killed) when a
+   worker is killed. A schedule of your own for it must allow overlap. Call `queue` in the
    transaction for the change being reported. Send codes through `CodeMailer` for
    `underlay_auth::accounts`, or call `send_code` after commit. Never retry a code on
    your own after `Unknown`.
@@ -103,12 +106,22 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
 7. Serve the link's address without sign-in, cookies, CSRF check or redirect. `GET` calls
    `read_unsubscribe_link` and shows a button. The button and mail providers `POST`
    `List-Unsubscribe=One-Click`, which `one_click` (feature `axum`) checks. The page must not
-   submit itself. Send `Referrer-Policy: no-referrer`, keep tokens out of logs, and limit by
+   submit itself. If either call answers `NotOptional`, say that these are service messages now
+   and cannot be stopped here, and not that anything was turned off.
+   Send `Referrer-Policy: no-referrer`, keep tokens out of logs, and limit by
    IP only requests that get a 404. You may also limit repeats of one link, generously.
 8. On deletion, `start_erasure` turns withdrawals here into stops, so stop doing that
    yourself. A contact's own yes is deleted only if the address is given with its time.
-   Without one it stays and still allows mail. The export's `others` flag shows staff that
+   Without one it stays and still allows mail, but what was already waiting for them is cancelled. The export's `others` flag shows staff that
    such rows exist.
+9. A stop on everything (`Stop::unsubscribed_from_all`) follows the person to any address, and
+   only they can lift it. Name the words with `PurposeList::lifting_with` and publish them. When
+   `record_consent` returns `OptionalMail::StoppedByThem` in `optional`, show
+   `current_lift_wording` and a button, and call `lift_own_stop` when they press it. Call it only
+   for whoever is signed in, or for a contact with a fresh proof, and never for support. It starts
+   nothing: ask again for each purpose, because an older yes no longer counts.
+   `OptionalMail::Stopped` means that something else stops their mail, which support can look at.
+   Show neither on a public form: only to somebody who is signed in or has proved the address. In `ConsentEntry`, `purpose` is now `None` for a lift.
 
 **Choices from an older system.** Call `import_choice` for each, newest first for each person,
 with its own date and a key that never changes. Use a different key for each purpose. Leave out what is not known. A withdrawal
@@ -128,7 +141,8 @@ Give `MailStreams::start` an optional stream, and set `SendSettings::unsubscribe
 2. Choose the audience and call `queue_group` once, with the campaign's ID, a `GroupMessage`
    and everyone, in the transaction that marks the campaign as started. Tens of thousands are
    fine. Make it the last step and the only delivery call there, and commit at once: a
-   deletion waits until you do, though a code does not. Underlay keeps the list and queues
+   deletion waits until you do, and so does handing over any other campaign, though a code does
+   not. Either may answer `Busy` after 5 seconds. Nothing was saved, so run it again. Underlay keeps the list and queues
    it, so after the commit you need nothing more. Repeating it is safe and adds nobody. On
    `GroupCancelled`, stop.
 3. In `check`, answer with an address the person has proved, or skip. Consent and stops are

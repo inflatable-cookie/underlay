@@ -12,6 +12,10 @@ pub const DELIVERY_TABLES_SQL: &str = include_str!("../migrations/0001_create_de
 /// too.
 pub const DELIVERY_LIST_SQL: &str = include_str!("../migrations/0002_allow_unusable_entries.sql");
 
+/// Migration 0003: the history may say that somebody lifted their stop on everything. Copy
+/// it too.
+pub const DELIVERY_LIFT_SQL: &str = include_str!("../migrations/0003_record_lifted_stops.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 const EXPECTED: &str = include_str!("schema.txt");

@@ -27,6 +27,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   may not have. Copy the new migration `0002_allow_unusable_entries.sql`
   (`DELIVERY_LIST_SQL`). See the
   [adoption steps](../docs/guides/190-upgrade-compatibility.md#campaigns).
+- **A stop on all optional mail follows the person, and only they lift it (breaking for
+  unreleased `ConsentEntry` and `Released`).** The check now applies a person's own stops at any
+  address. `Delivery` gains `lift_own_stop` and `current_lift_wording`, and `PurposeList` gains
+  `lifting_with`. `Released::optional` says whether all optional mail is still stopped, and
+  `ConsentEntry::purpose` is `None` for a lift. After a lift each purpose needs a new yes. An
+  unsubscribe link for a purpose that has become service mail answers 410 instead of 503. A
+  contact deleted by an address with no time is no longer sent what was already waiting. Copy the
+  new migration `0003_record_lifted_stops.sql` (`DELIVERY_LIFT_SQL`). See the
+  [adoption steps](../docs/guides/190-upgrade-compatibility.md#consent-and-unsubscribe).
 - **Account stored shapes, step 1 of the shared sign-in flows (additive, apart from
   the rename below).** `underlay-auth` gains an `accounts` feature with the flow types,
   `check_schema` and `security_changed`. Migration `0004_account_stored_shapes.sql`
@@ -185,6 +194,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   The `accounts` feature adds `CodeMailer` and `axum` adds RFC 8058 one-click unsubscribe.
   `underlay-email` adds checked streams, a Postmark adapter and provider event adapters.
   See the [adoption guide](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery).
+  Its sweep recovers its own jobs when a worker is killed. A schedule of your own for
+  `delivery.sweep` must allow overlap. An entry on a campaign's list that ends because its contact
+  was deleted no longer keeps or returns their address.
 - **Payment events and subscriptions (additive to the last release).**
   `underlay-payments` verifies and queues Stripe events and applies the current Stripe state
   through `PaymentProduct`. It provides the payment asking flow, Stripe ID lookup, refunds,
