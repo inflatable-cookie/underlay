@@ -179,6 +179,7 @@ impl Payments {
                 restore_number: settings.restore_number,
                 audit: settings.audit,
                 delete_guard: settings.delete_guard,
+                keep: settings.keep,
                 alerts,
                 started,
             }),

@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::alerts::PaymentProblem;
 use crate::catch_up::{CatchUpJob, Run, SLICE};
+use crate::cleanup::{CleanUpJob, CLEAN_UP_BATCH};
 use crate::error::{PaymentError, PaymentResult};
 use crate::picture;
 use crate::picture::Seeds;
@@ -30,6 +31,7 @@ const EVENT: &str = "payments.event";
 const PAYMENT: &str = "payments.payment";
 const SWEEP: &str = "payments.sweep";
 pub(crate) const CATCH_UP: &str = "payments.catch_up";
+pub(crate) const CLEAN_UP: &str = "payments.clean_up";
 
 /// Tries before an event is stuck, if a day has also passed.
 const TRIES: i32 = 12;
@@ -74,8 +76,12 @@ async fn queue(
     payload: &impl Serialize,
     at: Option<DateTime<Utc>>,
 ) -> PaymentResult<()> {
-    // Catch-up can take long. Everything else goes first.
-    let config = config().with_priority(if job == CATCH_UP { -1 } else { 0 });
+    // Catch-up and clean-up can take long. Everything else goes first.
+    let config = config().with_priority(if matches!(job, CATCH_UP | CLEAN_UP) {
+        -1
+    } else {
+        0
+    });
     let payload = serde_json::to_value(payload)
         .map_err(|_| PaymentError::Invalid("a job could not be written down"))?;
     JobRepository::enqueue_in_tx(conn, job, &payload, &config, at)
@@ -114,6 +120,10 @@ pub(crate) async fn queue_catch_up(
     run: Option<Run>,
 ) -> PaymentResult<()> {
     queue(conn, CATCH_UP, &CatchUpJob { account, run }, None).await
+}
+
+pub(crate) async fn queue_clean_up(conn: &mut PgConnection, job: CleanUpJob) -> PaymentResult<()> {
+    queue(conn, CLEAN_UP, &job, None).await
 }
 
 /// The schedule that picks up whatever a crash left, and starts the hourly
@@ -156,7 +166,7 @@ impl Payments {
     /// Add the handlers for this crate's jobs. The product's worker must run
     /// them, and its scheduler must run [`sweep_task`].
     pub fn register_jobs(&self, registry: &mut JobRegistry) {
-        for job in [EVENT, PAYMENT, SWEEP, CATCH_UP] {
+        for job in [EVENT, PAYMENT, SWEEP, CATCH_UP, CLEAN_UP] {
             registry.register(Handler {
                 job,
                 payments: self.clone(),
@@ -538,8 +548,10 @@ impl Payments {
         for live in self.inner.accounts.values() {
             self.sweep_events(live.id).await?;
             self.sweep_behind(live.id).await?;
+            self.sweep_nobodys(live.id).await?;
             self.sweep_catch_up(live.id).await?;
         }
+        self.sweep_clean_up().await?;
         recovered
     }
 
@@ -553,7 +565,7 @@ impl Payments {
         let stalled = jobs.find_stalled(STALLED_AFTER).await.map_err(from_queue)?;
         let mut result = Ok(());
         for job in stalled {
-            if ![EVENT, PAYMENT, SWEEP, CATCH_UP].contains(&job.job_type.as_str()) {
+            if ![EVENT, PAYMENT, SWEEP, CATCH_UP, CLEAN_UP].contains(&job.job_type.as_str()) {
                 continue;
             }
             // It looks again, so a job that has a new worker keeps it.
@@ -582,6 +594,42 @@ impl Payments {
         .await?;
         for event in due {
             queue_event(&mut tx, event, None).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Read each subscription that can still charge and that nobody knows, once
+    /// after each start. An older build may have stored it without the person of
+    /// the one it names, and a deletion would not see it.
+    async fn sweep_nobodys(&self, account: Uuid) -> PaymentResult<()> {
+        if !rows::HAS_SUBSCRIPTIONS {
+            return Ok(());
+        }
+        let mut tx = self.inner.pool.begin_with(BEGIN).await?;
+        let due: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM payment.subscription
+             WHERE account_id = $1 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started')
+                 AND record_kind IS NULL AND person_id IS NULL AND erasure_id IS NULL
+                 AND provider_subscription_id IS NOT NULL AND applied_read_at < $2
+                 AND (read_ticket = applied_ticket OR updated_at < now() - interval '1 hour')
+                 AND id::text <> ALL (SELECT payload->>'payment' FROM platform.job
+                     WHERE job_type = $3 AND status IN ('pending', 'claimed', 'running'))
+             ORDER BY id LIMIT $4",
+        )
+        .bind(account)
+        .bind(self.inner.started)
+        .bind(PAYMENT)
+        .bind(SWEEP_LIMIT)
+        .fetch_all(&mut *tx)
+        .await?;
+        for payment in due {
+            let job = PaymentJob {
+                payment,
+                read: true,
+                is_subscription: true,
+            };
+            queue(&mut tx, PAYMENT, &job, None).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -658,6 +706,13 @@ impl JobHandler for Handler {
             CATCH_UP => {
                 let job: CatchUpJob = serde_json::from_value(job.payload).map_err(bad)?;
                 self.payments.run_catch_up(job, SLICE).await
+            }
+            CLEAN_UP => {
+                let job: CleanUpJob = serde_json::from_value(job.payload).map_err(bad)?;
+                self.payments
+                    .run_clean_up(job, CLEAN_UP_BATCH)
+                    .await
+                    .map(drop)
             }
             _ => self.payments.sweep().await,
         };

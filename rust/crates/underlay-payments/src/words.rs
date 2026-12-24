@@ -184,12 +184,14 @@ pub enum Attention {
     RefundMissing,
     UnknownStatus,
     NotTold,
+    /// Unmatched, and it goes on charging someone who was deleted. Cancel it first.
+    PersonDeleted,
     /// A reason the product gave.
     Product(String),
 }
 
 impl Attention {
-    const FIXED: [(Self, &'static str); 11] = [
+    const FIXED: [(Self, &'static str); 12] = [
         (Self::Unmatched, "unmatched"),
         (Self::LostRow, "lost_row"),
         (Self::AmountDiffers, "amount_differs"),
@@ -201,6 +203,7 @@ impl Attention {
         (Self::RefundMissing, "refund_missing"),
         (Self::UnknownStatus, "unknown_status"),
         (Self::NotTold, "not_told"),
+        (Self::PersonDeleted, "person_deleted"),
     ];
 
     /// Should someone be told at once?
@@ -213,6 +216,7 @@ impl Attention {
                 | Self::PaidTwice
                 | Self::UnknownStatus
                 | Self::NotTold
+                | Self::PersonDeleted
         )
     }
 

@@ -342,6 +342,7 @@ pub(crate) fn flag_all(rows: &mut Rows) {
         );
         if is_matched {
             row.set_flag(Attention::LostRow, false);
+            row.set_flag(Attention::PersonDeleted, false);
         }
         row.set_flag(
             Attention::AmountDiffers,

@@ -181,6 +181,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   [adoption guide](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events).
   Its sweep recovers its own jobs when a worker is killed, with the new
   `JobRepository::reset_if_stalled` in `underlay-jobs`.
+  A second subscription from one ask takes the person of the first, so `forget_person` refuses until
+  it is cancelled. One that turns up after the deletion raises `payments.person_deleted`
+  (`Attention::PersonDeleted`). Hooks are told no person for anything unmatched. No migration.
 - **A register of personal data, checked against the database (additive).** Step 1 of
   [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
   The new `underlay-privacy` crate holds the `privacy` tables, the register for every
