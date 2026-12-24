@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::bench::{Storage, BY};
 use super::exports::time;
-use super::office::{everything_of, Does, Mail, Office, HOST, WAIT};
+use super::office::{everything_of, nick, Does, Mail, Office, HOST, WAIT};
 use super::requests::code;
 use crate::{Approval, Concern, KnownAs, KnownAsKind, PrivacyAlert, RequestKind, RequestState};
 
@@ -307,6 +307,34 @@ async fn whoever_changes_their_mind_or_is_not_the_same_is_not_deleted() {
         code(privacy.refuse(request, version, BY, "x").await),
         "privacy.started"
     );
+    office.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn someone_has_seven_days_to_change_their_mind_unless_the_app_says_otherwise() {
+    let mut office = Office::open().await;
+    let almost = [
+        (None, "6 days 23 hours"),
+        (Some(2), "1 day 23 hours"),
+        (Some(14), "13 days 23 hours"),
+        (Some(0), ""),
+    ];
+    for (number, (days, almost)) in almost.into_iter().enumerate() {
+        office.cooling_off_days = days;
+        office.restart_at(0).await;
+        let person = Uuid::from_u128(0x7da5 + number as u128);
+        office.join(person, &nick(number)).await;
+        let request = office.ask(Some(person), Vec::new()).await;
+        assert_eq!(office.approve(request).await.unwrap(), Approved);
+        if days != Some(0) {
+            assert_eq!(office.run(request).await, Approved, "{days:?}");
+            office.pass(request, almost).await;
+            assert_eq!(office.run(request).await, Approved, "{days:?}");
+            office.pass(request, "2 hours").await;
+        }
+        assert_eq!(office.run(request).await, Running, "{days:?}");
+    }
     office.done().await;
 }
 

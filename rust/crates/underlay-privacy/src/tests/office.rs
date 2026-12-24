@@ -431,6 +431,8 @@ pub(super) struct Office {
     pub(super) acme: Arc<Acme>,
     pub(super) approval: Approval,
     pub(super) people: Vec<PeopleRule>,
+    /// None for what an app gets that says nothing.
+    pub(super) cooling_off_days: Option<u32>,
     stripe: ScriptedStripe,
 }
 
@@ -462,6 +464,7 @@ impl Office {
             acme: Arc::new(Acme::new()),
             approval,
             people,
+            cooling_off_days: None,
             stripe,
         };
         office.allow().await;
@@ -509,16 +512,17 @@ impl Office {
         let payments = Payments::start(pool, settings, Arc::new(Till))
             .await
             .unwrap();
+        let product = Arc::new(Product(self.acme.clone()));
+        let usual = DeletionSettings::new(self.approval, product);
         DeletionSettings {
-            approval: self.approval,
-            cooling_off_days: 7,
+            cooling_off_days: self.cooling_off_days.unwrap_or(usual.cooling_off_days),
             parts: vec![
                 Arc::new(Own(self.acme.clone())),
                 Arc::new(PaymentLinks(payments)),
                 Arc::new(Messages::new(delivery)),
             ],
             people: self.people.clone(),
-            product: Arc::new(Product(self.acme.clone())),
+            ..usual
         }
     }
 

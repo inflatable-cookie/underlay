@@ -39,10 +39,12 @@ pub enum Approval {
     OnePerson,
 }
 
-/// What [`Privacy::allow_deletions`] needs.
+/// What [`Privacy::allow_deletions`] needs. Begin with [`DeletionSettings::new`] and change
+/// what your app needs.
 pub struct DeletionSettings {
     pub approval: Approval,
-    /// How long someone can change their mind: 0 to 14 days. 7 is usual.
+    /// How long someone can change their mind: 0 to 14 days, and at least 3 if
+    /// nobody approves. 7 unless you change it.
     pub cooling_off_days: u32,
     /// The code that clears each class which its own register cannot, and that stops what
     /// is waiting to happen. Sign-in is built in.
@@ -287,6 +289,18 @@ pub(crate) fn is_cleared(class: &Class) -> bool {
 }
 
 impl DeletionSettings {
+    /// Someone has 7 days to change their mind. There are no parts yet, and nobody is
+    /// deleted because their time is up.
+    pub fn new(approval: Approval, product: Arc<dyn DeletionProduct>) -> Self {
+        Self {
+            approval,
+            cooling_off_days: 7,
+            parts: Vec::new(),
+            people: Vec::new(),
+            product,
+        }
+    }
+
     pub(crate) fn part_of(&self, class: &str) -> Option<&dyn Part> {
         let part = { self.parts.iter() }.find(|part| part.classes().contains(&class));
         part.map(AsRef::as_ref)

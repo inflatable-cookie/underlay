@@ -600,9 +600,11 @@ blanked must be able to be cleared before it, or the check says that the order l
 6. If you import people, or let someone claim an old account, keep a list of who was deleted, as
    [Imports](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#imports) says,
    and write it in `before_delete`.
-7. Call `allow_deletions` once at start-up, after messages and payments have started, on every
-   machine that runs jobs. It refuses settings that could not finish a deletion. Register
-   `Privacy`'s jobs again, for the one that deletes.
+7. Begin with `DeletionSettings::new`, which gives people 7 days to change their mind, and add
+   your parts. Set `cooling_off_days` if you want another number. Call `allow_deletions` with it
+   once at start-up, after messages and payments have started, on every machine that runs jobs.
+   It refuses settings that could not finish a deletion. Register `Privacy`'s jobs again, for the
+   one that deletes.
 8. Build the staff pages for `plan`, `change_known_as` and `approve`. They do not check who calls.
    Whoever approves must see the plan, its concerns and the other addresses. Send back the plan's
    `version` and `read_at`.
