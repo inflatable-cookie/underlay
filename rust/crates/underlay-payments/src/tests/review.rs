@@ -763,17 +763,21 @@ mod subscriptions_by_published_description {
         assert_eq!(shop.subs().await.len(), 1);
     }
 
-    /// The same for a renewal that fails while the answer that they are paid up
-    /// is on its way.
+    /// The same for a trial that is paused while the answer that it runs is on
+    /// its way. It has no payment yet whose own ticket would show it.
     #[tokio::test]
     #[ignore = "requires Postgres"]
-    async fn a_slow_refresh_cannot_make_an_unpaid_one_paid_up() {
+    async fn a_slow_refresh_cannot_restart_a_paused_trial() {
         let shop = Arc::new(Shop::open().await);
-        let ann = shop.join("ann").await;
+        let ann = shop.invite("ann", None).await;
         let id = ann.id.unwrap();
-        let path = "/v1/subscriptions/sub_ann";
-        // It reads once to learn which payments are part of it.
-        let first = shop.stripe.hold(path);
+        let trial = |status| with(ann.plan(status, 0), json!({ "latest_invoice": null }));
+        shop.happen("customer.subscription.created", trial("trialing"))
+            .await;
+        shop.run_jobs().await;
+        assert_eq!(shop.plan("ann").await, (true, 1));
+
+        let let_go = shop.stripe.hold("/v1/subscriptions/sub_ann");
         let slow = {
             let shop = shop.clone();
             tokio::spawn(async move {
@@ -784,20 +788,14 @@ mod subscriptions_by_published_description {
             })
         };
         shop.stripe.until_held().await;
-        let let_go = shop.stripe.hold(path);
-        first.notify_one();
-        shop.stripe.until_held().await;
-        shop.stripe.put(ann.money("requires_payment_method", 1));
-        shop.stripe.put(ann.applied("open", 1));
-        shop.stripe.put(ann.bill("open", 1));
-        shop.happen("customer.subscription.updated", ann.plan("past_due", 1))
+        shop.happen("customer.subscription.paused", trial("paused"))
             .await;
         shop.run_jobs().await;
-        assert!(!shop.plan("ann").await.0);
+        assert_eq!(shop.plan("ann").await, (false, 1));
         let told = shop.plan_told().await.len();
         let_go.notify_one();
         let view = slow.await.unwrap().unwrap();
-        assert_eq!(view.status, SubscriptionStatus::PastDue);
+        assert_eq!(view.status, SubscriptionStatus::Paused);
         assert_eq!(shop.plan("ann").await, (false, 1));
         assert_eq!(shop.plan_told().await.len(), told, "old news was told");
         shop.assert_settled().await;
