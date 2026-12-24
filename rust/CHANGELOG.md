@@ -27,6 +27,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Two staff reads for payments (additive, apart from one compile break).**
+  `EventFilter` gains `payment: Option<PaymentId>`, so `list_events` can list the
+  events of one payment; it combines with the other filters, and `total` follows it.
+  A struct literal without `..Default::default()` needs the new field.
+  `Payments::refunds_by_day` gives one row per UTC day and currency in
+  `[start, end)` with the refund count and their sum in minor units, counting
+  `pending` and `succeeded` refunds by `requested_at`; a range over 400 days, or
+  ending before it starts, returns `payments.invalid`. Neither read needs a
+  migration. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#staff-lists-one-payments-events-and-refunds-by-day).
 - **Optional-mail preference read (additive).** `Delivery::optional_mail` lets a signed-in
   preference page show whether the person stopped all optional mail themselves. It does not
   wait behind sends and may return an answer that is a moment old; `lift_own_stop` checks again.
