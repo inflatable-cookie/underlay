@@ -150,8 +150,7 @@ async fn linking_needs_a_verified_address_and_a_fresh_sign_in_or_proof() {
     let started = start(proof).await.unwrap();
     assert_eq!(code(&start(proof).await), PROOF);
 
-    // A second factor is added before it finishes. A password no longer counts, nor does
-    // a raise lapse into one.
+    // A second factor is added before it finishes. A password no longer counts.
     let phone = Phone::add(&world, robin.id).await;
     let back = google.agree(&started, &gmail("robin", ROBIN));
     let end = async |back: &Back| {
@@ -174,6 +173,17 @@ async fn linking_needs_a_verified_address_and_a_fresh_sign_in_or_proof() {
         end(&google.agree(&started, &gmail("robin", ROBIN))).await,
         "ok"
     );
+
+    // The same where a second factor is asked for at sign-in, not in areas.
+    let sam = member(&world, "sam", &["WhenEnrolled/Never"]).await;
+    let session = world.sign_in(&sam).await.session;
+    let started = accounts.add_google_start(sam.id, session, None, None).await;
+    Phone::add(&world, sam.id).await;
+    let back = google.agree(&started.unwrap(), &gmail("sam", "sam@acme.example"));
+    let ended = accounts
+        .add_google_finish(me(), sam.id, session, &back.callback())
+        .await;
+    assert_eq!(code(&ended), "auth.mfa_required");
     world.done().await;
 }
 

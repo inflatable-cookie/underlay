@@ -923,6 +923,23 @@ async fn a_change_while_google_signs_someone_in_wins() {
     assert_ne!(signed_in.account, who.id);
     assert_eq!(world.live(who.id).await, []);
 
+    // The link goes to another Google account while its first one signs in.
+    let who = member(&world, "swapped", &["learner"]).await;
+    link(&world, who.id, "swapped").await;
+    let person = elsewhere("swapped", "swapped@acme.example");
+    let back = google.visit(&accounts, &person).await;
+    let mut tx = pool.begin().await.unwrap();
+    lock_accounts(&mut tx, &[who.id]).await.unwrap();
+    let swap = "UPDATE auth.credential SET metadata = '{\"google_user_id\": \"new\"}' \
+                WHERE metadata ->> 'google_user_id' = 'swapped'";
+    sqlx::query(swap).execute(&mut *tx).await.unwrap();
+    let (result, ()) = tokio::join!(finish(&accounts, &back), async {
+        waiting(pool, 1).await;
+        tx.commit().await.unwrap();
+    });
+    needs_code(&result);
+    assert_eq!(world.live(who.id).await, []);
+
     // Two sign-ins and a change on one account, in any order: no deadlock reaches anyone.
     let who = member(&world, "busy", &["learner"]).await;
     link(&world, who.id, "busy").await;
