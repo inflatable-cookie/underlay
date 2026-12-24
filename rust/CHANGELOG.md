@@ -18,7 +18,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   as contract 030's table says.
   See the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-web-handlers).
 - **Messaging clean-up (breaking).** Set `SendSettings::history_days`, apply
-  `DELIVERY_RETENTION_SQL` and use the privacy schedule for delivery retention.
+  `DELIVERY_RETENTION_SQL` and `DELIVERY_TOTALS_SQL`, and use the privacy schedule for
+  delivery retention.
   `Delivery::rehash_addresses` moves address-bearing rows after key promotion and
   reports the references left on old keys. Direct sends use `deliver`.
   `EmailAdapter::send`, `EmailManager::send`, `EmailManager::send_email` and
@@ -27,6 +28,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **A campaign keeps its totals when its messages are cleaned up.** `group_counts` returns the
+  same answer before and after message clean-up and after an erasure, because deleting a
+  message of a group adds it to the new `delivery.group_total` in the same transaction
+  (migration `0005_keep_group_totals.sql`, `DELIVERY_TOTALS_SQL`; it belongs with the
+  unreleased messaging clean-up, so apply 0004 and 0005 together). The table holds counts by
+  status and reason and names nobody. `GroupCounts` gains `read`, how many in-app messages were
+  read, a part of `Sent`. `clicked` no longer falls when a click record expires or someone is
+  erased, and `Delivery::group_counts_for` reads several groups with one query.
+  `group_left_out` still lists only people who are on file. An app that keeps such totals
+  itself moves them once. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#messaging-clean-up).
 - **Optional-mail preference read (additive).** `Delivery::optional_mail` lets a signed-in
   preference page show whether the person stopped all optional mail themselves. It does not
   wait behind sends and may return an answer that is a moment old; `lift_own_stop` checks again.

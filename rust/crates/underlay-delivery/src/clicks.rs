@@ -258,7 +258,7 @@ impl Delivery {
             .execute(&mut *tx)
             .await?;
         // The lock lets an erasure go first or last, never in between.
-        sqlx::query(
+        let counted = sqlx::query(
             "INSERT INTO delivery.click AS c (id, message_id, link, first_at, last_at, count, expires_at)
              SELECT $1, m.id, $3, clock_timestamp(), clock_timestamp(), 1, $4
              FROM delivery.message m
@@ -277,6 +277,14 @@ impl Delivery {
         .bind(ends)
         .execute(&mut *tx)
         .await?;
+        if counted.rows_affected() > 0 {
+            // The message keeps this after the click record has expired, so a group's
+            // `clicked` total does not fall with it. The insert holds the message's lock.
+            sqlx::query("UPDATE delivery.message SET clicked = TRUE WHERE id = $1 AND NOT clicked")
+                .bind(message)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }
