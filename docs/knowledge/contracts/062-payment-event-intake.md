@@ -1,7 +1,8 @@
 # Contract: Payment Event Intake
 
-Status: decided 2026-12-23. Steps 1 to 4 of the [build steps](#build-steps) are built,
-and [Review B](#review-b-done) of them is done.
+Status: decided 2026-12-23. Steps 1 to 5 of the [build steps](#build-steps) are built,
+and [Review B](#review-b-done) of steps 1 to 4 is done. Removing old payments stays off
+until [Q-012](../questions.md#q-012--should-we-ask-stripe-for-its-redaction-tool) is settled.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -407,13 +408,26 @@ relies on this section.
   fingerprints or staff IDs. [A privacy
   export](063-privacy-requests-retention-and-audit.md#export) reads the same rows from its
   register instead.
-- **`remove_old_payments`** deletes payments older than the period the product sets, with
-  everything that belongs to them. Age counts from the latest of the payment, its refunds
-  and its disputes, or from its creation if nothing was paid. A flag does not keep one
-  longer. One that can still change does: a live payment, a pending refund or an open
-  dispute. A final subscription goes once it is that old and has no payment left. It stays
-  off until [Q-012](../questions.md#q-012--should-we-ask-stripe-for-its-redaction-tool) is
-  settled.
+- **`remove_old_payments`** deletes payments older than `KeepSettings::payments_days` (set by
+  the product, with no default), with everything that belongs to them. Age counts from the latest
+  of the payment, its refunds and its disputes, or from its creation if nothing was paid. A flag
+  does not keep one longer. One that can still change does: a live payment, a pending refund (or
+  unknown status) or an open dispute (or unknown status). A `merged_into` parent waits for any
+  child that cannot go yet. A final subscription goes once it is that old and has no payment
+  left. Nothing schedules it, and it refuses with `payments.cleanup_disabled` while
+  `KeepSettings::remove_old_payments` is `false`. It stays off until
+  [Q-012](../questions.md#q-012--should-we-ask-stripe-for-its-redaction-tool) is settled.
+- **Event clean-up** runs from `sweep_task()` as a low-priority `payments.clean_up` job, once a
+  day. It deletes settled `applied` events older than `KeepSettings::applied_events_days` (default
+  365, minimum 60) and `ignored` events older than `KeepSettings::ignored_events_days` (default
+  90, minimum 60). Unsettled, `received` and `stuck` events stay. An event stays if its account is
+  held or behind it, or if its payment (or subscription) needs attention, is not yet told or read,
+  is live, or has a pending refund or open dispute.
+- **Batching and catch-up.** Both clean-up paths work in batches with `FOR NO KEY UPDATE SKIP
+  LOCKED` in lock order (events, subscriptions, payments) and give way to live events. Each batch
+  that deletes rows records the cutoff in the audit table (`payments.events_cleaned`,
+  `payments.old_payments_removed`), so later catch-up runs — including long-gap reads — do not
+  bring back removed events, payments or subscriptions.
 - **Clearing is not making anonymous.** Stripe's IDs still lead to the person at Stripe, and
   the record may lead to them in the product. [Contract
   063](063-privacy-requests-retention-and-audit.md#stripe) covers both.
@@ -1163,8 +1177,9 @@ record, person, status, items, `collection_method`, `latest_payment` (a whole `P
 `is_settled()`, `owed()` and `kept()` work on it), `earlier_unpaid`, `cancel_at`, `ended_at` and
 flags. A change to the latest payment, or to `earlier_unpaid`, counts as a change to the
 subscription. Job handlers, the HTTP handler and read
-functions for staff lists come with the crate. The product's scheduler runs the jobs for
-`catch_up` and `remove_old_payments`. A `testing` feature gives a scripted Stripe and a
+functions for staff lists come with the crate. `sweep_task()` starts the jobs for `catch_up` and
+event clean-up. `remove_old_payments` is not scheduled and stays off until Q-012 is settled. A
+`testing` feature gives a scripted Stripe and a
 signer. The scripted Stripe always answers `test`.
 
 The adapter names its Stripe API version on every request and is tested against
@@ -1277,7 +1292,7 @@ then, tests that rest on the description have `published_description` in their n
 | 2. Payments (built) | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events |
 | 3. Subscriptions (built) | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Its subscription handling |
 | 4. Catch up (built) | Hourly catch-up, long-gap read, what is left over, and the holds for a missing event and an old marker | The restore runbook, and `Why::CatchUp` | Its own sync or repair jobs for payment state |
-| 5. Clean up | Clean-up of old events and payments | The keep period | Redundant housekeeping jobs |
+| 5. Clean up (built) | Clean-up of old events and payments (`remove_old_payments` stays off until Q-012) | `PaymentSettings::keep` with the keep period | Redundant housekeeping jobs |
 
 Notes:
 

@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::alerts::PaymentProblem;
 use crate::error::{PaymentError, PaymentResult};
-use crate::event::{kinds_we_apply, EventFacts};
+use crate::event::{is_ours, kinds_we_apply, EventFacts};
 use crate::objects::{Carrier, Metadata};
 use crate::receive::{self, EventId};
 use crate::rows::{self, known, HAS_SUBSCRIPTIONS};
@@ -87,6 +87,13 @@ pub(crate) struct Run {
     left: Vec<List>,
     /// The last object read of the first list left.
     after: Option<String>,
+    /// Cutoffs so catch-up does not bring back what clean-up removed.
+    #[serde(default)]
+    events_before: Option<DateTime<Utc>>,
+    #[serde(default)]
+    ignored_before: Option<DateTime<Utc>>,
+    #[serde(default)]
+    payments_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -256,6 +263,7 @@ impl Payments {
                 .fetch_one(&mut *conn)
                 .await?;
         let hold = self.hold(&mut conn, live.id).await?;
+        let removed = self.removed_before(&mut conn, live.id, until).await?;
         let is_gap = until - marker > Span::hours(EVENTS_REACH_HOURS);
         if is_gap && live.watch().long_gap(Instant::now()) {
             self.alert(account, PaymentProblem::LongGap);
@@ -269,6 +277,9 @@ impl Payments {
             said_missed: false,
             left: Run::lists(is_gap),
             after: None,
+            events_before: Some(removed.applied_events),
+            ignored_before: Some(removed.ignored_events),
+            payments_before: removed.payments,
         })
     }
 
@@ -302,10 +313,21 @@ impl Payments {
                         return Err(PaymentError::WrongAccount);
                     }
                 }
-                let news = page.data.into_iter().map(|facts| News {
-                    facts,
-                    holds: Holds::IfOld,
-                });
+                let news = page
+                    .data
+                    .into_iter()
+                    .filter(|facts| {
+                        let before = if is_ours(&facts.kind) {
+                            run.events_before
+                        } else {
+                            run.ignored_before
+                        };
+                        before.is_none_or(|before| facts.occurred_at >= before)
+                    })
+                    .map(|facts| News {
+                        facts,
+                        holds: Holds::IfOld,
+                    });
                 let mut tx = self.begin_page(live).await?;
                 let missed = store(&mut tx, live.id, run, news.collect()).await?;
                 tx.commit().await?;
@@ -337,14 +359,19 @@ impl Payments {
         };
         let page: Page<Carrier> = live.stripe.one_page(path, &filter, after).await?;
         let next = page.next();
+        let data: Vec<Carrier> = page
+            .data
+            .into_iter()
+            .filter(|made| {
+                run.payments_before
+                    .is_none_or(|before| made.created.0 >= before)
+            })
+            .collect();
         let mut tx = self.begin_page(live).await?;
         let made = if run.is_gap {
-            page.data
-                .into_iter()
-                .map(|made| (made, Holds::Yes))
-                .collect()
+            data.into_iter().map(|made| (made, Holds::Yes)).collect()
         } else {
-            unknown(&mut tx, live.id, page.data, *list == List::Subscriptions).await?
+            unknown(&mut tx, live.id, data, *list == List::Subscriptions).await?
         };
         let news = made
             .into_iter()

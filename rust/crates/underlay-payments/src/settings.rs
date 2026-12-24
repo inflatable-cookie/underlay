@@ -146,6 +146,70 @@ impl fmt::Debug for AccountSettings {
     }
 }
 
+/// Shortest period events may be kept. Stripe can resend for 30 days.
+pub const MIN_EVENT_HISTORY_DAYS: u32 = 60;
+/// Default applied event history (1 year).
+pub const DEFAULT_APPLIED_EVENT_DAYS: u32 = 365;
+/// Default ignored event history (90 days).
+pub const DEFAULT_IGNORED_EVENT_DAYS: u32 = 90;
+/// Recommended payment record keeping period (7 years).
+pub const RECOMMENDED_PAYMENT_DAYS: u32 = 2557;
+/// Keeps `now() - interval` safely inside Postgres's timestamp range.
+const MAX_KEEP_DAYS: u32 = 365_000;
+
+/// How long old events and payments are kept.
+///
+/// There is no default because the product must choose
+/// [`payments_days`](Self::payments_days). [`new`](Self::new) sets the event
+/// defaults and leaves removing old payments off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepSettings {
+    /// Applied events. At least 60 days.
+    pub applied_events_days: u32,
+    /// Ignored events. At least 60 days.
+    pub ignored_events_days: u32,
+    /// Payment records, counted from the latest payment, refund or dispute (or
+    /// creation if nothing was paid). Seven years (2557 days) is recommended.
+    pub payments_days: u32,
+    /// Stays `false` until Q-012 (Stripe's redaction tool) is settled.
+    /// While `false`, [`Payments::remove_old_payments`](crate::Payments::remove_old_payments)
+    /// refuses to run.
+    pub remove_old_payments: bool,
+}
+
+impl KeepSettings {
+    /// Event defaults (1 year applied, 90 days ignored), the product's payment
+    /// period, and removing old payments turned off.
+    pub const fn new(payments_days: u32) -> Self {
+        Self {
+            applied_events_days: DEFAULT_APPLIED_EVENT_DAYS,
+            ignored_events_days: DEFAULT_IGNORED_EVENT_DAYS,
+            payments_days,
+            remove_old_payments: false,
+        }
+    }
+
+    fn check(self) -> Result<(), PaymentSetupError> {
+        let problem = |problem| Err(PaymentSetupError::Settings { problem });
+        if self.applied_events_days < MIN_EVENT_HISTORY_DAYS {
+            return problem("applied event history must be at least 60 days");
+        }
+        if self.ignored_events_days < MIN_EVENT_HISTORY_DAYS {
+            return problem("ignored event history must be at least 60 days");
+        }
+        if self.payments_days == 0 {
+            return problem("keep payment records period must be at least 1 day");
+        }
+        if self.applied_events_days > MAX_KEEP_DAYS
+            || self.ignored_events_days > MAX_KEEP_DAYS
+            || self.payments_days > MAX_KEEP_DAYS
+        {
+            return problem("a keep period is too long");
+        }
+        Ok(())
+    }
+}
+
 /// Everything [`Payments::start`](crate::Payments::start) checks.
 #[derive(Clone)]
 pub struct PaymentSettings {
@@ -158,6 +222,8 @@ pub struct PaymentSettings {
     /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
     /// `None` works only until `Privacy::start` has run in this database.
     pub delete_guard: Option<Arc<dyn DeleteGuard>>,
+    /// How long old events and payments are kept.
+    pub keep: KeepSettings,
 }
 
 impl fmt::Debug for PaymentSettings {
@@ -166,12 +232,14 @@ impl fmt::Debug for PaymentSettings {
             .field("accounts", &self.accounts)
             .field("restore_number", &self.restore_number)
             .field("audit", &self.audit)
+            .field("keep", &self.keep)
             .finish_non_exhaustive()
     }
 }
 
 impl PaymentSettings {
     pub(crate) fn check(&self) -> Result<(), PaymentSetupError> {
+        self.keep.check()?;
         let problem = |problem| Err(PaymentSetupError::Settings { problem });
         let mut names = HashSet::new();
         let mut secrets: Vec<&HmacSecret> = Vec::new();

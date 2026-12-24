@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::alerts::PaymentProblem;
 use crate::catch_up::{CatchUpJob, Run, SLICE};
+use crate::cleanup::{CleanUpJob, CLEAN_UP_BATCH};
 use crate::error::{PaymentError, PaymentResult};
 use crate::picture;
 use crate::picture::Seeds;
@@ -30,6 +31,7 @@ const EVENT: &str = "payments.event";
 const PAYMENT: &str = "payments.payment";
 const SWEEP: &str = "payments.sweep";
 pub(crate) const CATCH_UP: &str = "payments.catch_up";
+pub(crate) const CLEAN_UP: &str = "payments.clean_up";
 
 /// Tries before an event is stuck, if a day has also passed.
 const TRIES: i32 = 12;
@@ -74,8 +76,12 @@ async fn queue(
     payload: &impl Serialize,
     at: Option<DateTime<Utc>>,
 ) -> PaymentResult<()> {
-    // Catch-up can take long. Everything else goes first.
-    let config = config().with_priority(if job == CATCH_UP { -1 } else { 0 });
+    // Catch-up and clean-up can take long. Everything else goes first.
+    let config = config().with_priority(if matches!(job, CATCH_UP | CLEAN_UP) {
+        -1
+    } else {
+        0
+    });
     let payload = serde_json::to_value(payload)
         .map_err(|_| PaymentError::Invalid("a job could not be written down"))?;
     JobRepository::enqueue_in_tx(conn, job, &payload, &config, at)
@@ -114,6 +120,10 @@ pub(crate) async fn queue_catch_up(
     run: Option<Run>,
 ) -> PaymentResult<()> {
     queue(conn, CATCH_UP, &CatchUpJob { account, run }, None).await
+}
+
+pub(crate) async fn queue_clean_up(conn: &mut PgConnection, job: CleanUpJob) -> PaymentResult<()> {
+    queue(conn, CLEAN_UP, &job, None).await
 }
 
 /// The schedule that picks up whatever a crash left, and starts the hourly
@@ -156,7 +166,7 @@ impl Payments {
     /// Add the handlers for this crate's jobs. The product's worker must run
     /// them, and its scheduler must run [`sweep_task`].
     pub fn register_jobs(&self, registry: &mut JobRegistry) {
-        for job in [EVENT, PAYMENT, SWEEP, CATCH_UP] {
+        for job in [EVENT, PAYMENT, SWEEP, CATCH_UP, CLEAN_UP] {
             registry.register(Handler {
                 job,
                 payments: self.clone(),
@@ -540,6 +550,7 @@ impl Payments {
             self.sweep_behind(live.id).await?;
             self.sweep_catch_up(live.id).await?;
         }
+        self.sweep_clean_up().await?;
         recovered
     }
 
@@ -553,7 +564,7 @@ impl Payments {
         let stalled = jobs.find_stalled(STALLED_AFTER).await.map_err(from_queue)?;
         let mut result = Ok(());
         for job in stalled {
-            if ![EVENT, PAYMENT, SWEEP, CATCH_UP].contains(&job.job_type.as_str()) {
+            if ![EVENT, PAYMENT, SWEEP, CATCH_UP, CLEAN_UP].contains(&job.job_type.as_str()) {
                 continue;
             }
             // It looks again, so a job that has a new worker keeps it.
@@ -658,6 +669,13 @@ impl JobHandler for Handler {
             CATCH_UP => {
                 let job: CatchUpJob = serde_json::from_value(job.payload).map_err(bad)?;
                 self.payments.run_catch_up(job, SLICE).await
+            }
+            CLEAN_UP => {
+                let job: CleanUpJob = serde_json::from_value(job.payload).map_err(bad)?;
+                self.payments
+                    .run_clean_up(job, CLEAN_UP_BATCH)
+                    .await
+                    .map(drop)
             }
             _ => self.payments.sweep().await,
         };

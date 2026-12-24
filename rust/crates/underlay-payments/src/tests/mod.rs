@@ -9,6 +9,7 @@ mod catch_up;
 #[cfg(feature = "subscriptions")]
 mod catching_up_on_subscriptions_by_published_description;
 mod checks;
+mod cleanup;
 #[cfg(feature = "subscriptions")]
 mod club;
 mod database;
@@ -46,8 +47,8 @@ use underlay_testing::{TestDatabase, TestDbServer};
 
 use crate::testing::ScriptedStripe;
 use crate::{
-    AccountName, AccountSettings, AlertSink, PaymentAlert, PaymentSettings, PaymentSetupError,
-    Payments, RestoreNumber,
+    AccountName, AccountSettings, AlertSink, KeepSettings, PaymentAlert, PaymentSettings,
+    PaymentSetupError, Payments, RestoreNumber, RECOMMENDED_PAYMENT_DAYS,
 };
 
 /// Every migration this build needs.
@@ -101,6 +102,7 @@ fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
         restore_number: RestoreNumber::default(),
         audit: AuditTable::parse("product.audit_log").unwrap(),
         delete_guard: None,
+        keep: KeepSettings::new(RECOMMENDED_PAYMENT_DAYS),
     }
 }
 

@@ -228,6 +228,28 @@ Begin no new deletion before step 7. A subscription whose row was lost does not 
 Always raise the number. Without it the account is held only until everything is read, and then
 lifts by itself. Receipts may go out twice, and nobody is told to make the matches in step 6 again.
 
+### Clean-up (step 5)
+
+**Compile change:** `PaymentSettings` now requires `keep: KeepSettings`. There is no
+default for `payments_days`; the product must choose it (seven years,
+`RECOMMENDED_PAYMENT_DAYS = 2557`, is recommended). `KeepSettings::new(payments_days)`
+sets the event defaults (`applied_events_days = 365`, `ignored_events_days = 90`,
+minimum 60 days for each) and leaves `remove_old_payments = false`.
+
+1. Pass `keep: KeepSettings::new(RECOMMENDED_PAYMENT_DAYS)` (or your confirmed period)
+   in `PaymentSettings`.
+2. Leave `remove_old_payments` as `false` until
+   [Q-012](../knowledge/questions.md#q-012--should-we-ask-stripe-for-its-redaction-tool)
+   is settled. Nothing schedules `Payments::remove_old_payments`, and calling it while
+   off returns `payments.cleanup_disabled`.
+3. `sweep_task()` automatically schedules the daily low-priority `payments.clean_up`
+   job for applied and ignored events and recovers it if a worker is killed. There is no
+   new migration and no new schedule to add.
+4. Delete your own housekeeping jobs that prune `payment.provider_event`. Do not add a
+   job that deletes `payment.payment` rows.
+
+The privacy register class `payment.link` keeps `Limit::None` until Q-012 is settled.
+
 ### Subscriptions
 
 Leave the feature off when the app has no subscriptions. A subscription payment is
