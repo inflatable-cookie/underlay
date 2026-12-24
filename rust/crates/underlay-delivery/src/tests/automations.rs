@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
-use chrono_tz::Tz;
+use jiff::{tz::TimeZoneDatabase, Timestamp};
 use serde_json::json;
 use tokio::sync::Notify;
 use underlay_email::{DeliveryOutcome, EventKind};
@@ -494,6 +494,23 @@ async fn once_per_period_counts_from_the_last_send_and_ends_with_the_person() {
     let again = send(&bench, "2").await;
     assert_eq!(bench.status(again).await, "skipped");
 
+    // It never makes it shorter, whatever the rule is by then.
+    for longer in [
+        Throttle::once_ever("weekly"),
+        Throttle::once_per("weekly", 30 * DAY),
+    ] {
+        fresh(&bench).await;
+        bench.acme.limit(longer);
+        bench.provider.will([try_later()]);
+        let id = send(&bench, "1").await;
+        bench.acme.limit(Throttle::once_per("weekly", 7 * DAY));
+        sweep(&bench).await;
+        assert_eq!(claim(&bench, id).await.unwrap(), "used");
+        back(8).await;
+        let again = send(&bench, "2").await;
+        assert_eq!(bench.status(again).await, "skipped");
+    }
+
     // The longest time there is does not break anything.
     bench.acme.limit(Throttle::once_per("rare", Duration::MAX));
     let id = send(&bench, "3").await;
@@ -664,21 +681,35 @@ fn quiet_hours_end_at_the_right_moment_whatever_the_clocks_do() {
             "2026-01-10T21:00:00Z",
             Some("2026-01-11T07:00:00Z"),
         ),
+        // What a browser says when it does not know.
+        (
+            night,
+            morning,
+            Some("Etc/Unknown"),
+            "2026-01-10T21:00:00Z",
+            Some("2026-01-11T07:00:00Z"),
+        ),
         // No time at all.
         (night, night, london, "2026-01-10T21:00:00Z", None),
     ] {
-        let hours = QuietHours::new(from, until, zone, Tz::Europe__Paris);
+        let hours = QuietHours::new(from, until, zone, "Europe/Paris").unwrap();
         assert_eq!(hours.end_after(at(now)), end.map(at), "{zone:?} at {now}");
+    }
+    // The product must name a zone that there is.
+    for home in ["", "Mars/Base", "Etc/Unknown"] {
+        assert!(QuietHours::new(night, morning, None, home).is_err());
     }
 }
 
 /// Quiet from an hour ago until `minutes` from now, in this zone.
-fn quiet(bench: &Bench, minutes: i64, zone: Tz) {
+fn quiet(bench: &Bench, minutes: i64, zone: &str) {
     let time = |minutes| {
         let then = Utc::now() + TimeDelta::minutes(minutes);
-        then.with_timezone(&zone).time()
+        let there = TimeZoneDatabase::bundled().get(zone).unwrap();
+        let offset = there.to_offset(Timestamp::from_second(then.timestamp()).unwrap());
+        (then + TimeDelta::seconds(offset.seconds().into())).time()
     };
-    let hours = QuietHours::new(time(-60), time(minutes), Some(zone.name()), Tz::UTC);
+    let hours = QuietHours::new(time(-60), time(minutes), Some(zone), "UTC").unwrap();
     bench.acme.quiet.lock().unwrap().replace(hours);
 }
 
@@ -687,7 +718,7 @@ fn quiet(bench: &Bench, minutes: i64, zone: Tz) {
 async fn quiet_hours_delay_what_is_optional_and_nothing_else() {
     let bench = app_bench().await;
     fresh(&bench).await;
-    quiet(&bench, 60, Tz::Asia__Tokyo);
+    quiet(&bench, 60, "Asia/Tokyo");
     let id = send(&bench, "first").await;
     assert_eq!(
         row(&bench, id).await,
@@ -711,7 +742,7 @@ async fn quiet_hours_delay_what_is_optional_and_nothing_else() {
     bench.delivery.sweep().await.unwrap();
     bench.delivery.send_queued(id).await.unwrap();
     assert_eq!(bench.count(hour).await, 1);
-    quiet(&bench, 60, Tz::America__New_York);
+    quiet(&bench, 60, "America/New_York");
     sweep(&bench).await;
     assert_eq!(bench.status(id).await, "queued");
     assert_eq!(bench.count(hour).await, 1);
@@ -725,7 +756,7 @@ async fn quiet_hours_delay_what_is_optional_and_nothing_else() {
 
     // Everything is asked again after the wait.
     fresh(&bench).await;
-    quiet(&bench, 60, Tz::UTC);
+    quiet(&bench, 60, "UTC");
     let id = send(&bench, "first").await;
     withdraw(&bench, Some(ANN), TO, "offers").await.unwrap();
     bench.acme.quiet.lock().unwrap().take();
@@ -747,7 +778,7 @@ async fn quiet_hours_delay_what_is_optional_and_nothing_else() {
             bench.work().await;
             assert_eq!(bench.status(id).await, "queued");
         }
-        quiet(&bench, 60, Tz::UTC);
+        quiet(&bench, 60, "UTC");
         bench.later().await;
         bench.work().await;
         let ended = (status.to_owned(), Some("quiet_hours".to_owned()));
@@ -759,7 +790,7 @@ async fn quiet_hours_delay_what_is_optional_and_nothing_else() {
 
     // A campaign waits too, and the sweep wakes it.
     fresh(&bench).await;
-    quiet(&bench, 60, Tz::UTC);
+    quiet(&bench, 60, "UTC");
     let (group, part) = (Uuid::from_u128(0x90), [offer(ann())]);
     let _ = committed!(bench, |conn| bench.delivery.queue_group(conn, group, &part)).unwrap();
     bench.work().await;

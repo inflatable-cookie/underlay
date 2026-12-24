@@ -153,7 +153,8 @@ stores. `forget_person` returns two more receipts, at the end, for `InApp` and `
    made from the automation, the event and the person. Give the time the event happened.
 3. In `check`, add the limits to your answer, such as
    `Check::send(address).quiet(hours).throttle(Throttle::once_ever("welcome"))`. `QuietHours`
-   takes the person's time zone and your own, for when theirs is missing or wrong. Name a
+   takes the names of the person's time zone and your own, for when theirs is missing or
+   wrong. It fails if yours is wrong too. Name a
    throttle after what is limited, and never put an address in it. Do not rename one: a new
    name starts again.
 4. For the app, add `Channel::InApp` to the purpose, in a new version of the list with

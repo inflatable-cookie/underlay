@@ -34,7 +34,7 @@ pub struct CodeMessage {
 
 /// When a code or notice is no longer worth sending.
 #[derive(Clone, Copy)]
-enum Ends {
+pub(crate) enum Ends {
     At(DateTime<Utc>),
     /// This long after it is stored, by the database's clock. Ours may be wrong.
     #[cfg_attr(
@@ -56,22 +56,25 @@ impl CodeMessage {
         content: EmailContent,
         ends_at: DateTime<Utc>,
     ) -> Self {
+        Self::ending(purpose, person, address, content, Ends::At(ends_at))
+    }
+
+    pub(crate) fn ending(
+        purpose: impl Into<String>,
+        person: Option<Uuid>,
+        address: EmailAddress,
+        content: EmailContent,
+        ends: Ends,
+    ) -> Self {
         let who = match person {
             Some(person) => Recipient::person(person, Some(address)),
             None => Recipient::contact(address),
         };
         Self {
             sent: Sent::new(purpose, who, Utc::now()),
-            ends: Ends::At(ends_at),
+            ends,
             content,
         }
-    }
-
-    /// One that has no time of its own to end at.
-    #[cfg(feature = "accounts")]
-    pub(crate) fn lasting(mut self, time: TimeDelta) -> Self {
-        self.ends = Ends::In(time);
-        self
     }
 }
 

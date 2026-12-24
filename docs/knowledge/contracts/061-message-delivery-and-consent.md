@@ -1014,7 +1014,8 @@ Service messages and codes take no notice of either.
 **Quiet hours** are two times of day in the recipient's time zone.
 
 - They are worked out from the database's clock. A zone that is missing or that nobody knows
-  is replaced by the product's own, which it must name.
+  is replaced by the product's own, which it must name. If that is no zone either, `check`
+  fails and nothing is sent. The zone data is built in, so servers do not need their own.
 - A message waits until they end and is then checked again from the start. Someone who
   has moved, or said no, in the meantime is treated as they are then.
 - If the end is a time that the clocks skip, they end when the clocks jump. If it comes
@@ -1146,7 +1147,7 @@ pub trait DeliveryProduct: Send + Sync + 'static {
 /// `send(address)`, `show()` in the app, or `skip(reason)`. Then `.quiet(hours)` and
 /// `.throttle(throttle)`, for optional messages.
 pub struct Check { /* .. */ }
-/// `new(from, until, theirs: Option<&str>, home: Tz)`
+/// `new(from, until, theirs: Option<&str>, home: &str)`. An error if `home` is no time zone
 pub struct QuietHours { /* .. */ }
 /// `once_ever(key)` or `once_per(key, time)`
 pub struct Throttle { /* .. */ }

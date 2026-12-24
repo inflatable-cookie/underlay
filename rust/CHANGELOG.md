@@ -129,7 +129,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `throttle`, with `QuietHours` and `Throttle`. `EraseKind` gains `InApp` and `Throttles`, which
   `forget_person` and `export_subject` include. A waiting optional message is skipped as
   `purpose_off` once its purpose is retired or loses its channel. An account notice from
-  `CodeMailer` ends by the database's clock. `chrono-tz` is a new dependency. There is no new
+  `CodeMailer` ends by the database's clock. `jiff` is a new dependency, for time zones. There is no new
   migration. See the
   [adoption steps](../docs/guides/190-upgrade-compatibility.md#automations-and-in-app-messages).
 - **Campaigns, step 4 of message delivery.** `Delivery` gains `queue_group`,

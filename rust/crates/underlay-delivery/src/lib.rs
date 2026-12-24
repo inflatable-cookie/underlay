@@ -52,7 +52,6 @@ mod words;
 pub use accounts::CodeMailer;
 pub use address::{AddressError, CanonicalAddress};
 pub use choices::OldChoice;
-pub use chrono_tz::Tz;
 pub use clicks::{ClickSettings, ClickSettingsError, MessageLinks};
 pub use code::{CodeMessage, CodeOutcome};
 pub use consent::{AgreedBy, ConsentChange, ConsentEntry, WithdrawnBy, Wording, WordingRef};

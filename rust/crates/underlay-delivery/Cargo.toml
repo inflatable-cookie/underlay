@@ -15,7 +15,8 @@ axum = ["dep:axum"]
 async-trait = { workspace = true }
 axum = { workspace = true, features = ["multipart"], optional = true }
 chrono = { workspace = true }
-chrono-tz = "0.10"
+# The zone data is built in, because a slim server image may have none.
+jiff = { version = "1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

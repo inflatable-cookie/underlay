@@ -4,17 +4,17 @@
 
 use std::time::Duration;
 
-use chrono::{DateTime, NaiveTime, TimeDelta, TimeZone, Utc};
-use chrono_tz::Tz;
+use chrono::{DateTime, NaiveTime, Timelike, Utc};
+use jiff::civil;
+use jiff::tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase};
+use jiff::Timestamp;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
-use crate::error::DeliveryResult;
+use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::LiveKeys;
 
-/// Clocks have skipped up to a whole day at once.
-const LONGEST_SKIP_MINUTES: i64 = 24 * 60;
 /// Over 30 years, and still a time Postgres can hold.
 const LONGEST_THROTTLE_SECONDS: f64 = 1e9;
 
@@ -22,9 +22,9 @@ const LONGEST_THROTTLE_SECONDS: f64 = 1e9;
 /// end, and expires if that is too late for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuietHours {
-    from: NaiveTime,
-    until: NaiveTime,
-    zone: Tz,
+    from: civil::Time,
+    until: civil::Time,
+    zone: TimeZone,
 }
 
 impl QuietHours {
@@ -32,41 +32,70 @@ impl QuietHours {
     /// does. Two equal times are no quiet hours at all.
     ///
     /// `theirs` is the recipient's time zone, such as `Europe/Paris`. If it is missing or
-    /// is no such name, `home` is used: the product's own.
-    pub fn new(from: NaiveTime, until: NaiveTime, theirs: Option<&str>, home: Tz) -> Self {
-        Self {
-            from,
-            until,
-            zone: theirs.and_then(|name| name.parse().ok()).unwrap_or(home),
-        }
+    /// is no such name, `home` is used: the product's own. It is an error if that is no
+    /// such name either.
+    pub fn new(
+        from: NaiveTime,
+        until: NaiveTime,
+        theirs: Option<&str>,
+        home: &str,
+    ) -> DeliveryResult<Self> {
+        let zone = theirs
+            .and_then(zone)
+            .or_else(|| zone(home))
+            .ok_or_else(|| DeliveryError::product("the home time zone has no such name"))?;
+        Ok(Self {
+            from: civil_time(from)?,
+            until: civil_time(until)?,
+            zone,
+        })
     }
 
     /// When they end, if it is quiet now.
     pub(crate) fn end_after(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let local = now.with_timezone(&self.zone).naive_local();
+        let now = Timestamp::from_microsecond(now.timestamp_micros()).ok()?;
+        let local = self.zone.to_datetime(now);
         let (today, time) = (local.date(), local.time());
         let crosses = self.from > self.until;
         let day = if crosses && time >= self.from {
-            today.succ_opt()?
+            today.tomorrow().ok()?
         } else if time < self.until && (crosses || time >= self.from) {
             today
         } else {
             return None;
         };
-        let end = day.and_time(self.until);
-        // Clocks that go forward may skip that time, so take the first one after it.
-        // When they go back it comes twice, and the first may have passed.
-        (0..=LONGEST_SKIP_MINUTES).find_map(|later| {
-            let at = self
-                .zone
-                .from_local_datetime(&(end + TimeDelta::minutes(later)));
-            [at.earliest(), at.latest()]
+        let end = self
+            .zone
+            .to_ambiguous_timestamp(day.to_datetime(self.until));
+        let end = if let AmbiguousOffset::Gap { .. } = end.offset() {
+            // Clocks that go forward skip that time, so it is when they do.
+            let before = end.earlier().ok()?;
+            self.zone.following(before).next()?.timestamp()
+        } else {
+            // When they go back it comes twice, and the first may have passed.
+            [end.earlier().ok()?, end.later().ok()?]
                 .into_iter()
-                .flatten()
-                .map(|at| at.with_timezone(&Utc))
-                .find(|at| *at > now)
-        })
+                .find(|end| *end > now)?
+        };
+        DateTime::from_timestamp_micros(end.as_microsecond())
     }
+}
+
+/// The zone data comes with the build, so that every server agrees.
+fn zone(name: &str) -> Option<TimeZone> {
+    let zone = TimeZoneDatabase::bundled().get(name).ok()?;
+    // `Etc/Unknown`, which a browser may report, is a name for not knowing.
+    (!zone.is_unknown()).then_some(zone)
+}
+
+fn civil_time(time: NaiveTime) -> DeliveryResult<civil::Time> {
+    let part = |part: u32| i8::try_from(part).map_err(DeliveryError::product);
+    let (hour, minute, second) = (
+        part(time.hour())?,
+        part(time.minute())?,
+        part(time.second())?,
+    );
+    civil::Time::new(hour, minute, second, 0).map_err(DeliveryError::product)
 }
 
 /// How often one person may be sent something. Every message with the same key counts,
@@ -109,8 +138,8 @@ pub(crate) enum Claimant<'a> {
     Contact(&'a CanonicalAddress),
 }
 
-/// Reserve it for this message. `false` if another message has used it up. Needs the lock of the person, or of the
-/// contact's address.
+/// Reserve it for this message. `false` if another message has used it up. Needs the lock
+/// of the person, or of the contact's address.
 ///
 /// The longer of the time asked for now and the time asked for then counts.
 pub(crate) async fn take(
@@ -150,7 +179,8 @@ pub(crate) async fn take(
     Ok(!used)
 }
 
-/// Reserve it for this message, or start the time of its own reservation again.
+/// Reserve it for this message, or start the time of its own reservation again. That never
+/// makes it shorter.
 pub(crate) async fn reserve(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
@@ -161,7 +191,8 @@ pub(crate) async fn reserve(
     let own = sqlx::query(
         "UPDATE delivery.throttle_claim
          SET reserved_at = clock_timestamp(),
-             ends_at = clock_timestamp() + make_interval(secs => $3)
+             ends_at = CASE WHEN ends_at IS NULL OR $3 IS NULL THEN NULL
+                 ELSE greatest(ends_at, clock_timestamp() + make_interval(secs => $3)) END
          WHERE message_id = $1 AND throttle_key = $2 AND state = 'reserved'",
     )
     .bind(message)

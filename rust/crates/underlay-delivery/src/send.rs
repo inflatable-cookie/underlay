@@ -467,6 +467,8 @@ impl Delivery {
             }
             return Ok(Looked::Done(None));
         };
+        // Before the pause, which may give this message the stream's one test of the minute.
+        // A throttled message would use that up and test nothing.
         if let Some((throttle, who)) = throttle {
             if !take(conn, &keys, who, throttle, id).await? {
                 let (status, reason) = (MessageStatus::Skipped, Some(THROTTLED));
