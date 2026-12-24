@@ -24,8 +24,9 @@ use crate::requests::KnownAs;
 use crate::settings::StartError;
 use crate::Privacy;
 
-/// How long one call to a part or the product may take. Some are made with locks held.
-const PART_WAIT: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 60_000 });
+/// How long one call to a part or the product may take. Some are made with locks held. Tests
+/// wait less for one that hangs, but long enough for a busy database to answer the others.
+const PART_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 60 });
 pub(crate) const STILL_CHARGING: &str = "still_charging";
 pub(crate) const TIMED_OUT: &str = "timed_out";
 

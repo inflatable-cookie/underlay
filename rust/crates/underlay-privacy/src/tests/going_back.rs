@@ -122,14 +122,15 @@ impl Backup {
 
 /// Run it until it opens the door.
 pub(super) async fn restore(office: &Office) {
+    let mut waiting = Vec::new();
     for _ in 0..3 {
-        let restored = office.privacy().restore(BY).await.unwrap();
-        if restored.waiting.is_empty() {
+        waiting = office.privacy().restore(BY).await.unwrap().waiting;
+        if waiting.is_empty() {
             assert!(office.privacy().is_open().await);
             return;
         }
     }
-    panic!("the door stays shut");
+    panic!("the door stays shut: {waiting:?}");
 }
 
 /// Ann is gone, Cat is going, Eve came and went, Dan is held, and none of it is in the
@@ -275,19 +276,25 @@ async fn crash_in_restore(from: usize) {
         number += 1;
         backup.put_back().await;
         office.restart_at(number).await;
-        finished = crash_after(stops, office.privacy().restore(BY))
-            .await
-            .is_some();
-        if !finished {
-            // Whatever is half done, the door is shut. Only the last wait of all, for the
-            // answer to the commit that opens it, finds it open.
-            if !office.privacy().is_open().await {
-                // Another process takes over.
-                office.restart_at(number).await;
-                restore(&office).await;
-            }
-            let waits = "privacy.step WHERE state = 'waiting'";
-            assert_eq!(office.bench().count(waits).await, 0, "{stops}");
+        let restored = crash_after(stops, office.privacy().restore(BY)).await;
+        finished = restored.is_some();
+        let is_open = office.privacy().is_open().await;
+        if let Some(restored) = restored {
+            // A part that was too slow leaves classes that wait, and then the door is shut.
+            let waiting = restored.unwrap().waiting;
+            assert_eq!(is_open, waiting.is_empty(), "{stops}: {waiting:?}");
+        }
+        // Whatever is half done, the door is shut. Only the last wait of all, for the
+        // answer to the commit that opens it, finds it open.
+        if !is_open {
+            // Another process takes over.
+            office.restart_at(number).await;
+            restore(&office).await;
+        }
+        for (.., request) in &requests {
+            let steps = office.steps(*request).await;
+            let waits = steps.iter().any(|(_, state, _)| state == "waiting");
+            assert!(!waits, "{stops}: {steps:?}");
         }
         for (person, who, _) in &requests {
             let note = format!("acme.note WHERE words LIKE '{who}-%'");
