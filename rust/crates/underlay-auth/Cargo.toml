@@ -27,6 +27,13 @@ state-postgres = ["dep:sqlx", "dep:thiserror", "dep:underlay-db"]
 ratelimit = ["dep:dashmap", "dep:thiserror", "dep:tokio", "tokio/rt", "tokio/sync", "tokio/time", "dep:tracing"]
 ratelimit-postgres = ["ratelimit", "dep:sqlx", "dep:underlay-db"]
 
+# A scripted Google, for tests only.
+testing = ["accounts", "tokio/io-util", "tokio/net", "tokio/rt", "tokio/sync"]
+
+[[test]]
+name = "scripted_google"
+required-features = ["testing"]
+
 [dependencies]
 aes-gcm = { workspace = true }
 async-trait = { workspace = true }

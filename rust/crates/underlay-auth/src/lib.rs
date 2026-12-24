@@ -29,6 +29,8 @@ pub mod ratelimit;
 pub mod session;
 #[cfg(feature = "state-postgres")]
 pub mod state_postgres;
+#[cfg(all(feature = "accounts", any(test, feature = "testing")))]
+pub mod testing;
 #[cfg(feature = "totp")]
 pub mod totp;
 #[cfg(feature = "webauthn")]

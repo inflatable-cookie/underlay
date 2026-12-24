@@ -121,7 +121,7 @@ impl GoogleOAuthService {
     }
 
     /// The same client, asking a scripted Google.
-    #[cfg(all(test, feature = "accounts"))]
+    #[cfg(all(feature = "accounts", any(test, feature = "testing")))]
     pub(crate) fn asking(mut self, google: &str, timeout: std::time::Duration) -> Self {
         self.token_url = Url::parse(&format!("{google}/token")).unwrap();
         self.userinfo_url = Url::parse(&format!("{google}/userinfo")).unwrap();

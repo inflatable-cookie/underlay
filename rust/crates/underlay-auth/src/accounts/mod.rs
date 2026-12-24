@@ -158,8 +158,8 @@ mod security_race_tests;
 mod factor_setup_tests;
 
 #[cfg(all(test, feature = "state-postgres"))]
-#[path = "tests/google_script.rs"]
-mod google_script;
+#[path = "tests/google_support.rs"]
+mod google_support;
 
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/google_tests.rs"]
