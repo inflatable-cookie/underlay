@@ -129,6 +129,12 @@ impl ScriptedStripe {
         locked(&self.script).plays.insert(path.to_owned(), play);
     }
 
+    /// Go back to answering it.
+    #[cfg(test)]
+    pub(crate) fn allow(&self, path: &str) {
+        locked(&self.script).plays.remove(path);
+    }
+
     /// Give the account another key.
     #[cfg(test)]
     pub(crate) fn add_key(&self, key: &str) {

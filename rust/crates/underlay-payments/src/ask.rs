@@ -151,7 +151,10 @@ impl Payments {
         let mut same = None;
         let mut differs = Vec::new();
         for (id, row) in rows.iter().filter(|(_, row)| row.is_live()) {
+            // Nobody may be asked for one whose person was deleted, so a guest
+            // does not get it either.
             let is_same = row.account_id == live.id
+                && row.erasure.is_none()
                 && row.view.person == new.person
                 && row.view.expected.as_ref() == Some(&new.amount)
                 && (row.asks_again || !new.asks_again);
