@@ -1,6 +1,6 @@
 # Contract: Payment Event Intake
 
-Status: decided 2026-12-23. Steps 1 to 3 of the [build steps](#build-steps) are built.
+Status: decided 2026-12-23. Steps 1 to 4 of the [build steps](#build-steps) are built.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -123,7 +123,7 @@ product without subscriptions has neither.
 | `proved_secrets` | `BYTEA[]` | No | Default empty. SHA-256 of each signing secret [proved](#receive-and-verify) to belong to this account |
 | `caught_up_to` | time | No | Everything before this has been [caught up](#catch-up). Set when the row is made. Only catch-up moves it |
 | `restore_number` | `INTEGER` | No | Default 0. The last [restore](#restore-a-backup) this account was released from |
-| `held_since`, `held_reason` | time, `TEXT` | Yes | Set when catch-up finds a [missing event](#catch-up) |
+| `held_since`, `held_reason` | time, `TEXT` | Yes | Set when catch-up finds a [missing event](#missing-events) or a [lost row](#left-over). Anything found before `held_since` does not keep the hold on |
 | `retired_at` | time | Yes | Set on purpose when an account is no longer used. Refused while it has a live payment or a subscription that is not final, unless staff give a reason, for an account Stripe has closed. That ends them here |
 
 Unique: `(provider_account_id, mode)`, because the two modes of one account may share an
@@ -147,7 +147,7 @@ Grows by: another account is another row.
 | `id`, `account_id` | `UUID` | No | `id` is the primary key |
 | `event_id`, `kind` | `TEXT` | No | As Stripe sent them |
 | `object_id` | `TEXT` | Yes | The object the event is about. Null for unsupported kinds, because it may name a customer |
-| `source` | `TEXT` | No | `webhook`, `catch_up`, or `restore` for one found while [held after a restore](#restore-a-backup) |
+| `source` | `TEXT` | No | `webhook`, `catch_up`, or `restore` for one found while [held after a restore](#restore-a-backup). Catch-up also puts its own word on one that [set the hold](#missing-events) |
 | `status` | `TEXT` | No | `received`, `applied`, `ignored` or `stuck` |
 | `settled_at` | time | Yes | Set when our rows include the event |
 | `reason` | `TEXT` | Yes | A short fixed word |
@@ -338,7 +338,7 @@ and `attention` holds `earlier_unpaid` if one of the others is not kept in full.
 | Older, and paid or refunded, for a plan they have left | No |
 | A plan change that Stripe has not made: it [waits to be paid](https://docs.stripe.com/billing/subscriptions/pending-updates), or is void and the plan is not in the period it was for | No, not even as the latest. `latest_payment` is the one before it |
 | A void invoice that staff made by hand | No |
-| A void renewal, or a void change that was made | As unpaid, unless a paid invoice that is not for a change covers the same period. A void change for part of a period looks the same as one never made |
+| A void renewal, or a void change that was made | As unpaid, unless a paid invoice that is not for a change covers the same period. For a void change, that invoice was not made before it: a renewal paid first does not pay for a later move. A void change for part of a period looks the same as one never made |
 
 `is_paid_up()` is true when the latest payment is kept in full, `earlier_unpaid` is not set, and the
 status is not `paused` or unknown. An `active` or `trialing` one that Stripe has made no invoice for
@@ -587,8 +587,8 @@ Take locks in this order, and skip what a call does not need:
   transaction.
 - Row locks are `FOR NO KEY UPDATE`. Only read committed is allowed; anything else is refused
   with `payments.wrong_isolation`. A wait is limited to 5 seconds.
-- `payment.account` is locked only by start-up, catch-up and lifting a hold, before any
-  payment.
+- `payment.account` is locked only by start-up, catch-up and lifting a hold, before any event
+  or payment. Nothing that holds one of those waits for an account.
 - If Postgres stops a flow to break a deadlock, a job tries again from a new read. A product's
   own transaction gets the error and runs the whole of it again.
 
@@ -863,7 +863,8 @@ report, so running one twice does no harm. The product decides who may use them.
 
 ### Catch up
 
-Runs every hour, at start-up and after a restore.
+Runs every hour, at each start and after a restore. `sweep_task` starts the hourly one, so there
+is no second schedule to forget.
 
 1. Note the time as `until`. List Stripe's events from one hour before `caught_up_to` up to
    `until`. A list takes [at most 20 kinds](https://docs.stripe.com/api/events/list), so there
@@ -871,18 +872,25 @@ Runs every hour, at start-up and after a restore.
 2. Insert each event as `received`, a page at a time. Ones we have are skipped. If a
    [missing event](#missing-events) sets the hold, it does so in this same transaction, so a crash
    cannot lose it.
-3. List what was made at Stripe in the same time. Link anything that carries our ID to its
-   payment, so it counts as [asked for](#words-used-here) even if the ask was forgotten. Store
-   anything with [a lost row](#left-over), which sets the hold too, in the same transaction.
+3. List what was made at Stripe in the same time. Anything that carries our ID and is not linked
+   to its row is stored as an event of our own, such as `checkout.session.unseen`. Reading it
+   links the object, so its payment counts as [asked for](#words-used-here). If the row does not
+   remember asking, or [there is no row](#left-over), it sets the hold in the same transaction.
 4. When **every** list in 2 and 3 has reached its last page, move `caught_up_to` to `until`.
 5. If the hold is set, run again as soon as the events are settled, not an hour later.
+
+**A run is a chain of short jobs.** Each reads for about 20 seconds, then queues the next with
+how far it got. They have a lower priority than every other payment job, so live events go first
+even with one worker and a slow Stripe. The marker moves in the last one. If the chain is lost,
+the sweep starts a new run from `caught_up_to`.
 
 Stripe [lists newest first](https://docs.stripe.com/api/pagination). That does not matter,
 because the marker moves only at the end and nothing depends on event order.
 
 | | |
 | --- | --- |
-| Gap over 29 days | Stripe [keeps events for 30 days](https://docs.stripe.com/api/events/list). So it reads objects instead: every checkout, invoice, payment intent, refund, dispute and subscription made since; every live payment; every payment with an invoice; every dispute that was not won, since a lost one or a closed inquiry can change again; every subscription that is not final; and every payment with a pending refund, or one made in the 60 days before the gap, since a bank can still return it |
+| Gap over 29 days | Stripe [keeps events for 30 days](https://docs.stripe.com/api/events/list). So it reads objects instead: every checkout, invoice, payment intent, refund, dispute and subscription made since; every live payment; every payment with an invoice; every dispute that was not won, since a lost one or a closed inquiry can change again; every subscription that is not final; and every payment with a pending refund, or one made in the 60 days before the gap, since a bank can still return it. Each is stored as an event of our own, so it is tried again, and staff are told if it cannot be read. All of them set the hold. It alerts |
+| Fails, and the marker is over 2 hours old | Alerts, at most once an hour. The account is already [held](#holding) |
 | Refusals | `payments.account_unchecked` until the start-up check passes |
 | Crash | Starts again from `caught_up_to`. Events already stored are skipped |
 
@@ -896,7 +904,7 @@ still on its way, or the database lost rows. Underlay cannot tell which, so:
 | Began while [an old marker](#holding) already held the account, as after every start | Whatever its age. So does one already stored but not yet settled, which may have arrived just before the run |
 | Any other | If it is over an hour old. It also alerts |
 
-One older than the account row never does. Without the first row, a backup from minutes ago
+What [staff accepted](#left-over) does not set it again. One older than the account row never does. Without the first row, a backup from minutes ago
 could be restored, its events stored but not yet read, and a paid order asked for again.
 Stripe's own delivery mark [covers every
 endpoint](https://docs.stripe.com/webhooks/process-undelivered-events), so it does not
@@ -911,7 +919,7 @@ twice. Events are still received and applied. It is held when any of these is tr
 | --- | --- |
 | The restore number in settings differs from the account's `restore_number` | Staff, with `lift_hold`, after [a restore](#restore-a-backup) |
 | `held_since` is set, because catch-up found a missing event or a new `lost_row` | Itself, when a whole catch-up run has finished since and nothing is [left over](#left-over). Usually minutes. Or staff |
-| From step 4: the marker is old. `caught_up_to` is earlier than this process's start, or over 2 hours old | The next catch-up that finishes. If that run found something, the hold above is already set, so there is no gap between the two. After a normal start this takes seconds |
+| The marker is old. `caught_up_to` is earlier than this process's start, or over 2 hours old | The next catch-up that finishes, never staff: `lift_hold` refuses with `payments.catch_up_first`. If that run found something, the hold above is already set, so there is no gap between the two. After a normal start this takes seconds |
 
 The last one covers a backup restored without telling anyone. Its marker is from before the
 restore, so nothing is asked for until catch-up has looked, and what it finds sets the hold
@@ -919,12 +927,13 @@ above until it is read. A database is never swapped under a running process.
 
 #### Left over
 
-Catch-up reports, for each account:
+`left_over` reports, for each account:
 
 - events it added, or that set the hold, that are not settled
 - payments and subscriptions flagged `lost_row`: Stripe has them with our ID, but the row was
   lost. An open checkout sends no event, so each run also lists what was made at Stripe, and
-  stores these as unmatched before the marker moves. The product closes an open one, and
+  the hold is on until these are stored as unmatched. A subscription with only an open checkout
+  gets its lost ID back, so what the checkout makes is not a second one. The product closes an open one, and
   staff match one that is paid or on its way. Otherwise the record would look unpaid and be asked
   for again. One that ended with no money taken no longer counts
 
@@ -935,9 +944,9 @@ still ask was stopped. Lifting a hold writes that to `asked_at` wherever it is n
 from the last 20 hours is then asked for with the same keys, so Stripe returns the same
 checkout. An older one must look first.
 
-A hold that lifts by itself waits only for what its own runs found, so something staff once
-accepted does not block every later one. `lift_hold` needs a reason if anything is left over, and
-writes an audit row.
+A hold that lifts by itself waits only for what its own runs found. Lifting one accepts everything
+found before, so that blocks no later one, nor the next start. `lift_hold` needs a reason and
+writes an audit row, which is how later runs know.
 
 ### Restore a backup
 
@@ -961,7 +970,7 @@ It never lifts by itself after a restore, because only the product knows that st
 
 **Hooks** say why they were called. `Restore` means a receipt may have gone out before, so the
 product puts access right without sending one. Every call says so while the restore numbers
-differ. `CatchUp` is an ordinary missed event, and its receipt still needs sending.
+differ, and so does one for an event found then, even after the hold is lifted. `CatchUp` is an ordinary missed event, and its receipt still needs sending.
 
 Refunds need no special care: the read brings back every one. A product that sends refunds
 itself calls `refresh` first and gives each an idempotency key from its own saved refund row.
@@ -1010,7 +1019,7 @@ pub trait PaymentProduct: Send + Sync + 'static {
 
 pub struct PaymentChange {
     pub now: PaymentView,
-    pub why: Why, // Event | Restore | Support, and CatchUp from step 4
+    pub why: Why, // Event | CatchUp | Restore | Support
 }
 
 pub enum Told { Done, Flag(&'static str) }
@@ -1231,14 +1240,14 @@ then, tests that rest on the description have `published_description` in their n
 | 1. Receive (built) | `underlay-payments` with base tables, types and schema check. Signature, account and mode checks, start-up checks, proving a secret, event store and staff list | The migration, the receive route, the live-account guard | Its signature code, test signer and key checks |
 | 2. Payments (built) | Locks, read ticket, apply, retry, give up, replay. Payments, refunds, disputes. `expect` to `cancel_expected`. The hold for a restore, lifted by staff. `forget_person`, export | The calls in [Ask](#ask), the payment hook, `person_active`, and the restore number | Its handling of payment, invoice, refund and dispute events |
 | 3. Subscriptions (built) | The `subscriptions` feature, with its erasure and export | The subscription hook. Skipped by a product without them | Its subscription handling |
-| 4. Catch up | Hourly catch-up, long-gap read, what is left over, and the holds for a missing event and an old marker | The schedule, and the restore runbook | Its own sync or repair jobs for payment state |
+| 4. Catch up (built) | Hourly catch-up, long-gap read, what is left over, and the holds for a missing event and an old marker | The restore runbook, and `Why::CatchUp` | Its own sync or repair jobs for payment state |
 | 5. Clean up | Clean-up of old events and payments | The keep period | Redundant housekeeping jobs |
 
 Notes:
 
-- **Step 4** only adds events and reads, so it has one build. Way back: turn off the
-  schedule and go back to the step 3 build, which has no hold for an old marker. A held account
-  must be released first.
+- **Step 4** only adds events and reads, so it has one build. Way back: go back to
+  the step 3 build, which has no hold for an old marker and leaves the catch-up jobs alone. A held
+  account must be released first.
 - **Step 5** needs [Review B](#security-review) closed.
 - A record never ships without its clearing and export.
 - The product without subscriptions adopts each step first.

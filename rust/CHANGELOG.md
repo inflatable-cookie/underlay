@@ -123,7 +123,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - **Payment events and subscriptions (additive to the last release).**
   `underlay-payments` verifies and queues Stripe events and applies the current Stripe state
   through `PaymentProduct`. It provides the payment asking flow, Stripe ID lookup, refunds,
-  disputes, support actions, the restore hold, erasure and export. The optional
+  disputes, support actions, the restore hold, erasure and export. It asks Stripe every hour, and
+  at each start, for events that never arrived, and holds the account while something may be
+  missing. The optional
   `subscriptions` feature adds the subscription migration and hook.
   `underlay-core` adds the `secret` feature, `underlay-db` adds `RestoreNumber`, and
   `underlay-privacy` adds `payments_with_subscriptions`. Leave Checkout recovery links off.

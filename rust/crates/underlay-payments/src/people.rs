@@ -7,7 +7,7 @@ use underlay_db::ask_before_delete;
 use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
-use crate::rows::{self, Lock, HAS_SUBSCRIPTIONS};
+use crate::rows::{self, Lock};
 use crate::subscriptions;
 use crate::view::{PaymentId, PaymentView};
 #[cfg(feature = "subscriptions")]
@@ -111,12 +111,9 @@ impl Payments {
         person: Uuid,
     ) -> PaymentResult<ErasureReceipt> {
         locks::person(conn, person).await?;
-        // If the feature was turned off, its rows are still there to clear.
-        let has_table = HAS_SUBSCRIPTIONS
-            || sqlx::query_scalar("SELECT to_regclass('payment.subscription') IS NOT NULL")
-                .fetch_one(&mut *conn)
-                .await?;
-        if HAS_SUBSCRIPTIONS {
+        // If the feature was turned off, one could still charge.
+        let has_table = rows::has_subscription_table(conn).await?;
+        if has_table {
             let ids: Vec<Uuid> =
                 sqlx::query_scalar("SELECT id FROM payment.subscription WHERE person_id = $1")
                     .bind(person)

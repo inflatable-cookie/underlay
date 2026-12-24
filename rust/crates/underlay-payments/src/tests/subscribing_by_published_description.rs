@@ -336,6 +336,11 @@ async fn after_a_restore_nobody_is_offered_one_until_staff_say_so() {
     shop.stripe.put(bob.checkout());
     let settings = restored(shop.settings());
     shop.restart_with(settings).await;
+    let early = (shop.payments)
+        .lift_hold(&main_account(), staff(), "in a hurry")
+        .await;
+    assert_eq!(code(early), "payments.catch_up_first");
+    shop.run_jobs().await;
     let id = bob.id.unwrap();
     for refused in [
         code(shop.payments.may_ask_subscription(id).await),

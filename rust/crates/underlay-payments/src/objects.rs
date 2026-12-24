@@ -89,6 +89,7 @@ pub(crate) struct Session {
     pub livemode: bool,
     pub mode: String,
     pub status: String,
+    pub created: Time,
     payment_status: String,
     pub currency: Option<Currency>,
     pub payment_intent: Option<Id>,
@@ -639,6 +640,9 @@ listed!(
 #[derive(Debug, Deserialize)]
 pub(crate) struct Carrier {
     pub id: Id,
+    pub created: Time,
+    /// Only a checkout has one.
+    pub mode: Option<String>,
     pub metadata: Option<Metadata>,
 }
 

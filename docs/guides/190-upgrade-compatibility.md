@@ -131,9 +131,11 @@ and rebuild your disposable database. A live-system move needs its own design.
 2. Implement `PaymentProduct`. Set access from the current view using `kept()`, so a
    refund or dispute counts even if the payment is settled. The callback can be called
    again with the same facts. For `Why::Restore`, put access right without sending a receipt.
+   For `Why::CatchUp`, do all that you do for `Why::Event`.
 3. Put the product in `PaymentSettings::product`. Call `Payments::start` before serving
    requests or starting workers. Give it an audit table and an `AlertSink` that reaches
-   staff. Register the job handlers in every worker and schedule `sweep_task()`.
+   staff. Register the job handlers in every worker and schedule `sweep_task()`. It also starts the
+   hourly [catch-up](#catching-up-on-missed-events). Without it, nobody can be asked to pay after two hours.
 4. Pass the Stripe signature header and the exact body to `receive`, or mount
    `receive_request` with the `axum` feature. Answer 200 after the event and its job are
    stored. Keep the body out of logs and storage.
@@ -145,14 +147,48 @@ and rebuild your disposable database. A live-system move needs its own design.
    An event about an unrecognised payment still gets recorded. Staff can review its
    unmatched flag and use `match_record` when they know which record it belongs to.
 7. Call `forget_person` in the deletion transaction and include `export_person` in your
-   export. After a restore, raise the same restore number used by Delivery before
-   starting any process. Reconcile payments before lifting the hold.
+   export. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
 
 Keep test payments in Stripe's test mode until the relevant cases pass the
 [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate).
 Use the `testing` feature's `ScriptedStripe` and `EventSigner` in tests.
 Check with `effigy rust:test:db -- -p underlay-payments`. To test without subscriptions,
 run `oxide test -p underlay-payments --no-default-features --lib --tests -- --ignored --test-threads=1`.
+
+### Catching up on missed events
+
+Every hour and at each start, the payment jobs ask Stripe for what never arrived. There is no
+migration and nothing more to schedule. If you already run an earlier build:
+
+1. Handle `Why::CatchUp`, and `payments.held` from every call that asks for money. Say that
+   payment will be back in a moment.
+2. Expect a short hold after **every** start, until the first run finishes. It takes seconds,
+   but it needs a worker, so start the workers with the web processes.
+3. Expect a longer hold after the first start with this build. The marker is as old as the account's
+   row. If that is over 29 days, everything made at Stripe since is read again. Do it at a quiet time.
+4. A restricted key needs read access for events, checkouts, invoices, payment intents, refunds,
+   disputes and, if you use them, subscriptions.
+5. Send `payments.events_missed`, `payments.long_gap` and `payments.catch_up_late` to staff. All
+   three mean that nobody can pay for now.
+6. Show staff `left_over`. A hold lifts by itself once that is empty. If something in it can never
+   be read, staff look at it in Stripe and call `lift_hold`.
+7. With `subscriptions` turned off again, a live subscription still stops `forget_person` and
+   `retire_account`. Cancel it at Stripe, and turn the feature on to record that.
+
+To go back, release any held account, then run the earlier build.
+
+### Restoring a backup of payments
+
+1. Stop every process. Restore the database.
+2. Raise the restore number, the same one that Delivery uses, and start again. The account is held.
+3. Wait until `left_over` says `is_caught_up` and lists no `events`.
+4. Run the deletions made since the backup again.
+5. Clear what `left_over` still lists. Match each payment or subscription that was paid with
+   `match_record` or `match_subscription`. Expire each open checkout at Stripe.
+6. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
+
+If you forget to raise the number, the account is still held until everything is read, but receipts
+may go out twice.
 
 ### Subscriptions
 

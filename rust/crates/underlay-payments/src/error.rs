@@ -55,6 +55,8 @@ pub enum PaymentError {
     Invalid(&'static str),
     #[error("payments.held: nobody may be asked to pay while the account is held")]
     Held,
+    #[error("payments.catch_up_first: let catch-up finish before lifting the hold")]
+    CatchUpFirst,
     #[error("payments.expected_differs: a different payment for this record may still be paid")]
     ExpectedDiffers,
     #[error("payments.already_paid: this record is already paid")]
@@ -122,6 +124,7 @@ impl PaymentError {
             Self::SubscriptionLive => "payments.subscription_live",
             Self::Invalid(_) => "payments.invalid",
             Self::Held => "payments.held",
+            Self::CatchUpFirst => "payments.catch_up_first",
             Self::ExpectedDiffers => "payments.expected_differs",
             Self::AlreadyPaid => "payments.already_paid",
             Self::Processing => "payments.processing",

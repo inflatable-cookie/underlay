@@ -12,12 +12,17 @@
 //! true, so late, repeated and reordered events end the same way.
 //!
 //! The `subscriptions` feature adds subscriptions, and needs
-//! `SUBSCRIPTION_TABLES_SQL` copied too. Catching up on missed events and
-//! clean-up are later steps. See
+//! `SUBSCRIPTION_TABLES_SQL` copied too.
+//!
+//! Every hour, and at each start, the same jobs ask Stripe for anything that
+//! never arrived. Nobody is asked to pay while something may be missing, so
+//! [`Payments::is_held`] is true for a moment after each start. Clean-up is a
+//! later step. See
 //! [contract 062](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/062-payment-event-intake.md).
 
 mod alerts;
 mod ask;
+mod catch_up;
 mod error;
 mod event;
 mod figures;
@@ -51,6 +56,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use underlay_db::audit::AuditTable;
 use underlay_db::DeleteGuard;
@@ -58,6 +64,7 @@ use uuid::Uuid;
 
 pub use alerts::{AlertSink, PaymentAlert, PaymentProblem};
 pub use ask::{AskKey, Asked, ExpectedPayment, PAYMENT_ID_METADATA};
+pub use catch_up::LeftOver;
 pub use error::{DatabaseError, HookError, PaymentError, PaymentResult, PaymentSetupError};
 pub use event::MAX_EVENT_BYTES;
 pub use jobs::sweep_task;
@@ -108,6 +115,8 @@ struct Inner {
     audit: AuditTable,
     delete_guard: Option<Arc<dyn DeleteGuard>>,
     alerts: Arc<dyn AlertSink>,
+    /// When this process started, by the database's clock.
+    started: DateTime<Utc>,
 }
 
 /// One account in use, with what Stripe said it is.
