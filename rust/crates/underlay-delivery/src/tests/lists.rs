@@ -306,6 +306,33 @@ async fn a_deletion_finds_everyone_on_a_list_however_they_meet() {
     bench.done().await;
 }
 
+/// They share the list lock until each commits, whoever is on them.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn two_groups_handed_over_at_once_take_turns_or_answer_busy() {
+    let bench = open_bench().await;
+    let (message, who) = (news(), readers(2));
+    let next = Uuid::from_u128(0x91);
+    let hand_over = || queue_by(&bench, &bench.delivery, next, &message, &who[..1]);
+    let mut tx = bench.pool().begin().await.unwrap();
+    let first = bench
+        .delivery
+        .queue_group(&mut tx, GROUP, &message, &who[1..]);
+    assert_eq!(first.await.unwrap().queued, 1);
+    let refused = hand_over().await;
+    assert!(matches!(refused, Err(DeliveryError::Busy)));
+    assert_eq!(bench.count("delivery.message").await, 0, "nothing is saved");
+    let commit = async {
+        until_waiting(&bench).await;
+        tx.commit().await.unwrap();
+    };
+    let (second, ()) = tokio::join!(hand_over(), commit);
+    assert_eq!(second.unwrap().queued, 1);
+    bench.work().await;
+    assert_eq!(bench.provider.sent(), 2);
+    bench.done().await;
+}
+
 /// An address given with no time marks no row, so whatever ends the entry must clear it.
 #[tokio::test]
 #[ignore = "requires Postgres"]

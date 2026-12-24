@@ -167,6 +167,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   The `accounts` feature adds `CodeMailer` and `axum` adds RFC 8058 one-click unsubscribe.
   `underlay-email` adds checked streams, a Postmark adapter and provider event adapters.
   See the [adoption guide](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery).
+  Its sweep recovers its own jobs when a worker is killed. A schedule of your own for
+  `delivery.sweep` must allow overlap. An entry on a campaign's list that ends because its contact
+  was deleted no longer keeps or returns their address.
 - **Payment events and subscriptions (additive to the last release).**
   `underlay-payments` verifies and queues Stripe events and applies the current Stripe state
   through `PaymentProduct`. It provides the payment asking flow, Stripe ID lookup, refunds,

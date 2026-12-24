@@ -479,7 +479,9 @@ each other for good. Take locks in this order, and skip what a call does not nee
   lock**. `start_erasure` takes that lock too, shared, before it looks for rows. So an erasure
   either finds the new rows, or has committed before `queue_group` looks for erasures. The
   lock is held until the product commits, so `queue_group` is the only call here in its
-  transaction and comes last in it. An erasure that meets it waits that long.
+  transaction and comes last in it. An erasure that meets it waits that long. So does the
+  hand-over of any other group. Either answers `busy` if that takes over 5 seconds, and
+  nothing is saved, so the product runs it again.
 - **Queueing a list** in parts locks only the rows it moves, and skips any that are locked.
   An erasure or a cancel finds an entry whether it is `listed` or `queued`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
@@ -696,8 +698,8 @@ answers in a row are `try_later` or `unknown`. One or two may be a single mailbo
 `unknown` is final, so without this a provider in trouble would use up the whole group. Its successor waits
 as long as the provider asked, or 30 seconds, and never more than a minute. If nothing it tried
 could be sent, and nothing was queued, it queues no successor. The sweep makes a job for any group
-that has a due or `listed` message and no job, so a lost one costs about a minute. If its worker died in the middle, it
-costs up to six, because only then is it known not to be running.
+that has a due or `listed` message and no job, so a lost one costs about a minute. If its worker
+[was killed](#when-a-worker-is-killed), it costs up to six.
 
 **Whose clock.** Everything that is due, expires or is compared with a stop uses the
 database's clock, including when a job may be claimed. Click links end by the server's
@@ -850,6 +852,27 @@ attempt stays unknown.
 A code can be repeated only from memory, before `ends_at`. The person sees "we
 couldn't confirm your email was sent" where contract 030 allows that, and can ask
 again.
+
+### When a worker is killed
+
+Its job stays `claimed` or `running`, and nothing else would replace it. So each sweep first closes
+any `delivery.*` job that has had no sign of life for 5 minutes. A worker stops a job of ours after
+two and a half, so by then it is gone. The same sweep then makes new jobs for what is left.
+
+| Killed | What happens |
+| --- | --- |
+| `delivery.send`, before the attempt is written | The message is still `queued`, and goes up to six minutes late |
+| `delivery.send`, after it | The attempt is open. When its lease ends it is an [uncertain outcome](#uncertain-outcome), and is not sent again |
+| `delivery.group` | The message in hand is as above. The rest wait, `listed` or `queued`, for the group's next job |
+| `delivery.sweep` | It may overlap itself, so the next one starts on time. What it had closed stays closed |
+| The process sending a code | Nothing sends it again. The sweep closes its row once it expires, and the person asks for another |
+
+A killed test of a paused stream is closed too, so the next test can go. A worker that was only slow
+may come back: the row locks and the open attempt keep a message from going twice. Two sweeps at once
+do no harm.
+
+**The product does nothing more** than run the scheduler and a worker. If it makes its own schedule
+for `delivery.sweep`, that must allow overlap. Its own recovery of stalled jobs does no harm.
 
 ### Provider event
 
@@ -1035,7 +1058,8 @@ a deletion before it is queued.
   holds up no other.
 - **Ending without being queued.** An entry past `expires_at` becomes `expired`. A
   contact's becomes `cancelled`, reason `erased`, if an erasure was given the address since
-  the list was saved, even with no time.
+  the list was saved, even with no time. It then joins that erasure and is cleared, and so it is
+  if a cancel or a restore release ends it instead. Nobody is told the address again.
 - **Left out from the start.** An erased person's row is stored already cleared, in their
   erasure. An unusable address is `skipped`, reason `address_unusable`, and is not stored,
   because no deletion could find an address that has no hash. For a contact, the row then
@@ -1638,6 +1662,11 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - a group cancelled between two parts of its queueing, against a part, and during a call
   that ends in `try_later`
 - a worker killed after a list is saved and between two parts: everyone gets one
+- a worker killed in each kind of job, a killed test of a paused stream, a killed sweep under
+  the scheduler, and a slow worker that comes back
+- two groups handed over at once
+- a contact deleted with no time given, however their entry ends: no row, callback or list
+  names them
 - a list being saved against an erasure, in both orders, for an account and a contact, and a
   part against an erasure
 - a code to someone on a list of 20,000 while it is being saved

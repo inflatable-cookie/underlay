@@ -275,13 +275,14 @@ impl Delivery {
     /// what address, is checked again just before each message goes.
     ///
     /// Make it the only call here in its transaction, and commit soon after it. Until then a
-    /// deletion of anyone waits. Nobody's code does.
+    /// deletion of anyone waits, and so does handing over any other group. Nobody's code does.
     ///
     /// # Errors
     ///
     /// Nothing was saved. `GroupCancelled`: it was cancelled first. `Expired`: the
     /// campaign started over 30 days ago or before a restore, or its end has passed.
-    /// `Busy`: a deletion took too long, so hand it over again.
+    /// `Busy`: a deletion or another group's list took over 5 seconds to commit, so hand it
+    /// over again.
     pub async fn queue_group(
         &self,
         conn: &mut PgConnection,

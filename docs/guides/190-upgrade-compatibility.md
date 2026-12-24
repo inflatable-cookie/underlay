@@ -52,7 +52,9 @@ and rebuild your disposable database. A live-system move needs its own design.
 3. Implement `DeliveryProduct` with a versioned purpose list, `has_template`, `render`
    and `check`. Give a message the same rendered content on every attempt. Call
    `Delivery::start` with the streams, keys and `SendSettings` before starting workers.
-4. Call `register_jobs` in each worker and schedule `sweep_task()`. Call `queue` in the
+4. Call `register_jobs` in each worker and schedule `sweep_task()`. It also [recovers our
+   jobs](../knowledge/contracts/061-message-delivery-and-consent.md#when-a-worker-is-killed) when a
+   worker is killed. A schedule of your own for it must allow overlap. Call `queue` in the
    transaction for the change being reported. Send codes through `CodeMailer` for
    `underlay_auth::accounts`, or call `send_code` after commit. Never retry a code on
    your own after `Unknown`.
@@ -128,7 +130,8 @@ Give `MailStreams::start` an optional stream, and set `SendSettings::unsubscribe
 2. Choose the audience and call `queue_group` once, with the campaign's ID, a `GroupMessage`
    and everyone, in the transaction that marks the campaign as started. Tens of thousands are
    fine. Make it the last step and the only delivery call there, and commit at once: a
-   deletion waits until you do, though a code does not. Underlay keeps the list and queues
+   deletion waits until you do, and so does handing over any other campaign, though a code does
+   not. Either may answer `Busy` after 5 seconds. Nothing was saved, so run it again. Underlay keeps the list and queues
    it, so after the commit you need nothing more. Repeating it is safe and adds nobody. On
    `GroupCancelled`, stop.
 3. In `check`, answer with an address the person has proved, or skip. Consent and stops are
