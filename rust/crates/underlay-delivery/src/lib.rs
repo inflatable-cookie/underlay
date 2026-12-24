@@ -75,7 +75,6 @@ pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
 pub use recover::{RecoveredStops, UnreadStops};
 pub use restore::RestoreRelease;
-pub use retention::retention_rules;
 pub use schema::{
     check_schema, SchemaCheckError, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL,
     DELIVERY_TABLES_SQL,

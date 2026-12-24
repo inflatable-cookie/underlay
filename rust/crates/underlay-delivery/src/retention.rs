@@ -6,14 +6,22 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Days, Utc};
 use sqlx::{AssertSqlSafe, PgConnection};
-use underlay_privacy::{Held, OldRows, RemoveOld};
+use underlay_privacy::{parts, Held, OldRows, Period, PrivacySettings, RemoveOld, Tables};
 use uuid::Uuid;
 
 use crate::locks::lock_keys_shared;
+use crate::SendSettings;
 
-/// Register these rules in `PrivacySettings::own_code`. Use the same
-/// `history_days` for `parts::messages` and `SendSettings`.
-pub fn retention_rules(history_days: u32) -> BTreeMap<&'static str, Arc<dyn RemoveOld>> {
+impl SendSettings {
+    /// Add delivery's rules to the shared privacy schedule and return the part to
+    /// add to the privacy register. Both use this app's message history period.
+    pub fn privacy_retention(&self, privacy: &mut PrivacySettings) -> Tables {
+        privacy.own_code.extend(retention_rules(self.history_days));
+        parts::messages(Period::Days(self.history_days))
+    }
+}
+
+pub(crate) fn retention_rules(history_days: u32) -> BTreeMap<&'static str, Arc<dyn RemoveOld>> {
     [
         ("delivery.messages", &[CLICK, EMAIL, EVENT][..]),
         ("delivery.in_app", &[IN_APP][..]),
@@ -61,7 +69,7 @@ const EMAIL: Rule = Rule {
                AND NOT EXISTS (SELECT FROM delivery.throttle_claim t WHERE t.message_id = r.id
                    AND t.state = 'reserved')
                AND NOT EXISTS (SELECT FROM delivery.click c WHERE c.message_id = r.id
-                   AND coalesce(c.expires_at, r.created_at + interval '365 days') >= $2)
+                   AND coalesce(c.expires_at, r.created_at + interval '8760 hours') >= $2)
                AND (r.erasure_id IS NULL OR r.forgotten_at IS NOT NULL) AS due
            FROM delivery.message r WHERE r.channel = 'email'",
     join_for_lock: "",
@@ -87,7 +95,7 @@ const EVENT: Rule = Rule {
 const CLICK: Rule = Rule {
     table: "click",
     rows: "SELECT r.id, m.person_id,
-               coalesce(r.expires_at, m.created_at + interval '365 days') < $2 AND m.erasure_id IS NULL AS due
+               coalesce(r.expires_at, m.created_at + interval '8760 hours') < $2 AND m.erasure_id IS NULL AS due
            FROM delivery.click r JOIN delivery.message m ON m.id = r.message_id
            WHERE m.channel = 'email'",
     join_for_lock: "JOIN delivery.message m ON m.id = r.message_id",

@@ -85,12 +85,11 @@ Check with `effigy rust:test:db -- -p underlay-delivery`.
 Breaking in the next minor release. Apply migration 0004 (`DELIVERY_RETENTION_SQL`)
 before the new build. It works with clicks already stored.
 
-1. Choose `SendSettings::history_days`. Set 30 or more and use the same value in
-   `underlay_privacy::parts::messages(Period::Days(history_days))` and
-   `underlay_delivery::retention_rules(history_days)`. Add the part to the privacy
-   register and extend `PrivacySettings::own_code` with those rules. Remove the
-   delivery classes from `deleted_elsewhere` if they were there. Pass the
-   started `Privacy` as Delivery's `delete_guard`.
+1. Choose `SendSettings::history_days` and set 30 or more. Call
+   `send_settings.privacy_retention(&mut privacy_settings)` to install the
+   schedule rules, and use the returned messages part in the privacy register.
+   Remove any delivery classes from `deleted_elsewhere`. Pass the started `Privacy`
+   as Delivery's `delete_guard`.
 2. Register the privacy jobs and run `Privacy::schedule_task()` daily. Review and
    confirm the dry runs before the first real deletion. Keep the existing
    delivery sweep for sending recovery and finished erasures. Turn off app jobs
@@ -104,8 +103,9 @@ before the new build. It works with clicks already stored.
    recipient, using `service` or `optional`, and keep the message ID stable
    across any retry permitted by the contract. Optional mail needs an unsubscribe
    link. Implement `deliver` on any custom sender, and handle the five
-   `DeliveryOutcome` variants where you used `SendResult`. For queued mail and
-   account codes, use Delivery's queue and code paths.
+   `DeliveryOutcome` variants where you used `SendResult` and send-specific
+   `EmailError` variants. For queued mail and account codes, use Delivery's
+   queue and code paths.
 
 Check the app's database, hold, unsubscribe and provider tests after the
 migration. In Underlay, run

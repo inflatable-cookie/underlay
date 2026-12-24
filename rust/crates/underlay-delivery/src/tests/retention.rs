@@ -15,7 +15,7 @@ const NEWS: &str = "newsletter";
 
 async fn remove(pool: &PgPool, class: &str, cutoff: DateTime<Utc>, held: Held) -> i64 {
     let mut tx = pool.begin().await.unwrap();
-    let removed = crate::retention_rules(30)[class]
+    let removed = crate::retention::retention_rules(30)[class]
         .remove(&mut tx, cutoff, &held, 100)
         .await
         .unwrap();
@@ -211,7 +211,7 @@ async fn link_and_in_app_dates_are_independent_of_email_history() {
         .bind(Uuid::new_v4()).bind(email).bind(target).bind(cutoff).bind(end)
         .execute(pool).await.unwrap();
     }
-    message_time(pool, email, date).await;
+    message_time(pool, email, cutoff - TimeDelta::seconds(1)).await;
     for (class, at) in [("delivery.tokens", date), ("delivery.messages", cutoff)] {
         assert_eq!(remove(pool, class, at, Held::People(vec![ANN])).await, 0);
         assert_eq!(remove(pool, class, at, Held::People(vec![])).await, 1);
@@ -219,6 +219,19 @@ async fn link_and_in_app_dates_are_independent_of_email_history() {
     assert!(exists(pool, email).await);
     assert_eq!(bench.count("delivery.click WHERE link = 'new'").await, 1);
     assert_eq!(bench.count("delivery.unsubscribe_token").await, 1);
+
+    assert_eq!(
+        remove(
+            pool,
+            "delivery.messages",
+            cutoff + TimeDelta::seconds(2),
+            Held::People(vec![])
+        )
+        .await,
+        2,
+        "the click expires and the old parent can then go"
+    );
+    assert!(!exists(pool, email).await);
 
     for (offset, status) in [(-1, "sent"), (1, "sent"), (-1, "queued")] {
         let id = Uuid::new_v4();
@@ -260,7 +273,7 @@ async fn concurrent_batches_skip_locked_rows_and_restart_after_a_killed_backend(
         .execute(&mut *lock)
         .await
         .unwrap();
-    let rules = crate::retention_rules(30);
+    let rules = crate::retention::retention_rules(30);
     let rule = &rules["delivery.messages"];
     let nobody = Held::People(vec![]);
     let mut killed = pool.begin().await.unwrap();
@@ -409,7 +422,18 @@ async fn an_erasure_loses_its_subject_only_after_all_kinds_and_the_last_clearanc
     bench
         .run("UPDATE delivery.erasure_kind SET cleared_at = now() - interval '31 days'")
         .await;
-    let compact = || bench.delivery.compact_erasures();
+    let key = HashKey::new("address-2", KeyUse::Address, [b'b'; 32]).unwrap();
+    let delivery = started_with(
+        bench.pool(),
+        held(Some(key)),
+        bench.acme.clone(),
+        bench.provider.clone(),
+        settings(0),
+    )
+    .await
+    .unwrap();
+    delivery.promote_key("address-2").await.unwrap();
+    let compact = || delivery.compact_erasures();
     compact().await.unwrap();
     assert_eq!(
         bench
@@ -417,7 +441,7 @@ async fn an_erasure_loses_its_subject_only_after_all_kinds_and_the_last_clearanc
             .await,
         1
     );
-    let _ = committed!(bench, |conn| bench.delivery.erase(
+    let _ = committed!(bench, |conn| delivery.erase(
         conn,
         id,
         crate::EraseKind::Throttles
@@ -430,6 +454,10 @@ async fn an_erasure_loses_its_subject_only_after_all_kinds_and_the_last_clearanc
     bench.run("UPDATE delivery.erasure_kind SET cleared_at = now() - interval '30 days' - interval '1 minute'
                WHERE kind = 'throttles'").await;
     let waiting = bench.message(None, TO, NEWS, "listed").await;
+    let unrelated = bench
+        .message(None, "unrelated@example.com", NEWS, "listed")
+        .await;
+    delivery.rehash_addresses().await.unwrap();
     bench
         .run("UPDATE delivery.message SET created_at = now() - interval '61 days'")
         .await;
@@ -445,7 +473,7 @@ async fn an_erasure_loses_its_subject_only_after_all_kinds_and_the_last_clearanc
         .await
         .unwrap();
     let late = event(EventKind::Complaint, "late-erasure", None, TO);
-    bench.delivery.record_event(&late).await.unwrap();
+    delivery.record_event(&late).await.unwrap();
     compact().await.unwrap();
     assert_eq!(
         bench.count("delivery.erasure_address").await,
@@ -465,11 +493,9 @@ async fn an_erasure_loses_its_subject_only_after_all_kinds_and_the_last_clearanc
         1
     );
     assert_eq!(bench.count("delivery.erasure_address").await, 0);
+    assert!(exists(bench.pool(), unrelated).await);
     assert_eq!(bench.count("delivery.erasure_kind").await, 6);
-    let repeat = committed!(bench, |conn| bench
-        .delivery
-        .start_erasure(conn, id, &subject))
-    .unwrap();
+    let repeat = committed!(bench, |conn| delivery.start_erasure(conn, id, &subject)).unwrap();
     assert!(repeat.repeated && repeat.tables.is_empty());
     bench.done().await;
 }
@@ -533,7 +559,7 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
             .await
             .unwrap(),
     );
-    let settings = PrivacySettings {
+    let mut privacy_settings = PrivacySettings {
         restore: Default::default(),
         audit: AuditTable::parse("public.audit_log").unwrap(),
         log: OutsideLog::new(store.clone(), &[&[b'r'; 32]]).unwrap(),
@@ -541,7 +567,7 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
         settling: Duration::from_secs(3600),
         stores: [(EXPORTS, store as Arc<dyn BlobAdapter>)].into(),
         deleted_elsewhere: vec![],
-        own_code: crate::retention_rules(30),
+        own_code: Default::default(),
         exports: ExportSettings {
             reply_within_days: 30,
             how_to_ask: "Write to support".into(),
@@ -552,7 +578,7 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
     let register = Register::new(vec![
         parts::privacy(Period::Months(72)),
         parts::sqlx_migrations(),
-        parts::messages(Period::Days(30)),
+        settings(0).privacy_retention(&mut privacy_settings),
         Tables {
             part: "audit",
             plain: vec![Table::new("public.audit_log", LeadsTo::Nobody)
@@ -560,7 +586,7 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
             ..Tables::default()
         },
     ]);
-    let privacy = Privacy::start(pool.clone(), register, settings, Arc::new(Product))
+    let privacy = Privacy::start(pool.clone(), register, privacy_settings, Arc::new(Product))
         .await
         .unwrap();
     assert!(privacy.paused_by().is_empty(), "{:?}", privacy.paused_by());

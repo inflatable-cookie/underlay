@@ -435,10 +435,9 @@ deletes the `erasure_address` rows and sets `subject_cleared_at` in one transact
 after every kind was cleared and more than the app's message history period has
 passed since the last clearance. It waits while any message still joins to the
 erasure, or an event joined to it arrived within the history period. It also
-waits for any unmarked contact message that could still join because it was
-listed, queued or sending at an address given to the erasure before it started.
-A waiting message under a different address key counts as a possible match
-until it can be ruled out or finishes.
+waits for any unmarked contact message that could still join it because the
+message was saved before the erasure and is still listed, queued or sending.
+The address lookup tries every stored address key, just as the sender does.
 
 A repeated start with that ID then returns the original receipt time and empty
 lists without comparing the person or addresses. The erasure ID, kinds and

@@ -110,15 +110,13 @@ impl Privacy {
                 NOT_FROM_HERE
                     .iter()
                     .any(|name| table.name.starts_with(name))
+                    || (table.name.starts_with("delivery.")
+                        && !self.settings().own_code.contains_key(class.name))
             })
         };
         let mut classes: Vec<&Class> = { self.register().classes() }
             .filter(|class| matches!(class.limit, Limit::After(_)))
             .filter(|class| !is_other(class) && !elsewhere.contains(&class.name))
-            .filter(|class| {
-                !class.name.starts_with("delivery.")
-                    || self.settings().own_code.contains_key(class.name)
-            })
             .collect();
         // Whatever goes before one class goes before those after it too, so the later
         // one always has more.

@@ -445,17 +445,20 @@ impl Delivery {
         let history_days = i32::try_from(self.settings.history_days).unwrap_or(i32::MAX);
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
-        let due: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM delivery.erasure WHERE subject_cleared_at IS NULL
-                AND started_at < now() - make_interval(days => $1)
-                AND EXISTS (SELECT FROM delivery.erasure_kind k WHERE k.erasure_id = erasure.id))",
+        let cutoff: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "WITH cutoff AS (
+                 SELECT (now() AT TIME ZONE 'UTC' - make_interval(days => $1)) AT TIME ZONE 'UTC' AS at
+             )
+             SELECT at FROM cutoff WHERE EXISTS (
+                 SELECT FROM delivery.erasure WHERE subject_cleared_at IS NULL
+                   AND started_at < cutoff.at
+                   AND EXISTS (SELECT FROM delivery.erasure_kind k WHERE k.erasure_id = erasure.id)
+             )",
         )
         .bind(history_days)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
-        if !due {
-            return Ok(());
-        }
+        let Some(cutoff) = cutoff else { return Ok(()) };
         match ask_before_delete(
             self.settings.delete_guard.as_deref(),
             &mut tx,
@@ -467,35 +470,44 @@ impl Delivery {
             Err(DeleteRefused::Held) => return Ok(()),
             asked => asked?,
         }
-        self.live_keys(&mut tx).await?;
+        let keys = self.live_keys(&mut tx).await?;
+        // An erasure that is old enough can only join an older contact message.
+        // Use the same lookup as the sender, including addresses under another key.
+        let waiting: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM delivery.message WHERE created_at <= $1
+                 AND person_id IS NULL AND address IS NOT NULL AND erasure_id IS NULL
+                 AND status IN ('listed', 'queued', 'sending')",
+        )
+        .bind(cutoff)
+        .fetch_all(&mut *tx)
+        .await?;
+        let needed: BTreeSet<Uuid> = erased_contacts(&mut tx, &keys, &waiting)
+            .await?
+            .into_iter()
+            .map(|(_, erasure)| erasure)
+            .collect();
+        let needed: Vec<_> = needed.into_iter().collect();
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "SELECT e.id FROM delivery.erasure e
-             WHERE e.subject_cleared_at IS NULL
+             WHERE e.subject_cleared_at IS NULL AND e.started_at < $1
                AND (SELECT count(*) FROM delivery.erasure_kind k WHERE k.erasure_id = e.id
                     AND k.kind = ANY($2)) = cardinality($2)
                AND (SELECT max(k.cleared_at) FROM delivery.erasure_kind k WHERE k.erasure_id = e.id)
-                   < now() - make_interval(days => $1)
+                   < $1
                AND NOT EXISTS (SELECT FROM delivery.message m WHERE m.erasure_id = e.id)
                AND NOT EXISTS (SELECT FROM delivery.provider_event v WHERE v.erasure_id = e.id
-                   AND v.received_at >= now() - make_interval(days => $1))
-               AND NOT EXISTS (
-                   SELECT FROM delivery.erasure_address a
-                   JOIN delivery.message m ON m.person_id IS NULL AND m.address IS NOT NULL
-                       AND m.created_at <= e.started_at
-                       AND m.erasure_id IS NULL AND m.status IN ('listed', 'queued', 'sending')
-                       AND ((m.address_key_id, m.address_hash) = (a.address_key_id, a.address_hash)
-                           OR m.address_key_id <> a.address_key_id)
-                   WHERE a.erasure_id = e.id
-               )
+                   AND v.received_at >= $1)
+               AND e.id <> ALL($3)
              ORDER BY e.started_at, e.id LIMIT 100 FOR UPDATE OF e SKIP LOCKED",
         )
-        .bind(history_days)
+        .bind(cutoff)
         .bind(
             ErasureKind::ALL
                 .iter()
                 .map(|kind| kind.as_str())
                 .collect::<Vec<_>>(),
         )
+        .bind(&needed)
         .fetch_all(&mut *tx)
         .await?;
         // A late event may have committed while this batch was taking its locks.
@@ -504,11 +516,11 @@ impl Delivery {
              WHERE id = ANY($1)
                  AND NOT EXISTS (SELECT FROM delivery.message m WHERE m.erasure_id = e.id)
                  AND NOT EXISTS (SELECT FROM delivery.provider_event v WHERE v.erasure_id = e.id
-                     AND v.received_at >= now() - make_interval(days => $2))
+                     AND v.received_at >= $2)
              RETURNING id",
         )
         .bind(&ids)
-        .bind(history_days)
+        .bind(cutoff)
         .fetch_all(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM delivery.erasure_address WHERE erasure_id = ANY($1)")
