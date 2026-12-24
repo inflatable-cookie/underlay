@@ -37,6 +37,10 @@ pub struct CodeMessage {
 enum Ends {
     At(DateTime<Utc>),
     /// This long after it is stored, by the database's clock. Ours may be wrong.
+    #[cfg_attr(
+        not(feature = "accounts"),
+        expect(dead_code, reason = "only account notices end this way")
+    )]
     In(TimeDelta),
 }
 
