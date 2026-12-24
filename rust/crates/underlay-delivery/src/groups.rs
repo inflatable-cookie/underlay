@@ -398,7 +398,9 @@ impl Delivery {
                 // The sweep sends one message a minute to test a paused stream.
                 Ok(Some(DeliveryOutcome::NotReady { .. })) => return Ok(()),
                 Ok(None) if self.optional_is_paused().await? => return Ok(()),
-                Ok(_) => trouble = 0,
+                // The provider was not asked, so this says nothing about it.
+                Ok(None) => {}
+                Ok(Some(_)) => trouble = 0,
                 Err(error) => {
                     // It stays queued. One message must not keep the others back.
                     tracing::warn!(message_id = %id, %error, "a message was not sent");

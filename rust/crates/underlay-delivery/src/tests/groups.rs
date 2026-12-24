@@ -569,6 +569,16 @@ async fn a_campaign_lets_a_receipt_go_first_and_slows_down_when_asked() {
         assert_eq!(bench.provider.sent(), sent);
     }
 
+    // People who are skipped in between say nothing about the provider.
+    clear(&bench).await;
+    let mut all = who.clone();
+    all.extend((0..40).map(|n| Recipient::contact(address(&format!("no{n}@example.com")))));
+    queue(&bench, &all).await;
+    bench.provider.will((0..8).map(|_| unknown()));
+    bench.delivery.send_group(GROUP, Uuid::nil()).await.unwrap();
+    assert_eq!(bench.provider.sent(), 3);
+    bench.provider.script.lock().unwrap().clear();
+
     // It is also left alone if something urgent ended the slice.
     clear(&bench).await;
     queue(&bench, &who).await;
