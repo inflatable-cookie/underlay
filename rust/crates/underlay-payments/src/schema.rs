@@ -17,6 +17,13 @@ pub const PAYMENT_TABLES_SQL: &str = include_str!("../migrations/0001_create_pay
 pub const SUBSCRIPTION_TABLES_SQL: &str =
     include_str!("../migrations/0002_create_subscription_tables.sql");
 
+/// Migration 0003: whether the invoice last read was marked uncollectible.
+///
+/// Copy it into the application's migration folder, after 0001 (with or without
+/// 0002). It may run twice.
+pub const PAYMENT_UNCOLLECTIBLE_SQL: &str =
+    include_str!("../migrations/0003_add_payment_uncollectible.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 #[cfg(not(feature = "subscriptions"))]

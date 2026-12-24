@@ -531,3 +531,306 @@ async fn without_the_feature_a_subscriptions_payment_is_unmatched() {
     }
     shop.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_uncollectible_invoice_tells_the_product_and_clears_when_reopened_or_paid() {
+    let shop = Shop::open().await;
+    let id = shop.expect("o1").await;
+    shop.payments.may_ask(id).await.unwrap();
+    let named = id.to_string();
+
+    // Finalised and told as open first.
+    let open = invoice("in_1", "open", Some(&named));
+    assert_eq!(shop.happen("invoice.finalized", open.clone()).await, 200);
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, false)
+    );
+    assert!(view.flags.is_empty(), "{view:?}");
+    let told = shop.told().await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].1["status"], "open");
+    assert_eq!(told[0].1["uncollectible"], false);
+
+    // Marked uncollectible: status stays open, no flag or alert, product is told.
+    let uncollectible = invoice("in_1", "uncollectible", Some(&named));
+    assert_eq!(
+        shop.happen("invoice.marked_uncollectible", uncollectible.clone())
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, true)
+    );
+    assert!(view.flags.is_empty(), "{view:?}");
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    let told = shop.told().await;
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[1].0, "Event");
+    assert_eq!(told[1].1["status"], "open");
+    assert_eq!(told[1].1["uncollectible"], true);
+
+    // A processing payment leaves it processing and still uncollectible.
+    shop.stripe.put(intent("pi_1", "processing", 0));
+    shop.stripe.put(applied("in_1", "pi_1", "open"));
+    assert_eq!(
+        shop.send("payment_intent.processing", json!({ "id": "pi_1" }))
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Processing, true)
+    );
+    assert!(view.flags.is_empty(), "{view:?}");
+    assert_eq!(shop.told().await.len(), 3);
+
+    // Reopening the invoice clears it and tells again.
+    shop.stripe.put(intent("pi_1", "canceled", 0));
+    assert_eq!(shop.happen("invoice.updated", open).await, 200);
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, false)
+    );
+    assert!(view.flags.is_empty(), "{view:?}");
+    let told = shop.told().await;
+    assert_eq!(told.len(), 4);
+    assert_eq!(told[3].1["uncollectible"], false);
+
+    // Marked uncollectible again, then paid: clears uncollectible and grants access.
+    assert_eq!(
+        shop.happen("invoice.marked_uncollectible", uncollectible)
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    assert!(shop.view(id).await.uncollectible);
+    assert_eq!(shop.told().await.len(), 5);
+
+    shop.stripe.put(intent("pi_2", "succeeded", 5000));
+    shop.stripe.put(applied("in_1", "pi_2", "paid"));
+    let paid = invoice("in_1", "paid", Some(&named));
+    assert_eq!(shop.happen("invoice.paid", paid).await, 200);
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Paid, false)
+    );
+    assert!(view.is_settled() && view.flags.is_empty(), "{view:?}");
+    assert_eq!(shop.order("o1").await, (true, 1));
+    let told = shop.told().await;
+    assert_eq!(told.len(), 6);
+    assert_eq!(told[5].1["status"], "paid");
+    assert_eq!(told[5].1["uncollectible"], false);
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_uncollectible_invoice_is_found_by_reconcile_and_repeat_read() {
+    let shop = Shop::open_long().await;
+    let id = shop.expect("o1").await;
+    shop.payments.may_ask(id).await.unwrap();
+    let named = id.to_string();
+
+    let open = invoice("in_1", "open", Some(&named));
+    assert_eq!(shop.happen("invoice.finalized", open.clone()).await, 200);
+    shop.run_jobs().await;
+    assert_eq!(shop.told().await.len(), 1);
+    assert!(!shop.view(id).await.uncollectible);
+
+    // Missed webhook: found by catch-up reconcile.
+    shop.miss(
+        "invoice.marked_uncollectible",
+        invoice("in_1", "uncollectible", Some(&named)),
+        10,
+    );
+    shop.catch_up().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, true)
+    );
+    assert!(view.flags.is_empty(), "{view:?}");
+    let told = shop.told().await;
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[1].0, "CatchUp");
+    assert_eq!(told[1].1["uncollectible"], true);
+
+    // Changed directly in Stripe with no event: found by repeat read (`refresh`).
+    shop.stripe.put(open);
+    let refreshed = shop
+        .payments
+        .refresh(id, super::shop::staff(), "reconcile")
+        .await
+        .unwrap();
+    assert_eq!(
+        (refreshed.status, refreshed.uncollectible),
+        (PaymentStatus::Open, false)
+    );
+    let told = shop.told().await;
+    assert_eq!(told.len(), 3);
+    assert_eq!(told[2].0, "Support");
+    assert_eq!(told[2].1["uncollectible"], false);
+
+    // Marked uncollectible again via refresh, then paid via catch-up reconcile.
+    shop.stripe
+        .put(invoice("in_1", "uncollectible", Some(&named)));
+    let refreshed = shop
+        .payments
+        .refresh(id, super::shop::staff(), "reconcile")
+        .await
+        .unwrap();
+    assert!(refreshed.uncollectible);
+    assert_eq!(shop.told().await.len(), 4);
+
+    shop.stripe.put(intent("pi_1", "succeeded", 5000));
+    shop.stripe.put(applied("in_1", "pi_1", "paid"));
+    shop.miss("invoice.paid", invoice("in_1", "paid", Some(&named)), 5);
+    shop.catch_up().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Paid, false)
+    );
+    assert!(view.is_settled() && view.flags.is_empty(), "{view:?}");
+    assert_eq!(shop.order("o1").await, (true, 1));
+    let told = shop.told().await;
+    assert_eq!(told.len(), 5);
+    assert_eq!(told[4].0, "CatchUp");
+    assert_eq!(told[4].1["uncollectible"], false);
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn repeated_and_reordered_uncollectible_events_change_nothing() {
+    let shop = Shop::open().await;
+    let id = shop.expect("o1").await;
+    shop.payments.may_ask(id).await.unwrap();
+    let named = id.to_string();
+
+    let open = invoice("in_1", "open", Some(&named));
+    let uncollectible = invoice("in_1", "uncollectible", Some(&named));
+    assert_eq!(shop.happen("invoice.finalized", open.clone()).await, 200);
+    assert_eq!(
+        shop.happen("invoice.marked_uncollectible", uncollectible.clone())
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, true)
+    );
+    let told = shop.told().await.len();
+
+    // Repeated uncollectible and out-of-order finalized while Stripe still says uncollectible.
+    assert_eq!(
+        shop.send("invoice.marked_uncollectible", uncollectible.clone())
+            .await,
+        200
+    );
+    assert_eq!(shop.send("invoice.finalized", open).await, 200);
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, true)
+    );
+    assert_eq!(shop.told().await.len(), told);
+
+    // Paid, then a late uncollectible event arrives while Stripe still says paid.
+    shop.stripe.put(intent("pi_1", "succeeded", 5000));
+    shop.stripe.put(applied("in_1", "pi_1", "paid"));
+    let paid = invoice("in_1", "paid", Some(&named));
+    assert_eq!(shop.happen("invoice.paid", paid).await, 200);
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Paid, false)
+    );
+    let told = shop.told().await.len();
+
+    assert_eq!(
+        shop.send("invoice.marked_uncollectible", uncollectible)
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Paid, false)
+    );
+    assert_eq!(shop.told().await.len(), told);
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hook_that_fails_on_uncollectible_is_told_again() {
+    use super::shop::{FAILS, WORKS};
+    use std::sync::atomic::Ordering;
+
+    let shop = Shop::open().await;
+    let id = shop.expect("o1").await;
+    shop.payments.may_ask(id).await.unwrap();
+    let named = id.to_string();
+
+    let open = invoice("in_1", "open", Some(&named));
+    assert_eq!(shop.happen("invoice.finalized", open).await, 200);
+    shop.run_jobs().await;
+    assert_eq!(shop.told().await.len(), 1);
+    assert!(!shop.view(id).await.uncollectible);
+
+    // Fail the hook on the first attempt of invoice.marked_uncollectible.
+    shop.hook.does.store(FAILS, Ordering::Relaxed);
+    let uncollectible = invoice("in_1", "uncollectible", Some(&named));
+    assert_eq!(
+        shop.happen("invoice.marked_uncollectible", uncollectible)
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    // Transaction rolled back, so the row and told log do not have it yet.
+    assert!(!shop.view(id).await.uncollectible);
+    assert_eq!(shop.told().await.len(), 1);
+
+    // Now the hook succeeds on retry.
+    shop.hook.does.store(WORKS, Ordering::Relaxed);
+    shop.run_later().await;
+    let view = shop.view(id).await;
+    assert_eq!(
+        (view.status, view.uncollectible),
+        (PaymentStatus::Open, true)
+    );
+    assert!(view.flags.is_empty(), "{view:?}");
+    let told = shop.told().await;
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[1].0, "Event");
+    assert_eq!(told[1].1["status"], "open");
+    assert_eq!(told[1].1["uncollectible"], true);
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    shop.assert_settled().await;
+    shop.close().await;
+}

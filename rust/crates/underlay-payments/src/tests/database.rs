@@ -204,3 +204,45 @@ async fn the_schema_check_names_what_is_missing_and_allows_extras() {
     );
     db.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn the_uncollectible_migration_defaults_existing_rows_to_false_and_may_run_twice() {
+    let db = database(&[crate::PAYMENT_TABLES_SQL]).await;
+    run(
+        db.pool(),
+        "INSERT INTO payment.account
+             (id, name, provider_account_id, mode, api_key_fingerprint, checked_at, caught_up_to)
+         VALUES (gen_random_uuid(), 'main', 'acct_1', 'test', '\\x01', now(), now());",
+    )
+    .await;
+    let payment_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO payment.payment (id, account_id, source, status)
+         SELECT $1, id, 'found', 'open' FROM payment.account",
+    )
+    .bind(payment_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    assert!(missing(db.pool())
+        .await
+        .iter()
+        .any(|line| line == "column payment.uncollectible boolean not null default"));
+
+    run(db.pool(), crate::PAYMENT_UNCOLLECTIBLE_SQL).await;
+    run(db.pool(), crate::PAYMENT_UNCOLLECTIBLE_SQL).await;
+    let uncollectible: bool =
+        sqlx::query_scalar("SELECT uncollectible FROM payment.payment WHERE id = $1")
+            .bind(payment_id)
+            .fetch_one(db.pool())
+            .await
+            .unwrap();
+    assert!(!uncollectible);
+    assert!(!missing(db.pool())
+        .await
+        .iter()
+        .any(|line| line.contains("uncollectible")));
+    db.cleanup().await.unwrap();
+}
