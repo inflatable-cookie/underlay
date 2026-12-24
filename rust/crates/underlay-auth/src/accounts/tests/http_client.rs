@@ -22,6 +22,13 @@ pub(super) fn web<P: SignedInFields>(accounts: &Accounts<P>) -> AccountsHttp<P> 
     AccountsHttp::new(accounts.clone(), AuthCookieConfig::default()).unwrap()
 }
 
+pub(super) fn web_with<P: SignedInFields>(
+    accounts: &Accounts<P>,
+    cookies: AuthCookieConfig,
+) -> AccountsHttp<P> {
+    AccountsHttp::new(accounts.clone(), cookies).unwrap()
+}
+
 /// Requests come from this address, as the server tells it.
 pub(super) fn from(router: Router, ip: &str) -> Router {
     let address = SocketAddr::new(ip.parse().unwrap(), 4000);

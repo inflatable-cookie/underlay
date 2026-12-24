@@ -6,6 +6,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Changed
 
+- **The Google sign-in cookie is a `__Host-` cookie when cookies are secure.** The
+  shared `google_*` handlers now name it `__Host-{prefix}google_sign_in` and set
+  `Secure`, `Path=/` and no `Domain`, including a configured one, and read only that
+  name, so another subdomain cannot plant it. Over plain HTTP the plain
+  `{prefix}google_sign_in` name stays on the refresh cookie's path. On a shared
+  device it has no `Max-Age`. No proxy needs to rewrite cookie paths or domains for
+  it. `auth.email_send_failed` also takes its shared 500 status from `http_status`,
+  as contract 030's table says.
+  See the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-web-handlers).
 - **Messaging clean-up (breaking).** Set `SendSettings::history_days`, apply
   `DELIVERY_RETENTION_SQL` and use the privacy schedule for delivery retention.
   `Delivery::rehash_addresses` moves address-bearing rows after key promotion and

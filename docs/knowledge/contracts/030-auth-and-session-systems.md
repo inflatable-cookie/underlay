@@ -2458,8 +2458,12 @@ How the handlers work:
 - **Refresh token.** Without body mode it is read only from the cookie. A refused refresh keeps
   the cookie, because another tab may have just renewed it. A sign-out clears the cookies
   even if the token is refused, but not if storage fails.
-- **Google.** The callback cookie sits on the refresh cookie's path. A page that sends its
-  value in the body is ignored. In body mode the value goes in the body both ways.
+- **Google.** When cookies are secure the callback cookie is a `__Host-` cookie: its
+  name is `__Host-{prefix}google_sign_in`, with `Secure`, `Path=/` and no `Domain`, so
+  another subdomain cannot plant it. Only the API host sets and reads it. When cookies
+  are not secure it keeps the plain `{prefix}google_sign_in` name on the refresh
+  cookie's path. On a shared device it has no `Max-Age`. A page that sends its value
+  in the body is ignored. In body mode the value goes in the body both ways.
 - **Unreadable bodies** are `auth.validation_failed`, with nothing quoted, because the text
   could be a secret.
 - **The product's part:** paths, CORS, the trusted proxy, which devices are shared, its own
