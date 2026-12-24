@@ -633,17 +633,24 @@ async fn late_records_of_messages_are_cleared_too() {
         let office = Office::open().await;
         office.join(ANN, "ann").await;
         let request = office.waited(ANN).await;
+        office.acme.does("clear_outside", Does::Fails);
         office.run(request).await;
         if forgotten {
             let compact = "UPDATE delivery.erasure SET person_id = NULL";
             office.bench().run(compact).await;
         }
-        for (table, row) in late {
-            let row = row.replace("ANN", &ANN.to_string());
-            let sql = format!("INSERT INTO delivery.{table} {row}");
-            office.bench().run(sql).await;
+        // A stop comes twice, which the erasure has only once.
+        for rows in [&late[1..2], &late[..]] {
+            for (table, row) in rows {
+                let row = row.replace("ANN", &ANN.to_string());
+                let sql = format!("INSERT INTO delivery.{table} {row}");
+                office.bench().run(sql).await;
+            }
+            assert_eq!(office.turns(request).await, Running);
         }
-        assert_eq!(office.turns(request).await, Done);
+        office.acme.does("clear_outside", Does::Works);
+        // What came last is counted once nothing else is left.
+        office.finish(request).await;
         assert_eq!(office.find("ann-late").await, []);
         let named = office.find(&ANN.to_string()).await;
         let named: Vec<_> = named.iter().map(|(table, _)| table.as_str()).collect();
@@ -661,25 +668,22 @@ async fn a_file_that_comes_during_the_clearing_is_logged_first() {
     office.join(ANN, "ann").await;
     office.bench().files.save("ann/late.pdf", b"x");
     let request = office.waited(ANN).await;
-    // The job can read this table, and has to wait before it changes it.
+    // The job has read which files there are, and waits for this row before it clears any.
     let mut writer = office.bench().pool().begin().await.unwrap();
-    sqlx::query("LOCK TABLE acme.answer IN SHARE MODE")
-        .execute(&mut *writer)
-        .await
-        .unwrap();
-    let writes = async {
-        let waiting = "pg_locks WHERE NOT granted AND relation = 'acme.answer'::regclass";
-        while office.bench().count(waiting).await == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        sqlx::query(
-            "INSERT INTO acme.answer (id, person_id, written_at, words, file_key)
-             VALUES (gen_random_uuid(), $1, now(), 'ann-late', 'ann/late.pdf')",
-        )
+    sqlx::query("SELECT FROM acme.answer WHERE person_id = $1 FOR UPDATE")
         .bind(ANN)
         .execute(&mut *writer)
         .await
         .unwrap();
+    let writes = async {
+        while office.bench().count("pg_locks WHERE NOT granted").await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        sqlx::query("INSERT INTO acme.mark (answer_id, file_key) VALUES ($1, 'ann/late.pdf')")
+            .bind(ANN)
+            .execute(&mut *writer)
+            .await
+            .unwrap();
         writer.commit().await.unwrap();
     };
     tokio::join!(office.run(request), writes);

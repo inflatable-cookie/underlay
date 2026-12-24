@@ -581,6 +581,8 @@ restore first. What each part must do is in
 in `ask_for` and `confirm_identity`: write such a domain in its `xn--` form. A table of yours that
 leads to a person through a sign-in method is refused too; lead it through the account. A class whose rows lead to a person through a row that is
 blanked must be able to be cleared before it, or the check says that the order loops.
+A blanked column that cannot be null, with a default that differs each time, such as
+`gen_random_uuid()` or `now()`, is refused on a row that still names the person. Let it be null.
 
 1. Turn on the `messages` and `payments` features if you use those crates. Add `Messages` and
    `PaymentLinks` to your parts. If you keep consent as evidence, call `keep_consent_for`, and

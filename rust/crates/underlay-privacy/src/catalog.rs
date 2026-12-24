@@ -39,11 +39,20 @@ const COLUMNS: &str = from_tables!(
             WHEN d.oid IS NOT NULL OR y.typdefault IS NOT NULL THEN 'fixed'
             ELSE 'none'
         END AS default_kind,
-        coalesce(pg_get_expr(d.adbin, d.adrelid), y.typdefault) AS default_sql
+        coalesce(pg_get_expr(d.adbin, d.adrelid), y.typdefault) AS default_sql,
+        a.attidentity <> '' OR coalesce(
+            -- The time, who asks, and a text that is read, such as 'now'.
+            tree.default_tree ~ '(SQLVALUEFUNCTION|COERCEVIAIO|NEXTVALUEEXPR)'
+            OR EXISTS (
+                SELECT FROM regexp_matches(tree.default_tree, 'funcid ([0-9]+)', 'g') AS f (id)
+                JOIN pg_catalog.pg_proc p ON p.oid = f.id[1]::oid
+                WHERE p.provolatile <> 'i'), FALSE) AS default_changes
     FROM named t
     JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
     JOIN pg_catalog.pg_type y ON y.oid = a.atttypid
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    CROSS JOIN LATERAL (
+        SELECT coalesce(d.adbin, y.typdefaultbin)::text AS default_tree) AS tree
     WHERE t.oid = t.root AND t.relkind <> 'm' AND a.attnum > 0 AND NOT a.attisdropped
     ORDER BY t.name, a.attnum"
 );
@@ -121,28 +130,8 @@ pub(crate) struct FoundColumn {
     pub default_kind: String,
     /// As Postgres would write it.
     pub default_sql: Option<String>,
-}
-
-impl FoundColumn {
-    /// May its default be another value the next time? Any call counts, and so does the time.
-    pub fn default_changes(&self) -> bool {
-        // Not what is inside quotes, or the size of a type, as in `''::varchar(10)`.
-        let sql: String = { self.default_sql.as_deref().unwrap_or_default() }
-            .split('\'')
-            .step_by(2)
-            .collect();
-        let is_name = |c: char| c.is_alphanumeric() || c == '_' || c == '"';
-        let calls = sql.match_indices('(').any(|(at, _)| {
-            let before = &sql[..at];
-            let is_size = { before.rsplit_once("::") }
-                .is_some_and(|(_, of)| of.chars().all(|c| is_name(c) || c == ' ' || c == '.'));
-            before.ends_with(is_name) && !is_size
-        });
-        let is_time = ["CURRENT_", "LOCALTIME"]
-            .iter()
-            .any(|word| sql.contains(word));
-        calls || is_time || self.default_kind == "always_new"
-    }
+    /// It may be another value the next time.
+    pub default_changes: bool,
 }
 
 #[derive(Debug, FromRow)]

@@ -997,7 +997,8 @@ async fn mark_stops(
     .fetch_all(&mut *conn)
     .await?;
     // Their own unsubscribe and one that named nobody now have the same owner,
-    // and an owner has one live stop. Keep one, with the later time.
+    // and an owner has one live stop. Keep one, with the later time. One that comes late may
+    // repeat what the erasure has.
     sqlx::query(
         "WITH live AS (
              SELECT id,
@@ -1005,8 +1006,10 @@ async fn mark_stops(
                  max(stopped_at) OVER (
                      PARTITION BY address_key_id, address_hash, scope) AS latest
              FROM delivery.suppression
-             WHERE id = ANY($1) AND released_at IS NULL AND reason = 'unsubscribed'
-             WINDOW same AS (PARTITION BY address_key_id, address_hash, scope ORDER BY id)
+             WHERE (id = ANY($1) OR erasure_id = $3)
+                 AND released_at IS NULL AND reason = 'unsubscribed'
+             WINDOW same AS (PARTITION BY address_key_id, address_hash, scope
+                 ORDER BY erasure_id IS NULL, id)
          )
          UPDATE delivery.suppression s
          SET stopped_at = CASE WHEN live.id = live.kept THEN live.latest ELSE s.stopped_at END,
@@ -1016,6 +1019,7 @@ async fn mark_stops(
     )
     .bind(&marked)
     .bind(MERGED)
+    .bind(id)
     .execute(&mut *conn)
     .await?;
     sqlx::query("UPDATE delivery.suppression SET erasure_id = $1 WHERE id = ANY($2)")
@@ -1271,7 +1275,8 @@ async fn clear_consent(
         receipt.cleared.sort_unstable();
     } else {
         receipt.deleted = sqlx::query_scalar(
-            "DELETE FROM delivery.consent_record WHERE erasure_id = $1 RETURNING id",
+            "DELETE FROM delivery.consent_record
+             WHERE erasure_id = $1 AND forgotten_at IS NULL RETURNING id",
         )
         .bind(id)
         .fetch_all(&mut *conn)

@@ -599,7 +599,8 @@ A stale `If-Match` gets the product's usual 412.
   and that has not started is closed instead, as `replaced`.
 - An address is saved without spaces around it. One with a space inside is refused, and so is a
   domain that is not ASCII: write it in its `xn--` form. An account that spells the domain the
-  other way still counts as using the address, and a row that does is found.
+  other way still counts as using the address. A row that does is found if its letters are
+  in lower case.
 - An address counts as theirs only if they proved it. Others that
   [`subject_addresses`](061-message-delivery-and-consent.md#whose-rows) finds are shown to
   staff, because one may be a typing mistake that belongs to a stranger. Counting as theirs

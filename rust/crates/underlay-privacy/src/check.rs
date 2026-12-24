@@ -6,7 +6,9 @@ use std::fmt;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::catalog::{Catalog, ForeignKey};
-use crate::class::{Also, CanHold, Class, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period};
+use crate::class::{
+    About, Also, CanHold, Class, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period,
+};
 use crate::register::{leads_to_person, Entry, Register};
 use crate::rows::{condition, hangs_on, quote};
 
@@ -768,17 +770,16 @@ fn check_blank(entry: &Entry<'_>, catalog: &Catalog, found: &mut Findings) {
         }
         // On a row that still leads to them, nobody could tell a late value from a cleared
         // one. An account has no late row.
-        let leads_by = entry.table.leads_to.columns();
-        let stays = |by: &&str| !matches!(marked(by), Some(OnBlank::Cleared | OnBlank::OwnCode));
-        let still_leads = { leads_by.first() }.is_some_and(stays);
-        let still_leads = still_leads && table != "auth.users";
-        let changes = !column.nullable && !is_json && column.default_changes();
-        let is_unseen = changes && still_leads && default != "worked_out";
-        found.add_if(
-            is_unseen,
-            Problem::BlankHasNoValue,
-            format!("{table}.{name}"),
-        );
+        let about = entry.column(name).and_then(|column| column.about);
+        let firsts = entry.table.leads_to.columns().into_iter();
+        let firsts = firsts.filter(|_| about != Some(About::Second));
+        let second = entry.table.also.map(|also| also.person);
+        let second = second.filter(|_| about != Some(About::First));
+        let goes = |by: &str| matches!(marked(by), Some(OnBlank::Cleared | OnBlank::OwnCode));
+        let still_leads = table != "auth.users" && !firsts.chain(second).all(goes);
+        if !column.nullable && column.default_changes && still_leads {
+            found.add(Problem::BlankHasNoValue, format!("{table}.{name}"));
+        }
     }
 
     let rules = || {

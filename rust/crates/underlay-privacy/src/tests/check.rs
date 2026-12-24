@@ -273,6 +273,8 @@ async fn a_column_that_cannot_be_blanked_is_named() {
         "TEXT NOT NULL DEFAULT md5(random()::text)",
         "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
         "BIGINT GENERATED ALWAYS AS IDENTITY",
+        "TIMESTAMPTZ NOT NULL DEFAULT 'now'::text::timestamptz",
+        "TEXT NOT NULL DEFAULT SESSION_USER",
     ] {
         let sql = sql(value);
         bench.expect(&sql, &blanked(mark.clone()), &no_value).await;
@@ -284,14 +286,36 @@ async fn a_column_that_cannot_be_blanked_is_named() {
         "TEXT NOT NULL DEFAULT ''",
         "TEXT NOT NULL DEFAULT '(none)'",
         "VARCHAR(20) NOT NULL DEFAULT ''::varchar(20)",
+        "TIMESTAMPTZ NOT NULL DEFAULT to_timestamp(0)",
+        "TEXT NOT NULL DEFAULT lower('X' || 'now()')",
     ] {
         bench.expect(&sql(value), &blanked(mark.clone()), &[]).await;
     }
     // Blanked JSON keeps an object, so it needs neither.
     let json = crate::Column::from(Kind::Json(vec![("size", Kind::Plain)])).blanked();
-    bench
-        .expect(&sql("JSONB NOT NULL"), &blanked(json), &[])
-        .await;
+    let json = blanked(json);
+    bench.expect(&sql("JSONB NOT NULL"), &json, &[]).await;
+    let new = "JSONB NOT NULL DEFAULT jsonb_build_object('at', now())";
+    bench.expect(&sql(new), &json, &no_value).await;
+
+    // The row still leads to the second person.
+    let with_second = |about: fn(crate::Column) -> crate::Column| {
+        let table = Table::new("acme.a", LeadsTo::Person("person_id"))
+            .also("second_id", "TRUE")
+            .columns("id centre", Kind::Plain)
+            .columns("person_id", Kind::Person.blanked())
+            .columns("second_id", Kind::Person.stays())
+            .columns("value", about(Kind::Personal.blanked()));
+        let mut class = decided("a", table);
+        class.on_delete = OnDelete::Blank;
+        register(vec![class])
+    };
+    let sql = sql("TEXT NOT NULL DEFAULT md5(random()::text)")
+        + "ALTER TABLE acme.a ADD COLUMN second_id UUID;";
+    let theirs = with_second(crate::Column::about_second);
+    bench.expect(&sql, &theirs, &no_value).await;
+    let firsts = with_second(crate::Column::about_first);
+    bench.expect(&sql, &firsts, &[]).await;
     bench.done().await;
 }
 

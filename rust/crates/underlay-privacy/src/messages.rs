@@ -154,14 +154,23 @@ impl Part for Messages {
             "delivery.throttles" => EraseKind::Throttles,
             _ => return Err(PartError::Failed("cannot_clear")),
         };
+        let mut erasure = who.erasure;
         // Something may have written about them after the start.
         if let Some(person) = who.person {
-            match self.delivery.mark_late(conn, who.erasure, person).await {
-                Err(DeliveryError::ErasureNotStarted) => return Ok(BTreeMap::new()),
-                marked => marked?,
+            let delivery = &self.delivery;
+            let mut marked = delivery.mark_late(conn, erasure, person).await;
+            if matches!(marked, Err(DeliveryError::ErasureNotStarted)) {
+                // `stop` left it all to the erasure of another deletion of theirs.
+                let whole = Subject::person(person);
+                match delivery.start_erasure(conn, erasure, &whole).await {
+                    Err(DeliveryError::ErasureExists { first }) => erasure = first,
+                    started => drop(started?),
+                }
+                marked = delivery.mark_late(conn, erasure, person).await;
             }
+            marked?;
         }
-        let receipt = match self.delivery.erase(conn, who.erasure, kind).await {
+        let receipt = match self.delivery.erase(conn, erasure, kind).await {
             // There was nothing to stop, so nothing to clear.
             Err(DeliveryError::ErasureNotStarted) => return Ok(BTreeMap::new()),
             receipt => receipt?,

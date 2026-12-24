@@ -351,6 +351,28 @@ async fn a_row_that_was_written_late_joins_and_is_cleared_once() {
             assert_eq!(touched, rows, "{kind:?}");
         }
     }
+    // The same stop again and again, before and after it is cleared. One stays, without a name.
+    for clears in [false, false, true, false, true] {
+        let stop = format!(
+            "INSERT INTO delivery.suppression (id, address, address_hash, address_key_id, scope,
+                 reason, source, person_id, stopped_at)
+             VALUES (gen_random_uuid(), 'late@example.com', 'z', (SELECT min(id) FROM
+                 delivery.hash_key WHERE use = 'address'), 'all', 'unsubscribed', 'import',
+                 '{person}', now())"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stop))
+            .execute(bench.pool())
+            .await
+            .unwrap();
+        mark(person).await.unwrap();
+        if clears {
+            let erase = committed!(bench, |conn| {
+                bench.delivery.erase(conn, ERASURE, EraseKind::Stops)
+            });
+            let _ = erase.unwrap();
+            assert_eq!(bench.count("delivery.suppression").await, 1);
+        }
+    }
     assert!(!everything(&bench).await.contains("late"));
     bench.done().await;
 }

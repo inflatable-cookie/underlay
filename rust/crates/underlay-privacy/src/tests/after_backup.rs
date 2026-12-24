@@ -288,6 +288,12 @@ async fn a_first_start_that_is_found_after_the_second_one_ended_shuts_nobody_out
             assert_eq!(office.bench().count(&shell).await, 0);
         }
 
+        // Only the first erasure or none knows of a row that came after both.
+        let late = format!(
+            "INSERT INTO delivery.throttle_claim (id, person_id, throttle_key, state, reserved_at)
+             VALUES (gen_random_uuid(), '{ANN}', 'ann-late', 'released', now())"
+        );
+        office.bench().run(late).await;
         for (name, body) in &old {
             office.bench().log.save(name, body);
         }
@@ -299,6 +305,7 @@ async fn a_first_start_that_is_found_after_the_second_one_ended_shuts_nobody_out
         assert!(office.acme.crm.lock().unwrap().is_empty());
         office.finish(first).await;
         office.finish(cats).await;
+        assert_eq!(office.find("ann-late").await, []);
         office.assert_gone(CAT, "cat").await;
         if shell_gone {
             let words = "acme.note WHERE words = 'ann-words'";
