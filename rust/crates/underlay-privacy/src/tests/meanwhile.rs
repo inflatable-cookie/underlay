@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::bench::{Storage, BY};
 use super::deleting::{ANN, CAT};
-use super::exports::proved;
-use super::office::{nick, Mail, Office, WAIT};
+use super::exports::{proved, SPELLINGS};
+use super::office::{nick, Does, Mail, Office, WAIT};
 use super::requests::code;
 use crate::{
     Approval, Concern, KnownAs, KnownAsKind, PeopleRule, Period, PrivacyAlert, RequestKind,
@@ -405,28 +405,39 @@ async fn one_locked_request_keeps_the_watch_from_no_other() {
     office.done().await;
 }
 
-/// Her row has the domain in its own letters. Requests have only the `xn--` form.
+/// Her rows have the domain in its own letters, however they are written. Requests have only
+/// the `xn--` form.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_row_that_spells_the_domain_in_its_own_letters_is_found() {
     let office = Office::open().await;
     office.join(ANN, "ann").await;
-    office
-        .bench()
-        .run(
-            "INSERT INTO acme.note (id, written_at, address, words) VALUES
-                 (gen_random_uuid(), '2026-06-01', 'Ann@exämple.com', 'ann-umlaut'),
-                 (gen_random_uuid(), '2026-06-01', 'ann@xn--exmple-cua.com', 'ann-puny'),
-                 (gen_random_uuid(), '2026-06-01', 'cat@exämple.com', 'other-umlaut')",
-        )
-        .await;
+    let write = async |address: &str, words: &str| {
+        let note = format!(
+            "INSERT INTO acme.note (id, written_at, address, words)
+             VALUES (gen_random_uuid(), '2026-06-01', '{address}', '{words}')"
+        );
+        office.bench().run(note).await;
+    };
+    for address in SPELLINGS {
+        write(address, "ann-spelled").await;
+    }
+    // Another name, another domain, and one that only looks alike.
+    for address in ["cat@exÄmple.com", "ann@exÄmple.org", "ann@exаmple.com"] {
+        write(address, "other-spelled").await;
+    }
     let window = Some(("2026-01-01", "2026-10-01"));
     let hers = vec![proved("ann@xn--exmple-cua.com", window)];
     let request = office.ask(Some(ANN), hers).await;
     office.approve(request).await.unwrap();
     office.pass(request, WAIT).await;
+    office.acme.does("clear_outside", Does::Fails);
+    office.run(request).await;
+    // An old one that is imported after its class was cleared.
+    write("ANN@EXÄMPLE.COM", "ann-spelled").await;
+    office.acme.does("clear_outside", Does::Works);
     office.finish(request).await;
-    for (words, left) in [("ann-umlaut", 0), ("ann-puny", 0), ("other-umlaut", 1)] {
+    for (words, left) in [("ann-spelled", 0), ("other-spelled", 3)] {
         let rows = format!("acme.note WHERE words = '{words}'");
         assert_eq!(office.bench().count(&rows).await, left, "{words}");
     }

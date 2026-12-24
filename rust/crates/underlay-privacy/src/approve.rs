@@ -16,7 +16,6 @@ use crate::holds::has_accounts;
 use crate::requests::{status, tidy, KnownAs, KnownAsKind, RequestState, RequestStatus};
 use crate::rows::Rows;
 use crate::start::{By, PrivacyAlert};
-use crate::whose::Whom;
 use crate::Privacy;
 
 /// How the account's own address is marked in `known_as`.
@@ -193,13 +192,14 @@ impl Privacy {
             return Err(PrivacyError::NotFound);
         }
         let catalog = Catalog::read(&mut tx).await?;
-        let whom = Whom::new(request, deletion.person_id, deletion.known_as());
         let mut classes = Vec::new();
         for class in self.register().classes() {
             if class.name.starts_with("privacy.") {
                 continue;
             }
             let rows = Rows::new(self.register(), &catalog, class);
+            let whose = (request, deletion.person_id);
+            let whom = rows.whom(&mut tx, whose, deletion.known_as()).await?;
             let held = self.held(&mut tx, class).await?;
             let outside = class.tables.is_empty() && held.keeps(deletion.person_id);
             classes.push(PlannedClass {

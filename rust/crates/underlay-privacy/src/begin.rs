@@ -20,7 +20,7 @@ use crate::holds::has_accounts;
 use crate::requests::{drop_exports, Locked, RequestState};
 use crate::rows::Rows;
 use crate::start::{By, PrivacyAlert};
-use crate::whose::Whom;
+use crate::whose::canonical;
 use crate::Privacy;
 
 /// What a step needs once our own rows are gone.
@@ -272,9 +272,10 @@ impl Privacy {
             }
         }
         let catalog = Catalog::read(conn).await?;
-        let whom = Whom::new(who.request, who.person, &who.known_as);
         for class in self.register().classes().filter(|class| is_cleared(class)) {
             let rows = Rows::new(self.register(), &catalog, class);
+            let whose = (who.request, who.person);
+            let whom = rows.whom(conn, whose, &who.known_as).await?;
             let files = rows.files_of(conn, &whom).await?;
             if !files.is_empty() {
                 let step = outside.entry(class.name.to_owned()).or_default();
@@ -383,29 +384,20 @@ async fn is_in_use(conn: &mut PgConnection, deletion: &Deletion) -> PrivacyResul
         return Ok(false);
     }
     // Accounts may spell the same domain in letters that are not ASCII, or in its `xn--` form.
-    let spelled = |email: &str| {
-        let encoded = email.rsplit_once('@').and_then(|(name, domain)| {
-            let domain = idna::domain_to_ascii(domain).ok()?;
-            Some(format!("{}@{domain}", name.to_ascii_lowercase()))
-        });
-        encoded.unwrap_or_else(|| email.to_ascii_lowercase())
-    };
     let proved = deletion.proved_addresses();
-    let addresses: Vec<String> = proved.iter().map(|address| spelled(address)).collect();
-    let is_encoded = addresses.iter().any(|address| address.contains("xn--"));
+    let addresses: Vec<String> = proved.iter().map(|address| canonical(address)).collect();
     let found: Vec<String> = sqlx::query_scalar(
         "SELECT email FROM auth.users WHERE lower(email COLLATE \"C\") = ANY ($1)
              AND status <> 'deleted' AND id IS DISTINCT FROM $2
          UNION ALL
-         SELECT email FROM auth.users WHERE $3 AND email ~ '@.*[^ -~]'
+         SELECT email FROM auth.users WHERE email ~ '@.*[^ -~]'
              AND status <> 'deleted' AND id IS DISTINCT FROM $2",
     )
     .bind(&addresses)
     .bind(deletion.person_id)
-    .bind(is_encoded)
     .fetch_all(conn)
     .await?;
     Ok(found
         .iter()
-        .any(|email| addresses.contains(&spelled(email))))
+        .any(|email| addresses.contains(&canonical(email))))
 }

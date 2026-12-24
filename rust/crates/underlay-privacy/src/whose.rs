@@ -1,6 +1,9 @@
 //! The SQL that says which rows are about one person, made from the register.
 
+use std::collections::BTreeSet;
+
 use sqlx::types::Json;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use crate::catalog::Catalog;
@@ -18,25 +21,33 @@ pub(crate) struct Whom {
 }
 
 impl Whom {
-    pub fn new(request: Uuid, person: Option<Uuid>, known_as: &[KnownAs]) -> Self {
-        // A row may have a domain in letters that are not ASCII. Requests have only `xn--`.
-        let in_letters = |one: &KnownAs| {
-            let (name, domain) = one.value.rsplit_once('@')?;
-            let (letters, result) = idna::domain_to_unicode(domain);
-            let is_other = result.is_ok() && !letters.eq_ignore_ascii_case(domain);
-            (one.kind == KnownAsKind::Address && is_other).then(|| KnownAs {
-                value: format!("{name}@{letters}"),
-                ..one.clone()
-            })
-        };
-        let mut all = known_as.to_vec();
-        all.extend(known_as.iter().filter_map(in_letters));
+    /// Someone who is looked for by their ID alone.
+    pub fn person(person: Uuid) -> Self {
         Self {
-            person: person.map(|person| person.to_string()),
-            known_as: Json(all),
-            request,
+            person: Some(person.to_string()),
+            known_as: Json(Vec::new()),
+            request: Uuid::nil(),
         }
     }
+}
+
+/// An address without spaces around it, with `A`-`Z` in lower case and its domain in ASCII form, as contract 061 compares
+/// them. So two spellings of one domain are equal.
+pub(crate) fn canonical(address: &str) -> String {
+    let address = address.trim();
+    let encoded = address.rsplit_once('@').and_then(|(name, domain)| {
+        let domain = idna::domain_to_ascii(domain).ok()?;
+        Some(format!("{}@{domain}", name.to_ascii_lowercase()))
+    });
+    encoded.unwrap_or_else(|| address.to_ascii_lowercase())
+}
+
+/// Each thing in a JSON list, as `one`. Anything else is an empty list.
+fn elements(column: &str) -> String {
+    format!(
+        "CROSS JOIN LATERAL jsonb_array_elements(
+             CASE jsonb_typeof({column}) WHEN 'array' THEN {column} ELSE '[]' END) AS one"
+    )
 }
 
 /// Postgres must know the type of each value, and few tables need all three.
@@ -65,6 +76,79 @@ impl Theirs {
 }
 
 impl Whose<'_> {
+    /// The person to look for in these tables. Rows may spell the domain of an address in
+    /// many ways that Postgres cannot compare, so each spelling that they have is added.
+    pub async fn whom(
+        &self,
+        conn: &mut PgConnection,
+        tables: &[&Table],
+        (request, person): (Uuid, Option<Uuid>),
+        known_as: &[KnownAs],
+    ) -> Result<Whom, sqlx::Error> {
+        let addresses = { known_as.iter() }.filter(|one| one.kind == KnownAsKind::Address);
+        let addresses: Vec<_> = addresses.map(|one| (canonical(&one.value), one)).collect();
+        let names = { addresses.iter() }.filter_map(|(address, _)| address.rsplit_once('@'));
+        let names: Vec<&str> = names.map(|(name, _)| name).collect();
+        let mut all = known_as.to_vec();
+        if !names.is_empty() {
+            // An account's own may not be in ASCII, where a row is.
+            let mut spellings: BTreeSet<String> = { addresses.iter() }
+                .map(|(address, _)| address.clone())
+                .collect();
+            for sql in self.spellings(tables) {
+                let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+                    .bind(&names)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                spellings.extend(found);
+            }
+            for value in spellings {
+                let address = canonical(&value);
+                let same = { addresses.iter() }.filter(|(known, _)| *known == address);
+                all.extend(same.map(|(_, one)| KnownAs {
+                    value: value.clone(),
+                    ..(*one).clone()
+                }));
+            }
+        }
+        Ok(Whom {
+            person: person.map(|person| person.to_string()),
+            known_as: Json(all),
+            request,
+        })
+    }
+
+    /// The SQL that reads each address with one of the names in `$1` that has a space or is not
+    /// ASCII, from every table by which a row of these may lead to a person.
+    fn spellings(&self, tables: &[&Table]) -> BTreeSet<String> {
+        let mut waiting = tables.to_vec();
+        let mut seen = BTreeSet::new();
+        let mut all = BTreeSet::new();
+        while let Some(table) = waiting.pop() {
+            match table.leads_to {
+                LeadsTo::PersonOrAddress { address, .. } => {
+                    let column = format!("t.{}", quote(address));
+                    let (value, list) = match self.catalog.type_of(table.name, address) {
+                        Some("jsonb") => ("one ->> 'value'".to_owned(), elements(&column)),
+                        _ => (format!("{column}::text"), String::new()),
+                    };
+                    all.insert(format!(
+                        r#"SELECT DISTINCT value FROM (SELECT {value} AS value FROM {} t {list}) AS it
+                           WHERE value ~ '[^\x21-\x7E]'
+                               AND lower(regexp_replace(split_part(value, '@', 1), '^\s+', '') COLLATE "C") = ANY ($1)"#,
+                        quote(table.name),
+                    ));
+                }
+                LeadsTo::Row { table: next, .. } if seen.insert(next) => {
+                    let owners = { self.entries.iter() }.map(|entry| entry.table);
+                    waiting.extend(owners.filter(|table| table.owns_rows && table.name == next));
+                }
+                _ => {}
+            }
+        }
+        all
+    }
+
     /// Each row as one JSON object. None if the entry exports nothing.
     pub fn rows(&self, entry: &Entry<'_>) -> Option<String> {
         let table = entry.table;

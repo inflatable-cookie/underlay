@@ -230,7 +230,7 @@ impl Privacy {
             .bind(person)
             .execute(&mut *tx)
             .await?;
-        let whom = Whom::new(Uuid::nil(), Some(person), &[]);
+        let whom = Whom::person(person);
         for class in self.register().classes() {
             let rows = Rows::new(self.register(), catalog, class);
             if class.name == "auth.account" {

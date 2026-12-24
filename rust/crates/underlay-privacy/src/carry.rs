@@ -288,7 +288,7 @@ impl Privacy {
         }
         let held = self.held(&mut tx, class).await?;
         let rows = Rows::new(self.register(), catalog, class);
-        let of = whom(class, &deletion);
+        let of = whom(&mut tx, &rows, class, &deletion).await?;
         if rows.any_held(&mut tx, &of, &held).await? {
             return Err(DeleteRefused::Held.into());
         }
@@ -298,10 +298,8 @@ impl Privacy {
                 continue;
             }
             // Someone else's hold may keep one that needs a row of this class.
-            let (theirs, of) = (
-                Rows::new(self.register(), catalog, other),
-                whom(other, &deletion),
-            );
+            let theirs = Rows::new(self.register(), catalog, other);
+            let of = whom(&mut tx, &theirs, other, &deletion).await?;
             let held = self.held(&mut tx, other).await?;
             if theirs.any_held(&mut tx, &of, &held).await? {
                 return Err(DeleteRefused::Held.into());
@@ -492,7 +490,7 @@ impl Privacy {
             return Ok(());
         }
         let rows = Rows::new(self.register(), catalog, class);
-        let whom = whom(class, &deletion);
+        let whom = whom(&mut tx, &rows, class, &deletion).await?;
         if rows.count_left(&mut tx, &whom).await? == 0 {
             sqlx::query(
                 "UPDATE privacy.step SET state = 'done', done_at = now(), outside_ids = NULL,
@@ -605,7 +603,8 @@ impl Privacy {
                 continue;
             }
             let rows = Rows::new(self.register(), catalog, class);
-            if rows.count_left(conn, &whom(class, deletion)).await? > 0 {
+            let whom = whom(conn, &rows, class, deletion).await?;
+            if rows.count_left(conn, &whom).await? > 0 {
                 rows_again(conn, request, class.name).await?;
                 more = true;
             }
@@ -830,13 +829,19 @@ fn rank(class: &Class) -> u8 {
 }
 
 /// Messages were marked at the start, and are never found by an address again.
-fn whom(class: &Class, deletion: &Deletion) -> Whom {
+async fn whom(
+    conn: &mut PgConnection,
+    rows: &Rows<'_>,
+    class: &Class,
+    deletion: &Deletion,
+) -> Result<Whom, sqlx::Error> {
     let known_as: &[KnownAs] = if class.name.starts_with("delivery.") {
         &[]
     } else {
         deletion.known_as()
     };
-    Whom::new(deletion.id, deletion.person_id, known_as)
+    let whose = (deletion.id, deletion.person_id);
+    rows.whom(conn, whose, known_as).await
 }
 
 async fn rows_again(

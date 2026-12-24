@@ -88,12 +88,16 @@ impl Privacy {
             .fetch_one(&mut *tx)
             .await?;
         let entries = self.register().entries();
+        let whose = Whose {
+            entries: &entries,
+            catalog: &catalog,
+        };
+        let tables: Vec<_> = entries.iter().map(|entry| entry.table).collect();
+        let who = (subject.request, subject.person);
+        let whom = whose.whom(&mut tx, &tables, who, &subject.known_as);
         let mut reading = Reading {
-            whose: Whose {
-                entries: &entries,
-                catalog: &catalog,
-            },
-            whom: Whom::new(subject.request, subject.person, &subject.known_as),
+            whom: whom.await?,
+            whose,
             files: BTreeMap::new(),
             names: BTreeSet::new(),
             unlisted: BTreeSet::new(),

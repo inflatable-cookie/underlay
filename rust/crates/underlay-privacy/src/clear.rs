@@ -4,12 +4,14 @@
 use std::collections::BTreeMap;
 
 use sqlx::{AssertSqlSafe, PgConnection};
+use uuid::Uuid;
 
 use crate::catalog::FoundColumn;
 use crate::class::{About, Column, Kind, LeadsTo, OnBlank, OnDelete, Table};
 use crate::error::PrivacyResult;
 use crate::holds::Held;
 use crate::register::Entry;
+use crate::requests::KnownAs;
 use crate::rows::{condition, quote, Rows};
 use crate::tree::{only, place, Gone};
 use crate::whose::{Theirs, Whom, Whose, GIVEN};
@@ -29,6 +31,17 @@ impl<'a> Rows<'a> {
             entries: &self.entries,
             catalog: self.catalog,
         }
+    }
+
+    /// Who to look for in this class.
+    pub(crate) async fn whom(
+        &self,
+        conn: &mut PgConnection,
+        whose: (Uuid, Option<Uuid>),
+        known_as: &[KnownAs],
+    ) -> Result<Whom, sqlx::Error> {
+        let tables: Vec<_> = self.own().map(|entry| entry.table).collect();
+        self.finder().whom(conn, &tables, whose, known_as).await
     }
 
     async fn sum(

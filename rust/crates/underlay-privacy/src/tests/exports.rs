@@ -397,6 +397,55 @@ async fn an_address_finds_only_rows_from_the_time_staff_confirmed() {
     bench.done().await;
 }
 
+/// All are `ann@xn--exmple-cua.com`. The fourth has an accent of its own, and the fifth wide
+/// letters and a wide full stop. The last two have spaces around them.
+pub(super) const SPELLINGS: [&str; 8] = [
+    "ann@xn--exmple-cua.com",
+    "Ann@exämple.com",
+    "Ann@exÄmple.com",
+    "ann@EXA\u{308}MPLE.com",
+    "ann@ｅxämple。com",
+    "ANN@XN--EXMPLE-CUA.COM",
+    " Ann@xn--exmple-cua.com ",
+    "\tann@exÄmple.com\n",
+];
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_address_finds_every_spelling_of_its_domain() {
+    let bench = bench().await;
+    let mut rows = Vec::new();
+    for (number, address) in SPELLINGS.iter().enumerate() {
+        rows.push(format!("('{address}', '2025-02-15Z', 'hers-{number}')"));
+    }
+    for address in ["cat@exÄmple.com", "ann@exÄmple.org", "ann@exаmple.com"] {
+        rows.push(format!("('{address}', '2025-02-15Z', 'others')"));
+    }
+    rows.push("('ann@exÄmple.com', '2025-03-01Z', 'others')".into());
+    let sql = format!(
+        "INSERT INTO acme.note (address, written_at, words) VALUES {};
+         INSERT INTO acme.reply (note_id, words) SELECT id, words || '-reply' FROM acme.note;",
+        rows.join(", ")
+    );
+    bench.run(sql).await;
+    let window = Some(("2025-02-01", "2025-03-01"));
+    let known = vec![proved("ann@xn--exmple-cua.com", window)];
+    let files = written(&bench, subject(None, known)).await;
+    let all: String = { files.iter() }
+        .filter(|(name, _)| name.starts_with("data/acme.notes"))
+        .map(|(_, text)| text.as_str())
+        .collect();
+    for number in 0..SPELLINGS.len() {
+        assert!(all.contains(&format!("\"hers-{number}\"")), "{number}");
+        assert!(
+            all.contains(&format!("\"hers-{number}-reply\"")),
+            "{number}"
+        );
+    }
+    assert!(!all.contains("others"));
+    bench.done().await;
+}
+
 /// A new column could be about anyone, so nothing is exported until someone decides.
 #[tokio::test]
 #[ignore = "requires Postgres"]
