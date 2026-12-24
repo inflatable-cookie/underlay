@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use super::database::insert;
 use super::held;
-use super::product::{address, bench, committed, event, settings, started_with, Bench, ANN, BO};
+use super::product::{
+    address, bench, committed, event, hex, settings, started_with, Bench, ANN, BO,
+};
 use super::stops::suppress;
 use crate::export::EXPORTED;
 use crate::{
@@ -88,6 +90,124 @@ async fn filled(bench: &Bench) -> [Uuid; 4] {
     [queued, sending, contact, bos]
 }
 
+async fn everything(bench: &Bench) -> Vec<Vec<Value>> {
+    let mut all = Vec::new();
+    for table in ["message", "click", "suppression", "throttle_claim"] {
+        all.push(bench.rows(table).await);
+    }
+    all
+}
+
+/// One message in the app, opened, and one throttle each, and one for the contact.
+async fn limited(bench: &Bench) {
+    let mut conn = bench.pool().acquire().await.unwrap();
+    let shared = held(None)
+        .address_hashes(&super::canonical(SHARED))
+        .remove(0);
+    let shared = format!("\\x{}", hex(shared.hash()));
+    for (n, person) in [(1, Some(ANN)), (2, Some(BO)), (3, None)] {
+        let (message, id) = (Uuid::from_u128(0xa00 + n), Uuid::from_u128(0xb00 + n));
+        if person.is_some() {
+            let shown = json!({
+                "id": message, "dedupe_hash": format!("\\x0{n}"), "dedupe_key_id": "dedupe-1",
+                "channel": "in_app", "kind": "optional", "purpose": "newsletter",
+                "template_key": "receipt", "template_version": "1", "inputs": {"name": "Ann"},
+                "person_id": person, "expires_at": "2099-01-01T00:00:00Z", "status": "sent",
+                "status_at": "2026-01-01T00:00:00Z",
+            });
+            insert(&mut conn, "message", &shown).await.unwrap();
+            let click = json!({
+                "id": Uuid::from_u128(0xc00 + n), "message_id": message, "count": 1,
+                "link": "https://acme.example/", "first_at": "2026-01-01T00:00:00Z",
+                "last_at": "2026-01-01T00:00:00Z",
+            });
+            insert(&mut conn, "click", &click).await.unwrap();
+        }
+        let claim = json!({
+            "id": id, "person_id": person, "throttle_key": "welcome", "state": "used",
+            "address_hash": person.is_none().then_some(&shared),
+            "address_key_id": person.is_none().then_some("address-1"),
+            "message_id": person.map(|_| message), "reserved_at": Utc::now(),
+        });
+        insert(&mut conn, "throttle_claim", &claim).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn in_app_messages_and_throttles_go_with_their_person_and_are_exported() {
+    let bench = bench().await;
+    limited(&bench).await;
+    async fn ids(bench: &Bench, table: &str) -> Vec<u128> {
+        let rows = bench.rows(table).await;
+        let id = |row: &Value| {
+            row["id"]
+                .as_str()
+                .unwrap()
+                .parse::<Uuid>()
+                .unwrap()
+                .as_u128()
+        };
+        rows.iter().map(id).collect()
+    }
+    let found = export(&bench, &ann()).await;
+    let mut tables: Vec<_> = found
+        .rows
+        .iter()
+        .map(|row| (row.table, row.found_by))
+        .collect();
+    tables.sort_unstable_by_key(|(table, found)| (*table, *found as u8));
+    assert_eq!(
+        tables,
+        [
+            ("click", FoundBy::Person),
+            ("message", FoundBy::Person),
+            ("throttle_claim", FoundBy::Person),
+            ("throttle_claim", FoundBy::Hash),
+        ]
+    );
+    // Without a time the contact's claim is not hers, and staff are told that it exists.
+    let untimed = Subject::person(ANN).with_address(address(SHARED));
+    let found = export(&bench, &untimed).await;
+    assert_eq!((found.rows.len(), found.others), (3, true));
+
+    let receipt = start(&bench, 1, &ann()).await.unwrap();
+    let marked = |table| {
+        let table = receipt.tables.iter().find(|t| t.table == table).unwrap();
+        table.marked.iter().map(Uuid::as_u128).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (marked("message"), marked("throttle_claim")),
+        (vec![0xa01], vec![0xb01, 0xb03])
+    );
+    // Neither kind takes the other along, nor does clearing the emails.
+    let _ = erase(&bench, 1, EraseKind::Messages).await.unwrap();
+    assert_eq!(ids(&bench, "message").await, [0xa01, 0xa02]);
+    let receipt = erase(&bench, 1, EraseKind::InApp).await.unwrap();
+    let deleted: Vec<_> = receipt
+        .tables
+        .iter()
+        .map(|t| (t.table, t.deleted.len()))
+        .collect();
+    assert_eq!(deleted, [("message", 1), ("click", 1)]);
+    assert_eq!(ids(&bench, "message").await, [0xa02]);
+    assert_eq!(ids(&bench, "click").await, [0xc02]);
+    assert_eq!(ids(&bench, "throttle_claim").await, [0xb01, 0xb02, 0xb03]);
+    let receipt = erase(&bench, 1, EraseKind::Throttles).await.unwrap();
+    assert_eq!(receipt.tables[0].deleted.len(), 2);
+    assert_eq!(ids(&bench, "throttle_claim").await, [0xb02]);
+    for kind in [EraseKind::InApp, EraseKind::Throttles] {
+        let again = erase(&bench, 1, kind).await.unwrap();
+        assert!(again.repeated && again.tables.is_empty());
+    }
+    let found = export(&bench, &Subject::person(ANN)).await;
+    assert!(found
+        .rows
+        .iter()
+        .all(|row| row.table.starts_with("erasure")));
+    bench.done().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
@@ -97,7 +217,7 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
     assert_eq!(error.code(), "delivery.erasure_not_started");
 
     let receipt = start(&bench, 1, &ann()).await.unwrap();
-    let [messages, events, stops, consent, tokens] = &receipt.tables[..] else {
+    let [messages, events, stops, consent, tokens, throttles] = &receipt.tables[..] else {
         panic!("{receipt:?}");
     };
     assert_eq!(messages.marked, [queued, sending, contact]);
@@ -113,6 +233,7 @@ async fn an_erasure_marks_cancels_and_clears_only_their_rows() {
         "hers, the contact's and the complaint"
     );
     assert!(consent.marked.is_empty() && tokens.marked.is_empty());
+    assert!(throttles.marked.is_empty());
     assert_eq!(bench.status(sending).await, "sending");
     assert_eq!(bench.status(bos).await, "queued");
 
@@ -503,7 +624,14 @@ async fn repeats_and_wrong_ids_change_nothing() {
 /// Everything but the times and the erasure's own ID.
 async fn shape(bench: &Bench) -> Vec<Value> {
     let mut rows = Vec::new();
-    for table in ["message", "attempt", "provider_event", "suppression"] {
+    for table in [
+        "message",
+        "attempt",
+        "click",
+        "provider_event",
+        "suppression",
+        "throttle_claim",
+    ] {
         for mut row in bench.rows(table).await {
             let row = row.as_object_mut().unwrap();
             row.retain(|column, _| {
@@ -519,8 +647,10 @@ async fn shape(bench: &Bench) -> Vec<Value> {
 #[ignore = "requires Postgres"]
 async fn one_call_leaves_the_same_rows_as_separate_ones_at_once() {
     let (one, many) = tokio::join!(bench(), bench());
-    filled(&one).await;
-    filled(&many).await;
+    for bench in [&one, &many] {
+        filled(bench).await;
+        limited(bench).await;
+    }
     let id = Uuid::from_u128(1);
     let who = ann();
     // Two at once: one does it and the other repeats it.
@@ -534,7 +664,16 @@ async fn one_call_leaves_the_same_rows_as_separate_ones_at_once() {
     assert_ne!(repeated[0], repeated[1]);
     let _ = start(&many, 1, &ann()).await.unwrap();
     let _ = erase(&many, 1, EraseKind::Stops).await.unwrap();
-    let _ = erase(&many, 1, EraseKind::Messages).await.unwrap();
+    let consent = EraseKind::Consent { keep_until: None };
+    for kind in [
+        EraseKind::Throttles,
+        consent,
+        EraseKind::InApp,
+        EraseKind::Messages,
+    ] {
+        let _ = erase(&many, 1, kind).await.unwrap();
+    }
+    let _ = erase(&many, 1, EraseKind::Tokens).await.unwrap();
     assert_eq!(shape(&one).await, shape(&many).await);
     one.done().await;
     many.done().await;
@@ -643,7 +782,6 @@ async fn every_column_is_exported_or_left_out_for_a_reason() {
             ("consent_record", "sequence" | "evidence") => Some("order, and what the server saw"),
             ("consent_record", "actor") => Some("staff; says support instead"),
             ("message_group", _) => Some("about the campaign, not a person"),
-            ("throttle_claim", _) => Some("step 5"),
             ("erasure_address", _) => Some("only hashes; the erasure says it has some"),
             (_, column) if column.ends_with("_hash") || column.ends_with("_key_id") => {
                 Some("a hash or its key; the row says one is kept")
@@ -705,6 +843,7 @@ impl DeleteGuard for Holds {
 async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
     let mut bench = bench().await;
     let _ = filled(&bench).await;
+    limited(&bench).await;
     let id = Uuid::from_u128(1);
     let _ = start(&bench, 1, &ann()).await.unwrap();
     let keep_for_a_day = EraseKind::Consent {
@@ -718,13 +857,15 @@ async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
             ("delivery.consent", EraseKind::Consent { keep_until: None }),
             ("delivery.consent", keep_for_a_day),
             ("delivery.tokens", EraseKind::Tokens),
+            ("delivery.in_app", EraseKind::InApp),
+            ("delivery.throttles", EraseKind::Throttles),
         ] {
             let mut settings = settings(0);
             settings.delete_guard = Some(Arc::new(Holds(class, vec![who])));
             let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
             let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
             bench.delivery = started.unwrap();
-            let before = (bench.rows("message").await, bench.rows("suppression").await);
+            let before = everything(&bench).await;
             let refused = erase(&bench, 1, kind).await.unwrap_err();
             assert_eq!(refused.code(), "privacy.held");
             let whole = committed!(bench, |conn| bench.delivery.forget_person(
@@ -734,8 +875,7 @@ async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
                 None
             ));
             assert_eq!(whole.unwrap_err().code(), "privacy.held");
-            let after = (bench.rows("message").await, bench.rows("suppression").await);
-            assert_eq!(before, after);
+            assert_eq!(before, everything(&bench).await);
         }
     }
     let _ = erase(&bench, 1, EraseKind::Stops).await.unwrap();

@@ -26,8 +26,8 @@ use super::{canonical, held};
 use crate::{
     Channel, Check, ClickSettings, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct,
     DeliveryResult, EventKind, HashKeys, MessageChange, MessageLinks, MessageRef, Purpose,
-    PurposeList, PurposeRule, PurposeShape, RestoreNumber, SendSettings, StopCheck, Template,
-    UnsubscribeSettings, DELIVERY_TABLES_SQL,
+    PurposeList, PurposeRule, PurposeShape, QuietHours, RestoreNumber, SendSettings, StopCheck,
+    Template, Throttle, UnsubscribeSettings, DELIVERY_TABLES_SQL,
 };
 
 /// Accounts for the delivery fixtures.
@@ -52,6 +52,9 @@ pub(super) struct Acme {
     /// Why nothing is wanted any more.
     pub(super) unwanted: Mutex<Option<&'static str>>,
     pub(super) no_template: AtomicBool,
+    /// The limits on every message.
+    pub(super) quiet: Mutex<Option<QuietHours>>,
+    pub(super) throttle: Mutex<Option<Throttle>>,
     /// How long the product takes to answer.
     pub(super) slow: Mutex<Duration>,
     /// What every message says.
@@ -67,12 +70,39 @@ impl Acme {
             fails: AtomicBool::new(false),
             unwanted: Mutex::default(),
             no_template: AtomicBool::new(false),
+            quiet: Mutex::default(),
+            throttle: Mutex::default(),
             slow: Mutex::default(),
             says: Mutex::new("Thank you".into()),
             changes: Mutex::default(),
             alerts: Mutex::default(),
         }
     }
+}
+
+/// Offers may go to the app too, and changes to a class go nowhere else.
+pub(super) fn app_purposes(version: u32, offers: &[Channel]) -> PurposeList {
+    let offers = PurposeShape::optional(PurposeRule::NeedsConsent, offers);
+    app_purposes_with(version, offers)
+}
+
+pub(super) fn app_purposes_with(version: u32, offers: PurposeShape) -> PurposeList {
+    let email = PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
+    PurposeList::new(
+        version,
+        vec![
+            Purpose::new("sign_in", PurposeShape::service(&[Channel::Email])),
+            Purpose::new("newsletter", email).asking_with("news"),
+            Purpose::new("offers", offers).asking_with("offers"),
+            Purpose::new("class_changed", PurposeShape::service(&[Channel::InApp])),
+        ],
+    )
+}
+
+pub(super) async fn app_bench() -> Bench {
+    let mut acme = Acme::new();
+    acme.list = app_purposes(1, &[Channel::Email, Channel::InApp]);
+    bench_with(acme).await
 }
 
 pub(super) fn purposes(version: u32) -> PurposeList {
@@ -122,8 +152,32 @@ impl DeliveryProduct for Acme {
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check> {
         let slow = *self.slow.lock().unwrap();
         tokio::time::sleep(slow).await;
+        let answer = self.wanted(conn, message).await?;
+        Ok(self.limited(answer))
+    }
+
+    async fn changed(&self, _: &mut PgConnection, change: &MessageChange) -> DeliveryResult<()> {
+        if self.fails.load(Ordering::Relaxed) {
+            return Err(DeliveryError::product("the campaign screen is broken"));
+        }
+        let says = self.says.lock().unwrap().clone();
+        assert_ne!(says, "panic", "no such message");
+        self.changes.lock().unwrap().push(change.clone());
+        Ok(())
+    }
+
+    fn alert(&self, alert: &DeliveryAlert) {
+        self.alerts.lock().unwrap().push(alert.clone());
+    }
+}
+
+impl Acme {
+    async fn wanted(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check> {
         if let Some(reason) = *self.unwanted.lock().unwrap() {
             return Ok(Check::skip(reason));
+        }
+        if message.channel == Channel::InApp {
+            return Ok(Check::show());
         }
         if let Some(address) = &message.address {
             return Ok(Check::send(address.clone()));
@@ -139,18 +193,18 @@ impl DeliveryProduct for Acme {
         })
     }
 
-    async fn changed(&self, _: &mut PgConnection, change: &MessageChange) -> DeliveryResult<()> {
-        if self.fails.load(Ordering::Relaxed) {
-            return Err(DeliveryError::product("the campaign screen is broken"));
+    fn limited(&self, mut check: Check) -> Check {
+        if let Some(hours) = self.quiet.lock().unwrap().clone() {
+            check = check.quiet(hours);
         }
-        let says = self.says.lock().unwrap().clone();
-        assert_ne!(says, "panic", "no such message");
-        self.changes.lock().unwrap().push(change.clone());
-        Ok(())
+        if let Some(throttle) = self.throttle.lock().unwrap().clone() {
+            check = check.throttle(throttle);
+        }
+        check
     }
 
-    fn alert(&self, alert: &DeliveryAlert) {
-        self.alerts.lock().unwrap().push(alert.clone());
+    pub(super) fn limit(&self, throttle: impl Into<Option<Throttle>>) {
+        *self.throttle.lock().unwrap() = throttle.into();
     }
 }
 

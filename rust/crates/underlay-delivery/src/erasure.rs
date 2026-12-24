@@ -137,12 +137,14 @@ impl fmt::Debug for Subject {
     }
 }
 
-/// A kind of record that can be cleared now. Later steps add the rest.
+/// A kind of record that can be cleared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum EraseKind {
     /// Messages, their attempts, provider events and clicks.
     Messages,
+    /// Messages in the app, and their clicks.
+    InApp,
     /// Stops. A live one stays as a hash, or we would mail someone who said stop.
     Stops,
     /// What they agreed to and turned off. Every withdrawal became a stop when the
@@ -155,6 +157,8 @@ pub enum EraseKind {
     },
     /// Unsubscribe links. One in an old email still works, by its hash.
     Tokens,
+    /// What they were sent that may be sent only so often. "Once ever" ends with it.
+    Throttles,
 }
 
 impl EraseKind {
@@ -165,6 +169,8 @@ impl EraseKind {
             Self::Stops => "delivery.stops",
             Self::Consent { .. } => CONSENT,
             Self::Tokens => "delivery.tokens",
+            Self::InApp => "delivery.in_app",
+            Self::Throttles => "delivery.throttles",
         }
     }
 
@@ -174,6 +180,8 @@ impl EraseKind {
             Self::Stops => ErasureKind::Stops,
             Self::Consent { .. } => ErasureKind::Consent,
             Self::Tokens => ErasureKind::Tokens,
+            Self::InApp => ErasureKind::InApp,
+            Self::Throttles => ErasureKind::Throttles,
         }
     }
 }
@@ -292,8 +300,7 @@ impl Delivery {
     }
 
     /// [`start_erasure`](Self::start_erasure), then [`erase`](Self::erase) for
-    /// every kind built so far. The product still deletes the rest itself. Refused
-    /// whole while a hold keeps any of it: then call the two yourself.
+    /// every kind. Refused whole while a hold keeps any of it: then call the two yourself.
     /// `keep_consent_until` is normally `None`: see [`EraseKind::Consent`].
     pub async fn forget_person(
         &self,
@@ -309,6 +316,8 @@ impl Delivery {
                 keep_until: keep_consent_until,
             },
             EraseKind::Tokens,
+            EraseKind::InApp,
+            EraseKind::Throttles,
         ];
         let entered = enter(conn, Isolation::ReadCommitted).await?;
         let result = async {
@@ -424,7 +433,8 @@ impl Delivery {
             }
         }
         let tokens = mark_tokens(conn, id, subject.person, &given).await?;
-        let tables = vec![messages, events, stops, consent, tokens];
+        let throttles = mark_throttles(conn, id, subject.person, &messages.marked, &given).await?;
+        let tables = vec![messages, events, stops, consent, tokens, throttles];
         Ok(receipt(at, false, tables))
     }
 
@@ -556,6 +566,8 @@ impl Delivery {
                 (at, vec![clear_consent(conn, id, keep_until).await?])
             }
             (Some(at), EraseKind::Tokens) => (at, vec![clear_tokens(conn, id).await?]),
+            (Some(at), EraseKind::InApp) => (at, clear_in_app(conn, id).await?),
+            (Some(at), EraseKind::Throttles) => (at, vec![clear_throttles(conn, id).await?]),
             (None, _) => {
                 let at = sqlx::query_scalar(
                     "SELECT cleared_at FROM delivery.erasure_kind
@@ -858,6 +870,81 @@ async fn mark_tokens(
         marked,
         ..TableReceipt::of("unsubscribe_token")
     })
+}
+
+/// A claim made for one of their messages follows it. Any other that names nobody is
+/// found by its hash and time.
+async fn mark_throttles(
+    conn: &mut PgConnection,
+    id: Uuid,
+    person: Option<Uuid>,
+    messages: &[Uuid],
+    given: &Given,
+) -> DeliveryResult<TableReceipt> {
+    let mut marked: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE delivery.throttle_claim c SET erasure_id = $1
+         WHERE erasure_id IS NULL AND (person_id = $2 OR (person_id IS NULL AND (
+             message_id = ANY($3) OR EXISTS (
+                 SELECT FROM unnest($4::text[], $5::bytea[], $6::timestamptz[],
+                     $7::timestamptz[]) AS g (key, hash, since, until)
+                 WHERE g.key = c.address_key_id AND g.hash = c.address_hash
+                     AND c.reserved_at >= g.since AND c.reserved_at < g.until))))
+         RETURNING id",
+    )
+    .bind(id)
+    .bind(person)
+    .bind(messages)
+    .bind(&given.keys)
+    .bind(&given.hashes)
+    .bind(&given.from)
+    .bind(&given.to)
+    .fetch_all(conn)
+    .await?;
+    marked.sort_unstable();
+    Ok(TableReceipt {
+        marked,
+        ..TableReceipt::of("throttle_claim")
+    })
+}
+
+async fn clear_throttles(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {
+    let mut deleted: Vec<Uuid> = sqlx::query_scalar(
+        "DELETE FROM delivery.throttle_claim WHERE erasure_id = $1 RETURNING id",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?;
+    deleted.sort_unstable();
+    Ok(TableReceipt {
+        deleted,
+        ..TableReceipt::of("throttle_claim")
+    })
+}
+
+async fn clear_in_app(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec<TableReceipt>> {
+    let messages: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM delivery.message WHERE erasure_id = $1 AND channel = 'in_app'
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut clicks: Vec<Uuid> =
+        sqlx::query_scalar("DELETE FROM delivery.click WHERE message_id = ANY($1) RETURNING id")
+            .bind(&messages)
+            .fetch_all(&mut *conn)
+            .await?;
+    clicks.sort_unstable();
+    sqlx::query("DELETE FROM delivery.message WHERE id = ANY($1)")
+        .bind(&messages)
+        .execute(conn)
+        .await?;
+    let deleted = [("message", messages), ("click", clicks)];
+    let deleted = deleted.into_iter().map(|(table, deleted)| TableReceipt {
+        deleted,
+        ..TableReceipt::of(table)
+    });
+    Ok(deleted.collect())
 }
 
 async fn clear_consent(

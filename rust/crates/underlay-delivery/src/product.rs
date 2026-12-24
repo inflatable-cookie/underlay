@@ -10,8 +10,9 @@ use uuid::Uuid;
 
 use crate::clicks::MessageLinks;
 use crate::error::DeliveryResult;
+use crate::limits::{QuietHours, Throttle};
 use crate::purposes::PurposeList;
-use crate::words::MessageStatus;
+use crate::words::{Channel, MessageStatus};
 
 /// What the product supplies. `conn` is the open transaction: do not commit it
 /// or call the network. Add rows, and update only rows the product never locks
@@ -30,7 +31,8 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     ///
     /// Optional mail must show `links.unsubscribe()` in every body, or it is not sent.
     ///
-    /// Never called for a code, whose content comes with it.
+    /// Never called for a code, whose content comes with it, or for a message in the app,
+    /// which the product renders when it is read.
     async fn render(
         &self,
         message: &MessageRef,
@@ -42,6 +44,10 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// Asked just before each attempt, codes included. If `message.address`
     /// is set, answer with that or skip, even for someone with an account: a code may go
     /// to an address they are changing to.
+    ///
+    /// For an optional message the answer can add [`quiet`](Check::quiet) and
+    /// [`throttle`](Check::throttle). After a restore it is also asked about each optional
+    /// message that was waiting, only for its throttle.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef) -> DeliveryResult<Check>;
 
     /// A provider told us about a message, or a message came to an end.
@@ -100,6 +106,7 @@ impl fmt::Debug for Template {
 pub struct MessageRef {
     pub id: Uuid,
     pub purpose: String,
+    pub channel: Channel,
     /// `None` for a contact, and for a code that names nobody.
     pub person_id: Option<Uuid>,
     /// Set only if it was fixed when the message was made.
@@ -113,6 +120,7 @@ impl fmt::Debug for MessageRef {
         f.debug_struct("MessageRef")
             .field("id", &self.id)
             .field("purpose", &self.purpose)
+            .field("channel", &self.channel)
             .field("template", &self.template)
             .finish_non_exhaustive()
     }
@@ -121,24 +129,56 @@ impl fmt::Debug for MessageRef {
 /// The product's answer just before an attempt.
 #[derive(Clone)]
 #[must_use]
-pub struct Check(pub(crate) Result<EmailAddress, &'static str>);
+pub struct Check {
+    /// Where to, or why not. In the app there is no address.
+    pub(crate) to: Result<Option<EmailAddress>, &'static str>,
+    pub(crate) quiet: Option<QuietHours>,
+    pub(crate) throttle: Option<Throttle>,
+}
 
 impl Check {
     /// Still wanted, at this address.
     pub fn send(to: EmailAddress) -> Self {
-        Self(Ok(to))
+        Self::answer(Ok(Some(to)))
+    }
+
+    /// Still wanted, in the app. An email with this answer is skipped.
+    pub fn show() -> Self {
+        Self::answer(Ok(None))
     }
 
     /// No longer wanted. `reason` is a short fixed word, and is stored.
     pub fn skip(reason: &'static str) -> Self {
-        Self(Err(reason))
+        Self::answer(Err(reason))
+    }
+
+    /// Do not disturb them at these hours. Service messages take no notice.
+    pub fn quiet(mut self, hours: QuietHours) -> Self {
+        self.quiet = Some(hours);
+        self
+    }
+
+    /// Send no more often than this. It is not spent if the message certainly was not sent.
+    /// Service messages take no notice.
+    pub fn throttle(mut self, throttle: Throttle) -> Self {
+        self.throttle = Some(throttle);
+        self
+    }
+
+    fn answer(to: Result<Option<EmailAddress>, &'static str>) -> Self {
+        Self {
+            to,
+            quiet: None,
+            throttle: None,
+        }
     }
 }
 
 impl fmt::Debug for Check {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.0 {
-            Ok(_) => f.write_str("Check::send([REDACTED])"),
+        match &self.to {
+            Ok(Some(_)) => f.write_str("Check::send([REDACTED])"),
+            Ok(None) => f.write_str("Check::show()"),
             Err(reason) => write!(f, "Check::skip({reason:?})"),
         }
     }

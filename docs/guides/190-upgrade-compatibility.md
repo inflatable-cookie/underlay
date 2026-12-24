@@ -96,7 +96,7 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
    `record_consent` with `WithdrawnBy::ProviderEvent` for an unsubscribe, and for a complaint
    about optional mail as well. If the unsubscribe is about service mail, or you cannot tell
    which message it was, call `suppress` with `Stop::unsubscribed_from_all` instead.
-6. In every sender of optional mail that is not a [campaign](#campaigns), call `check_stops`, then `unsubscribe_link` in the same
+6. In every sender of optional mail that Underlay does not [queue](#automations-and-in-app-messages) for you, call `check_stops`, then `unsubscribe_link` in the same
    transaction, and send with `OutgoingEmail::optional`.
 7. Serve the link's address without sign-in, cookies, CSRF check or redirect. `GET` calls
    `read_unsubscribe_link` and shows a button. The button and mail providers `POST`
@@ -141,6 +141,37 @@ no new migration. `DeliveryProduct::render` takes a second argument, `links`.
 
 A campaign is sent one message at a time and gives way to receipts. If the provider takes
 200 ms for each, 100,000 take about six hours. Each message ends after 72 hours unless you say, and 14 days at most.
+
+### Automations and in-app messages
+
+There is no new migration. `forget_person` and `export_subject` now cover everything the crate
+stores. `forget_person` returns two more receipts, at the end, for `InApp` and `Throttles`.
+
+1. Finish the change to this version in every worker before you queue anything below. An
+   older one sends without limits.
+2. Call `queue_optional` in the transaction for the event behind an automation, with a key
+   made from the automation, the event and the person. Give the time the event happened.
+3. In `check`, add the limits to your answer, such as
+   `Check::send(address).quiet(hours).throttle(Throttle::once_ever("welcome"))`. `QuietHours`
+   takes the names of the person's time zone and your own, for when theirs is missing or
+   wrong. It fails if yours is wrong too. Name a
+   throttle after what is limited, and never put an address in it. Do not rename one: a new
+   name starts again.
+4. For the app, add `Channel::InApp` to the purpose, in a new version of the list with
+   `loosened_from`. This gives each such purpose one switch for email and app together.
+   Register two purposes if people should choose separately.
+5. Call `queue_in_app`, and answer `check` with `Check::show()` when `message.channel` is
+   `Channel::InApp`. List with `in_app`, render the templates yourself, and call `mark_read`.
+   Pass both the person who is signed in, never an ID from the request.
+6. Copy what you already sent "once ever" before you switch over. There is no import for it:
+   skip those people in `check`.
+7. If you clear by kind, add `EraseKind::InApp` and `EraseKind::Throttles`. Holds on
+   `delivery.in_app` and `delivery.throttles` are asked about.
+8. After a restore, an automation could send a "once ever" message again if it first went
+   after the backup. Decide whether to turn it off before `release_after_restore`.
+
+Retiring an optional purpose, or taking a channel from it, now also skips what is waiting for
+it, as `purpose_off`. A renamed one goes on.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 
