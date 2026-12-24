@@ -120,6 +120,19 @@ impl GoogleOAuthService {
         ))
     }
 
+    /// The same client, asking a scripted Google.
+    #[cfg(all(test, feature = "accounts"))]
+    pub(crate) fn asking(mut self, google: &str, timeout: std::time::Duration) -> Self {
+        self.token_url = Url::parse(&format!("{google}/token")).unwrap();
+        self.userinfo_url = Url::parse(&format!("{google}/userinfo")).unwrap();
+        self.http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .unwrap();
+        self
+    }
+
     fn to_tokenset(token: GoogleTokenResponse) -> TokenSet {
         TokenSet {
             access_token: token.access_token,

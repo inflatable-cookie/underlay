@@ -1,8 +1,7 @@
 //! Which proofs start or raise a session.
 //!
-//! Underlay does not own the code that checks proofs until build steps 4 to 9.
-//! Until then that code states what it checked, and only what is listed here can
-//! be stated.
+//! A product that checks proofs itself, until it adopts the step that does, states what it
+//! checked. Only what is listed here can be stated.
 
 use underlay_core::Uuid;
 

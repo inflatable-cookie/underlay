@@ -5,8 +5,8 @@
 //! is counted before the code is checked. It is deleted by the transaction that it lets
 //! through, so it works once.
 //!
-//! Passkeys keep theirs here as well, but any answer uses one up: see
-//! [`take_challenge`](Accounts::take_challenge).
+//! Passkeys and Google keep theirs here as well, but any answer uses one up: see
+//! [`use_challenge`](Accounts::use_challenge).
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use underlay_core::{RawUuid, Uuid};
 
 use super::address::{set_verified, Older};
 use super::codes::{claim_locked, close_codes, CheckedCode, NewCode};
+use super::google::GoogleAccount;
 use super::limits::source;
 use super::live::Enrolled;
 use super::mailer::{AccountMessage, MessageContent};
@@ -48,6 +49,11 @@ pub(super) enum Waiting {
     PasskeyRaise,
     /// The code sent to the address an account is moving to.
     EmailChange,
+    /// Someone sent to Google, to sign in or to link it in a session, or the code sent to
+    /// the address Google gave. Each is its own here too.
+    GoogleSignIn,
+    GoogleAdd,
+    GoogleConfirm,
 }
 
 impl Waiting {
@@ -62,6 +68,9 @@ impl Waiting {
             Self::PasskeyProof => "accounts.passkey_proof",
             Self::PasskeyRaise => "accounts.passkey_raise",
             Self::EmailChange => "accounts.email_change",
+            Self::GoogleSignIn => "accounts.google_sign_in",
+            Self::GoogleAdd => "accounts.google_add",
+            Self::GoogleConfirm => "accounts.google_confirm",
         }
     }
 
@@ -74,7 +83,10 @@ impl Waiting {
             | Self::PasskeyAdd
             | Self::PasskeySignIn
             | Self::PasskeyProof
-            | Self::PasskeyRaise => 15,
+            | Self::PasskeyRaise
+            | Self::GoogleSignIn
+            | Self::GoogleAdd
+            | Self::GoogleConfirm => 15,
         }
     }
 }
@@ -87,6 +99,11 @@ pub(super) enum Owner<'a> {
     /// The browser that gave the password.
     Browser(&'a Caller),
     Session(Uuid),
+    /// The browser that holds this cookie, and the session if it began in one.
+    Cookie {
+        value: &'a str,
+        session: Option<Uuid>,
+    },
     /// Whoever has its ID. Only for a passkey sign-in, where the signature says who it is.
     Anyone,
 }
@@ -115,6 +132,9 @@ pub(super) struct Kept {
     /// What a passkey is being asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkey: Option<PasskeyAsked>,
+    /// The Google account that waits for an emailed code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google: Option<GoogleAccount>,
 }
 
 /// A challenge that has just been used up.
@@ -390,9 +410,12 @@ impl<P: AccountProduct> Accounts<P> {
         Ok((locked.address, expires_at))
     }
 
-    /// The browser and the session a challenge belongs to. One of them is null, and has
-    /// to be null in its row too.
-    fn owner(&self, owner: Owner<'_>) -> Result<(Option<String>, Option<RawUuid>), FlowError> {
+    /// The browser and the session a challenge belongs to. One that is null has to be null
+    /// in its row too.
+    pub(super) fn owner(
+        &self,
+        owner: Owner<'_>,
+    ) -> Result<(Option<String>, Option<RawUuid>), FlowError> {
         match owner {
             Owner::Browser(caller) => {
                 let agent = caller.user_agent.as_deref().unwrap_or_default();
@@ -401,6 +424,10 @@ impl<P: AccountProduct> Accounts<P> {
                 Ok((Some(browser), None))
             }
             Owner::Session(session) => Ok((None, Some(session.into_inner()))),
+            Owner::Cookie { value, session } => {
+                let browser = self.parts()?.limits.hash("google_browser", &[value]);
+                Ok((Some(browser), session.map(Uuid::into_inner)))
+            }
             Owner::Anyone => Ok((None, None)),
         }
     }
@@ -462,9 +489,7 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(())
     }
 
-    /// Use a passkey challenge up before its answer is looked at. This commits by itself,
-    /// so an answer that fails cannot be tried again, and nothing is locked while the
-    /// signature is checked.
+    /// [`use_challenge`](Self::use_challenge), for one that asks a passkey.
     pub(super) async fn take_challenge(
         &self,
         owner: Owner<'_>,
@@ -472,6 +497,27 @@ impl<P: AccountProduct> Accounts<P> {
         account: Option<Uuid>,
         waiting: Waiting,
     ) -> Result<Taken, FlowError> {
+        let (account, kept) = self.use_challenge(owner, id, account, waiting).await?;
+        Ok(Taken {
+            account,
+            by: kept.by,
+            asked: kept
+                .passkey
+                .ok_or_else(|| invalid("challenge_asks_no_passkey"))?,
+        })
+    }
+
+    /// Use a challenge up before its answer is looked at. This commits by itself, so an
+    /// answer that fails cannot be tried again, and nothing is locked while a signature is
+    /// checked or Google is asked. Returns whose it was, with their version then, and what
+    /// it kept.
+    pub(super) async fn use_challenge(
+        &self,
+        owner: Owner<'_>,
+        id: Uuid,
+        account: Option<Uuid>,
+        waiting: Waiting,
+    ) -> Result<(Option<(Uuid, i32)>, Kept), FlowError> {
         let (browser, session) = self.owner(owner)?;
         let taken: Option<(Option<RawUuid>, Option<i32>, Json<Kept>)> = sqlx::query_as(
             "DELETE FROM auth.state \
@@ -490,13 +536,7 @@ impl<P: AccountProduct> Accounts<P> {
         .await
         .map_err(Stop::from)?;
         let (account, version, Json(kept)) = taken.ok_or_else(|| invalid("challenge_missing"))?;
-        Ok(Taken {
-            account: account.map(Uuid::from).zip(version),
-            by: kept.by,
-            asked: kept
-                .passkey
-                .ok_or_else(|| invalid("challenge_asks_no_passkey"))?,
-        })
+        Ok((account.map(Uuid::from).zip(version), kept))
     }
 
     /// Read a challenge, and count `tries` at it in the same statement, which commits by

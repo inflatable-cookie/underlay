@@ -71,7 +71,7 @@ pub(super) async fn change_security(
     let raised: Option<(i32, String)> = sqlx::query_as(
         r#"
         UPDATE auth.users
-        SET security_version = security_version + 1
+        SET security_version = security_version + 1, updated_at = clock_timestamp()
         WHERE id = $1
         RETURNING security_version, lower(btrim(email) COLLATE "C")
         "#,
