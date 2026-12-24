@@ -26,8 +26,10 @@
 //!
 //! The refresh token goes only in an `HttpOnly` cookie, unless a client that is not a
 //! browser asks for it with `X-Auth-Token-Mode: body`. Handlers that use the cookie check
-//! the CSRF token themselves. Mount the Google handlers and [`refresh`] and [`sign_out`]
-//! under the cookie path of the [`AuthCookieConfig`].
+//! the CSRF token themselves. Mount [`refresh`] and [`sign_out`] under the cookie path
+//! of the [`AuthCookieConfig`]. Mount the Google handlers on the API host: when cookies
+//! are secure their cookie is a `__Host-` cookie with `Path=/` and no `Domain`, so no
+//! proxy needs to rewrite cookie paths or domains for it.
 
 mod account;
 mod google;

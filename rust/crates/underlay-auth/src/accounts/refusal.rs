@@ -32,7 +32,7 @@ fn http_status(code: &str) -> u16 {
         | "auth.email_change.address_unavailable" => 409,
         "resource.precondition_failed" => 412,
         "resource.precondition_required" => 428,
-        "auth.internal" => 500,
+        "auth.internal" | "auth.email_send_failed" => 500,
         _ => 400,
     }
 }
