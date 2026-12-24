@@ -738,6 +738,187 @@ async fn final_subscriptions_go_once_old_and_empty() {
     shop.close().await;
 }
 
+#[cfg(feature = "subscriptions")]
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn event_clean_up_keeps_live_and_flagged_subscription_events() {
+    let shop = Shop::open().await;
+    let acc = account_id(&shop).await;
+    let now = db_now(&shop).await;
+    let old = now - Duration::days(400);
+    let read_at = now - Duration::days(300);
+
+    let add_sub = |status: &'static str, attention: &'static [&'static str]| {
+        let pool = shop.pool().clone();
+        async move {
+            let id = Uuid::now_v7();
+            let flags: Vec<String> = attention.iter().map(|f| (*f).to_owned()).collect();
+            sqlx::query(
+                "INSERT INTO payment.subscription
+                     (id, account_id, source, status, attention, read_ticket, applied_ticket,
+                      applied_read_at, ended_at, created_at, updated_at)
+                 VALUES ($1, $2, 'found', $3, $4, 1, 1, $5, $6, $7, $7)",
+            )
+            .bind(id)
+            .bind(acc)
+            .bind(status)
+            .bind(&flags)
+            .bind(read_at)
+            .bind((status == "canceled").then_some(old))
+            .bind(old)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let add_sub_event = |event_id: &'static str, sub: Uuid| {
+        let pool = shop.pool().clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query(
+                "INSERT INTO payment.provider_event
+                     (id, account_id, event_id, kind, object_id, source, status, settled_at,
+                      subscription_id, occurred_at, received_at, created_at, updated_at)
+                 VALUES ($1, $2, $3, 'customer.subscription.updated', 'sub_1', 'webhook',
+                         'applied', $4, $5, $4, $4, $4, $4)",
+            )
+            .bind(id)
+            .bind(acc)
+            .bind(event_id)
+            .bind(old)
+            .bind(sub)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+
+    let active = add_sub("active", &[]).await;
+    let flagged = add_sub("canceled", &["unmatched"]).await;
+    let done = add_sub("canceled", &[]).await;
+    let ev_active = add_sub_event("evt_sub_active", active).await;
+    let ev_flagged = add_sub_event("evt_sub_flagged", flagged).await;
+    let ev_done = add_sub_event("evt_sub_done", done).await;
+    shop.sql("UPDATE payment.account SET caught_up_to = now()")
+        .await;
+
+    let deleted = shop
+        .payments
+        .run_clean_up(CleanUpJob::default(), 500)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+    assert!(exists(&shop, "provider_event", ev_active).await);
+    assert!(exists(&shop, "provider_event", ev_flagged).await);
+    assert!(!exists(&shop, "provider_event", ev_done).await);
+    shop.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_killed_clean_up_job_is_recovered_and_resumes_from_its_cursor() {
+    let shop = Shop::open().await;
+    let old = db_now(&shop).await - Duration::days(400);
+    for i in 0..5 {
+        insert_event(
+            &shop,
+            &format!("evt_crash_{i}"),
+            "customer.created",
+            "ignored",
+            None,
+            old,
+            None,
+        )
+        .await;
+    }
+    shop.sql("UPDATE payment.account SET caught_up_to = now()")
+        .await;
+
+    // Batch 1 deletes 2 events and commits the follow-up cursor job.
+    assert_eq!(
+        shop.payments
+            .run_clean_up(CleanUpJob::default(), 2)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(count(shop.pool(), "payment.provider_event").await, 3);
+
+    let repo = underlay_jobs::postgres::JobRepository::new(shop.pool().clone());
+    let claimed = repo.claim_batch("dead-worker", 1).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    let job_id = claimed[0].id.0;
+    let cursor_before = claimed[0].payload.clone();
+    assert!(cursor_before.get("after").is_some());
+
+    // Claimed 9 minutes ago: left alone by sweep.
+    sqlx::query(
+        "UPDATE platform.job SET status = 'running',
+             claimed_at = now() - interval '9 minutes',
+             started_at = now() - interval '9 minutes',
+             heartbeat_at = now() - interval '9 minutes'
+         WHERE id = $1",
+    )
+    .bind(job_id)
+    .execute(shop.pool())
+    .await
+    .unwrap();
+    shop.payments.sweep().await.unwrap();
+    let (status, payload): (String, serde_json::Value) =
+        sqlx::query_as("SELECT status, payload FROM platform.job WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(shop.pool())
+            .await
+            .unwrap();
+    assert_eq!(status, "running");
+    assert_eq!(payload, cursor_before);
+
+    // Claimed 11 minutes ago: sweep recovers it with cursor intact and queues no duplicate.
+    sqlx::query(
+        "UPDATE platform.job SET
+             claimed_at = now() - interval '11 minutes',
+             started_at = now() - interval '11 minutes',
+             heartbeat_at = now() - interval '11 minutes'
+         WHERE id = $1",
+    )
+    .bind(job_id)
+    .execute(shop.pool())
+    .await
+    .unwrap();
+    shop.payments.sweep().await.unwrap();
+    let jobs: Vec<(String, i32, serde_json::Value)> =
+        sqlx::query_as("SELECT status, attempts, payload FROM platform.job WHERE job_type = $1")
+            .bind(CLEAN_UP)
+            .fetch_all(shop.pool())
+            .await
+            .unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].0, "pending");
+    assert_eq!(jobs[0].2, cursor_before);
+
+    shop.run_jobs().await;
+    let (status, attempts): (String, i32) =
+        sqlx::query_as("SELECT status, attempts FROM platform.job WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(shop.pool())
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), attempts), ("succeeded", 2));
+    assert_eq!(count(shop.pool(), "payment.provider_event").await, 0);
+    let total_deleted: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum((details->>'deleted')::bigint), 0)::bigint
+         FROM product.audit_log WHERE action = $1",
+    )
+    .bind(EVENTS_CLEANED)
+    .fetch_one(shop.pool())
+    .await
+    .unwrap();
+    assert_eq!(total_deleted, 5);
+    shop.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn cleanup_gives_way_handles_concurrent_runs_and_resumes_across_batches() {
@@ -838,6 +1019,18 @@ async fn catch_up_and_long_gap_do_not_bring_back_removed_items() {
         Some(old),
     )
     .await;
+    // A recently-occurred event cascade-deleted with the old payment must also stay gone.
+    let recent_ev_at = now - Duration::days(2);
+    let removed_recent_ev = insert_event(
+        &shop,
+        "evt_removed_recent",
+        "payment_intent.succeeded",
+        "applied",
+        Some(removed_pay),
+        recent_ev_at,
+        Some(recent_ev_at),
+    )
+    .await;
     let kept_open = insert_payment(&shop, "open", old, None, &[]).await;
     let acc = account_id(&shop).await;
     sqlx::query(
@@ -875,6 +1068,11 @@ async fn catch_up_and_long_gap_do_not_bring_back_removed_items() {
         "livemode": false, "created": old_ts,
         "data": { "object": { "id": "pi_removed", "object": "payment_intent" } }
     }));
+    shop.stripe.add_event(json!({
+        "id": "evt_removed_recent", "object": "event", "type": "payment_intent.succeeded",
+        "livemode": false, "created": recent_ev_at.timestamp(),
+        "data": { "object": { "id": "pi_removed", "object": "payment_intent" } }
+    }));
 
     // Stripe also has the kept open checkout (now paid) and a fresh payment.
     let fresh_pay = shop.try_expect(expected("fresh", 5000)).await.unwrap();
@@ -906,6 +1104,7 @@ async fn catch_up_and_long_gap_do_not_bring_back_removed_items() {
         1
     );
     assert!(!exists(&shop, "provider_event", removed_ev).await);
+    assert!(!exists(&shop, "provider_event", removed_recent_ev).await);
     assert!(!exists(&shop, "payment", removed_pay).await);
 
     // Long-gap catch-up covering the removed payment's era brings nothing removed back,
@@ -918,7 +1117,8 @@ async fn catch_up_and_long_gap_do_not_bring_back_removed_items() {
     assert!(!exists(&shop, "payment", removed_pay).await);
     let brought_back: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM payment.provider_event
-         WHERE event_id = 'evt_removed' OR object_id IN ('cs_removed', 'pi_removed', 're_removed', 'dp_removed')",
+         WHERE event_id IN ('evt_removed', 'evt_removed_recent')
+             OR object_id IN ('cs_removed', 'pi_removed', 're_removed', 'dp_removed')",
     )
     .fetch_one(shop.pool())
     .await
@@ -932,13 +1132,14 @@ async fn catch_up_and_long_gap_do_not_bring_back_removed_items() {
     assert!(!shop.payments.is_held(&main_account()).await.unwrap());
 
     // Normal catch-up also does not bring back removed items or hold the account.
-    shop.sql("UPDATE payment.account SET caught_up_to = now() - interval '2 days'")
+    shop.sql("UPDATE payment.account SET caught_up_to = now() - interval '5 days'")
         .await;
     shop.payments.sweep().await.unwrap();
     shop.run_jobs().await;
     let brought_back: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM payment.provider_event
-         WHERE event_id = 'evt_removed' OR object_id IN ('cs_removed', 'pi_removed', 're_removed', 'dp_removed')",
+         WHERE event_id IN ('evt_removed', 'evt_removed_recent')
+             OR object_id IN ('cs_removed', 'pi_removed', 're_removed', 'dp_removed')",
     )
     .fetch_one(shop.pool())
     .await

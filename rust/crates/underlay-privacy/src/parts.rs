@@ -542,8 +542,9 @@ pub fn payments() -> Tables {
             ],
             on_delete: OnDelete::Blank,
             limit: Limit::None {
-                why: "The law requires payment records for years. Nothing clears old ones \
-                      until Q-012 is settled.",
+                why: "The law requires payment records for years, and removing old payments stays \
+                      off until Q-012 is settled. Settled applied and ignored provider events \
+                      are pruned separately by payments.clean_up.",
             },
             export: Export::Marked,
             hold: CanHold::Yes,

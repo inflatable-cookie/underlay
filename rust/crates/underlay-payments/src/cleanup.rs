@@ -289,7 +289,9 @@ impl Payments {
         eligible.retain(|(id, ..)| eligible_ids.contains(id));
 
         // Delete leaves before parents so merged_into cascades never distort counts.
-        let mut counts: BTreeMap<Uuid, u64> = BTreeMap::new();
+        // Record any recently-occurred events that will cascade-delete so catch-up
+        // never brings them back.
+        let mut counts: BTreeMap<Uuid, (u64, Vec<String>)> = BTreeMap::new();
         let mut total = 0u64;
         while !eligible.is_empty() {
             let parents: HashSet<Uuid> = eligible
@@ -304,6 +306,17 @@ impl Payments {
             if leaves.is_empty() {
                 break;
             }
+            let gone_events: Vec<(Uuid, String)> = sqlx::query_as(
+                "SELECT account_id, event_id FROM payment.provider_event
+                 WHERE payment_id = ANY($1) AND occurred_at >= $2",
+            )
+            .bind(&leaves)
+            .bind(cutoff)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (account, event_id) in gone_events {
+                counts.entry(account).or_default().1.push(event_id);
+            }
             let deleted: Vec<(Uuid, Uuid)> = sqlx::query_as(
                 "DELETE FROM payment.payment WHERE id = ANY($1) RETURNING id, account_id",
             )
@@ -312,14 +325,20 @@ impl Payments {
             .await?;
             let gone: HashSet<Uuid> = deleted.iter().map(|(id, _)| *id).collect();
             for (_, account) in deleted {
-                *counts.entry(account).or_default() += 1;
+                counts.entry(account).or_default().0 += 1;
                 total += 1;
             }
             eligible.retain(|(id, ..)| !gone.contains(id));
         }
 
-        for (account, count) in counts {
-            let details = json!({ "before": cutoff, "payments": count });
+        for (account, (count, event_ids)) in counts {
+            if count == 0 {
+                continue;
+            }
+            let mut details = json!({ "before": cutoff, "payments": count });
+            if !event_ids.is_empty() {
+                details["event_ids"] = json!(event_ids);
+            }
             self.audit(
                 &mut tx,
                 (crate::start::ACCOUNT, account),
@@ -398,6 +417,26 @@ impl Payments {
         .bind(&candidates)
         .fetch_all(&mut *tx)
         .await?;
+        let mut counts: BTreeMap<Uuid, (u64, Vec<String>)> = BTreeMap::new();
+        let gone_events: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT e.account_id, e.event_id FROM payment.provider_event e
+             JOIN payment.subscription s ON s.id = e.subscription_id
+             WHERE s.id = ANY($1)
+                 AND s.status IN ('canceled', 'incomplete_expired', 'never_started')
+                 AND COALESCE(s.ended_at, s.created_at) < $2
+                 AND s.latest_payment_id IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM payment.subscription_payment sp WHERE sp.subscription_id = s.id
+                 )
+                 AND e.occurred_at >= $2",
+        )
+        .bind(&deletable)
+        .bind(cutoff)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (account, event_id) in gone_events {
+            counts.entry(account).or_default().1.push(event_id);
+        }
         let deleted: Vec<Uuid> = sqlx::query_scalar(
             "DELETE FROM payment.subscription s
              WHERE s.id = ANY($1)
@@ -414,12 +453,17 @@ impl Payments {
         .fetch_all(&mut *tx)
         .await?;
 
-        let mut counts: BTreeMap<Uuid, u64> = BTreeMap::new();
         for account in &deleted {
-            *counts.entry(*account).or_default() += 1;
+            counts.entry(*account).or_default().0 += 1;
         }
-        for (account, count) in counts {
-            let details = json!({ "before": cutoff, "subscriptions": count });
+        for (account, (count, event_ids)) in counts {
+            if count == 0 {
+                continue;
+            }
+            let mut details = json!({ "before": cutoff, "subscriptions": count });
+            if !event_ids.is_empty() {
+                details["event_ids"] = json!(event_ids);
+            }
             self.audit(
                 &mut tx,
                 (crate::start::ACCOUNT, account),
@@ -498,7 +542,8 @@ impl Payments {
             lock_row_states(
                 &mut tx,
                 &sub_ids,
-                "SELECT id, (attention = '{}' AND told_version = version
+                "SELECT id, (status IN ('canceled', 'incomplete_expired', 'never_started')
+                    AND attention = '{}' AND told_version = version
                     AND read_ticket = applied_ticket) AS ok, applied_read_at
                  FROM payment.subscription
                  WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE SKIP LOCKED",
@@ -673,6 +718,33 @@ impl Payments {
             ignored_events,
             payments,
         })
+    }
+
+    /// Which of `event_ids` were cascade-deleted when an old payment or
+    /// subscription was removed, even if they occurred recently.
+    pub(crate) async fn removed_event_ids(
+        &self,
+        conn: &mut PgConnection,
+        account: Uuid,
+        event_ids: &[String],
+    ) -> PaymentResult<HashSet<String>> {
+        if event_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT event_id
+             FROM {}, jsonb_array_elements_text(details->'event_ids') AS event_id
+             WHERE resource_id = $1 AND action = $2
+                 AND jsonb_typeof(details->'event_ids') = 'array'
+                 AND event_id = ANY($3)",
+            self.inner.audit.quoted()
+        )))
+        .bind(account)
+        .bind(PAYMENTS_REMOVED)
+        .bind(event_ids)
+        .fetch_all(conn)
+        .await?;
+        Ok(ids.into_iter().collect())
     }
 }
 

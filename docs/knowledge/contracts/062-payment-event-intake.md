@@ -422,12 +422,13 @@ relies on this section.
   365, minimum 60) and `ignored` events older than `KeepSettings::ignored_events_days` (default
   90, minimum 60). Unsettled, `received` and `stuck` events stay. An event stays if its account is
   held or behind it, or if its payment (or subscription) needs attention, is not yet told or read,
-  is live, or has a pending refund or open dispute.
+  is live, or has a pending refund or open dispute; for a subscription, it must also be final.
 - **Batching and catch-up.** Both clean-up paths work in batches with `FOR NO KEY UPDATE SKIP
   LOCKED` in lock order (events, subscriptions, payments) and give way to live events. Each batch
   that deletes rows records the cutoff in the audit table (`payments.events_cleaned`,
-  `payments.old_payments_removed`), so later catch-up runs — including long-gap reads — do not
-  bring back removed events, payments or subscriptions.
+  `payments.old_payments_removed`, plus any cascade-deleted event IDs from at or after the
+  payment cutoff), so later catch-up runs — including long-gap reads — do not bring back removed
+  events, payments or subscriptions.
 - **Clearing is not making anonymous.** Stripe's IDs still lead to the person at Stripe, and
   the record may lead to them in the product. [Contract
   063](063-privacy-requests-retention-and-audit.md#stripe) covers both.

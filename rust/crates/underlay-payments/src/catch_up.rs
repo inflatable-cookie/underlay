@@ -313,7 +313,7 @@ impl Payments {
                         return Err(PaymentError::WrongAccount);
                     }
                 }
-                let news = page
+                let kept: Vec<EventFacts> = page
                     .data
                     .into_iter()
                     .filter(|facts| {
@@ -324,11 +324,17 @@ impl Payments {
                         };
                         before.is_none_or(|before| facts.occurred_at >= before)
                     })
+                    .collect();
+                let mut tx = self.begin_page(live).await?;
+                let ids: Vec<String> = kept.iter().map(|facts| facts.id.clone()).collect();
+                let gone = self.removed_event_ids(&mut tx, live.id, &ids).await?;
+                let news = kept
+                    .into_iter()
+                    .filter(|facts| !gone.contains(&facts.id))
                     .map(|facts| News {
                         facts,
                         holds: Holds::IfOld,
                     });
-                let mut tx = self.begin_page(live).await?;
                 let missed = store(&mut tx, live.id, run, news.collect()).await?;
                 tx.commit().await?;
                 if missed && !run.said_missed {
