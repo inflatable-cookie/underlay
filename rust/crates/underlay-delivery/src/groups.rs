@@ -16,7 +16,7 @@ use crate::address::CanonicalAddress;
 use crate::delivery::{begin, Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::jobs::{caught, enqueue_group, is_group_live, send_is_due};
-use crate::keys::Lookup;
+use crate::keys::{LiveKeys, Lookup};
 use crate::limits::settle_claims;
 use crate::locks::{enter, lock_list, Isolation};
 use crate::product::{MessageChange, Template};
@@ -24,7 +24,6 @@ use crate::purposes::StoredPurposes;
 use crate::queue::{Queued, Sent};
 use crate::restore::is_held;
 use crate::send::{is_paused, Stored, ERASED};
-use crate::stops::Erasures;
 use crate::words::{Channel, KeyUse, MessageStatus};
 
 pub(crate) const GROUP_CANCELLED: &str = "group_cancelled";
@@ -430,7 +429,7 @@ impl Delivery {
 
     async fn cancel_group_in(&self, conn: &mut PgConnection, group: Uuid) -> DeliveryResult<u64> {
         // It keeps a restore release out.
-        self.live_keys(conn).await?;
+        let keys = self.live_keys(conn).await?;
         lock_group(conn, group).await?;
         sqlx::query(
             "UPDATE delivery.message_group SET cancelled_at = clock_timestamp()
@@ -445,13 +444,14 @@ impl Delivery {
         }
         // Also those being sent: one that goes back to `queued` while we wait for it
         // would otherwise be missed.
-        sqlx::query(
-            "SELECT FROM delivery.message WHERE group_id = $1 AND status IN ('listed', 'queued', 'sending')
+        let waiting: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM delivery.message WHERE group_id = $1 AND status IN ('listed', 'queued', 'sending')
              ORDER BY id FOR NO KEY UPDATE",
         )
         .bind(group)
-        .execute(&mut *conn)
+        .fetch_all(&mut *conn)
         .await?;
+        forget_erased(conn, &keys, &waiting).await?;
         let cancelled: Vec<Cancelled> = sqlx::query_as(
             "WITH waiting AS (
                  SELECT m.id, EXISTS (
@@ -585,9 +585,8 @@ impl Delivery {
         // In no order, so that entries that cannot be ended do not keep out the rest. No
         // person's lock is needed: a deletion or a cancel waits for these rows, and ends
         // them whichever of the two states they are in.
-        let part: Vec<(Uuid, Option<String>, DateTime<Utc>, bool)> = sqlx::query_as(
-            "SELECT id, CASE WHEN person_id IS NULL THEN address END, created_at,
-                 expires_at <= clock_timestamp()
+        let part: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id, expires_at <= clock_timestamp()
              FROM delivery.message
              WHERE id = ANY(ARRAY(
                  SELECT id FROM delivery.message
@@ -599,24 +598,18 @@ impl Delivery {
         .bind(PART_ROWS)
         .fetch_all(&mut *conn)
         .await?;
+        // Nobody is queued after asking to be deleted.
+        let ids: Vec<_> = part.iter().map(|(id, _)| *id).collect();
+        let gone = erased_contacts(conn, &keys, &ids).await?;
         let (mut go, mut over) = (Vec::new(), Vec::new());
-        for (id, contact, saved_at, expired) in part {
-            if expired {
+        for (id, expired) in part {
+            if gone.iter().any(|(entry, _)| *entry == id) {
+                over.push((id, MessageStatus::Cancelled, Some(ERASED)));
+            } else if expired {
                 over.push((id, MessageStatus::Expired, None));
-                continue;
+            } else {
+                go.push(id);
             }
-            // An erasure given the address with no time marks no row, but nobody is queued
-            // after asking to be deleted.
-            if let Some(address) = contact {
-                let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
-                let lookup = keys.address_lookup([&CanonicalAddress::new(&address)?]);
-                let given = Erasures::given(conn, &lookup).await?;
-                if !given.since(saved_at).is_empty() {
-                    over.push((id, MessageStatus::Cancelled, Some(ERASED)));
-                    continue;
-                }
-            }
-            go.push(id);
         }
         sqlx::query(
             "UPDATE delivery.message SET status = 'queued', status_at = clock_timestamp()
@@ -648,7 +641,7 @@ impl Delivery {
     ) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
-        self.live_keys(&mut tx).await?;
+        let keys = self.live_keys(&mut tx).await?;
         if is_held(&mut tx, MessageKind::Optional, self.settings.restore).await? {
             return Ok(());
         }
@@ -662,6 +655,7 @@ impl Delivery {
         if own.is_none() {
             return Ok(());
         }
+        forget_erased(&mut tx, &keys, &[id]).await?;
         if let Some(entry) = Stored::read(&mut tx, id).await? {
             self.end(&mut tx, &entry, status, reason).await?;
         }
@@ -838,6 +832,75 @@ async fn leave_out_erased(
     .bind(contacts)
     .bind(&every.keys)
     .bind(&every.hashes)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The `listed` contacts among these whose address was given to an erasure since the list
+/// was saved, each with the latest one. With no time, that erasure marked no row.
+///
+/// Compared under every key, because either hash may be older than a new one.
+async fn erased_contacts(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    ids: &[Uuid],
+) -> DeliveryResult<Vec<(Uuid, Uuid)>> {
+    let contacts: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, address FROM delivery.message m
+         WHERE id = ANY($1) AND status = 'listed' AND person_id IS NULL
+             AND address IS NOT NULL AND erasure_id IS NULL
+             AND EXISTS (SELECT FROM delivery.erasure e WHERE e.started_at >= m.created_at)",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let (mut entries, mut every) = (Vec::new(), Lookup::default());
+    for (id, address) in contacts {
+        let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
+        let lookup = keys.address_lookup([&CanonicalAddress::new(&address)?]);
+        entries.extend(lookup.keys.iter().map(|_| id));
+        every.keys.extend(lookup.keys);
+        every.hashes.extend(lookup.hashes);
+    }
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT ON (m.id) m.id, e.id
+         FROM unnest($1::uuid[], $2::text[], $3::bytea[]) AS g (id, key, hash)
+         JOIN delivery.message m ON m.id = g.id
+         JOIN delivery.erasure_address a ON a.address_key_id = g.key AND a.address_hash = g.hash
+         JOIN delivery.erasure e ON e.id = a.erasure_id AND e.started_at >= m.created_at
+         ORDER BY m.id, e.started_at DESC, e.id",
+    )
+    .bind(&entries)
+    .bind(&every.keys)
+    .bind(&every.hashes)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Clear those entries before they end, so that nobody is told the address again. Needs the
+/// locks of the rows.
+pub(crate) async fn forget_erased(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    ids: &[Uuid],
+) -> DeliveryResult<()> {
+    let (entries, erasures): (Vec<_>, Vec<_>) =
+        erased_contacts(conn, keys, ids).await?.into_iter().unzip();
+    if entries.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE delivery.message m
+         SET erasure_id = gone.erasure, forgotten_at = clock_timestamp(), address = NULL,
+             inputs = NULL
+         FROM unnest($1::uuid[], $2::uuid[]) AS gone (id, erasure) WHERE m.id = gone.id",
+    )
+    .bind(&entries)
+    .bind(&erasures)
     .execute(conn)
     .await?;
     Ok(())

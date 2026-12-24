@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::delivery::{canonical_all, Delivery, EXCLUSIVE_PAUSE, EXCLUSIVE_TRIES};
 use crate::error::{DeliveryError, DeliveryResult};
+use crate::groups::forget_erased;
 use crate::limits::reserve;
 use crate::locks::{enter, lock_keys_exclusive, lock_keys_shared, Isolation};
 use crate::recover::RecoveredStops;
@@ -127,6 +128,7 @@ impl Delivery {
         .fetch_all(&mut *conn)
         .await?;
         let keys = self.live_keys(conn).await?;
+        forget_erased(conn, &keys, &waiting).await?;
         let mut closed = 0;
         for id in waiting {
             if let Some(message) = Stored::read(conn, id).await? {

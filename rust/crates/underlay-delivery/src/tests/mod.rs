@@ -11,6 +11,7 @@ mod events;
 mod groups;
 mod in_app;
 mod keys;
+mod killed;
 mod links;
 mod lists;
 mod locks;
