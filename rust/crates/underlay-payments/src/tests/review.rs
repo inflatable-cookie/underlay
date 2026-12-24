@@ -8,6 +8,8 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection, PgConnection};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::main_account;
@@ -32,6 +34,23 @@ async fn forget(shop: &Shop, id: ErasureId, person: Uuid) -> PaymentResult<Erasu
     let receipt = shop.payments.forget_person(&mut tx, id, person).await?;
     tx.commit().await.unwrap();
     Ok(receipt)
+}
+
+/// Have one worker take the next job, and stop once Stripe has answered a path
+/// that starts like `path`. A worker reads once to learn which payment it is
+/// about, and again with a ticket. It is the second reading that stops.
+async fn pause(shop: &Shop, path: &str) -> (Arc<Notify>, JoinHandle<()>) {
+    let first = shop.stripe.hold(path);
+    let runner = shop.runner();
+    let slow = tokio::spawn(async move {
+        assert!(runner.run_once().await.unwrap());
+    });
+    shop.stripe.until_held().await;
+    let second = shop.stripe.hold(path);
+    first.notify_one();
+    let held = tokio::time::timeout(PAUSE * 20, shop.stripe.until_held()).await;
+    held.expect("it read only once");
+    (second, slow)
 }
 
 async fn loose(shop: &Shop) -> Vec<PaymentView> {
@@ -233,10 +252,7 @@ async fn a_lift_and_a_deletion_meet_a_paused_read() {
     shop.look().await;
     assert!(shop.is_held().await);
 
-    let let_go = shop.stripe.hold("/v1/payment_intents/pi_1");
-    let runner = shop.runner();
-    let slow = tokio::spawn(async move { while runner.run_once().await.unwrap() {} });
-    shop.stripe.until_held().await;
+    let (let_go, slow) = pause(&shop, "/v1/payment_intents/pi_1").await;
     // Stripe delivers it too, staff are in a hurry, and the person leaves.
     assert_eq!(shop.deliver(&late).await, 200);
     shop.lift().await.unwrap();
@@ -351,10 +367,7 @@ async fn a_paused_worker_cannot_give_disputed_money_back() {
         dispute("dp_1", "pi_1", 5000, "won"),
     )
     .await;
-    let let_go = shop.stripe.hold("/v1/disputes?");
-    let runner = shop.runner();
-    let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
-    shop.stripe.until_held().await;
+    let (let_go, slow) = pause(&shop, "/v1/disputes?").await;
     shop.happen(
         "charge.dispute.updated",
         dispute("dp_1", "pi_1", 5000, "lost"),
@@ -386,10 +399,7 @@ async fn news_that_arrives_during_a_read_is_read_after_it() {
         dispute("dp_1", "pi_1", 5000, "won"),
     )
     .await;
-    let let_go = shop.stripe.hold("/v1/disputes?");
-    let runner = shop.runner();
-    let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
-    shop.stripe.until_held().await;
+    let (let_go, slow) = pause(&shop, "/v1/disputes?").await;
     let lost = dispute("dp_1", "pi_1", 5000, "lost");
     shop.happen("charge.dispute.updated", lost).await;
     let_go.notify_one();
@@ -701,12 +711,9 @@ mod subscriptions_by_published_description {
         let person = shop.new_person().await;
         let ann = shop.invite("ann", Some(person)).await;
         ann.joined(&shop).await;
-        let let_go = shop.stripe.hold("/v1/subscriptions/sub_ann");
         shop.send("customer.subscription.updated", ann.plan("active", 0))
             .await;
-        let runner = shop.runner();
-        let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
-        shop.stripe.until_held().await;
+        let (let_go, slow) = pause(&shop, "/v1/subscriptions/sub_ann").await;
 
         shop.stripe.put(ann.plan("canceled", 0));
         let id = ann.id.unwrap();
@@ -761,12 +768,9 @@ mod subscriptions_by_published_description {
     async fn a_paused_read_cannot_make_an_unpaid_one_paid_up() {
         let shop = Shop::open().await;
         let ann = shop.join("ann").await;
-        let let_go = shop.stripe.hold("/v1/subscriptions/sub_ann");
         shop.send("customer.subscription.updated", ann.plan("active", 0))
             .await;
-        let runner = shop.runner();
-        let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
-        shop.stripe.until_held().await;
+        let (let_go, slow) = pause(&shop, "/v1/subscriptions/sub_ann").await;
         shop.stripe.put(ann.money("requires_payment_method", 1));
         shop.stripe.put(ann.applied("open", 1));
         shop.stripe.put(ann.bill("open", 1));
