@@ -6,6 +6,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Shared browser code for accounts.** `client/accounts` has a typed call for each shared
+  account handler, and `runtime/accounts` the state of each flow: step, busy, refusal and
+  resend timer. `LoginPage` and `ForgotPasswordFlow` take one in a new `flow` prop, and their
+  callback props still work. `UnderlayHttpError` gains `retryAfter`, and
+  `SessionCoordinator` gains `renew`. Impact class: `additive`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).
 - `createSerializedAutosave` in `@inflatable-cookie/underlay/runtime/forms`
   saves edits to a server one at a time. It retries failures, resends a save
   whose outcome is unknown before anything newer, and stops on a conflict. It

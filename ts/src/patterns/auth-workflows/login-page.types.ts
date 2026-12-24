@@ -1,3 +1,5 @@
+import type { SignIn } from "../../runtime/accounts/sign-in";
+
 export type LoginMethod = "password" | "passkey" | "google";
 
 export interface LoginResult {
@@ -21,6 +23,11 @@ export interface EmailFallbackResult {
 }
 
 export interface LoginPageProps {
+  /**
+   * The shared sign-in flow. With it the page needs none of the login callbacks. It shows
+   * only the first step and the second factor, so show the other steps yourself.
+   */
+  flow?: SignIn<any, any>;
   /** Enabled login methods (default: ['password']) */
   methods?: LoginMethod[];
   /** Called for password login, returns result indicating if 2FA is needed */
@@ -56,5 +63,3 @@ export interface LoginPageProps {
   /** Additional CSS class */
   class?: string;
 }
-
-export type LoginStep = "credentials" | "2fa" | "setup-prompt";

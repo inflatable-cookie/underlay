@@ -30,13 +30,18 @@ export interface PasskeyFlowState {
 }
 
 export interface PasskeyRegistrationResult extends PasskeyFlowState {
-	start: () => Promise<void>;
+	/** Abort `signal` to take the browser's prompt away. */
+	start: (options?: { signal?: AbortSignal }) => Promise<void>;
 }
 
 export interface PasskeyAuthenticationResult extends PasskeyFlowState {
 	readonly conditionalSupported: boolean;
 	refreshConditionalSupport: () => Promise<boolean>;
-	start: (options?: { mediation?: CredentialMediationRequirement }) => Promise<void>;
+	/** Abort `signal` to take the browser's prompt away. */
+	start: (options?: {
+		mediation?: CredentialMediationRequirement;
+		signal?: AbortSignal;
+	}) => Promise<void>;
 }
 
 function getNavigatorCredentials(): {
@@ -95,7 +100,7 @@ export function usePasskeyRegistration(
 	const state = createPasskeyFlowState();
 	let inFlight: Promise<void> | null = null;
 
-	async function start(): Promise<void> {
+	async function start(startOptions?: { signal?: AbortSignal }): Promise<void> {
 		if (inFlight) {
 			return inFlight;
 		}
@@ -115,7 +120,10 @@ export function usePasskeyRegistration(
 			try {
 				const creationOptions = toPublicKeyCreationOptions(await options.onStart());
 				const credential = resolveCredential(
-					await credentials.create({ publicKey: creationOptions }),
+					await credentials.create({
+						publicKey: creationOptions,
+						...(startOptions?.signal && { signal: startOptions.signal }),
+					}),
 					"Passkey registration did not return a credential.",
 				);
 				await options.onFinish(credentialCreationToJson(credential));
@@ -160,6 +168,7 @@ export function usePasskeyAuthentication(
 
 	async function start(startOptions?: {
 		mediation?: CredentialMediationRequirement;
+		signal?: AbortSignal;
 	}): Promise<void> {
 		if (inFlight) {
 			return inFlight;
@@ -185,7 +194,11 @@ export function usePasskeyAuthentication(
 					startOptions?.mediation ?? (conditionalAllowed ? "conditional" : undefined);
 
 				const credential = resolveCredential(
-					await credentials.get({ publicKey, mediation } as CredentialRequestOptions),
+					await credentials.get({
+						publicKey,
+						mediation,
+						...(startOptions?.signal && { signal: startOptions.signal }),
+					} as CredentialRequestOptions),
 					"Passkey authentication did not return a credential.",
 				);
 				await options.onFinish(assertionToJson(credential));
