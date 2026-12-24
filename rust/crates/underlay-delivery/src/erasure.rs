@@ -783,7 +783,7 @@ async fn mark_consent(
         Uuid,
         Option<Uuid>,
         Option<String>,
-        String,
+        Option<String>,
         String,
         DateTime<Utc>,
     );
@@ -812,6 +812,10 @@ async fn mark_consent(
     let mut turned_off = Vec::new();
     for (row, owner, address, purpose, decision, decided_at) in rows {
         marked.push(row);
+        // They lifted a stop on everything, which answers for no purpose.
+        let Some(purpose) = purpose else {
+            continue;
+        };
         let canonical = match address {
             Some(address) => {
                 let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;

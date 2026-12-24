@@ -12,6 +12,7 @@ mod groups;
 mod in_app;
 mod keys;
 mod killed;
+mod lift;
 mod links;
 mod lists;
 mod locks;

@@ -26,7 +26,7 @@ const TO: &str = "ann@example.com";
 const OLD: &str = "old@example.com";
 const OFFERS: &str = "offers";
 
-fn message(key: &str, purpose: &str, person: Uuid) -> InAppMessage {
+pub(super) fn message(key: &str, purpose: &str, person: Uuid) -> InAppMessage {
     let template = Template::new("receipt", "1", json!({ "class": "pottery" }));
     InAppMessage::new(key, purpose, person, Utc::now(), template)
 }
@@ -39,7 +39,7 @@ async fn queue_by(
     committed!(bench, |conn| delivery.queue_in_app(conn, message))
 }
 
-async fn queue(bench: &Bench, message: InAppMessage) -> Uuid {
+pub(super) async fn queue(bench: &Bench, message: InAppMessage) -> Uuid {
     let queued = queue_by(bench, &bench.delivery, &message).await;
     queued.unwrap().id
 }
@@ -53,7 +53,7 @@ async fn read(bench: &Bench, person: Uuid, id: Uuid) -> bool {
     committed!(bench, |conn| bench.delivery.mark_read(conn, person, id)).unwrap()
 }
 
-async fn row(bench: &Bench, id: Uuid) -> (String, Option<String>) {
+pub(super) async fn row(bench: &Bench, id: Uuid) -> (String, Option<String>) {
     sqlx::query_as("SELECT status, reason FROM delivery.message WHERE id = $1")
         .bind(id)
         .fetch_one(bench.pool())

@@ -27,7 +27,8 @@ use crate::{
     Channel, Check, ClickSettings, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct,
     DeliveryResult, EventKind, HashKeys, MessageChange, MessageLinks, MessageRef, Purpose,
     PurposeList, PurposeRule, PurposeShape, QuietHours, RestoreNumber, SendSettings, StopCheck,
-    Template, Throttle, UnsubscribeSettings, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL,
+    Template, Throttle, UnsubscribeSettings, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL,
+    DELIVERY_TABLES_SQL,
 };
 
 /// Accounts for the delivery fixtures.
@@ -103,6 +104,7 @@ pub(super) fn app_purposes_with(version: u32, offers: PurposeShape) -> PurposeLi
             Purpose::new("class_changed", PurposeShape::service(&[Channel::InApp])),
         ],
     )
+    .lifting_with("all")
 }
 
 pub(super) async fn app_bench() -> Bench {
@@ -121,6 +123,7 @@ pub(super) fn purposes(version: u32) -> PurposeList {
             Purpose::new("offers", optional).asking_with("offers"),
         ],
     )
+    .lifting_with("all")
 }
 
 #[async_trait]
@@ -386,13 +389,19 @@ pub(super) async fn bench_with(acme: Acme) -> Bench {
     let bench = fresh(acme, settings(0)).await;
     publish(&bench, "news", 1).await;
     publish(&bench, "offers", 1).await;
+    publish(&bench, "all", 1).await;
     bench
 }
 
 pub(super) async fn fresh(acme: Acme, how: SendSettings) -> Bench {
     let files: Vec<_> = PREVIOUS
         .into_iter()
-        .chain([PEOPLE, DELIVERY_TABLES_SQL, DELIVERY_LIST_SQL])
+        .chain([
+            PEOPLE,
+            DELIVERY_TABLES_SQL,
+            DELIVERY_LIST_SQL,
+            DELIVERY_LIFT_SQL,
+        ])
         .collect();
     let db = database(&files).await;
     let (acme, provider) = (Arc::new(acme), Arc::new(Provider::default()));

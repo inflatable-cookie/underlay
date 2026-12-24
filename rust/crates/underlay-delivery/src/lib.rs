@@ -1,7 +1,8 @@
 //! Mail that is sent once and never after a stop: queueing, campaigns, automations,
 //! in-app messages, codes, provider events, consent, unsubscribe and click links, erasure and export.
 //!
-//! Applications copy [`DELIVERY_TABLES_SQL`] and [`DELIVERY_LIST_SQL`] into their own
+//! Applications copy [`DELIVERY_TABLES_SQL`], [`DELIVERY_LIST_SQL`] and
+//! [`DELIVERY_LIFT_SQL`] into their own
 //! migrations and call [`Delivery::start`] before any worker runs. It checks the schema, the three
 //! secrets behind every stored hash ([`HashKeys`]) and the product's purposes.
 //!
@@ -11,8 +12,8 @@
 //! [`Delivery::queue_optional`] queues one optional email, for an automation, and
 //! [`Delivery::queue_in_app`] a message to show in the app. The product's
 //! [`check`](DeliveryProduct::check) can give either [`QuietHours`] and a [`Throttle`].
-//! What people agree to and turn off goes through [`Delivery::record_consent`] and
-//! [`Delivery::unsubscribe`].
+//! What people agree to and turn off goes through [`Delivery::record_consent`],
+//! [`Delivery::unsubscribe`] and [`Delivery::lift_own_stop`].
 //!
 //! The provider adapters and the mail account guard are in `underlay-email`. See
 //! [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md).
@@ -33,6 +34,7 @@ mod groups;
 mod in_app;
 mod jobs;
 mod keys;
+mod lift;
 mod limits;
 mod links;
 mod locks;
@@ -63,6 +65,7 @@ pub use export::{ExportedRow, FoundBy, SubjectExport};
 pub use groups::{GroupCounts, GroupMessage, GroupQueued, LeftOut, OptionalMessage};
 pub use in_app::{InAppMessage, ShownInApp};
 pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProblem, KeyedHash};
+pub use lift::{OptionalMail, StopLift};
 pub use limits::{QuietHours, Throttle};
 pub use links::{UnsubscribeLink, UnsubscribeSettings, UnsubscribeSettingsError, Unsubscribed};
 pub use product::{Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageRef, Template};
@@ -70,7 +73,9 @@ pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
 pub use recover::{RecoveredStops, UnreadStops};
 pub use restore::RestoreRelease;
-pub use schema::{check_schema, SchemaCheckError, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL};
+pub use schema::{
+    check_schema, SchemaCheckError, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL,
+};
 pub use stops::{AddressProof, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner};
 pub use underlay_db::RestoreNumber;
 pub use underlay_email::{EventKind, MessageKind};

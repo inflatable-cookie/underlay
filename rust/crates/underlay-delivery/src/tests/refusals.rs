@@ -230,6 +230,7 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
             consent(without_hash(json!({ "imported": true }))),
         ),
         ("consent_record", kept(json!({}))),
+        ("consent_record", consent(json!({ "purpose": null }))),
         ("throttle_claim", throttle(json!({}))),
         (
             "throttle_claim",
@@ -486,6 +487,21 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
             "consent_record",
             consent(json!({ "address_key_id": null })),
             "consent_record_hash_pair",
+        ),
+        (
+            "consent_record",
+            consent(json!({ "purpose": null, "decision": "withdrawn" })),
+            "consent_record_lift",
+        ),
+        (
+            "consent_record",
+            consent(json!({ "purpose": null, "imported": true })),
+            "consent_record_lift",
+        ),
+        (
+            "consent_record",
+            consent(json!({ "purpose": null, "actor": OTHER_PERSON })),
+            "consent_record_lift",
         ),
         (
             "consent_record",

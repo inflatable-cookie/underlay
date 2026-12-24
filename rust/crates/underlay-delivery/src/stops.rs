@@ -10,10 +10,11 @@ use underlay_email::{EmailAddress, MessageKind};
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
-use crate::consent::{current, Whose};
+use crate::consent::{current, Current, Whose};
 use crate::delivery::{Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
+use crate::lift::{covered_by_lift, OptionalMail, OwnStops};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::purposes::StoredPurposes;
 use crate::restore::is_held;
@@ -131,7 +132,7 @@ impl fmt::Debug for Stop {
 #[must_use = "a stop must be obeyed"]
 pub enum StopCheck {
     Clear,
-    /// There is a stop at the address that covers this purpose.
+    /// A stop at the address, or one they made themselves at another, covers this purpose.
     Stopped,
     /// They have not agreed to this purpose, or have turned it off.
     NoConsent,
@@ -200,6 +201,8 @@ impl ReleaseReason {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Released {
     pub stops: Vec<Uuid>,
+    /// Whether a stop on all optional mail is still in force for them.
+    pub optional: OptionalMail,
 }
 
 /// The address a stop is for.
@@ -324,7 +327,13 @@ impl Delivery {
                 (SuppressionReason::Unsubscribed, None) => LiftOf::Nobody(&owners),
                 _ => LiftOf::Anyone,
             };
-            if lifted_since(conn, &lookup, &scopes, stop.reason, whose, at).await? {
+            // They lift a stop on everything at every address at once.
+            let wide = stop.reason == SuppressionReason::Unsubscribed
+                && stop.scope == SuppressionScope::Optional
+                && erasure.is_none();
+            if (wide && covered_by_lift(conn, person, &lookup, at).await?)
+                || lifted_since(conn, &lookup, &scopes, stop.reason, whose, at).await?
+            {
                 return Ok(());
             }
         }
@@ -342,7 +351,8 @@ impl Delivery {
         keep(conn, &keys, &new).await.map(drop)
     }
 
-    /// Whether anything here stops mail for this purpose: a stop, the person's own
+    /// Whether anything here stops mail for this purpose: a stop at the address, one the
+    /// person made themselves at any address, their own
     /// answer, or no answer where one is needed.
     ///
     /// Call it in the transaction that claims the message.
@@ -415,14 +425,11 @@ impl Delivery {
         let mut came_back = None;
         if kind == MessageKind::Optional {
             let here = keys.address_lookup([canonical]);
-            let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
-            let answer = current(conn, Whose::of(person, &here), &names).await?;
-            no = match &answer {
-                Some(answer) if answer.is_granted() => None,
-                Some(_) => Some(SuppressionReason::Unsubscribed.as_str()),
-                None if self.purposes.needs_consent(purposes, purpose) => Some(NO_CONSENT),
-                None => None,
-            };
+            let whose = Whose::of(person, &here);
+            let (refusal, answer) = self
+                .own_refusal(conn, purposes, whose, purpose, &chain)
+                .await?;
+            no = refusal;
             // A contact cannot be told from whoever had the address before.
             came_back = person
                 .and(answer)
@@ -432,10 +439,42 @@ impl Delivery {
         Ok(if stopped { Some(SUPPRESSED) } else { no })
     }
 
-    /// The same for a message in the app. It goes to no address, so a stop on one does not
-    /// count, but the person's own does, whichever address it was made at.
-    ///
-    /// One for just this purpose ends when they agree again. Needs the person's lock.
+    /// Why their own answer, or a stop they made themselves at any address, holds back an
+    /// optional message. In the app and by email alike. Gives the answer too.
+    async fn own_refusal(
+        &self,
+        conn: &mut PgConnection,
+        purposes: &StoredPurposes,
+        whose: Whose<'_>,
+        purpose: &str,
+        chain: &[&str],
+    ) -> DeliveryResult<(Option<&'static str>, Option<Current>)> {
+        let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
+        let answer = current(conn, whose, &names).await?;
+        let own = OwnStops::read(conn, whose).await?;
+        let off = own.all_off_at();
+        let agreed_at = answer
+            .as_ref()
+            .filter(|answer| answer.is_granted())
+            .map(|answer| answer.decided_at);
+        let no = if answer.is_some() && agreed_at.is_none() {
+            Some(SuppressionReason::Unsubscribed.as_str())
+        } else if answer.is_none() && self.purposes.needs_consent(purposes, purpose) {
+            Some(NO_CONSENT)
+        } else if own.block(chain, agreed_at) {
+            Some(SUPPRESSED)
+        } else if off.is_some_and(|off| agreed_at.is_none_or(|agreed| agreed <= off)) {
+            // They turned everything off once, and nothing starts again without a yes from
+            // after that.
+            Some(NO_CONSENT)
+        } else {
+            None
+        };
+        Ok((no, answer))
+    }
+
+    /// The same for a message in the app. It goes to no address, so only the person's own
+    /// stops count. Needs the person's lock.
     pub(crate) async fn refused_in_app(
         &self,
         conn: &mut PgConnection,
@@ -443,32 +482,14 @@ impl Delivery {
         person: Uuid,
         purpose: &str,
     ) -> DeliveryResult<Option<&'static str>> {
-        let kind = self.purposes.kind(purposes, purpose)?;
-        if kind == MessageKind::Service {
+        if self.purposes.kind(purposes, purpose)? == MessageKind::Service {
             return Ok(None);
         }
         let chain = purposes.chain(purpose);
-        let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
-        let answer = current(conn, Whose::Person(person), &names).await?;
-        let agreed_at = match &answer {
-            Some(answer) if answer.is_granted() => Some(answer.decided_at),
-            Some(_) => return Ok(Some(SuppressionReason::Unsubscribed.as_str())),
-            None if self.purposes.needs_consent(purposes, purpose) => return Ok(Some(NO_CONSENT)),
-            None => None,
-        };
-        let own: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT scope, reason, stopped_at FROM delivery.suppression
-             WHERE person_id = $1 AND released_at IS NULL",
-        )
-        .bind(person)
-        .fetch_all(conn)
-        .await?;
-        let stopped = own.iter().any(|(scope, reason, since)| {
-            let ended = agreed_at.is_some_and(|agreed| agreed > *since)
-                && is_own_purpose(scope, reason, &chain);
-            !ended && blocks(scope, reason, kind, &chain)
-        });
-        Ok(stopped.then_some(SUPPRESSED))
+        let (no, _) = self
+            .own_refusal(conn, purposes, Whose::Person(person), purpose, &chain)
+            .await?;
+        Ok(no)
     }
 
     /// Every live stop at an address, for support.
@@ -538,8 +559,9 @@ impl Delivery {
     /// Lift one stop for support, and its copies under other keys.
     ///
     /// `by` is the staff member. The product checks they may do it and writes the
-    /// audit row. A stop someone made for themselves can only be lifted by them,
-    /// with [`record_consent`](Self::record_consent). One that names nobody needs a
+    /// audit row. A stop someone made for themselves can only be lifted by them:
+    /// for one purpose with [`record_consent`](Self::record_consent), and on everything
+    /// with [`lift_own_stop`](Self::lift_own_stop). One that names nobody needs a
     /// proof of the address newer than the stop. This does not lift the
     /// provider's own block.
     pub async fn release(
@@ -614,7 +636,7 @@ impl Delivery {
             let since = latest.max(Some(since)).unwrap_or(since);
             proved_since(conn, proof, &canonical, since).await?;
         }
-        lift(
+        let mut released = lift(
             conn,
             &lookup,
             &scopes,
@@ -623,7 +645,9 @@ impl Delivery {
             Some(by),
             reason.as_str(),
         )
-        .await
+        .await?;
+        released.optional = self.optional_mail(conn, &keys, None, &canonical).await?;
+        Ok(released)
     }
 }
 
@@ -677,7 +701,7 @@ pub(crate) async fn erasure_of(
 }
 
 /// An unsubscribe from just this purpose, under any of its names.
-fn is_own_purpose(scope: &str, reason: &str, purposes: &[&str]) -> bool {
+pub(crate) fn is_own_purpose(scope: &str, reason: &str, purposes: &[&str]) -> bool {
     reason == SuppressionReason::Unsubscribed.as_str()
         && matches!(SuppressionScope::parse(scope),
             Some(SuppressionScope::Purpose(key)) if purposes.contains(&key.as_str()))

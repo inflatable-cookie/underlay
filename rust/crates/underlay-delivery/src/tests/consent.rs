@@ -111,7 +111,7 @@ pub(super) async fn history(bench: &Bench, person: Option<Uuid>, to: &str) -> Ve
 }
 
 /// The same product with one more purpose, which needs no yes.
-async fn with_tips(bench: &Bench) -> Delivery {
+pub(super) async fn with_tips(bench: &Bench) -> Delivery {
     let mut acme = Acme::new();
     let rule = PurposeShape::optional(PurposeRule::AllowedUntilStopped, &[Channel::Email]);
     let needs = || PurposeShape::optional(PurposeRule::NeedsConsent, &[Channel::Email]);
@@ -123,7 +123,8 @@ async fn with_tips(bench: &Bench) -> Delivery {
             Purpose::new("offers", needs()).asking_with("offers"),
             Purpose::new("tips", rule).asking_with("news"),
         ],
-    );
+    )
+    .lifting_with("all");
     let none = ProviderStops::NotSupported;
     started(bench.pool(), held(None), Arc::new(acme), none)
         .await

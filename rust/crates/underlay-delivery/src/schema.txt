@@ -9,6 +9,7 @@ check consent_record_forgotten_whole on consent_record
 check consent_record_from_somebody on consent_record
 check consent_record_granted_to_words on consent_record
 check consent_record_hash_pair on consent_record
+check consent_record_lift on consent_record
 check consent_record_whole_wording on consent_record
 check hash_key_use_known on hash_key
 check message_code_never_queued on message
@@ -67,7 +68,7 @@ column consent_record.keep_until timestamp with time zone
 column consent_record.locale text
 column consent_record.person_id uuid
 column consent_record.place text not null
-column consent_record.purpose text not null
+column consent_record.purpose text
 column consent_record.recorded_at timestamp with time zone not null default
 column consent_record.sequence bigint not null identity
 column consent_record.wording_key text

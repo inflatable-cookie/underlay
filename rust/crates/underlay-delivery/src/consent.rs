@@ -15,6 +15,7 @@ use crate::address::CanonicalAddress;
 use crate::delivery::{canonical_all, Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{LiveKeys, Lookup};
+use crate::lift::OwnStops;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::purposes::StoredPurposes;
 use crate::stops::{
@@ -24,7 +25,7 @@ use crate::stops::{
 use crate::words::{Decision, SuppressionReason, SuppressionScope, SuppressionSource};
 
 /// How recently a contact must have proved the address they agree for.
-const FRESH_PROOF: TimeDelta = TimeDelta::minutes(15);
+pub(crate) const FRESH_PROOF: TimeDelta = TimeDelta::minutes(15);
 
 /// Puts the current answer first. A withdrawal wins over a yes from the same
 /// moment, whichever was written first.
@@ -189,7 +190,9 @@ impl fmt::Debug for ConsentChange {
 #[non_exhaustive]
 pub struct ConsentEntry {
     pub id: Uuid,
-    pub purpose: String,
+    /// `None` if they lifted their own stop on all optional mail. That is a yes to no
+    /// purpose.
+    pub purpose: Option<String>,
     pub decision: Decision,
     /// It is the answer that counts now for its purpose.
     pub current: bool,
@@ -229,7 +232,7 @@ impl<'a> Whose<'a> {
         person.map_or(Self::Contact(address), Self::Person)
     }
 
-    fn person(self) -> Option<Uuid> {
+    pub(crate) fn person(self) -> Option<Uuid> {
         match self {
             Self::Person(person) => Some(person),
             Self::Contact(_) => None,
@@ -237,7 +240,7 @@ impl<'a> Whose<'a> {
     }
 
     /// The hashes that a contact's rows have.
-    fn hashes(self) -> (&'a [String], &'a [Vec<u8>]) {
+    pub(crate) fn hashes(self) -> (&'a [String], &'a [Vec<u8>]) {
         match self {
             Self::Person(_) => (&[], &[]),
             Self::Contact(lookup) => (&lookup.keys, &lookup.hashes),
@@ -327,7 +330,8 @@ pub(crate) struct NewAnswer<'a> {
     pub(crate) person: Option<Uuid>,
     pub(crate) address: (&'a EmailAddress, &'a CanonicalAddress),
     pub(crate) proved_at: Option<DateTime<Utc>>,
-    pub(crate) purpose: &'a str,
+    /// `None` only for lifting a stop on everything.
+    pub(crate) purpose: Option<&'a str>,
     pub(crate) decision: Decision,
     pub(crate) wording: Option<&'a WordingRef>,
     pub(crate) decided_at: DateTime<Utc>,
@@ -453,7 +457,17 @@ impl Delivery {
         purpose: &str,
         locale: &str,
     ) -> DeliveryResult<Option<Wording>> {
-        let Some(key) = self.purposes.wording(purpose)? else {
+        self.newest_wording(conn, self.purposes.wording(purpose)?, locale)
+            .await
+    }
+
+    pub(crate) async fn newest_wording(
+        &self,
+        conn: &mut PgConnection,
+        key: Option<&str>,
+        locale: &str,
+    ) -> DeliveryResult<Option<Wording>> {
+        let Some(key) = key else {
             return Ok(None);
         };
         if locale.contains('\0') {
@@ -476,6 +490,10 @@ impl Delivery {
 
     /// Record that somebody agreed to a purpose or turned it off, and lift or add
     /// their own stop with it.
+    ///
+    /// Agreeing never lifts a stop on everything. [`Released::optional`] says if one is in
+    /// force, so that the page can offer [`lift_own_stop`](Self::lift_own_stop). It tells
+    /// something about the address, so show it only to somebody who has proved that.
     ///
     /// A public form must give the same reply whatever comes back, an error
     /// included, except for `WordingOutOfDate`, which says nothing about anyone.
@@ -532,7 +550,12 @@ impl Delivery {
             evidence: None,
         };
         self.withdraw(conn, &keys, &withdrawal).await?;
-        Ok(Released::default())
+        Ok(Released {
+            stops: Vec::new(),
+            optional: self
+                .optional_mail(conn, &keys, who.person, &canonical)
+                .await?,
+        })
     }
 
     /// Needs the person's lock.
@@ -572,18 +595,7 @@ impl Delivery {
         let here = keys.address_lookup([canonical]);
         let before = current(conn, Whose::of(person, &here), &chain).await?;
         let now = next_moment(conn, before.as_ref()).await?;
-        let proved_at = match &change.proof {
-            Some(proof) => {
-                let this = CanonicalAddress::new(&proof.address)? == *canonical;
-                if !this || proof.proved_at > now.max(Utc::now()) {
-                    return Err(DeliveryError::AddressNotProved);
-                }
-                // Stops are dated by the database, so a clock that is ahead of it must not
-                // make a proof newer than a stop that comes later.
-                Some(proof.proved_at.min(now))
-            }
-            None => None,
-        };
+        let proved_at = proved_at(change.proof.as_ref(), canonical, now)?;
         if person.is_none() {
             let stopped = latest(conn, &here, &scopes, unsubscribed, None).await?;
             let turned_off = before
@@ -599,7 +611,10 @@ impl Delivery {
         }
 
         let everywhere = keys.address_lookup(&addresses);
-        let released = lift(
+        let all_off_at = OwnStops::read(conn, Whose::of(person, &here))
+            .await?
+            .all_off_at();
+        let mut released = lift(
             conn,
             &everywhere,
             &scopes,
@@ -612,6 +627,7 @@ impl Delivery {
         let repeated = released.stops.is_empty()
             && before.is_some_and(|before| {
                 before.is_clear_yes()
+                    && all_off_at.is_none_or(|off| before.decided_at > off)
                     && before.is_for(&here)
                     && before.showed(&wording)
                     && proved_at <= before.address_proved_at
@@ -620,7 +636,7 @@ impl Delivery {
             person,
             address: (address, canonical),
             proved_at,
-            purpose: &change.purpose,
+            purpose: Some(&change.purpose),
             decision: Decision::Granted,
             wording: Some(&wording),
             decided_at: now,
@@ -633,6 +649,7 @@ impl Delivery {
         if !repeated {
             answer.insert(conn, keys, Uuid::now_v7()).await?;
         }
+        released.optional = self.optional_mail(conn, keys, person, canonical).await?;
         Ok(released)
     }
 
@@ -714,7 +731,7 @@ impl Delivery {
             person,
             address: (withdrawal.address, withdrawal.canonical),
             proved_at: None,
-            purpose: withdrawal.purpose,
+            purpose: Some(withdrawal.purpose),
             decision: Decision::Withdrawn,
             wording: withdrawal.wording,
             decided_at: next_moment(conn, before.as_ref()).await?,
@@ -767,9 +784,11 @@ impl Delivery {
             let mut entries = Vec::with_capacity(rows.len());
             for row in rows {
                 // The first for a purpose counts, whichever of its names it has.
-                let current = !answered.contains(&row.purpose);
-                if current {
-                    let chain = purposes.chain(&row.purpose);
+                let new = |purpose: &&String| !answered.contains(purpose);
+                let answers = row.purpose.as_ref().filter(new);
+                let current = answers.is_some();
+                if let Some(purpose) = answers {
+                    let chain = purposes.chain(purpose);
                     answered.extend(chain.into_iter().map(str::to_owned));
                 }
                 entries.push(row.entry(current));
@@ -784,7 +803,7 @@ impl Delivery {
 #[derive(FromRow)]
 struct HistoryRow {
     id: Uuid,
-    purpose: String,
+    purpose: Option<String>,
     decision: String,
     wording_key: Option<String>,
     wording_version: Option<i32>,
@@ -848,6 +867,24 @@ pub(crate) async fn is_published(
     .bind(&name.locale)
     .fetch_one(conn)
     .await?)
+}
+
+/// The time to record for a proof of this address.
+pub(crate) fn proved_at(
+    proof: Option<&AddressProof>,
+    canonical: &CanonicalAddress,
+    now: DateTime<Utc>,
+) -> DeliveryResult<Option<DateTime<Utc>>> {
+    let Some(proof) = proof else {
+        return Ok(None);
+    };
+    let this = CanonicalAddress::new(&proof.address)? == *canonical;
+    if !this || proof.proved_at > now.max(Utc::now()) {
+        return Err(DeliveryError::AddressNotProved);
+    }
+    // Stops are dated by the database, so a clock that is ahead of it must not make a
+    // proof newer than a stop that comes later.
+    Ok(Some(proof.proved_at.min(now)))
 }
 
 /// The database's time, and later than the answer before even if that clock was
