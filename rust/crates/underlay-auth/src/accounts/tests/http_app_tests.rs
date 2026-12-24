@@ -17,7 +17,7 @@ use underlay_core::Uuid;
 
 use super::code_tests::*;
 use super::email_entry_tests::*;
-use super::google_script::{gmail, Google};
+use super::google_support::{workspace, Google, REDIRECT};
 use super::http::*;
 use super::http_client::*;
 use super::passkey_tests::service;
@@ -209,7 +209,7 @@ async fn staff_sign_in(client: &mut Client, address: &str, phone: &Phone) {
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn lantern_takes_anyone_of_age_by_email_or_google() {
     let world = World::new().await;
-    let google = Google::new().await;
+    let google = Google::start(REDIRECT).await;
     let (accounts, mail) = app(&world, Lantern, AccountSettings::new());
     let served = google.serves(world.accounts.clone()).google;
     let accounts = Accounts {
@@ -227,11 +227,10 @@ async fn lantern_takes_anyone_of_age_by_email_or_google() {
     let no = learner.enter(&accounts, &mail, ada).await;
     assert_eq!(no.told(), (403, "lantern.age"));
     let start = learner.post("/google", json!({})).await.ok();
-    let begun = GoogleStart {
-        authorization_url: start["authorization_url"].as_str().unwrap().to_string(),
-        cookie: SecretCode::new(String::new()),
-    };
-    let back = google.agree(&begun, &gmail("g-ada", ada));
+    let back = google.agree(
+        start["authorization_url"].as_str().unwrap(),
+        &workspace("g-ada", ada),
+    );
     let answers = json!({ "state": back.state, "code": back.code,
                           "answers": { "age_confirmed": true } });
     let done = learner.post("/google/finish", answers).await.ok();

@@ -9,7 +9,7 @@ use underlay_core::Uuid;
 
 use super::code_tests::*;
 use super::email_entry_tests::*;
-use super::google_script::*;
+use super::google_support::*;
 use super::password_tests::*;
 use super::postgres_tests::{count, exec};
 use super::session_race_tests::{make, waiting, Change, CHANGES};
@@ -71,7 +71,11 @@ async fn only_an_address_google_speaks_for_joins_or_creates_without_a_code() {
     let world = World::new().await;
     let pool = world.pool();
     let (accounts, mail, google) = with_google(&world).await;
-    let who = |id: &str, address: &str, verified: Value, hd: Value| json!({ "sub": id, "email": address, "email_verified": verified, "hd": hd });
+    let who = |id: &str, address: &str, verified: Value, hd: Value| {
+        GooglePerson::from_profile(
+            json!({ "sub": id, "email": address, "email_verified": verified, "hd": hd }),
+        )
+    };
     // Whether it needs a code, for an address with an account and then one without.
     for (n, (domain, marked, hd, speaks)) in [
         ("gmail.com", json!(true), Value::Null, true),
@@ -152,7 +156,7 @@ async fn a_callback_works_once_and_only_in_the_browser_that_started() {
     let world = World::new().await;
     let pool = world.pool();
     let (accounts, _, google) = with_google(&world).await;
-    let thief = gmail("thief", "thief@acme.example");
+    let thief = workspace("thief", "thief@acme.example");
     let start = async |cookie: Option<&str>| accounts.google_start(me(), cookie).await.unwrap();
 
     // The victim's browser has no cookie, one of its own, or one it was never given.
@@ -182,7 +186,7 @@ async fn a_callback_works_once_and_only_in_the_browser_that_started() {
 
     // Another code cannot be put in place of the one that belongs to this state, nor
     // does a refused one leave the state usable.
-    let mine = google.visit(&accounts, &gmail("mine", ROBIN)).await;
+    let mine = google.visit(&accounts, &workspace("mine", ROBIN)).await;
     let other = google.visit(&accounts, &thief).await;
     let swapped = Back {
         code: other.code.clone(),
@@ -196,7 +200,10 @@ async fn a_callback_works_once_and_only_in_the_browser_that_started() {
     let cookie = first.cookie.expose().to_string();
     let second = start(Some(&cookie)).await;
     assert_eq!(second.cookie.expose(), cookie);
-    let (first, second) = (google.agree(&first, &thief), google.agree(&second, &thief));
+    let (first, second) = (
+        google.agree_start(&first, &thief),
+        google.agree_start(&second, &thief),
+    );
     assert_ne!(first.state, second.state);
     done(finish(&accounts, &second).await);
     done(finish(&accounts, &first).await);
@@ -240,7 +247,7 @@ async fn when_google_says_no_or_nonsense_nobody_is_signed_in() {
     let (accounts, _, google) = with_google(&world).await;
     let robin = member(&world, "robin", &["learner"]).await;
     link(&world, robin.id, "robin").await;
-    let who = gmail("robin", ROBIN);
+    let who = workspace("robin", ROBIN);
     let before = rows(&world).await;
 
     for (error, with_code, expected) in [
@@ -342,7 +349,7 @@ async fn when_google_says_no_or_nonsense_nobody_is_signed_in() {
     // The next one works.
     done(google.sign_in(&accounts, &who).await);
     // An ID that is known needs no address.
-    let bare = json!({ "sub": "robin" });
+    let bare = GooglePerson::from_profile(json!({ "sub": "robin" }));
     assert_eq!(
         done(google.sign_in(&accounts, &bare).await).account,
         robin.id
@@ -374,7 +381,7 @@ async fn a_first_proof_by_google_removes_what_was_there_before() {
         let person = if how == "code" {
             elsewhere(how, &address)
         } else {
-            gmail(how, &address)
+            workspace(how, &address)
         };
         let from = world.acme.heard.lock().unwrap().len();
         let back = google.visit(&accounts, &person).await;
@@ -410,7 +417,7 @@ async fn a_first_proof_by_google_removes_what_was_there_before() {
         assert_eq!(heard.contains("MethodAdded(Google)"), how != "linked");
         // The older link does not sign in to it again.
         if how != "linked" {
-            let thief = json!({ "sub": format!("thief of {how}") });
+            let thief = GooglePerson::from_profile(json!({ "sub": format!("thief of {how}") }));
             assert_eq!(code(&google.sign_in(&accounts, &thief).await), FAILED);
         }
         // It happens once.
@@ -425,16 +432,18 @@ async fn a_first_proof_by_google_removes_what_was_there_before() {
     let who = world.person("odd", &["learner"]).await;
     link(&world, who.id, "odd").await;
     for person in [
-        gmail("odd", "even@acme.example"),
+        workspace("odd", "even@acme.example"),
         elsewhere("odd", "odd@acme.example"),
-        json!({ "sub": "odd", "email": "odd@acme.example", "email_verified": false,
+        GooglePerson::from_profile(
+            json!({ "sub": "odd", "email": "odd@acme.example", "email_verified": false,
                 "hd": "acme.example" }),
+        ),
     ] {
         next_hour(&world).await;
         let signed_in = done(google.sign_in(&accounts, &person).await);
         assert_eq!(signed_in.account, who.id);
-        assert_eq!(signed_in.first_proof, None, "{person}");
-        assert!(!verified(&world, who.id).await, "{person}");
+        assert_eq!(signed_in.first_proof, None, "{person:?}");
+        assert!(!verified(&world, who.id).await, "{person:?}");
     }
     let methods = format!("auth.credential WHERE user_id = '{}'", who.id);
     assert_eq!(count(pool, &methods).await, 2);
@@ -466,7 +475,7 @@ async fn a_second_factor_refuses_joining_and_a_linked_id_then_verifies_nothing()
             }
             let session = world.live(who.id).await;
             let before = everything_but_time(&world).await;
-            let joined = google.sign_in(&accounts, &gmail(&case, &address)).await;
+            let joined = google.sign_in(&accounts, &workspace(&case, &address)).await;
             assert_eq!(code(&joined), MORE, "{case}");
             // The same after a code: it is no second factor.
             let back = google.visit(&accounts, &elsewhere(&case, &address)).await;
@@ -478,7 +487,7 @@ async fn a_second_factor_refuses_joining_and_a_linked_id_then_verifies_nothing()
             assert_eq!(world.live(who.id).await, session);
 
             link(&world, who.id, &case).await;
-            let linked = google.sign_in(&accounts, &gmail(&case, &address)).await;
+            let linked = google.sign_in(&accounts, &workspace(&case, &address)).await;
             assert_eq!(
                 next(&linked),
                 if signs_in { "done" } else { MORE },
@@ -500,7 +509,7 @@ async fn a_second_factor_refuses_joining_and_a_linked_id_then_verifies_nothing()
     // The policy does not allow Google at all, for someone new here too.
     next_hour(&world).await;
     let who = member(&world, "staff", &["no entry"]).await;
-    let person = gmail("staff", "staff@acme.example");
+    let person = workspace("staff", "staff@acme.example");
     assert_eq!(code(&google.sign_in(&accounts, &person).await), MORE);
     link(&world, who.id, "staff").await;
     assert_eq!(code(&google.sign_in(&accounts, &person).await), MORE);
@@ -509,7 +518,7 @@ async fn a_second_factor_refuses_joining_and_a_linked_id_then_verifies_nothing()
         ..Answers::default()
     };
     let back = google
-        .visit(&accounts, &gmail("hired", "hired@acme.example"))
+        .visit(&accounts, &workspace("hired", "hired@acme.example"))
         .await;
     let before = everything_but_time(&world).await;
     let refused = accounts
@@ -541,7 +550,7 @@ async fn a_verified_address_keeps_its_methods_and_its_link() {
     let (accounts, mail, google) = with_google(&world).await;
     let robin = member(&world, "robin", &["learner"]).await;
     let session = world.sign_in(&robin).await.session;
-    let person = gmail("robin", ROBIN);
+    let person = workspace("robin", ROBIN);
     // The product's step fails: nothing is left behind, and nobody is told.
     let before = everything_but_time(&world).await;
     *world.acme.broken.lock().unwrap() = true;
@@ -567,7 +576,7 @@ async fn a_verified_address_keeps_its_methods_and_its_link() {
 
     // Another Google account for the same address does not take its place, with or
     // without a code.
-    let other = google.sign_in(&accounts, &gmail("other", ROBIN)).await;
+    let other = google.sign_in(&accounts, &workspace("other", ROBIN)).await;
     assert_eq!(code(&other), "auth.oauth_already_connected");
     let back = google.visit(&accounts, &elsewhere("other", ROBIN)).await;
     let attempt = needs_code(&finish(&accounts, &back).await);
@@ -584,7 +593,7 @@ async fn a_verified_address_keeps_its_methods_and_its_link() {
         next_hour(&world).await;
         exec(pool, format!("UPDATE auth.users SET status = '{status}'")).await;
         for id in ["robin", "other"] {
-            let refused = google.sign_in(&accounts, &gmail(id, ROBIN)).await;
+            let refused = google.sign_in(&accounts, &workspace(id, ROBIN)).await;
             assert_eq!(code(&refused), expected, "{id}");
         }
         let refused = confirm(&accounts, &back, attempt, &typed).await;
@@ -735,7 +744,9 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
         next_hour(&world).await;
         let address = format!("p{google_first}@acme.example");
         let sent = send(&world, &accounts, &mail, &address).await;
-        let back = google.visit(&accounts, &gmail(&address, &address)).await;
+        let back = google
+            .visit(&accounts, &workspace(&address, &address))
+            .await;
         let held = gate().await;
         let by_google = async {
             if !google_first {
@@ -780,8 +791,8 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
         }
         let users = count(pool, "auth.users").await;
         let id = format!("id{n}");
-        let one = google.visit(&accounts, &gmail(&id, &first)).await;
-        let two = google.visit(&accounts, &gmail(&id, &second)).await;
+        let one = google.visit(&accounts, &workspace(&id, &first)).await;
+        let two = google.visit(&accounts, &workspace(&id, &second)).await;
         let held = gate().await;
         let (a, b, ()) = tokio::join!(finish(&accounts, &one), finish(&accounts, &two), async {
             waiting(pool, 2).await;
@@ -800,10 +811,10 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
     // Two Google accounts for one address: one joins, and the other hears why not.
     next_hour(&world).await;
     let one = google
-        .visit(&accounts, &gmail("one", "both@acme.example"))
+        .visit(&accounts, &workspace("one", "both@acme.example"))
         .await;
     let two = google
-        .visit(&accounts, &gmail("two", "both@acme.example"))
+        .visit(&accounts, &workspace("two", "both@acme.example"))
         .await;
     let held = gate().await;
     let (a, b, ()) = tokio::join!(finish(&accounts, &one), finish(&accounts, &two), async {
@@ -818,7 +829,7 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
     // One callback, or one code after Google, sent twice at once.
     next_hour(&world).await;
     let back = google
-        .visit(&accounts, &gmail("twice", "twice@acme.example"))
+        .visit(&accounts, &workspace("twice", "twice@acme.example"))
         .await;
     let (a, b) = tokio::join!(finish(&accounts, &back), finish(&accounts, &back));
     let mut results = [next(&a), next(&b)];
@@ -842,8 +853,8 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
     next_hour(&world).await;
     let address = "all@acme.example";
     let sent = send(&world, &accounts, &mail, address).await;
-    let one = google.visit(&accounts, &gmail("all", address)).await;
-    let two = google.visit(&accounts, &gmail("all", address)).await;
+    let one = google.visit(&accounts, &workspace("all", address)).await;
+    let two = google.visit(&accounts, &workspace("all", address)).await;
     let (a, b, c) = tokio::join!(
         finish(&accounts, &one),
         finish(&accounts, &two),
@@ -872,7 +883,7 @@ async fn a_change_while_google_signs_someone_in_wins() {
             let person = if how == "code" {
                 elsewhere(&case, &address)
             } else {
-                gmail(&case, &address)
+                workspace(&case, &address)
             };
             let back = google.visit(&accounts, &person).await;
             let mut tx = pool.begin().await.unwrap();
@@ -912,7 +923,7 @@ async fn a_change_while_google_signs_someone_in_wins() {
 
     // The address moves away. Joining goes to whoever has it now, which is nobody.
     let who = world.person("moving", &["learner"]).await;
-    let person = gmail("moving", "moving@acme.example");
+    let person = workspace("moving", "moving@acme.example");
     let back = google.visit(&accounts, &person).await;
     let mut tx = pool.begin().await.unwrap();
     make(&accounts, &mut tx, who.id, Change::Address).await;
@@ -946,7 +957,7 @@ async fn a_change_while_google_signs_someone_in_wins() {
     link(&world, who.id, "busy").await;
     for _ in 0..5 {
         next_hour(&world).await;
-        let person = gmail("busy", "busy@acme.example");
+        let person = workspace("busy", "busy@acme.example");
         let one = google.visit(&accounts, &person).await;
         let two = google.visit(&accounts, &person).await;
         let sent = send(&world, &accounts, &mail, "busy@acme.example").await;
@@ -990,17 +1001,17 @@ async fn nothing_of_googles_is_stored_logged_or_printed() {
     let mut stored = String::new();
     // Each way to be refused, and each way through.
     for (n, person) in [
-        gmail("google-id-0", "zed0@acme.example"),
+        workspace("google-id-0", "zed0@acme.example"),
         elsewhere("google-id-1", "zed1@acme.example"),
-        json!({ "sub": "google-id-2", "email": "zed2 @acme.example" }),
-        gmail("google-id-3", "zed3@acme.example"),
+        GooglePerson::from_profile(json!({ "sub": "google-id-2", "email": "zed2 @acme.example" })),
+        workspace("google-id-3", "zed3@acme.example"),
     ]
     .iter()
     .enumerate()
     {
         let start = accounts.google_start(me(), None).await.unwrap();
         printed += &format!("{start:?}");
-        let back = google.agree(&start, person);
+        let back = google.agree_start(&start, person);
         printed += &format!("{:?}", back.callback());
         secret.extend([
             start.cookie.expose().to_string(),
@@ -1077,8 +1088,8 @@ async fn a_dump_does_not_show_the_address_of_a_linked_google_account() {
     };
 
     let start = accounts.add_google_start(robin.id, session, None, None);
-    let person = gmail("robin", "Home-of-robin@mail.example");
-    let back = google.agree(&start.await.unwrap(), &person);
+    let person = workspace("robin", "Home-of-robin@mail.example");
+    let back = google.agree_start(&start.await.unwrap(), &person);
     hidden().await;
     let callback = back.callback();
     let linked = accounts.add_google_finish(me(), robin.id, session, &callback);
@@ -1097,7 +1108,7 @@ async fn a_dump_does_not_show_the_address_of_a_linked_google_account() {
     let before = stored().await;
     done(google.sign_in(&accounts, &person).await);
     assert_eq!(stored().await, before);
-    let moved = gmail("robin", "work-of-robin@mail.example");
+    let moved = workspace("robin", "work-of-robin@mail.example");
     done(google.sign_in(&accounts, &moved).await);
     assert_ne!(stored().await.0, before.0);
     hidden().await;

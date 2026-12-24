@@ -1196,6 +1196,37 @@ Starts from one IP are limited to `guesses_per_ip` an hour, in a count of their 
 `GoogleUserInfo` has a new field, `hd`. Add it wherever you build one, such as in tests. Its
 `Debug` no longer prints what it holds.
 
+### Testing sign-in with a scripted Google
+
+The `testing` feature of `underlay-auth`, off by default and in no other feature, adds
+`underlay_auth::testing::ScriptedGoogle`. It is for tests only: it holds no real account,
+calls nothing at Google, and no production build can point Google sign-in anywhere else.
+Turn it on in the app's manifest:
+
+```toml
+[dev-dependencies]
+underlay-auth = { path = "../underlay", features = ["accounts", "testing"] }
+```
+
+Use the service it gives you with `with_google`, and answer a start's `authorization_url`
+as a person would:
+
+```rust
+use underlay_auth::testing::{gmail, ScriptedGoogle};
+
+let google = ScriptedGoogle::start("https://acme.example/google").await;
+let accounts = accounts.with_google(google.service(), cipher);
+let start = accounts.google_start(&caller, None).await?;
+let back = google.agree(&start.authorization_url, &gmail("robin", "robin@gmail.com"));
+let callback = back.callback(Some(start.cookie.expose()));
+let result = accounts.google_finish(&caller, &callback, None).await?;
+```
+
+`gmail`, `workspace` and `elsewhere` build the three people; `elsewhere` is verified but
+not spoken for, so it asks for an emailed code. `deny` returns `access_denied`, and
+`fail_tokens` or `fail_profile` make that call fail. This is no substitute for trying
+sign-in with real Google accounts before release.
+
 ## Unreleased: shared web handlers
 
 Additive, with no migration. The new `accounts-http` feature of `underlay-auth` has Axum

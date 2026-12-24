@@ -28,6 +28,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **A scripted Google for app tests.** `underlay-auth`'s `testing` feature (off by default)
+  adds `underlay_auth::testing::ScriptedGoogle`, with a `GoogleOAuthService` to pass to
+  `with_google`, `agree` and `deny` from a start's authorization URL, Gmail, Workspace and
+  verified-but-unhosted people, and token or profile failures. It checks the client, secret,
+  redirect, PKCE verifier and one-use codes. It is for tests only, holds no real account and
+  calls nothing at Google; production builds have no setting for another endpoint. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#testing-sign-in-with-a-scripted-google).
 - **Two staff reads for payments (additive, apart from one compile break).**
   `EventFilter` gains `payment: Option<PaymentId>`, so `list_events` can list the
   events of one payment; it combines with the other filters, and `total` follows it.
