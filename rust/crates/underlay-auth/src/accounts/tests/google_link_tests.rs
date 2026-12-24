@@ -74,7 +74,7 @@ async fn a_link_takes_the_browser_and_the_session_that_started_it() {
     assert_eq!(end(robin.id, mine, &back).await, "ok");
     assert_eq!(end(robin.id, mine, &back).await, GONE);
     accounts.finish_sending().await;
-    assert_eq!(mail.added(ROBIN), [Method::Google]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Google]);
     assert_eq!(heard(&world, robin.id, from), ["MethodAdded(Google)"]);
     assert_eq!(world.version(robin.id).await, 0);
     assert_eq!(world.live(robin.id).await.len(), 2);
@@ -294,7 +294,7 @@ async fn removing_the_link_leaves_a_way_in_and_tells_the_person() {
     );
     remove(proof).await.unwrap();
     accounts.finish_sending().await;
-    assert_eq!(mail.warned(ROBIN), ["removed Google"]);
+    assert_eq!(mail.warned(ROBIN).await, ["removed Google"]);
     assert_eq!(heard(&world, robin.id, from), ["MethodRemoved(Google)"]);
     assert_eq!(world.version(robin.id).await, version + 1);
     assert!(updated_at(&world, robin.id).await > seen);

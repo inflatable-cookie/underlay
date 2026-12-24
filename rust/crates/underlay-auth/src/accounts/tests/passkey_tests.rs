@@ -359,7 +359,7 @@ async fn a_passkey_is_added_and_signs_in() {
     accounts.finish_sending().await;
     assert!(matches!(added.added, FactorAdded::Raised(_)));
     assert_eq!(world.area(robin.id, session).await, "ok");
-    assert_eq!(mail.added(ROBIN), [Method::Passkey]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Passkey]);
     assert!(world.acme.heard.lock().unwrap().iter().any(|heard| heard
         == &format!(
             "changed {} MethodAdded(Passkey) {}",
@@ -544,7 +544,7 @@ async fn adding_needs_what_the_contract_asks_and_only_its_starter_finishes() {
     }
     assert_eq!(passkeys(&world).await, 1);
     accounts.finish_sending().await;
-    assert_eq!(mail.added(ROBIN), [Method::Passkey]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Passkey]);
     world.done().await;
 }
 
@@ -618,7 +618,7 @@ async fn a_passkey_is_on_one_account_also_when_two_ask_at_once() {
         assert_ne!(code(&tried), "ok");
     }
     accounts.finish_sending().await;
-    let told = mail.added(ROBIN).len() + mail.added("sam@acme.example").len();
+    let told = mail.added(ROBIN).await.len() + mail.added("sam@acme.example").await.len();
     assert_eq!((passkeys(&world).await, told), (1, 1));
     world.done().await;
 }
@@ -697,7 +697,7 @@ async fn a_first_passkey_finishes_a_sign_in() {
     assert_eq!(signed_in.methods, [Method::Passkey]);
     assert_eq!(world.live(robin.id).await, [signed_in.session]);
     accounts.finish_sending().await;
-    assert_eq!(mail.added(ROBIN), [Method::Passkey]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Passkey]);
     assert_eq!(code(&start(shop).await), USED);
     assert_eq!(code(&enter(&accounts, &mut device, None).await), "ok");
     world.done().await;
@@ -853,7 +853,7 @@ async fn a_decoy_is_the_same_each_time_and_needs_the_key() {
     let other = Accounts {
         codes: Some(std::sync::Arc::new(
             super::codes::CodeParts::new(
-                std::sync::Arc::new(Mailbox::new()),
+                std::sync::Arc::new(Mailbox::new(world.pool().clone())),
                 super::limits::Limits {
                     secret: HmacSecret::new([8; 32]),
                     counters: crate::ratelimit::PostgresBackend::new(world.pool().clone()),
@@ -1339,7 +1339,7 @@ async fn renaming_and_removing_look_up_account_and_passkey_together() {
     let (a, b) = tokio::join!(gone(robin.passkey, proof), gone(robin.passkey, proof));
     assert_eq!([code(&a), code(&b)], ["ok"; 2]);
     accounts.finish_sending().await;
-    assert_eq!(mail.warned(ROBIN), ["removed Passkey"]);
+    assert_eq!(mail.warned(ROBIN).await, ["removed Passkey"]);
     let removed = "auth.acme_audit WHERE what LIKE '%MethodRemoved(Passkey)%'";
     assert_eq!(count(pool, removed).await, 1);
     // Kept as evidence, once, where nothing can sign in with it.
@@ -1415,13 +1415,13 @@ async fn removing_never_leaves_someone_without_what_the_policy_needs() {
         );
         if expected != "ok" {
             assert_eq!(world.version(account).await, version, "{case}");
-            assert_eq!(mail.warned(&address), [""; 0], "{case}");
+            assert_eq!(mail.warned(&address).await, [""; 0], "{case}");
             let still = enter(&accounts, &mut who.device, None).await;
             assert_eq!(code(&still), "ok", "{case}");
             continue;
         }
         assert_eq!(world.version(account).await, version + 1, "{case}");
-        assert_eq!(mail.warned(&address), ["removed Passkey"], "{case}");
+        assert_eq!(mail.warned(&address).await, ["removed Passkey"], "{case}");
         assert_eq!(world.live(account).await.len(), 2, "{case}");
         if let Some((here_opens, there_opens)) = areas {
             assert_eq!(world.area(account, here).await, here_opens, "{case}");

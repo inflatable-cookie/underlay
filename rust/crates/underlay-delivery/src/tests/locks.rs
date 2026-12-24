@@ -22,7 +22,7 @@ use crate::{
     Template, Throttle,
 };
 
-const INBOX: &str = "inbox@example.com";
+pub(super) const INBOX: &str = "inbox@example.com";
 
 pub(super) fn next_key() -> HashKey {
     HashKey::new("address-2", KeyUse::Address, vec![b'z'; 32]).unwrap()
@@ -219,13 +219,13 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
-const CALLS: usize = 20;
+pub(super) const CALLS: usize = 20;
 
 /// The link in an email Ann got. The same email always has the same one.
 static ANNS_LINK: OnceLock<String> = OnceLock::new();
 
 /// Each call the crate has, for Ann and a contact at one inbox.
-async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryError> {
+pub(super) async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryError> {
     let delivery = &bench.delivery;
     let key = format!("{which}-{round}");
     let who = Subject::person(ANN).with_address(address(INBOX));
@@ -349,6 +349,35 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
     }
 }
 
+/// Start again, with something for each [`call`] to find.
+pub(super) async fn ready_for_calls(bench: &Bench) {
+    bench.run(FORGET_CONSENT).await;
+    bench
+        .run(
+            "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
+             DELETE FROM delivery.throttle_claim;
+             DELETE FROM delivery.message; DELETE FROM delivery.message_group;
+             DELETE FROM delivery.erasure_kind;
+             DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure",
+        )
+        .await;
+    bench.message(Some(ANN), INBOX, "offers", "sent").await;
+    // Its lease is long over, so a sweep has something to close.
+    bench.message(Some(ANN), INBOX, "sign_in", "sending").await;
+    suppress(bench, off(StopOwner::Contact, "offers"))
+        .await
+        .unwrap();
+    let who = Recipient::person(ANN, Some(address(INBOX)));
+    let link = committed!(bench, |conn| bench.delivery.unsubscribe_link(
+        conn,
+        Uuid::from_u128(9),
+        &who,
+        "offers"
+    ))
+    .unwrap();
+    ANNS_LINK.get_or_init(|| link.token());
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_pair_of_calls_can_meet() {
@@ -357,31 +386,7 @@ async fn every_pair_of_calls_can_meet() {
     bench.acme.limit(Throttle::once_ever("any"));
     for first in 0..CALLS {
         for second in first..CALLS {
-            bench.run(FORGET_CONSENT).await;
-            bench
-                .run(
-                    "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
-                      DELETE FROM delivery.throttle_claim;
-                      DELETE FROM delivery.message; DELETE FROM delivery.message_group;
-                      DELETE FROM delivery.erasure_kind;
-                      DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure",
-                )
-                .await;
-            bench.message(Some(ANN), INBOX, "offers", "sent").await;
-            // Its lease is long over, so a sweep has something to close.
-            bench.message(Some(ANN), INBOX, "sign_in", "sending").await;
-            suppress(&bench, off(StopOwner::Contact, "offers"))
-                .await
-                .unwrap();
-            let who = Recipient::person(ANN, Some(address(INBOX)));
-            let link = committed!(bench, |conn| bench.delivery.unsubscribe_link(
-                conn,
-                Uuid::from_u128(9),
-                &who,
-                "offers"
-            ))
-            .unwrap();
-            ANNS_LINK.get_or_init(|| link.token());
+            ready_for_calls(&bench).await;
             for round in 0..2 {
                 let results = tokio::join!(
                     call(&bench, first, round),

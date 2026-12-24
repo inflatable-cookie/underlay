@@ -174,8 +174,8 @@ impl<P: AccountProduct> Accounts<P> {
             .await?;
         let method = used.proof().method();
         let proof = self.earn(&mut tx, action, &locked, method, None).await?;
+        self.tell_of_recovery_code(&mut tx, &locked, used).await?;
         tx.commit().await?;
-        self.tell_of_recovery_code(&locked, used)?;
         Ok(proof)
     }
 

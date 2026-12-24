@@ -104,10 +104,10 @@ impl<P: AccountProduct> Accounts<P> {
         with_retry!(self.may_raise(account, session, true))?;
         // Tied to the session, so it does not pass for a sign-in.
         let target = session.to_string();
-        let (message, expires_at) = self
+        let code = self
             .account_code(caller, account, &Purpose::Login, Some(&target), None)
             .await?;
-        self.send_now(message, expires_at).await
+        self.send_now(code).await
     }
 
     /// Raise the session with that code.
@@ -177,10 +177,10 @@ impl<P: AccountProduct> Accounts<P> {
             proof,
         };
         let renewed = self.raise(&mut tx, raise).await?;
-        tx.commit().await?;
         if let Some(used) = used {
-            self.tell_of_recovery_code(&locked, used)?;
+            self.tell_of_recovery_code(&mut tx, &locked, used).await?;
         }
+        tx.commit().await?;
         Ok(renewed)
     }
 

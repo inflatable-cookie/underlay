@@ -18,7 +18,7 @@ use super::codes::{claim_locked, close_codes, CheckedCode, NewCode};
 use super::google::GoogleAccount;
 use super::limits::source;
 use super::live::Enrolled;
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::{AccountCode, NoticeContent};
 use super::passkeys::PasskeyAsked;
 use super::product::AccountProduct;
 use super::proofs::{EmailedCode, PasswordSecond, SignInProofs};
@@ -226,16 +226,7 @@ impl<P: AccountProduct> Accounts<P> {
                 typed,
             )
             .await?;
-        let (sign_in, verified) =
-            with_retry!(self.try_emailed(caller, id, challenge.account, &checked))?;
-        if let Some(methods) = verified {
-            self.send_behind_the_reply(AccountMessage {
-                account: Some(challenge.account),
-                address: checked.address,
-                content: MessageContent::AddressVerified { methods },
-            })?;
-        }
-        Ok(sign_in)
+        with_retry!(self.try_emailed(caller, id, challenge.account, &checked))
     }
 
     async fn try_authenticator(
@@ -254,19 +245,18 @@ impl<P: AccountProduct> Accounts<P> {
         let second = PasswordSecond::Authenticator(used.proof());
         let new = after_password(caller, &locked, second);
         let signed_in = self.start(&mut tx, new, false).await?;
+        self.tell_of_recovery_code(&mut tx, &locked, used).await?;
         tx.commit().await?;
-        self.tell_of_recovery_code(&locked, used)?;
         Ok(signed_in)
     }
 
-    /// Also the methods to name in the message, if this verified the address.
     async fn try_emailed(
         &self,
         caller: &Caller,
         id: Uuid,
         account: Uuid,
         checked: &CheckedCode,
-    ) -> Result<(SignIn, Option<Vec<Method>>), Stop> {
+    ) -> Result<SignIn, Stop> {
         let mut tx = self.open().await?;
         let owner = Owner::Browser(caller);
         let Claimed { locked, .. } = self
@@ -275,7 +265,6 @@ impl<P: AccountProduct> Accounts<P> {
         claim_locked(&mut tx, &locked, checked).await?;
         let (_, policy) = self.policy(&mut tx, account).await?;
         let enrolled = Enrolled::read(&mut tx, account).await?;
-        let verified = (!locked.address_verified).then(|| enrolled.methods());
         let sign_in = match email_leads_to(&policy, &enrolled, locked.setup_open)? {
             EmailLeadsTo::Session => {
                 let second = PasswordSecond::EmailCode(EmailedCode {
@@ -303,8 +292,14 @@ impl<P: AccountProduct> Accounts<P> {
                 })
             }
         };
+        if !locked.address_verified {
+            let methods = enrolled.methods();
+            let content = NoticeContent::AddressVerified { methods };
+            self.save_notice(&mut tx, account, &locked.address, content)
+                .await?;
+        }
         tx.commit().await?;
-        Ok((sign_in, verified))
+        Ok(sign_in)
     }
 
     /// Send a code by email for a sign-in that is waiting. Use the challenge it returns
@@ -345,20 +340,18 @@ impl<P: AccountProduct> Accounts<P> {
         };
         let (address, expires_at) =
             with_retry!(self.try_by_email(caller, login_state_id, challenge.account, next, &hash))?;
-        let message = AccountMessage {
+        let code = AccountCode {
             account: Some(challenge.account),
             address,
-            content: MessageContent::Code {
-                purpose: Purpose::Login,
-                code,
-                expires_at,
-                attempt_id: None,
-            },
+            purpose: Purpose::Login,
+            code,
+            expires_at,
+            attempt_id: None,
         };
         if again {
-            self.send_behind_the_reply(message)?;
+            self.send_behind_the_reply(code)?;
         } else {
-            self.send_now(message, expires_at).await?;
+            self.send_now(code).await?;
         }
         Ok(PendingLogin {
             login_state_id: next,

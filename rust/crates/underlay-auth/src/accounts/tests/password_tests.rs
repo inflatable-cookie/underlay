@@ -863,7 +863,7 @@ async fn a_code_after_a_password_verifies_the_address_and_removes_nothing() {
     assert!(verified(&world, robin.id).await);
     assert_eq!(signed_in.first_proof.unwrap().removed, []);
     let methods = vec![Method::Password, Method::Google];
-    assert_eq!(mail.named(ROBIN), Some(methods));
+    assert_eq!(mail.named(ROBIN).await, Some(methods));
     assert_eq!(world.version(robin.id).await, version);
     if let Ok(older) = older {
         assert!(world.live(robin.id).await.contains(&older));
@@ -880,6 +880,7 @@ async fn a_code_after_a_password_verifies_the_address_and_removes_nothing() {
     accounts.finish_sending().await;
     assert_eq!(signed_in.first_proof, None);
     assert_eq!(mail.len(), sent + 1);
+    assert_eq!(mail.told(ROBIN).await.len(), 1);
 
     // A password alone verifies nothing.
     let sam = member(&world, "sam", &["learner"]).await;

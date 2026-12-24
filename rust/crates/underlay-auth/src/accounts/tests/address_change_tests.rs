@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use sqlx::PgConnection;
 use underlay_core::secret::HmacSecret;
 use underlay_core::Uuid;
 
@@ -24,6 +25,7 @@ use super::session_tests::*;
 use super::*;
 use crate::hashing::Argon2Hasher;
 use crate::ratelimit::PostgresBackend;
+use crate::AuthResult;
 
 const ROBIN: &str = "robin@acme.example";
 const TO: &str = "new@acme.example";
@@ -60,10 +62,11 @@ pub(super) async fn start(
     let to_move = action(account, session, MOVE);
     let proof = accounts.prove_by_password(me(), &to_move, PASSWORD).await;
     let seen = updated_at(world, account).await;
-    accounts
+    let started = accounts
         .change_email_start(me(), account, session, proof.unwrap().id, seen, to)
-        .await
-        .unwrap()
+        .await;
+    accounts.finish_sending().await;
+    started.unwrap()
 }
 
 async fn open_challenges(world: &World) -> i64 {
@@ -134,8 +137,8 @@ async fn an_address_changes_with_a_code_sent_to_the_new_one() {
     assert_eq!(live, [other, session]);
     let event = format!("EmailChanged {{ old: \"{ROBIN}\", new: \"{TO}\" }}");
     assert_eq!(heard(&world, robin.id, before), [event]);
-    assert_eq!(mail.told(ROBIN), ["AddressChanged"]);
-    assert_eq!(mail.told(TO), [] as [&str; 0]);
+    assert_eq!(mail.told(ROBIN).await, ["AddressChanged"]);
+    assert_eq!(mail.told(TO).await, [] as [&str; 0]);
     assert_eq!(code(&finish(session, id, typed).await), NONE_ACTIVE);
 
     // What was proved before is out of date.
@@ -240,6 +243,7 @@ async fn the_proof_that_moves_an_account_follows_the_table() {
                         .change_email_start(me(), who.id, session, proof, seen, &to)
                         .await;
                     assert_eq!(code(&started), "ok", "{case} {by:?}");
+                    accounts.finish_sending().await;
                 }
                 let to = format!("new{n}@acme.example");
                 let id: underlay_core::RawUuid = sqlx::query_scalar(
@@ -338,10 +342,11 @@ async fn a_change_without_everything_it_needs_sends_and_uses_nothing() {
     assert_eq!(counted, 0);
     assert_eq!(open_challenges(&world).await, 0);
 
-    // The mailer fails. The proof is used up, as the reply says.
+    // The code cannot be sent. The reply does not say so, or a taken address would show,
+    // and the proof is used up.
     *mail.answer.lock().unwrap() = Err(MailError::NotSent);
-    let failed = try_it(session, proof, seen, TO).await;
-    assert!(matches!(failed, Err(FlowError::NotSent)), "{failed:?}");
+    try_it(session, proof, seen, TO).await.unwrap();
+    accounts.finish_sending().await;
     *mail.answer.lock().unwrap() = Ok(());
     assert_eq!(code(&try_it(session, proof, seen, TO).await), PROOF);
 
@@ -465,7 +470,6 @@ async fn only_a_correct_code_tells_that_an_address_is_taken() {
     let mut seen = Vec::new();
     for to in ["Sam@acme.example", "free@acme.example"] {
         next_hour(&world).await;
-        let before = mail.len();
         let started = start(&world, &accounts, robin.id, session, to).await;
         let left = started.expires_at - Utc::now();
         assert!((9..=10).contains(&left.num_minutes()) || left.num_seconds() > 590);
@@ -484,16 +488,20 @@ async fn only_a_correct_code_tells_that_an_address_is_taken() {
                 .unwrap();
         let codes = count(pool, "auth.email_code WHERE purpose = 'email_new_address'").await;
         exec(pool, "DELETE FROM auth.email_code".into()).await;
-        seen.push((
-            format!("{:?}", started.delivery),
-            said,
-            counted,
-            codes,
-            mail.len() - before,
-        ));
+        seen.push((said, counted, codes));
     }
     assert_eq!(seen[0], seen[1]);
-    assert_eq!(mail.told("sam@acme.example"), ["AddressTaken"]);
+    assert_eq!(mail.told("sam@acme.example").await, ["AddressTaken"]);
+    // It is Sam's, with nothing about who asked. The free address got the only code, and no
+    // notice.
+    let sams = format!(
+        "auth.acme_notice AS n WHERE account = '{}' AND content = '{{\"kind\": \"address_taken\"}}'",
+        sam.id
+    );
+    assert_eq!(count(pool, &sams).await, 1);
+    assert_eq!(count(pool, "auth.acme_notice").await, 1);
+    assert_eq!(mail.len(), 1);
+    mail.code("free@acme.example");
 
     // Taken after the code went out. A wrong one says nothing about it.
     next_hour(&world).await;
@@ -527,18 +535,23 @@ async fn only_a_correct_code_tells_that_an_address_is_taken() {
     world.done().await;
 }
 
-/// A mail provider that takes a while to accept a message.
+/// Mail that takes a while, both to go out and to be saved.
 struct SlowMail;
 
 #[async_trait::async_trait]
 impl AccountMailer for SlowMail {
-    async fn send(&self, _: AccountMessage) -> Result<(), MailError> {
+    async fn send_code(&self, _: AccountCode) -> Result<(), MailError> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(())
+    }
+
+    async fn save_notice(&self, _: &mut PgConnection, _: &AccountNotice) -> AuthResult<()> {
         tokio::time::sleep(Duration::from_millis(100)).await;
         Ok(())
     }
 }
 
-/// Skipping the hash or the wait for the message, for one of the two, would show: each
+/// Skipping the hash or the notice, or waiting for the code, for one of the two, would show: each
 /// takes far longer than everything else here.
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]

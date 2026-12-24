@@ -59,7 +59,7 @@ pub use ending::{settle_ended_sessions, EndedSession, SessionSummary};
 pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor};
 pub use google::{GoogleCallback, GoogleStart};
 pub use google_link::GoogleLink;
-pub use mailer::{AccountMailer, AccountMessage, MailError, MessageContent, SecretCode};
+pub use mailer::{AccountCode, AccountMailer, AccountNotice, MailError, NoticeContent, SecretCode};
 pub use passkey_setup::{PasskeyAdded, PasskeyCreation};
 pub use passkeys::PasskeyChallenge;
 pub use password_change::{ChangeWith, PasswordReset};
@@ -77,7 +77,7 @@ pub use security::{security_changed, SecurityChange, SessionEffect};
 pub use service::{lock_accounts, AccountSession, AccountTx, Accounts};
 pub use settings::{AccountSettings, CodeSettings, PasswordSettings, SettingsError};
 pub use start::NewSession;
-pub use support::{AddressMoved, Notice, TwoFactorReset};
+pub use support::{AddressMoved, TwoFactorReset};
 pub use types::{
     AccountChange, AccountEvent, AuthOutcome, Caller, DeviceKind, EmailFactor, FactorSetup,
     FirstProof, FlowError, Method, PendingCode, PendingLogin, PendingSetup, ProductPurpose,
@@ -137,6 +137,10 @@ mod address_change_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/support_tests.rs"]
 mod support_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/notice_tests.rs"]
+mod notice_tests;
 
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/security_race_tests.rs"]

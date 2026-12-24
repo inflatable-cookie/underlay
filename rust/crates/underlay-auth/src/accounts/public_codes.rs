@@ -13,7 +13,7 @@ use super::action_proofs::{ActionProof, Earned};
 use super::address::can_be_an_address;
 use super::codes::{claim_locked, code_refused, needs_transaction, CheckedCode, Guessed, NewCode};
 use super::limits::{group, source, Count};
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::AccountCode;
 use super::product::AccountProduct;
 use super::proofs::fold_address;
 use super::refusal::{limited, refused, with_retry, Stop};
@@ -68,17 +68,15 @@ impl<P: AccountProduct> Accounts<P> {
                 with_retry!(accounts.try_store_reset(attempt_id, &address, resend, &hash));
             match stored {
                 Ok(Some((account, expires_at))) => {
-                    let message = AccountMessage {
+                    let code = AccountCode {
                         account: Some(account),
                         address,
-                        content: MessageContent::Code {
-                            purpose,
-                            code,
-                            expires_at,
-                            attempt_id: None,
-                        },
+                        purpose,
+                        code,
+                        expires_at,
+                        attempt_id: None,
                     };
-                    parts.send_and_log(message).await;
+                    parts.send_and_log(code).await;
                 }
                 Ok(None) => tracing::info!(%request_id, "a reset request sent nothing"),
                 Err(error) => {
@@ -251,15 +249,13 @@ impl<P: AccountProduct> Accounts<P> {
         let expires_at = self
             .store_for_address(attempt_id, purpose, &address, resend, &hash)
             .await?;
-        self.send_behind_the_reply(AccountMessage {
+        self.send_behind_the_reply(AccountCode {
             account: None,
             address,
-            content: MessageContent::Code {
-                purpose: purpose.clone(),
-                code,
-                expires_at,
-                attempt_id: None,
-            },
+            purpose: purpose.clone(),
+            code,
+            expires_at,
+            attempt_id: None,
         })?;
         Ok(PendingCode { attempt_id })
     }

@@ -257,11 +257,8 @@ async fn a_two_factor_reset_ends_every_session_and_leaves_set_up_closed() {
         assert_eq!(moved(&world, who.id, "reset").await, gone);
         assert_eq!(count(pool, "auth.totp_credential").await, 0);
 
-        assert_eq!(mail.told(&address), [] as [&str; 0]);
-        accounts.send_notice(reset.notice.unwrap()).unwrap();
-        accounts.finish_sending().await;
         let told = format!("SecondFactorReset {{ removed: {removed:?} }}");
-        assert_eq!(mail.told(&address), [told]);
+        assert_eq!(mail.told(&address).await, [told]);
 
         let typed = phone.next(&world).await;
         let late = accounts.second_factor(me(), waits, &typed).await;
@@ -283,7 +280,8 @@ async fn a_two_factor_reset_ends_every_session_and_leaves_set_up_closed() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
-        assert!(again.notice.is_none() && again.removed.is_empty());
+        assert_eq!(again.removed, []);
+        assert_eq!(mail.told(&address).await.len(), 1);
         assert_eq!(count(pool, open).await, 0);
     }
     world.done().await;
@@ -318,9 +316,7 @@ async fn support_moves_an_account_to_an_address_nobody_has_proved() {
     tx.commit().await.unwrap();
     assert_eq!((&*moved_to.old, &*moved_to.new), (ROBIN, TO));
     assert_eq!(moved_to.sessions_ended, [session]);
-    accounts.send_notice(moved_to.notice).unwrap();
-    accounts.finish_sending().await;
-    assert_eq!(mail.told(ROBIN), ["AddressChanged"]);
+    assert_eq!(mail.told(ROBIN).await, ["AddressChanged"]);
     assert_eq!(address_of(&world, robin.id).await, TO);
     assert!(!verified(&world, robin.id).await);
     assert_eq!(world.live(robin.id).await, []);

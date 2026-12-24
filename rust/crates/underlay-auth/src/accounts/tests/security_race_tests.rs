@@ -17,7 +17,7 @@ use super::code_tests::*;
 use super::email_entry_tests::*;
 use super::password_change_tests::*;
 use super::password_tests::*;
-use super::postgres_tests::exec;
+use super::postgres_tests::{count, exec};
 use super::session_race_tests::{hold, waiting};
 use super::session_tests::*;
 use super::*;
@@ -106,6 +106,7 @@ async fn prepare(
                 .await
                 .unwrap();
             ready.proof = started.challenge_id;
+            accounts.finish_sending().await;
             ready.typed = mail.code(&to);
         }
         _ => assert!(act.is_support()),
@@ -330,6 +331,9 @@ async fn a_change_while_a_password_or_code_is_hashed_is_noticed() {
             };
             let seen = updated_at(&world, who.id).await;
             let sent = mail.len();
+            let own =
+                "auth.acme_notice WHERE content->>'kind' IN ('password_changed', 'method_added')";
+            let told = count(pool, own).await;
             let ready = Ready {
                 account: who.id,
                 name: who.name.clone(),
@@ -381,6 +385,7 @@ async fn a_change_while_a_password_or_code_is_hashed_is_noticed() {
                 "{case}"
             );
             assert_eq!(mail.len(), sent, "{case}");
+            assert_eq!(count(pool, own).await, told, "{case}");
         }
     }
     world.done().await;
@@ -478,6 +483,7 @@ async fn everything_at_once_never_shows_a_deadlock() {
                 let finished = match started {
                     Ok(started) => {
                         let id = started.challenge_id;
+                        accounts.finish_sending().await;
                         accounts
                             .change_email_finish(me(), who.id, session, id, &mail.code(&to))
                             .await

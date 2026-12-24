@@ -1,25 +1,37 @@
-//! Handing a message to the product's sender.
+//! Handing codes and notices to the product's sender.
 
 use std::{fmt, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 use tokio::sync::watch;
 use underlay_core::Uuid;
 
 use super::types::{Method, Purpose};
+use crate::AuthResult;
 
-/// Renders and sends one message. Called after commit, never in a transaction.
+/// Takes the messages of the account flows. A code is sent from memory after the commit.
+/// A notice is saved with the change it reports. They have different types, so a code
+/// cannot be saved by mistake.
 #[async_trait]
 pub trait AccountMailer: Send + Sync + 'static {
-    /// `Ok` means the mail provider accepted it.
+    /// Send a code now. Called after commit, never in a transaction.
     ///
-    /// Keep the message in memory: do not store, queue or log it. It can hold
-    /// a code, and a crash is meant to lose it.
-    async fn send(&self, message: AccountMessage) -> Result<(), MailError>;
+    /// `Ok` means the mail provider accepted it. Keep the code in memory: do not store,
+    /// queue or log it. A crash is meant to lose it.
+    async fn send_code(&self, code: AccountCode) -> Result<(), MailError>;
+
+    /// Save a notice in the transaction of the change it reports, to be sent once that has
+    /// committed.
+    ///
+    /// Only write to the database here, and do not commit. The transaction may still roll
+    /// back, or be tried again with a new notice. An error undoes the change.
+    async fn save_notice(&self, conn: &mut PgConnection, notice: &AccountNotice) -> AuthResult<()>;
 }
 
-/// Why a message is not known to be on its way. It carries no text, because a
+/// Why a code is not known to be on its way. It carries no text, because a
 /// provider's error can quote the message, and so the code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailError {
@@ -40,32 +52,39 @@ impl fmt::Display for MailError {
 
 impl std::error::Error for MailError {}
 
-/// One message to send. The code in it is hidden when printed.
+/// One code to send. It is hidden when printed.
 #[derive(Debug)]
-pub struct AccountMessage {
+pub struct AccountCode {
     /// `None` when the flow does not say whether the address has an account.
     pub account: Option<Uuid>,
     /// Folded.
     pub address: String,
-    pub content: MessageContent,
+    pub purpose: Purpose,
+    pub code: SecretCode,
+    /// The code is no use after this, so do not send it later.
+    pub expires_at: DateTime<Utc>,
+    /// Set when someone other than the person asked for the code, so no page
+    /// of theirs holds it. Put it in the link to the page that takes the code.
+    pub attempt_id: Option<Uuid>,
 }
 
-/// What a message says. The product chooses the words.
+/// Something to tell an account's owner. It holds no code, and never says who asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountNotice {
+    /// Whose mail it is. Their export and deletion cover it.
+    pub account: Uuid,
+    /// Folded. Send it here and nowhere else: the account may have moved since.
+    pub address: String,
+    pub content: NoticeContent,
+}
+
+/// What a notice says. The product chooses the words.
 ///
-/// Every kind is here to be handled. It is not `non_exhaustive`, so a mailer that
-/// matches without a catch-all stops compiling when a kind is added, and does not
-/// drop it.
-#[derive(Debug)]
-pub enum MessageContent {
-    Code {
-        purpose: Purpose,
-        code: SecretCode,
-        /// The code is no use after this, so do not send it later.
-        expires_at: DateTime<Utc>,
-        /// Set when someone other than the person asked for the code, so no page
-        /// of theirs holds it. Put it in the link to the page that takes the code.
-        attempt_id: Option<Uuid>,
-    },
+/// It can be stored as JSON. It is not `non_exhaustive`, so a product that matches without
+/// a catch-all stops compiling when a kind is added, and does not drop it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoticeContent {
     /// Someone signed in proved this address with a code. Name every method, so that
     /// a person who does not recognise one can act. There is one entry for each.
     AddressVerified { methods: Vec<Method> },
@@ -80,29 +99,13 @@ pub enum MessageContent {
     /// The account has moved to another address. This goes to the one it had.
     AddressChanged,
     /// Someone asked to move their account to this address, which already has one. Nothing
-    /// changed. Do not say who asked.
+    /// changed. The notice belongs to the account that has the address. Do not say who
+    /// asked.
     AddressTaken,
     /// Support removed these, one entry for each, and every session ended.
     SecondFactorReset { removed: Vec<Method> },
     /// A recovery code was used in place of the authenticator. `left` still work.
     RecoveryCodeUsed { left: usize },
-}
-
-impl MessageContent {
-    /// For logs.
-    pub(super) fn kind(&self) -> &str {
-        match self {
-            Self::Code { purpose, .. } => purpose.as_str(),
-            Self::AddressVerified { .. } => "address_verified",
-            Self::MethodAdded { .. } => "method_added",
-            Self::MethodRemoved { .. } => "method_removed",
-            Self::PasswordChanged { .. } => "password_changed",
-            Self::AddressChanged => "address_changed",
-            Self::AddressTaken => "address_taken",
-            Self::SecondFactorReset { .. } => "second_factor_reset",
-            Self::RecoveryCodeUsed { .. } => "recovery_code_used",
-        }
-    }
 }
 
 /// A code or secret in the clear. It exists only between being made and being sent or
@@ -126,7 +129,7 @@ impl fmt::Debug for SecretCode {
     }
 }
 
-/// Counts messages being sent behind a reply, so shutdown can wait for them.
+/// Counts codes being sent behind a reply, so shutdown can wait for them.
 #[derive(Clone)]
 pub(super) struct InHand(Arc<watch::Sender<usize>>);
 

@@ -115,7 +115,7 @@ pub(super) fn so_far(world: &World) -> usize {
 }
 
 /// Someone with a verified address and no password.
-async fn passwordless(world: &World, name: &str, roles: &[&str]) -> (Person, Uuid) {
+pub(super) async fn passwordless(world: &World, name: &str, roles: &[&str]) -> (Person, Uuid) {
     let who = world.person(name, roles).await;
     let gone = format!("DELETE FROM auth.credential WHERE user_id = '{}'", who.id);
     exec(world.pool(), gone).await;
@@ -180,6 +180,7 @@ async fn a_first_password_needs_a_verified_address_and_a_fresh_sign_in_or_proof(
     accounts.finish_sending().await;
     assert_eq!(count(pool, "auth.credential").await, 0);
     assert_eq!(mail.len(), sent);
+    assert_eq!(mail.told(ROBIN).await, [] as [&str; 0]);
 
     let before = so_far(&world);
     let spaced = format!("  {NEW} ");
@@ -189,7 +190,7 @@ async fn a_first_password_needs_a_verified_address_and_a_fresh_sign_in_or_proof(
     assert_eq!(world.live(robin.id).await, [session]);
     assert_eq!(world.version(robin.id).await, 0);
     assert_eq!(heard(&world, robin.id, before), ["MethodAdded(Password)"]);
-    assert_eq!(mail.added(ROBIN), [Method::Password]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Password]);
     assert_eq!(enters(&accounts, ROBIN, NEW).await, "done");
     assert_eq!(code(&set(NEWER, None).await), "auth.password.exists");
     assert_eq!(enters(&accounts, ROBIN, NEW).await, "done");
@@ -276,7 +277,7 @@ async fn changing_a_password_takes_the_old_one_or_a_proof_and_ends_every_session
     assert_eq!(world.version(robin.id).await, 0);
     assert_eq!(world.live(robin.id).await.len(), 2);
     assert_eq!(moved(&world, robin.id, "replaced").await, 0);
-    assert_eq!(mail.len(), 0);
+    assert_eq!(mail.told(ROBIN).await, [] as [&str; 0]);
 
     let before = so_far(&world);
     change(PASSWORD, NEW).await.unwrap();
@@ -289,7 +290,7 @@ async fn changing_a_password_takes_the_old_one_or_a_proof_and_ends_every_session
     assert_eq!(events[0], "PasswordChanged");
     assert!(events[1].contains("password_changed"), "{events:?}");
     assert!(events[1].contains(&other.to_string()), "{events:?}");
-    assert_eq!(mail.told(ROBIN), ["PasswordChanged { methods: [] }"]);
+    assert_eq!(mail.told(ROBIN).await, ["PasswordChanged { methods: [] }"]);
     assert_eq!(
         enters(&accounts, ROBIN, PASSWORD).await,
         "auth.wrong_credentials"
@@ -376,7 +377,7 @@ async fn a_basic_session_changes_no_password_once_there_is_a_second_factor() {
         change(current).await.unwrap();
         // The authenticator is still on.
         accounts.finish_sending().await;
-        let told = mail.told(&format!("p{n}@acme.example"));
+        let told = mail.told(&format!("p{n}@acme.example")).await;
         assert_eq!(told, ["PasswordChanged { methods: [Authenticator] }"]);
     }
     world.done().await;
@@ -476,7 +477,7 @@ async fn a_reset_gives_no_session_and_leaves_the_second_factor_on() {
     assert_eq!(events[0], "PasswordChanged");
     assert!(events[1].contains("password_reset"), "{events:?}");
     let told = ["PasswordChanged { methods: [Authenticator] }"];
-    assert_eq!(mail.told(ROBIN), told);
+    assert_eq!(mail.told(ROBIN).await, told);
     let clear = "auth.users WHERE failed_login_count = 0 AND lockout_until IS NULL \
                  AND factor_setup_until IS NULL AND status = 'active'";
     assert_eq!(count(pool, clear).await, 1);
@@ -634,7 +635,7 @@ async fn a_reset_that_first_proves_the_address_clears_what_was_there_before() {
             assert_eq!(count(pool, &mine).await, 1 + stays.len() as i64, "{case}");
             accounts.finish_sending().await;
             let told = format!("PasswordChanged {{ methods: {stays:?} }}");
-            assert_eq!(mail.told(&address).last(), Some(&told), "{case}");
+            assert_eq!(mail.told(&address).await.last(), Some(&told), "{case}");
             let window = "auth.users WHERE factor_setup_until IS NOT NULL";
             assert_eq!(count(pool, window).await, 0, "{case}");
         }
@@ -732,6 +733,7 @@ async fn a_new_password_or_code_is_never_stored_logged_or_printed() {
         .await;
     seen += &format!("{started:?}");
     let id = started.unwrap().challenge_id;
+    accounts.finish_sending().await;
     let typed = mail.code(to);
     for typed in [wrong(&typed), typed] {
         let finished = accounts.change_email_finish(me(), robin.id, session, id, &typed);

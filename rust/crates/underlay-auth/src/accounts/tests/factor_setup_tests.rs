@@ -184,7 +184,7 @@ async fn in_a_session_the_first_factor_needs_an_open_window() {
         accounts.finish_sending().await;
         assert_eq!(factors(&world, who.id).await, 1);
         assert_eq!(world.area(who.id, session).await, "ok");
-        assert_eq!(mail.added(&address), [method(factor)]);
+        assert_eq!(mail.added(&address).await, [method(factor)]);
         let heard = format!("changed {} MethodAdded", who.id);
         let heard = |what: &&String| what.starts_with(&heard);
         assert_eq!(
@@ -283,7 +283,7 @@ async fn at_sign_in_the_first_factor_finishes_it_while_the_window_is_open() {
         );
         *world.acme.broken.lock().unwrap() = false;
         assert_eq!(factors(&world, who.id).await, 0);
-        assert_eq!(mail.added(&address), []);
+        assert_eq!(mail.added(&address).await, []);
 
         // The owner and a thief at once.
         let second = setup(enter().await);
@@ -299,7 +299,7 @@ async fn at_sign_in_the_first_factor_finishes_it_while_the_window_is_open() {
         assert_eq!(factors(&world, who.id).await, 1);
         assert_eq!(world.live(who.id).await, [signed_in.session]);
         assert!(signed_in.second_factor.raised_until.is_some());
-        assert_eq!(mail.added(&address), [method(factor)]);
+        assert_eq!(mail.added(&address).await, [method(factor)]);
 
         // From here on a code does not do.
         let expected = match factor {
@@ -427,7 +427,10 @@ async fn adding_a_factor_needs_a_verified_address_and_a_fresh_proof_that_counts(
     let raised = add(session, phone, None).await.unwrap();
     assert!(matches!(raised, FactorAdded::Raised(_)), "{raised:?}");
     accounts.finish_sending().await;
-    assert_eq!(mail.added(ROBIN), [Method::Passkey, Method::Authenticator]);
+    assert_eq!(
+        mail.added(ROBIN).await,
+        [Method::Passkey, Method::Authenticator]
+    );
 
     // Now only the second factor counts, and only for fifteen minutes.
     add(session, key, None).await.unwrap();

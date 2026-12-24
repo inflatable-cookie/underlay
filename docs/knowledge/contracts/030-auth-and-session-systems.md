@@ -1551,10 +1551,21 @@ sent, and opens a 10-minute challenge tied to the session, the new address and t
 code. Only that session can confirm, and asking again replaces it. Confirming checks the
 policy again, and that the proof still counts.
 
-**A new address that is taken** gets the same reply. Its mailbox is sent a notice
+**A new address that is taken** gets the same reply. Its owner is sent a notice
 instead of a code, counted as a send, and a code nobody is told is stored, so confirm
 fails like any wrong code. Only someone who enters a correct code learns that the
 address cannot be used, because it was taken in the meantime.
+
+- The notice belongs to the account that has the address, and does not say who asked. The
+  asker's export must not hold somebody else's address, or show that it has an account.
+- For a free address the same notice is saved, for the asker's own account, and undone in
+  the same transaction. So the time it takes, or a failure to save it, is the same for both.
+- The reply does not wait for the code, and never says that it could not be sent, because
+  only a free address has one. Someone who gets no code asks again.
+- What is left: saving waits its turn if something else is changing the owner's mail at
+  that moment. An asker can cause that, by asking for a reset too, but only for a few
+  milliseconds, which the hash and the network hide. A longer wait, up to five seconds with
+  `underlay-delivery`, needs the owner's own change or deletion to be running.
 
 If two rows fit, the lower one applies.
 
@@ -1584,7 +1595,7 @@ session is refused, whoever wrote the row.
 | `auth.email_change.not_allowed` | The policy says no |
 | `auth.email_change.same_address` | At start: it is the current address |
 | `auth.email_change.address_unavailable` | At confirm, after a correct code: it was taken meanwhile |
-| The [one-time code](#flow-one-time-codes) refusals | Address change: code is wrong, missing, old or used up, over the send limit, or not sent |
+| The [one-time code](#flow-one-time-codes) refusals | Address change: code is wrong, missing, old or used up, or over the send limit |
 
 Removing a passkey or authenticator that is not there succeeds, changes nothing
 and leaves the proof usable. Someone else's passkey gets the same reply.
@@ -1606,7 +1617,7 @@ keep making the owner's own change fail.
 | Removing another person's passkey | Looked up by account and passkey together |
 | Moving the account to a stranger's address | A proof from a method already on the account, a code to the new address, and a notice to the old one |
 | Mailbox thief changing methods on an account with a second factor | An emailed code does not count there unless the policy says so |
-| Finding accounts through address change | A taken address gets the same reply as a free one, and its mailbox gets a notice; hourly send limit |
+| Finding accounts through address change | A taken address gets the same reply as a free one, after the same work, and its owner gets a notice; hourly send limit |
 | Two people claiming one address | Unique address index; the loser is refused and nothing changes |
 | Changing the address with a code sent to an older choice | The code works only for the address it was sent to |
 
@@ -2220,10 +2231,19 @@ pub enum AccountChange {
     SessionsEnded { sessions: Vec<Uuid>, reason: String },
 }
 
-/// Renders and sends one message. Called after commit.
+/// Takes the messages of the account flows.
 #[async_trait]
 pub trait AccountMailer: Send + Sync + 'static {
-    async fn send(&self, message: AccountMessage) -> Result<(), MailError>;
+    /// Send a code from memory. Called after commit.
+    async fn send_code(&self, code: AccountCode) -> Result<(), MailError>;
+    /// Save a notice in the transaction of the change it reports. An error undoes the change.
+    async fn save_notice(&self, conn: &mut PgConnection, notice: &AccountNotice) -> AuthResult<()>;
+}
+
+pub struct AccountNotice {
+    pub account: Uuid,    // whose mail it is
+    pub address: String,  // where it goes, even if the account has moved since
+    pub content: NoticeContent,
 }
 
 /// No text, because a provider's error can quote the message, and so the code.
@@ -2304,8 +2324,7 @@ and fails if the key does not open the rest. Each flow method takes a `Caller`:
 - `google_status`: linked or not, address and date; never tokens
 - `in_tx` forms for the product's admin work: `roles_changed`, `open_factor_setup`,
   `change_email`, `unlock`, `reset_two_factor`, `end_sessions`, `address_proved`.
-  `reset_two_factor` and `change_email` return a `Notice`, which goes to `send_notice`
-  after the commit. Creating and suspending an account stay the product's own code, with
+  `reset_two_factor` and `change_email` save their notice in that transaction. Creating and suspending an account stay the product's own code, with
   `address_is_free` and `security_changed`
 - `open_factor_setup_for_existing`, once at [adoption](#flow-first-enrolment-from-an-emailed-code)
 - until a product adopts step 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
@@ -2356,28 +2375,32 @@ Rules:
   `Always`, or `ForAreas` with `WhileOpen`.
 - `Refusal` is non-exhaustive and carries a code, so nothing sorts errors by
   message text.
-- `AccountMessage` hides the code when printed for debugging. A reset code sent by
+- `AccountCode` hides the code when printed for debugging. A reset code sent by
   support carries its attempt ID. A public flow never returns `NotSent`; see
   [failed sends](#refusal-codes).
 
-An `AccountMailer` keeps the message in memory: it never stores, queues or logs it.
-`MessageContent` is not `non_exhaustive`, so a mailer that matches without a catch-all stops
-compiling when a kind is added, and does not drop it. Adding a kind is a change consumers
-see.
+**Codes and notices.** A code stays in memory: an `AccountMailer` never stores, queues or
+logs it, and a crash loses it. A notice is saved with the change it reports, and sent once
+that has committed. (Decided 2026-12-24. Before that, a crash could lose one.) So:
 
-`underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends every
-kind through `send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages):
-a code for as long as it works, and the notices, which have no code and no expiry of their
-own, for ten minutes. Those are address verified, method added, method removed, recovery
-code used, password changed, address changed, address taken and second factor reset. All get the same stops, restore
-hold, pause and outcomes as other service mail. A notice is not queued, so a crash after
-the change is committed and before the provider takes it loses the notice and nothing sends
-it again. That is acceptable because a notice reports a change that has already happened
-and protects nothing by itself. A first proof has removed the older methods and ended their
-sessions before its notice is sent. For a first second factor the product also hears
-through `changed`, in the same transaction, and tells whoever granted the role. A product
-that cannot accept the loss gives its own mailer.
-A product can still give its own sender.
+- If the notice cannot be saved, the change does not happen. If the change is rolled back
+  or tried again, only the notice of the one that committed is sent.
+- `AccountCode` and `AccountNotice` are different types. Nothing that saves a notice can be
+  given a code.
+- Every flow saves its notice last, just before the commit. The mailer's locks then come
+  after every row that a flow locks, as in [contract 061](061-message-delivery-and-consent.md#locks),
+  and are held briefly.
+- A notice keeps the address it was made for. An address change tells the old one.
+- `NoticeContent` is not `non_exhaustive`, so an app that matches without a catch-all stops
+  compiling when a kind is added, and does not drop it. Adding a kind is a change consumers
+  see. The kinds are address verified, method added, method removed, recovery code used,
+  password changed, address changed, address taken and second factor reset.
+
+`underlay-delivery` has a mailer, `CodeMailer`, behind its `accounts` feature. It sends
+[codes](061-message-delivery-and-consent.md#code-messages) from memory and queues
+[notices](061-message-delivery-and-consent.md#account-notices) as service mail. An app
+without that crate gives its own: `save_notice` adds a row to a table of its own, and its
+own job sends it.
 
 #### Web
 

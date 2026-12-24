@@ -8,7 +8,7 @@ use underlay_core::{RawUuid, Uuid};
 
 use super::codes::{claim_locked, needs_transaction, CheckedCode, CodeSent};
 use super::live::{passkey_is_second_factor, Enrolled, StoredSession};
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::NoticeContent;
 use super::product::AccountProduct;
 use super::proofs::fold_address;
 use super::public_codes::account_at;
@@ -16,7 +16,7 @@ use super::refusal::{refused, with_retry, Stop};
 use super::removed::{move_locked, RemovedBecause};
 use super::security::{change_security, SecurityChange, SessionEffect};
 use super::service::{refuse_status, Accounts, LockedAccount};
-use super::types::{AccountChange, Caller, FirstProof, FlowError, Method, Purpose, SignInPolicy};
+use super::types::{AccountChange, Caller, FirstProof, FlowError, Purpose, SignInPolicy};
 use crate::{AuthError, AuthResult};
 
 const FIRST_PROOF: &str = "address_first_proved";
@@ -329,24 +329,15 @@ impl<P: AccountProduct> Accounts<P> {
         let checked = self
             .check_account_code(caller, account, &Purpose::EmailVerify, None, typed)
             .await?;
-        let methods = with_retry!(self.try_verify_email(&checked, account, session))?;
-        if let Some(methods) = methods {
-            self.send_behind_the_reply(AccountMessage {
-                account: Some(account),
-                address: checked.address,
-                content: MessageContent::AddressVerified { methods },
-            })?;
-        }
-        Ok(())
+        with_retry!(self.try_verify_email(&checked, account, session))
     }
 
-    /// The methods to name in the message, or `None` if it was verified already.
     async fn try_verify_email(
         &self,
         checked: &CheckedCode,
         account: Uuid,
         session: Uuid,
-    ) -> Result<Option<Vec<Method>>, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let locked = LockedAccount::lock(&mut tx, account)
             .await?
@@ -354,13 +345,14 @@ impl<P: AccountProduct> Accounts<P> {
         locked.check_status().map_err(refuse_status)?;
         claim_locked(&mut tx, &locked, checked).await?;
         let (policy, enrolled) = self.may_verify(&mut tx, account, session).await?;
-        let mut methods = None;
         if !locked.address_verified {
             set_verified(&mut tx, &locked, &policy, &enrolled, Older::Stays).await?;
-            methods = Some(enrolled.methods());
+            let methods = enrolled.methods();
+            let content = NoticeContent::AddressVerified { methods };
+            self.save_notice(&mut tx, account, &locked.address, content)
+                .await?;
         }
-        tx.commit().await?;
-        Ok(methods)
+        tx.commit().await
     }
 
     /// [`may_verify`](Self::may_verify), for an account that is active, before a code is

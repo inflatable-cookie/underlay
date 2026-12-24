@@ -181,10 +181,10 @@ impl<P: AccountProduct> Accounts<P> {
                 true,
             )
             .await?;
-        tx.commit().await?;
         if let Some(used) = used {
-            self.tell_of_recovery_code(&locked, used)?;
+            self.tell_of_recovery_code(&mut tx, &locked, used).await?;
         }
+        tx.commit().await?;
         Ok(Some(signed_in))
     }
 

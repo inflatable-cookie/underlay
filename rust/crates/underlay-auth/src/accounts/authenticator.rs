@@ -8,7 +8,7 @@ use sqlx::{types::Json, PgConnection};
 use underlay_core::{RawUuid, Uuid};
 
 use super::live::Enrolled;
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::NoticeContent;
 use super::product::AccountProduct;
 use super::proofs::AuthenticatorProof;
 use super::refusal::{refused, Stop};
@@ -172,21 +172,20 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(changed.rows_affected())
     }
 
-    /// Tell the person that a recovery code was used, if that is what it was. Call it
-    /// after the commit.
-    pub(super) fn tell_of_recovery_code(
+    /// Tell the person that a recovery code was used, if that is what it was. It
+    /// [saves a notice](Self::save_notice), so call it last.
+    pub(super) async fn tell_of_recovery_code(
         &self,
+        conn: &mut PgConnection,
         locked: &LockedAccount,
         used: Used,
     ) -> Result<(), FlowError> {
-        match used {
-            Used::Code => Ok(()),
-            Used::RecoveryCode { left } => self.send_behind_the_reply(AccountMessage {
-                account: Some(locked.id),
-                address: locked.address.clone(),
-                content: MessageContent::RecoveryCodeUsed { left },
-            }),
-        }
+        let Used::RecoveryCode { left } = used else {
+            return Ok(());
+        };
+        let content = NoticeContent::RecoveryCodeUsed { left };
+        self.save_notice(conn, locked.id, &locked.address, content)
+            .await
     }
 
     /// Count a guess at an account's authenticator or recovery codes, and commit it.

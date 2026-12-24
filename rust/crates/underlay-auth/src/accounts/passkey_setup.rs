@@ -415,14 +415,9 @@ impl<P: AccountProduct> Accounts<P> {
         passkey: Uuid,
         proof: Uuid,
     ) -> Result<(), FlowError> {
-        // Before anything is committed: without a mailer the person would not be told.
-        self.parts()?;
-        let address =
-            with_retry!(self.try_remove_passkey(caller, account, session, passkey, proof))?;
-        self.tell_of_removal(account, address, Method::Passkey)
+        with_retry!(self.try_remove_passkey(caller, account, session, passkey, proof))
     }
 
-    /// Where to send the message, or `None` if there was nothing to remove.
     async fn try_remove_passkey(
         &self,
         caller: &Caller,
@@ -430,12 +425,12 @@ impl<P: AccountProduct> Accounts<P> {
         session: Uuid,
         passkey: Uuid,
         proof: Uuid,
-    ) -> Result<Option<String>, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let locked = self.lock_with_session(&mut tx, account, session).await?;
         let mut enrolled = Enrolled::read(&mut tx, account).await?;
         if !enrolled.passkeys.contains(&passkey) {
-            return Ok(None);
+            return Ok(());
         }
         let action = Action {
             account,
@@ -453,7 +448,7 @@ impl<P: AccountProduct> Accounts<P> {
             return Err(refused("auth.sign_in_method.last_method", "no_way_in_left").into());
         }
         if !move_to_removed(&mut tx, account, passkey, RemovedBecause::Removed).await? {
-            return Ok(None);
+            return Ok(());
         }
         let effect = if passkey_is_second_factor(&policy) {
             SessionEffect::Lower {
@@ -462,8 +457,7 @@ impl<P: AccountProduct> Accounts<P> {
         } else {
             SessionEffect::Keep
         };
-        self.removed(tx, caller, account, effect, Method::Passkey)
-            .await?;
-        Ok(Some(locked.address))
+        self.removed(tx, caller, &locked, effect, Method::Passkey)
+            .await
     }
 }

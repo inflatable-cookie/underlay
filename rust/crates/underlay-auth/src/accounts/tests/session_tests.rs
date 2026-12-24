@@ -256,6 +256,9 @@ impl World {
             "CREATE TABLE auth.acme_role (user_id UUID NOT NULL REFERENCES auth.users (id),
                  role TEXT NOT NULL, PRIMARY KEY (user_id, role));
              CREATE TABLE auth.acme_audit (what TEXT NOT NULL);
+             CREATE TABLE auth.acme_notice (n BIGSERIAL PRIMARY KEY,
+                 account UUID NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+                 address TEXT NOT NULL, content JSONB NOT NULL);
              CREATE TABLE auth.acme_invitation (word TEXT PRIMARY KEY);
              CREATE TABLE auth.acme_challenge (id UUID PRIMARY KEY);",
         )

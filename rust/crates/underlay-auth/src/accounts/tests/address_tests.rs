@@ -292,7 +292,7 @@ async fn someone_signed_in_verifies_their_address_and_keeps_everything() {
     assert_eq!(world.live(robin.id).await, [session]);
     assert_eq!(world.version(robin.id).await, 0);
     assert_eq!(
-        mail.named(address),
+        mail.named(address).await,
         Some(vec![
             Method::Password,
             Method::Authenticator,
@@ -306,18 +306,16 @@ async fn someone_signed_in_verifies_their_address_and_keeps_everything() {
     // Verified already: it says yes, and nobody is told twice.
     next_hour(&world).await;
     start(session).await.unwrap();
-    let sent = mail.len();
+    let told = mail.told(address).await;
     finish(session, mail.code(address)).await.unwrap();
     accounts.finish_sending().await;
-    assert_eq!(mail.len(), sent);
+    assert_eq!(mail.told(address).await, told);
 
-    // The message is about something done, so failing to send it changes nothing.
     accounts
         .verify_email_start(me(), sam.id, sams)
         .await
         .unwrap();
     let typed = mail.code("sam@acme.example");
-    *mail.answer.lock().unwrap() = Err(MailError::NotSent);
     let done = accounts
         .verify_email_finish(me(), sam.id, sams, &typed)
         .await;
@@ -331,7 +329,6 @@ async fn someone_signed_in_verifies_their_address_and_keeps_everything() {
         "UPDATE auth.users SET email_verified_at = NULL".to_string(),
     )
     .await;
-    *mail.answer.lock().unwrap() = Ok(());
     next_hour(&world).await;
     accounts
         .verify_email_start(me(), sam.id, sams)

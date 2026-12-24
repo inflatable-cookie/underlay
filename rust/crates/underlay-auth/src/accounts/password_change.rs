@@ -15,7 +15,7 @@ use super::action_proofs::{check_action, invalid, Action, ActionProof};
 use super::address::Older;
 use super::factor_setup::Grounds;
 use super::live::Enrolled;
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::NoticeContent;
 use super::product::AccountProduct;
 use super::refusal::{refused, with_retry, Stop};
 use super::removed::{move_locked, RemovedBecause};
@@ -121,14 +121,7 @@ impl<P: AccountProduct> Accounts<P> {
         let grounds = proof.map_or(Grounds::FreshSignIn, Grounds::Proof);
         with_retry!(self.may_set_now(&action, grounds))?;
         let hash = self.hash_new(password).await?;
-        let address = with_retry!(self.try_set(caller, &action, grounds, &hash))?;
-        self.send_behind_the_reply(AccountMessage {
-            account: Some(account),
-            address,
-            content: MessageContent::MethodAdded {
-                method: Method::Password,
-            },
-        })
+        with_retry!(self.try_set(caller, &action, grounds, &hash))
     }
 
     async fn may_set_now(&self, action: &Action<'_>, grounds: Grounds) -> Result<(), Stop> {
@@ -168,14 +161,17 @@ impl<P: AccountProduct> Accounts<P> {
         action: &Action<'_>,
         grounds: Grounds,
         hash: &str,
-    ) -> Result<String, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let locked = self.may_set(&mut tx, action, grounds).await?;
         store_password(&mut tx, locked.id, hash).await?;
         let change = AccountChange::MethodAdded(Method::Password);
         self.report(&mut tx, caller, locked.id, change).await?;
-        tx.commit().await?;
-        Ok(locked.address)
+        let method = Method::Password;
+        let content = NoticeContent::MethodAdded { method };
+        self.save_notice(&mut tx, locked.id, &locked.address, content)
+            .await?;
+        tx.commit().await
     }
 
     /// Change a password. Every session ends, this one too, and the person is sent a
@@ -220,9 +216,7 @@ impl<P: AccountProduct> Accounts<P> {
             return Err(refused("auth.password_same_as_current", "same_password"));
         }
         let hash = self.hash(password).await?;
-        let message =
-            with_retry!(self.try_change(caller, &action, with, current.security_version, &hash))?;
-        self.send_behind_the_reply(message)
+        with_retry!(self.try_change(caller, &action, with, current.security_version, &hash))
     }
 
     async fn may_change_now(&self, action: &Action<'_>, with: ChangeWith<'_>) -> Result<(), Stop> {
@@ -260,18 +254,16 @@ impl<P: AccountProduct> Accounts<P> {
         with: ChangeWith<'_>,
         security_version: i32,
         hash: &str,
-    ) -> Result<AccountMessage, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let locked = self.may_change(&mut tx, action, with).await?;
         // Only the password that was compared is changed.
         if locked.security_version != security_version {
             return Err(refused("auth.wrong_password", "proof_out_of_date").into());
         }
-        let message = self
-            .replace_password(&mut tx, caller, &locked, hash, CHANGED)
+        self.replace_password(&mut tx, caller, &locked, hash, CHANGED)
             .await?;
-        tx.commit().await?;
-        Ok(message)
+        tx.commit().await
     }
 
     /// Store the new password of someone who proved a reset code. `proof` is from
@@ -299,9 +291,7 @@ impl<P: AccountProduct> Accounts<P> {
         self.parts()?;
         with_retry!(self.may_reset_now(proof))?;
         let hash = self.hash_new(password).await?;
-        let (reset, message) = with_retry!(self.try_reset(caller, proof, &hash))?;
-        self.send_behind_the_reply(message)?;
-        Ok(reset)
+        with_retry!(self.try_reset(caller, proof, &hash))
     }
 
     async fn may_reset_now(&self, proof: Uuid) -> Result<(), Stop> {
@@ -329,7 +319,7 @@ impl<P: AccountProduct> Accounts<P> {
         caller: &Caller,
         proof: Uuid,
         hash: &str,
-    ) -> Result<(PasswordReset, AccountMessage), Stop> {
+    ) -> Result<PasswordReset, Stop> {
         let mut tx = self.open().await?;
         let (locked, policy) = self.may_reset(&mut tx, proof).await?;
         let first_proof = if locked.address_verified {
@@ -355,19 +345,17 @@ impl<P: AccountProduct> Accounts<P> {
         .bind(locked.id.into_inner())
         .execute(&mut *tx)
         .await?;
-        let message = self
-            .replace_password(&mut tx, caller, &locked, hash, RESET)
+        self.replace_password(&mut tx, caller, &locked, hash, RESET)
             .await?;
         tx.commit().await?;
-        let reset = PasswordReset {
+        Ok(PasswordReset {
             account: locked.id,
             first_proof,
-        };
-        Ok((reset, message))
+        })
     }
 
     /// Store a new password in place of the one there, if any, put everything proved so far
-    /// out of date and end every session. Returns the message to send after the commit.
+    /// out of date, end every session and tell the person. Commit next.
     async fn replace_password(
         &self,
         conn: &mut PgConnection,
@@ -375,7 +363,7 @@ impl<P: AccountProduct> Accounts<P> {
         locked: &LockedAccount,
         hash: &str,
         reason: &str,
-    ) -> Result<AccountMessage, Stop> {
+    ) -> Result<(), Stop> {
         let account = locked.id;
         store_password(conn, account, hash).await?;
         let ended = change_security(conn, account, SessionEffect::EndAll { reason })
@@ -390,11 +378,10 @@ impl<P: AccountProduct> Accounts<P> {
         }
         let mut methods = Enrolled::read(conn, account).await?.methods();
         methods.retain(|method| *method != Method::Password);
-        Ok(AccountMessage {
-            account: Some(account),
-            address: locked.address.clone(),
-            content: MessageContent::PasswordChanged { methods },
-        })
+        let content = NoticeContent::PasswordChanged { methods };
+        self.save_notice(conn, account, &locked.address, content)
+            .await?;
+        Ok(())
     }
 
     /// Exchange the account's password for an action proof.

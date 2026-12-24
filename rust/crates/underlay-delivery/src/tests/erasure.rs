@@ -39,12 +39,20 @@ fn off(owner: StopOwner) -> Stop {
     Stop::unsubscribed(address(SHARED), "newsletter", owner, source)
 }
 
-async fn start(bench: &Bench, id: u128, who: &Subject) -> Result<ErasureReceipt, DeliveryError> {
+pub(super) async fn start(
+    bench: &Bench,
+    id: u128,
+    who: &Subject,
+) -> Result<ErasureReceipt, DeliveryError> {
     let id = Uuid::from_u128(id);
     committed!(bench, |conn| bench.delivery.start_erasure(conn, id, who))
 }
 
-async fn erase(bench: &Bench, id: u128, kind: EraseKind) -> Result<ErasureReceipt, DeliveryError> {
+pub(super) async fn erase(
+    bench: &Bench,
+    id: u128,
+    kind: EraseKind,
+) -> Result<ErasureReceipt, DeliveryError> {
     let id = Uuid::from_u128(id);
     committed!(bench, |conn| bench.delivery.erase(conn, id, kind))
 }

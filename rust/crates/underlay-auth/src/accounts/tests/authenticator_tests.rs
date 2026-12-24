@@ -131,7 +131,7 @@ async fn only_the_session_that_started_a_set_up_finishes_it() {
     assert_eq!(have(&world, robin.id, "totp").await, 1);
     assert_eq!(world.area(robin.id, session).await, "ok");
     assert_eq!(world.area(robin.id, other).await, PROVE);
-    assert_eq!(mail.added(ROBIN), [Method::Authenticator]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Authenticator]);
     let codes: HashSet<&str> = done.recovery_codes.iter().map(SecretCode::expose).collect();
     assert_eq!(codes.len(), 10);
 
@@ -331,7 +331,7 @@ async fn a_first_authenticator_finishes_a_sign_in() {
     assert_eq!(world.live(robin.id).await, [signed_in.session]);
     assert_eq!(world.area(robin.id, signed_in.session).await, "ok");
     assert_eq!(have(&world, robin.id, "totp").await, 1);
-    assert_eq!(mail.added(ROBIN), [Method::Authenticator]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Authenticator]);
     let open = "auth.users WHERE factor_setup_until > clock_timestamp()";
     assert_eq!(count(pool, open).await, 0);
     world.done().await;
@@ -374,7 +374,7 @@ async fn a_try_at_a_set_up_counts_and_two_at_once_give_one() {
     unavailable(finish(id, right.clone()).await);
     *world.acme.broken.lock().unwrap() = false;
     assert_eq!(have(&world, robin.id, "totp").await, 0);
-    assert_eq!(mail.added(ROBIN), []);
+    assert_eq!(mail.added(ROBIN).await, []);
     for _ in 0..2 {
         assert_eq!(code(&finish(id, wrong(&right)).await), WRONG);
     }
@@ -471,14 +471,18 @@ async fn turning_it_off_leaves_nobody_as_if_they_still_had_it() {
         if expected != "ok" {
             assert_eq!(count(pool, &open).await, 1, "{case}");
             assert_eq!(have(&world, who.id, "totp").await, 1, "{case}");
-            assert_eq!(mail.warned(&address), [""; 0], "{case}");
+            assert_eq!(mail.warned(&address).await, [""; 0], "{case}");
             continue;
         }
         assert_eq!(count(pool, &open).await, 0, "{case}");
         assert_eq!(have(&world, who.id, "totp").await, 0, "{case}");
         assert_eq!(count(pool, "auth.totp_credential AS t WHERE NOT EXISTS (SELECT 1 FROM auth.credential AS c WHERE c.id = t.credential_id)").await, 0);
         assert_eq!(world.version(who.id).await, version + 1, "{case}");
-        assert_eq!(mail.warned(&address), ["removed Authenticator"], "{case}");
+        assert_eq!(
+            mail.warned(&address).await,
+            ["removed Authenticator"],
+            "{case}"
+        );
         assert!(world
             .acme
             .heard
@@ -512,7 +516,7 @@ async fn turning_it_off_leaves_nobody_as_if_they_still_had_it() {
         );
         assert_eq!(count(pool, &moved).await, 1, "{case}");
         assert_eq!(world.version(who.id).await, version + 1, "{case}");
-        assert_eq!(mail.warned(&address).len(), 1, "{case}");
+        assert_eq!(mail.warned(&address).await.len(), 1, "{case}");
         let gone = accounts.raise_by_authenticator(me(), who.id, here, &typed);
         assert_eq!(code(&gone.await), OFF);
         let gone = accounts.prove_by_authenticator(me(), &action, &typed);
@@ -656,7 +660,7 @@ async fn a_code_raises_one_session_and_works_once_everywhere() {
     }
     assert_eq!(code(&raise(other, recovery).await), WRONG);
     accounts.finish_sending().await;
-    assert_eq!(mail.warned(ROBIN), ["2 left"]);
+    assert_eq!(mail.warned(ROBIN).await, ["2 left"]);
 
     // One hourly cap, whatever asks. It counts when storage fails, and gives the code back.
     next_hour(&world).await;
@@ -690,7 +694,7 @@ async fn a_code_raises_one_session_and_works_once_everywhere() {
         .await;
     assert_eq!(code(&step), LIMITED);
     accounts.finish_sending().await;
-    assert_eq!(mail.warned(ROBIN), ["2 left", "1 left"]);
+    assert_eq!(mail.warned(ROBIN).await, ["2 left", "1 left"]);
 
     // If nothing can be counted, nothing is checked.
     next_hour(&world).await;
@@ -787,7 +791,7 @@ async fn someone_who_lost_the_phone_comes_back_with_a_recovery_code() {
         let off = accounts.remove_authenticator(me(), who.id, session, proof);
         let off = code(&off.await);
         accounts.finish_sending().await;
-        let warned = mail.warned(&address);
+        let warned = mail.warned(&address).await;
         assert_eq!(warned[..2], ["2 left", "1 left"]);
 
         let start = || accounts.start_authenticator(me(), who.id, session, None);
@@ -817,7 +821,7 @@ async fn someone_who_lost_the_phone_comes_back_with_a_recovery_code() {
         assert_eq!(code(&entered), "ok");
         accounts.finish_sending().await;
         assert_eq!(
-            mail.warned(&address)[2..],
+            mail.warned(&address).await[2..],
             ["removed Authenticator", "9 left"]
         );
     }

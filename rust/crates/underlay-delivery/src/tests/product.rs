@@ -127,7 +127,11 @@ impl DeliveryProduct for Acme {
     }
 
     fn has_template(&self, template: &Template) -> bool {
-        template.key == "receipt" && !self.no_template.load(Ordering::Relaxed)
+        #[cfg(feature = "accounts")]
+        let notice = crate::SavedNotice::read(template).is_some();
+        #[cfg(not(feature = "accounts"))]
+        let notice = false;
+        (template.key == "receipt" || notice) && !self.no_template.load(Ordering::Relaxed)
     }
 
     async fn render(
@@ -136,6 +140,10 @@ impl DeliveryProduct for Acme {
         links: &MessageLinks<'_>,
     ) -> DeliveryResult<EmailContent> {
         let template = message.template.as_ref().expect("a code is never rendered");
+        #[cfg(feature = "accounts")]
+        if let Some(notice) = crate::SavedNotice::read(template) {
+            return super::accounts::words(&notice);
+        }
         let mut says = self.says.lock().unwrap().clone();
         assert_ne!(says, "panic", "no template for ann@example.com");
         // One template, broken for some of the people it goes to.

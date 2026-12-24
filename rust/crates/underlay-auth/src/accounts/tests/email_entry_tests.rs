@@ -167,14 +167,15 @@ pub(super) async fn verify(world: &World, account: Uuid) {
 }
 
 /// Everything stored about accounts, to show that nothing changed.
-async fn stored(world: &World) -> String {
+pub(super) async fn stored(world: &World) -> String {
     sqlx::query_scalar(
         "SELECT concat((SELECT jsonb_agg(u ORDER BY id) FROM auth.users AS u),
                        (SELECT jsonb_agg(c ORDER BY id) FROM auth.credential AS c),
                        (SELECT jsonb_agg(t ORDER BY credential_id) FROM auth.totp_credential AS t),
                        (SELECT jsonb_agg(s ORDER BY id) FROM auth.session AS s),
                        (SELECT jsonb_agg(r ORDER BY user_id) FROM auth.acme_role AS r),
-                       (SELECT jsonb_agg(a) FROM auth.acme_audit AS a))",
+                       (SELECT jsonb_agg(a) FROM auth.acme_audit AS a),
+                       (SELECT jsonb_agg(n ORDER BY n) FROM auth.acme_notice AS n))",
     )
     .fetch_one(world.pool())
     .await

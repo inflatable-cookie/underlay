@@ -5,15 +5,15 @@
 //! shows only to someone who reads its mail.
 
 use chrono::{DateTime, Utc};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use underlay_core::{RawUuid, Uuid};
 
 use super::action_proofs::Action;
 use super::address::{account_holding, can_be_an_address};
-use super::codes::{claim_locked, close_codes, code_refused, CheckedCode, Delivery, NewCode};
+use super::codes::{claim_locked, close_codes, code_refused, CheckedCode, NewCode};
 use super::factor_setup::Grounds;
 use super::live::Enrolled;
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::{AccountCode, NoticeContent};
 use super::product::AccountProduct;
 use super::proofs::fold_address;
 use super::public_codes::account_at;
@@ -26,13 +26,13 @@ use crate::AuthError;
 
 const CODE: &Purpose = &Purpose::EmailNewAddress;
 
-/// A code is on its way to the new address, as far as the person is told.
+/// A code is on its way to the new address, as far as the person is told. Nothing here says
+/// whether it could be sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddressChangeStarted {
     /// Send it back with the code.
     pub challenge_id: Uuid,
     pub expires_at: DateTime<Utc>,
-    pub delivery: Delivery,
 }
 
 /// What a change is asked for with.
@@ -56,8 +56,9 @@ impl<P: AccountProduct> Accounts<P> {
     /// a request without that header, or with one that is not your `ETag` for the row you
     /// read, then pass the row's `updated_at`. It is compared with the account locked.
     ///
-    /// If the address is taken, the reply is the same. Its mailbox is told that someone
-    /// asked, and no code works.
+    /// If the address is taken, the reply is the same. Its owner is told that someone
+    /// asked, and no code works. The reply does not wait for the code to be sent, and a
+    /// failed one is only logged, because either would tell the two apart.
     ///
     /// # Errors
     ///
@@ -67,7 +68,6 @@ impl<P: AccountProduct> Accounts<P> {
     /// changed since `seen`, `auth.bad_request` for text that is not an address, the session
     /// refusals and those for an account that is not active. All of them leave the proof
     /// usable and count no send. `auth.rate_limited`, also with the proof usable.
-    /// [`FlowError::NotSent`]: the person starts again with a new proof.
     /// [`FlowError::Unavailable`].
     pub async fn change_email_start(
         &self,
@@ -100,29 +100,19 @@ impl<P: AccountProduct> Accounts<P> {
             user_id = %account,
             "an address change was started"
         );
-        let message = if taken {
-            AccountMessage {
-                account: None,
-                address,
-                content: MessageContent::AddressTaken,
-            }
-        } else {
-            AccountMessage {
+        if !taken {
+            self.send_behind_the_reply(AccountCode {
                 account: Some(account),
                 address,
-                content: MessageContent::Code {
-                    purpose: CODE.clone(),
-                    code,
-                    expires_at,
-                    attempt_id: None,
-                },
-            }
-        };
-        let sent = self.send_now(message, expires_at).await?;
+                purpose: CODE.clone(),
+                code,
+                expires_at,
+                attempt_id: None,
+            })?;
+        }
         Ok(AddressChangeStarted {
             challenge_id,
             expires_at,
-            delivery: sent.delivery,
         })
     }
 
@@ -193,7 +183,7 @@ impl<P: AccountProduct> Accounts<P> {
         let owner = Owner::Session(asked.session);
         let mut tx = self.open().await?;
         let (locked, by) = self.may_start_change(&mut tx, asked).await?;
-        let taken = account_at(&mut tx, asked.address).await?.is_some();
+        let holder = account_at(&mut tx, asked.address).await?;
         self.forget_challenges(&mut tx, owner, account, Waiting::EmailChange)
             .await?;
         close_codes(&mut tx, account, CODE).await?;
@@ -223,8 +213,20 @@ impl<P: AccountProduct> Accounts<P> {
         };
         self.insert_challenge(&mut tx, owner, locked.version(), &challenge)
             .await?;
+        // Saved for a free address too, and then undone. Otherwise the time it takes, or
+        // its failure, would tell the two apart.
+        let mut trial = (*tx).begin().await?;
+        let owner = holder.unwrap_or(account);
+        let content = NoticeContent::AddressTaken;
+        self.save_notice(&mut trial, owner, asked.address, content)
+            .await?;
+        if holder.is_some() {
+            trial.commit().await?;
+        } else {
+            trial.rollback().await?;
+        }
         tx.commit().await?;
-        Ok((id, expires_at, taken))
+        Ok((id, expires_at, holder.is_some()))
     }
 
     /// Move the account with the code sent to its new address, which is verified by that.
@@ -260,12 +262,7 @@ impl<P: AccountProduct> Accounts<P> {
         let checked = self
             .check_account_code(caller, account, CODE, Some(&target), typed)
             .await?;
-        let old = with_retry!(self.try_finish_change(caller, &action, challenge_id, &checked))?;
-        self.send_behind_the_reply(AccountMessage {
-            account: Some(account),
-            address: old,
-            content: MessageContent::AddressChanged,
-        })
+        with_retry!(self.try_finish_change(caller, &action, challenge_id, &checked))
     }
 
     async fn may_finish_now(&self, action: &Action<'_>, id: Uuid) -> Result<bool, Stop> {
@@ -297,14 +294,13 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(Some(claimed.locked))
     }
 
-    /// The address it had.
     async fn try_finish_change(
         &self,
         caller: &Caller,
         action: &Action<'_>,
         id: Uuid,
         checked: &CheckedCode,
-    ) -> Result<String, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let locked = self
             .may_finish_change(&mut tx, action, id)
@@ -320,8 +316,10 @@ impl<P: AccountProduct> Accounts<P> {
             new: checked.address.clone(),
         };
         self.report(&mut tx, caller, locked.id, change).await?;
-        tx.commit().await?;
-        Ok(locked.address)
+        let content = NoticeContent::AddressChanged;
+        self.save_notice(&mut tx, locked.id, &locked.address, content)
+            .await?;
+        tx.commit().await
     }
 }
 
