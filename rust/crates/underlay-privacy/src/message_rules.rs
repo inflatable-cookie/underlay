@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Days, Utc};
 use sqlx::{AssertSqlSafe, PgConnection};
-use underlay_delivery::lock_keys_shared;
+use underlay_delivery::{keep_totals, lock_keys_shared, GoneMessage};
 use uuid::Uuid;
 
 use crate::class::{Period, Tables};
@@ -221,18 +221,39 @@ impl RemoveOld for Retention {
                      SELECT id FROM ({}) AS rows
                      WHERE $1::timestamptz IS NOT NULL AND $2::timestamptz IS NOT NULL
                        AND due AND NOT {HELD} AND id = ANY($5)
-                 )",
-                rule.table, rule.rows
+                 ){}",
+                rule.table,
+                rule.rows,
+                if rule.table == "message" {
+                    format!(" RETURNING {}", GoneMessage::RETURNING)
+                } else {
+                    String::new()
+                }
             );
-            let result = sqlx::query(AssertSqlSafe(sql))
-                .bind(cutoff)
-                .bind(date)
-                .bind(everyone)
-                .bind(people)
-                .bind(&ids)
-                .execute(&mut *conn)
-                .await?;
-            removed += i64::try_from(result.rows_affected()).expect("limited to one batch");
+            if rule.table == "message" {
+                // A message that belongs to a group goes into the group's totals in this
+                // transaction, so the totals never lose it or count it twice.
+                let gone: Vec<GoneMessage> = sqlx::query_as(AssertSqlSafe(sql))
+                    .bind(cutoff)
+                    .bind(date)
+                    .bind(everyone)
+                    .bind(people)
+                    .bind(&ids)
+                    .fetch_all(&mut *conn)
+                    .await?;
+                keep_totals(conn, &gone).await?;
+                removed += i64::try_from(gone.len()).expect("limited to one batch");
+            } else {
+                let result = sqlx::query(AssertSqlSafe(sql))
+                    .bind(cutoff)
+                    .bind(date)
+                    .bind(everyone)
+                    .bind(people)
+                    .bind(&ids)
+                    .execute(&mut *conn)
+                    .await?;
+                removed += i64::try_from(result.rows_affected()).expect("limited to one batch");
+            }
         }
         Ok(removed)
     }

@@ -11,6 +11,7 @@ check consent_record_granted_to_words on consent_record
 check consent_record_hash_pair on consent_record
 check consent_record_lift on consent_record
 check consent_record_whole_wording on consent_record
+check group_total_parts on group_total
 check hash_key_use_known on hash_key
 check message_code_never_queued on message
 check message_dedupe_unless_code on message
@@ -89,6 +90,12 @@ column erasure_address.erasure_id uuid not null
 column erasure_kind.cleared_at timestamp with time zone not null
 column erasure_kind.erasure_id uuid not null
 column erasure_kind.kind text not null
+column group_total.clicked bigint not null default
+column group_total.count bigint not null
+column group_total.group_id uuid not null
+column group_total.read bigint not null default
+column group_total.reason text not null default
+column group_total.status text not null
 column hash_key.check_value bytea not null
 column hash_key.created_at timestamp with time zone not null default
 column hash_key.id text not null
@@ -102,6 +109,7 @@ column message.address text
 column message.address_hash bytea
 column message.address_key_id text
 column message.channel text not null
+column message.clicked boolean not null default
 column message.created_at timestamp with time zone not null default
 column message.dedupe_hash bytea
 column message.dedupe_key_id text
@@ -194,6 +202,7 @@ foreign key consent_record (wording_key, wording_version, locale) to delivery.co
 foreign key erasure_address (address_key_id) to delivery.hash_key (id)
 foreign key erasure_address (erasure_id) to delivery.erasure (id)
 foreign key erasure_kind (erasure_id) to delivery.erasure (id)
+foreign key group_total (group_id) to delivery.message_group (id)
 foreign key message (address_key_id) to delivery.hash_key (id)
 foreign key message (dedupe_key_id) to delivery.hash_key (id)
 foreign key message (erasure_id) to delivery.erasure (id)
@@ -223,6 +232,7 @@ index consent_record (erasure_id) partial
 index consent_record (person_id) partial
 index consent_record (person_id, purpose, decided_at, sequence) partial
 index erasure_address (address_key_id, address_hash)
+index group_total (group_id)
 index message (address_key_id, address_hash) partial
 index message (erasure_id) partial
 index message (group_id, status)

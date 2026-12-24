@@ -247,7 +247,7 @@ fn message() -> Table {
     // The database wants this set as the person goes.
     .columns("forgotten_at", Plain.blanked_by_own_code())
     .columns(
-        "channel kind purpose status read_at created_at",
+        "channel kind purpose status read_at clicked created_at",
         Plain.exported(),
     )
     .columns("person_id", Person.blanked_by_own_code())
@@ -481,6 +481,10 @@ pub fn messages(history: Period) -> Tables {
             Table::new("delivery.marker", LeadsTo::Nobody).columns("name value set_at", Plain),
             Table::new("delivery.message_group", LeadsTo::Nobody)
                 .columns("id created_at cancelled_at", Plain),
+            // How many messages of a group had each status, kept when they are deleted.
+            // No person, address, message ID or time.
+            Table::new("delivery.group_total", LeadsTo::Nobody)
+                .columns("group_id status reason count clicked read", Plain),
             Table::new("delivery.consent_wording", LeadsTo::Nobody)
                 .columns("key version locale text published_at", Plain)
                 .delete_trigger("consent_wording_keep"),

@@ -7,7 +7,7 @@ use std::fmt;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use underlay_db::{ask_before_delete, DeleteGuard, DeleteRefused};
 use underlay_email::EmailAddress;
 use uuid::Uuid;
@@ -22,6 +22,7 @@ use crate::locks::{enter, lock_addresses, lock_list_shared, lock_people, Isolati
 use crate::product::MessageChange;
 use crate::purposes::StoredPurposes;
 use crate::stops::{At, NewStop, MERGED};
+use crate::totals::{keep_totals, GoneMessage};
 use crate::words::{
     Decision, ErasureKind, MessageStatus, SuppressionReason, SuppressionScope, SuppressionSource,
 };
@@ -1272,10 +1273,15 @@ async fn clear_in_app(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec<T
             .fetch_all(&mut *conn)
             .await?;
     clicks.sort_unstable();
-    sqlx::query("DELETE FROM delivery.message WHERE id = ANY($1)")
-        .bind(&messages)
-        .execute(conn)
-        .await?;
+    // Their group keeps a total that names nobody.
+    let gone: Vec<GoneMessage> = sqlx::query_as(AssertSqlSafe(format!(
+        "DELETE FROM delivery.message WHERE id = ANY($1) RETURNING {}",
+        GoneMessage::RETURNING
+    )))
+    .bind(&messages)
+    .fetch_all(&mut *conn)
+    .await?;
+    keep_totals(conn, &gone).await?;
     let deleted = [("message", messages), ("click", clicks)];
     let deleted = deleted.into_iter().map(|(table, deleted)| TableReceipt {
         deleted,

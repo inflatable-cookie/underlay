@@ -19,6 +19,10 @@ pub const DELIVERY_LIFT_SQL: &str = include_str!("../migrations/0003_record_lift
 /// Migration 0004: record signed click expiry for retention. Copy it too.
 pub const DELIVERY_RETENTION_SQL: &str = include_str!("../migrations/0004_record_click_expiry.sql");
 
+/// Migration 0005: a campaign keeps its totals when its messages are cleaned up. Copy it
+/// too.
+pub const DELIVERY_TOTALS_SQL: &str = include_str!("../migrations/0005_keep_group_totals.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 const EXPECTED: &str = include_str!("schema.txt");

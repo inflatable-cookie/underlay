@@ -1,8 +1,8 @@
 //! Mail that is sent once and never after a stop: queueing, campaigns, automations,
 //! in-app messages, codes, provider events, consent, unsubscribe and click links, erasure and export.
 //!
-//! Applications copy [`DELIVERY_TABLES_SQL`], [`DELIVERY_LIST_SQL`] and
-//! [`DELIVERY_LIFT_SQL`] and [`DELIVERY_RETENTION_SQL`] into their own
+//! Applications copy [`DELIVERY_TABLES_SQL`], [`DELIVERY_LIST_SQL`],
+//! [`DELIVERY_LIFT_SQL`], [`DELIVERY_RETENTION_SQL`] and [`DELIVERY_TOTALS_SQL`] into their own
 //! migrations and call [`Delivery::start`] before any worker runs. It checks the schema, the three
 //! secrets behind every stored hash ([`HashKeys`]) and the product's purposes.
 //!
@@ -47,6 +47,7 @@ mod restore;
 mod schema;
 mod send;
 mod stops;
+mod totals;
 #[cfg(feature = "axum")]
 mod web;
 mod words;
@@ -77,9 +78,10 @@ pub use recover::{RecoveredStops, UnreadStops};
 pub use restore::RestoreRelease;
 pub use schema::{
     check_schema, SchemaCheckError, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL,
-    DELIVERY_TABLES_SQL,
+    DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
 };
 pub use stops::{AddressProof, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner};
+pub use totals::{keep_totals, GoneMessage};
 pub use underlay_db::RestoreNumber;
 pub use underlay_email::{EventKind, MessageKind};
 pub use underlay_jobs::ShutdownReceiver;

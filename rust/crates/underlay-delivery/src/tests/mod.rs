@@ -24,6 +24,7 @@ mod retention;
 mod send;
 mod stops;
 mod together;
+mod totals;
 mod words;
 
 use underlay_email::EmailAddress;

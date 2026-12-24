@@ -3,7 +3,7 @@
 //!
 //! See [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#campaigns-automations-and-in-app-messages).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -183,15 +183,24 @@ struct Entries {
 }
 
 /// Where a group's messages have got to. Each message has one status, so these add up.
+///
+/// The counts include the messages that [clean-up](crate::SendSettings::history_days)
+/// has deleted, so the answer is the same before and after. They name nobody, so they
+/// outlive the people they count: erasing someone changes no count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct GroupCounts {
     counts: Vec<(String, Option<String>, i64)>,
     /// How many messages had any counted link opened at least once, by anyone or
     /// anything. A mail scanner that opens links counts too, so this is not how many
-    /// people read or clicked. Opening links again changes nothing. It falls when
-    /// someone is deleted, because their clicks go with them.
+    /// people read or clicked. Opening links again changes nothing. It does not fall
+    /// when a click record expires or someone is deleted, because a bare count names
+    /// nobody.
     pub clicked: i64,
+    /// How many in-app messages were read. A read message is still `Sent`, so this is
+    /// a part of [`of`](Self::of)`(Sent)`, not another status. It stays when the message
+    /// is deleted, and is 0 for a group of emails.
+    pub read: i64,
 }
 
 impl GroupCounts {
@@ -498,32 +507,75 @@ impl Delivery {
     }
 
     /// Where a group's messages have got to. All zero for a group with no list.
+    ///
+    /// It counts live messages and the totals kept from deleted ones together, in one
+    /// statement, so a message is never in both or in neither.
     pub async fn group_counts(
         &self,
         conn: &mut PgConnection,
         group: Uuid,
     ) -> DeliveryResult<GroupCounts> {
-        let rows: Vec<(String, Option<String>, i64, i64)> = sqlx::query_as(
-            "SELECT status, reason, count(*), count(*) FILTER (WHERE EXISTS (
-                 SELECT FROM delivery.click c WHERE c.message_id = m.id))
-             FROM delivery.message m WHERE group_id = $1 GROUP BY status, reason",
+        let mut counts = self.group_counts_for(conn, &[group]).await?;
+        Ok(counts.remove(&group).expect("asked for it"))
+    }
+
+    /// [`group_counts`](Self::group_counts) for several groups with one query, such as a
+    /// page of campaigns. Every group asked for is in the answer, all zero if it has no
+    /// list. Pass a page, not every group there is.
+    pub async fn group_counts_for(
+        &self,
+        conn: &mut PgConnection,
+        groups: &[Uuid],
+    ) -> DeliveryResult<BTreeMap<Uuid, GroupCounts>> {
+        let rows: Vec<(Uuid, String, Option<String>, i64, i64, i64)> = sqlx::query_as(
+            "SELECT group_id, status, nullif(reason, ''), sum(count)::bigint,
+                    sum(clicked)::bigint, sum(read)::bigint
+             FROM (
+                 SELECT group_id, status, coalesce(reason, '') AS reason, count(*) AS count,
+                        count(*) FILTER (WHERE clicked) AS clicked,
+                        count(*) FILTER (WHERE read_at IS NOT NULL) AS read
+                 FROM delivery.message WHERE group_id = ANY($1)
+                 GROUP BY group_id, status, reason
+                 UNION ALL
+                 SELECT group_id, status, reason, count, clicked, read
+                 FROM delivery.group_total WHERE group_id = ANY($1)
+             ) AS parts
+             GROUP BY group_id, status, reason",
         )
-        .bind(group)
+        .bind(groups)
         .fetch_all(conn)
         .await?;
-        Ok(GroupCounts {
-            clicked: rows.iter().map(|(.., clicked)| clicked).sum(),
-            counts: rows
-                .into_iter()
-                .map(|(status, reason, count, _)| (status, reason, count))
-                .collect(),
-        })
+        let mut all: BTreeMap<Uuid, GroupCounts> = groups
+            .iter()
+            .map(|group| {
+                let none = GroupCounts {
+                    counts: Vec::new(),
+                    clicked: 0,
+                    read: 0,
+                };
+                (*group, none)
+            })
+            .collect();
+        for (group, status, reason, count, clicked, read) in rows {
+            let totals = all.get_mut(&group).expect("asked for it");
+            totals.counts.push((status, reason, count));
+            totals.clicked += clicked;
+            totals.read += read;
+        }
+        // The same answer whatever order Postgres grouped the rows in.
+        all.values_mut()
+            .for_each(|totals| totals.counts.sort_unstable());
+        Ok(all)
     }
 
     /// Who will not get a group's message, and who may not have: `Skipped`, `Cancelled`,
     /// `Expired`, `Failed` and `Unknown`. At most 200, in order of ID. Pass the last ID as
     /// `after` for the next. Read it once nothing is `Listed`, `Queued` or `Sending`, or
     /// some may be added behind you.
+    ///
+    /// It lists people, so it returns fewer once [clean-up](crate::SendSettings::history_days)
+    /// has deleted old messages, and nobody after an erasure. The counts in
+    /// [`group_counts`](Self::group_counts) keep the totals; this list does not.
     pub async fn group_left_out(
         &self,
         conn: &mut PgConnection,

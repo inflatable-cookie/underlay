@@ -36,6 +36,7 @@ pub(crate) const EXPORTED: &[(&str, &[&str])] = &[
             "reason",
             "status_at",
             "read_at",
+            "clicked",
             "created_at",
             "erasure_id",
             "forgotten_at",
