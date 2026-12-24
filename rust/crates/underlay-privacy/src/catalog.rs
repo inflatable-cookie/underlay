@@ -30,6 +30,7 @@ const TABLES: &str =
 const COLUMNS: &str = from_tables!(
     "SELECT t.name AS table_name, a.attname::text AS name,
         NOT (a.attnotnull OR y.typnotnull) AS nullable,
+        format_type(a.atttypid, NULL) AS type_name,
         CASE
             WHEN a.attgenerated <> '' THEN 'worked_out'
             WHEN a.attidentity <> ''
@@ -115,6 +116,7 @@ pub(crate) struct FoundColumn {
     pub table_name: String,
     pub name: String,
     pub nullable: bool,
+    pub type_name: String,
     pub default_kind: String,
 }
 
@@ -170,6 +172,12 @@ impl Catalog {
     }
 
     pub fn has_column(&self, table: &str, column: &str) -> bool {
-        self.columns_of(table).any(|found| found.name == column)
+        self.type_of(table, column).is_some()
+    }
+
+    pub fn type_of<'a>(&'a self, table: &'a str, column: &str) -> Option<&'a str> {
+        { self.columns_of(table) }
+            .find(|found| found.name == column)
+            .map(|found| found.type_name.as_str())
     }
 }

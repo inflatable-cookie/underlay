@@ -651,6 +651,10 @@ returns what is still held.
 - **Left out:** tokens, every hash, key and import IDs, consent evidence IDs, link signatures and staff IDs. A
   row that has a hash says "kept as a hash", and a staff action says "support".
 
+[A privacy export](063-privacy-requests-retention-and-audit.md#export) does not call this. It
+gives what its register marks, so `inputs`, the words of a consent and rows found only by a hash
+are not in that file. Staff use `export_subject` when someone asks for the rest.
+
 A code message shows that a code was sent, never the code. `inputs` are returned as
 stored, so the product checks them for other people's details. The result cannot be
 printed or logged. The product proves who is asking, chooses the format and adds its

@@ -349,6 +349,39 @@ take this version.
 **Way back:** the previous build, with the old jobs on. Only do it while no hold is live, unless
 those jobs call `may_delete`.
 
+## Adopting requests and exports, step 3
+
+Additive once step 2 is adopted, and not yet in a release. There is no migration. A deletion can
+be asked for, but nothing carries it out until step 4 of
+[contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+
+**Compile changes if you adopted step 2:** `PrivacySettings` needs `exports`, and `stores` needs
+an `EXPORTS` store, or `Privacy::start` fails. Register `Privacy`'s jobs again, for the job that
+builds a file.
+
+1. Run your register check. It has new findings: an exported JSON column must list its keys, and
+   an exported column on a table that leads to nobody is refused.
+2. **Read every `.exported()` mark again,** because from now on each one puts that column in
+   someone's file. Text that may be about other people is `Kind::OthersText`.
+3. Where a row names two people, such as who acted and whom it was about, give the entry its
+   second way with `Table::also`, and mark each exported column `about_first` or `about_second`.
+   Read [what the check cannot see](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#what-the-check-cannot-see).
+4. Make a private bucket for exports. Do not back it up, and give it a rule that expires
+   everything after 30 days. A store of your own needs `put_file_create_only`,
+   `signed_download_url` and `delete`, and one that a `File` column names needs `get_to_file`.
+   A worker needs free temporary disk for the largest export. S3 takes files up to 5 GB.
+5. Implement `TellReady` to queue a message that says the file is ready, with no link in it.
+6. Build the request page. Give an action proof for `RequestKind::purpose`: with no target for
+   `ask`, and with the request's ID as the target for `open_export`.
+7. Send the link with `private, no-store`, and keep it out of logs and analytics.
+8. Build the staff pages, and decide who may use them: `ask_for`, `confirm_identity`, `refuse`,
+   `open_requests` and `open_request` do not check who calls. The colleague named as `reader`
+   reads the file for other people's data before passing it on.
+9. Send the new alerts to staff: `ExportFailed`, `RequestDue` and `JsonUnlisted`.
+10. Export a made-up person, and read the file for anyone else's data.
+
+**Way back:** the previous build. Empty the export bucket first, or let its rule do it.
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames

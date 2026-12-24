@@ -1,8 +1,11 @@
 //! Why something was refused. No error says what a row holds.
 
 use thiserror::Error;
+use underlay_auth::accounts::FlowError;
 use underlay_db::audit::AuditError;
 use underlay_db::DeleteRefused;
+use underlay_jobs::postgres::RepoError;
+use uuid::Uuid;
 
 use crate::holds::PlacedHold;
 
@@ -22,7 +25,7 @@ pub enum PrivacyError {
         "privacy.covers_nothing: no row is covered, and there is nobody to hold later ones for"
     )]
     CoversNothing,
-    #[error("privacy.not_found: there is no such hold or run")]
+    #[error("privacy.not_found: there is nothing here with that ID")]
     NotFound,
     #[error("privacy.reason_missing: say why")]
     ReasonMissing,
@@ -38,6 +41,25 @@ pub enum PrivacyError {
     LogEntryBad,
     #[error("privacy.holds_missing: the outside log has holds this database lacks. Run restore")]
     HoldsMissing,
+    /// Its reference is here.
+    #[error("privacy.already_asked: a request of this kind is open")]
+    AlreadyAsked(Uuid),
+    /// Why the action proof does not count. Answer with its own code and status.
+    #[error("privacy.proof_refused: {}", self.code())]
+    Proof(FlowError),
+    #[error("privacy.person_gone: the account is closed")]
+    PersonGone,
+    /// Someone changed the request since. Reply with a 412.
+    #[error("privacy.stale: the request has changed")]
+    Stale,
+    #[error("privacy.started: the deletion has started")]
+    Started,
+    #[error("privacy.invalid: {0}")]
+    Invalid(&'static str),
+    #[error("privacy.storage_failed: a file could not be read or stored")]
+    StorageFailed,
+    #[error("privacy.not_told: the app could not queue the message")]
+    NotTold,
     /// Such as a hold, a shut door or a database error.
     #[error(transparent)]
     Refused(DeleteRefused),
@@ -58,6 +80,15 @@ impl PrivacyError {
             Self::RaiseNumber => "privacy.raise_number",
             Self::LogEntryBad => "privacy.log_entry_bad",
             Self::HoldsMissing => "privacy.holds_missing",
+            Self::AlreadyAsked(_) => "privacy.already_asked",
+            Self::Proof(FlowError::Refused(refusal)) => refusal.code,
+            Self::Proof(_) => "privacy.unavailable",
+            Self::PersonGone => "privacy.person_gone",
+            Self::Stale => "privacy.stale",
+            Self::Started => "privacy.started",
+            Self::Invalid(_) => "privacy.invalid",
+            Self::StorageFailed => "privacy.storage_failed",
+            Self::NotTold => "privacy.not_told",
             Self::Refused(refused) => refused.code(),
         }
     }
@@ -72,6 +103,15 @@ impl From<DeleteRefused> for PrivacyError {
 impl From<sqlx::Error> for PrivacyError {
     fn from(error: sqlx::Error) -> Self {
         Self::Refused(error.into())
+    }
+}
+
+impl From<RepoError> for PrivacyError {
+    fn from(error: RepoError) -> Self {
+        match error {
+            RepoError::Database(error) => error.into(),
+            other => sqlx::Error::Protocol(other.to_string()).into(),
+        }
     }
 }
 

@@ -403,7 +403,9 @@ relies on this section.
   cleared payment too.
 - Later refunds and disputes on a cleared payment still apply. The hook gets no person.
 - **`export_person`** returns their payments, refunds, disputes and subscriptions, without
-  fingerprints or staff IDs.
+  fingerprints or staff IDs. [A privacy
+  export](063-privacy-requests-retention-and-audit.md#export) reads the same rows from its
+  register instead.
 - **`remove_old_payments`** deletes payments older than the period the product sets, with
   everything that belongs to them. Age counts from the latest of the payment, its refunds
   and its disputes, or from its creation if nothing was paid. A flag does not keep one

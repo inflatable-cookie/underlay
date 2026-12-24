@@ -131,8 +131,15 @@ fn hold_of(name: &str) -> Option<Uuid> {
 }
 
 pub(crate) async fn in_time<T>(call: impl Future<Output = BlobResult<T>>) -> BlobResult<T> {
+    within(STORAGE_WAIT, call).await
+}
+
+pub(crate) async fn within<T>(
+    wait: Duration,
+    call: impl Future<Output = BlobResult<T>>,
+) -> BlobResult<T> {
     let timed_out = || BlobError::TransportError("storage did not answer in time".to_owned());
-    tokio::time::timeout(STORAGE_WAIT, call)
+    tokio::time::timeout(wait, call)
         .await
         .unwrap_or_else(|_| Err(timed_out()))
 }

@@ -148,6 +148,15 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   and `PaymentSettings` gain a required `delete_guard`, where `None` changes nothing until an
   app uses holds. `BlobAdapter` gains `list_keys`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-holds-and-timed-deletion-step-2).
+- **Privacy requests and exports (additive once step 2 is adopted).** Step 3 of
+  [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+  Someone signed in, or staff for someone who is not, asks for an export or a deletion.
+  `Privacy` builds the export from the register, and gives its link only to that person, with a
+  fresh proof. Deletions wait for step 4. A register entry can name a second person with
+  `Table::also`. `PrivacySettings` gains a required `exports`, and `stores` needs an `EXPORTS`
+  store. `BlobAdapter` gains `put_file_create_only` and `get_to_file`, which refuse by default.
+  See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-requests-and-exports-step-3).
 
 ### Breaking
 

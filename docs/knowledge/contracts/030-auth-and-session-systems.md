@@ -2030,15 +2030,16 @@ step 11.
 
 #### Forgetting and exporting an account
 
-[Contract 063](063-privacy-requests-retention-and-audit.md) decides when. These four
-calls do the work for the tables above, in its transaction. They ship with its steps 3
-and 4, not with the build steps below.
+[Contract 063](063-privacy-requests-retention-and-audit.md) decides when. These three
+calls do the work for the tables above, in its transaction. They ship with its step 4, not
+with the build steps below. [Its export](063-privacy-requests-retention-and-audit.md#export)
+needs no call here: it reads the columns that its register marks, and they are the ones in the
+last column below.
 
 | Call | Does |
 | --- | --- |
 | `close_account` | Locks the account, sets `deleted` and calls `security_changed`. Every session ends, every open code closes, and every method moves to `removed_credential`. Nothing is lost |
 | `forget_account` | Takes the class to clear: `records`, `methods`, `challenges` or `account`. Deletes and blanks its rows as below, and returns row counts. Refuses an account that is not closed. No class waits for another. A repeat finds nothing and succeeds |
-| `export_account` | Returns the rows below, without hashes, secrets, fingerprints or challenge contents |
 | `remove_shell` | Deletes the shell, by itself in a transaction. Locks it `FOR UPDATE`, so no row can start pointing at it, then looks in every table with a foreign key to it. Refuses if any has a row |
 
 | Table | Class | When forgotten | In an export |
