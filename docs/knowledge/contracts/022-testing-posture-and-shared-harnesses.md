@@ -120,6 +120,12 @@ an external Postgres URL is set and Docker is unavailable, and print a
 ignored-suite step sets it, so a missing container runtime fails the job
 rather than passing silently.
 
+Run `effigy test:browser` when the account handlers, `client/accounts` or
+`runtime/accounts` change. It serves the real handlers on a throwaway Postgres and drives
+them with a headless Chromium, in about 15 seconds. It needs Docker, and
+`bun x playwright-core install chromium-headless-shell` once. It is not in `validate`, QA or
+the hosted jobs.
+
 Run `effigy rust:test:registry` locally with Docker to exercise the ignored
 migration bundle OCI registry round trip. The fixture starts and removes its
 own registry container; it is separate from the hosted Postgres job.

@@ -60,6 +60,8 @@ Primary:
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
 - [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
 - [`ts/src/client/refresh-errors.ts`](../../../ts/src/client/refresh-errors.ts)
+- [`ts/src/client/accounts.ts`](../../../ts/src/client/accounts.ts), typed calls for the account handlers
+- [`ts/src/runtime/accounts.ts`](../../../ts/src/runtime/accounts.ts), the state of each account flow
 - [`ts/src/client/useAuth.ts`](../../../ts/src/client/useAuth.ts)
 - [`ts/src/runtime/auth.ts`](../../../ts/src/runtime/auth.ts)
 - [`ts/src/patterns/auth.ts`](../../../ts/src/patterns/auth.ts)
@@ -556,6 +558,10 @@ Rules:
   null on the server. Server renders create a per-request coordinator or
   per-request token store; a module-global coordinator must never carry tokens
   between concurrent requests
+- `renew()` runs a request that gives the same session new tokens, such as a raise. It
+  takes the same lock as a refresh, because both replace the refresh cookie and the browser
+  must keep the newer one. A 401 refreshes and tries once more. Any other refusal
+  leaves the session as it was
 - `SessionCoordinator` also owns expiry-aware token access and the
   login/logout/session-replacement generation rules, so app auth managers keep
   only their app-specific operations, loading, error, user, and route shape
@@ -572,7 +578,10 @@ Current exported workflow shells:
 
 Supporting workflow/types surface:
 
-- login-page state and shared auth field-error types
+- shared auth field-error types
+- the optional `flow` prop of `LoginPage` and `ForgotPasswordFlow`, which takes `SignIn` or
+  `PasswordReset` from `runtime/accounts`. Without it their callback props drive the same
+  state, until [step 11](#build-steps)
 - passkey button-start payload and session-list item types
 
 Rules:
@@ -585,7 +594,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 9 and the server half of 10 are built.
+Status: decided 2026-12-22. Steps 1 to 10 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -2460,11 +2469,30 @@ How the handlers work:
 - **OpenAPI.** With the `openapi` feature the types have schemas. The product describes the
   routes, because it owns the paths.
 
-In TypeScript, `client/accounts` adds typed calls for each handler and
-`runtime/accounts` adds page-free state for each flow: step, busy, refusal and
-resend timer. `client/session` stays the only owner of tokens. Pages stay in the
-product. `LoginPage` and `ForgotPasswordFlow` stay as optional shells over the
-same state.
+In TypeScript, `client/accounts` has a typed call for each handler, and `runtime/accounts`
+has the state of each flow for Svelte, with no page in it. Pages and wording stay in the
+product. `LoginPage` and `ForgotPasswordFlow` are optional shells over the same state. The
+[upgrade guide](../../guides/190-upgrade-compatibility.md#unreleased-shared-browser-code)
+shows their use.
+
+- **Tokens.** `client/session` is their only owner. The client takes the access token out of
+  every reply before the page sees it, and drops a refresh token if one is sent.
+- **One session.** A raise, a new second factor and a refresh renew the same session and
+  take turns across tabs.
+- **Refusals** have the shared code, also where a route renames it, and the seconds to wait.
+- **A flow** has a step, busy, the last refusal and a resend timer. It does one thing at a
+  time, so a double press sends one request. Leaving it aborts the request, forgets what was
+  typed and returns to the first step. A late reply changes nothing.
+- **Aborting** stops the page from waiting, not the server. A sign-in that had already
+  succeeded there leaves its cookie, so a reload may find the person signed in. Requests that
+  renew a session are never aborted, because the browser has to get the new cookie.
+- **Google.** Before it leaves, a tab keeps whether it is signing in or linking, with a hash
+  of Google's `state`, in `sessionStorage`. On return it finishes only what matches, once,
+  and takes the code out of the address bar. The server's cookie is still the real check.
+- **Nothing else is stored.** No code, password, proof or token is put in storage, a URL
+  or the console.
+- **Sign-out** ends the session in the page even if the server cannot be reached. It then
+  rejects, because the cookie is still there and a reload would sign the person in again.
 
 ### Four Unlike Apps
 
@@ -2652,7 +2680,9 @@ New tests, in Underlay, on real Postgres:
 - schema check: missing column, missing index, plural names, a leftover uniqueness rule
   on the address
 - a session ended by writing only `is_active` or only `status` is not live
-- a browser test of each flow with a virtual passkey device
+- a browser test of each flow with a virtual passkey device (`effigy test:browser`): the
+  real handlers, a scripted Google, two tabs, and no secret left in storage, the URL,
+  readable cookies or the console
 
 ### Security Review
 
@@ -2735,8 +2765,8 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 7. Passkeys (built) | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security (built) | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google (built) | Link, create, sign in, status, disconnect | Google routes |
-| 10. Web (handlers built) | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
-| 11. Clean up | Retires replaced traits and the old email-code service. Breaking, so the closing release is a minor one | Drops the replaced code and limit tables, with their clean-up jobs and privacy entries |
+| 10. Web (built) | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
+| 11. Clean up | Retires replaced traits, the old email-code service and the [old browser code](#old-browser-code). Breaking, so the closing release is a minor one | Drops the replaced code and limit tables, with their clean-up jobs and privacy entries |
 
 At each step the product deletes its own copy of what moved. The file-by-file list
 is in its own repository.
@@ -2799,6 +2829,17 @@ Notes:
 - **Step 11** starts once step 10 has passed its gate and Review B has no open
   serious finding. The dropped tables hold only expired codes and counts.
 
+#### Old browser code
+
+Step 11 deletes these from `patterns/auth-workflows`:
+
+- the callback props of `LoginPage` and `ForgotPasswordFlow`, with `callback-flows.ts` and
+  the types `LoginResult` and `ResetCallbacks`. `flow` is then required
+- `SessionListItem`, `PassKeyStartPayload` and `AuthFieldErrors` in `types.ts`, which
+  nothing uses
+
+The components inside the two shells stay as long as the shells do.
+
 Steps 3 and 5 carry the most risk: they touch every sign-in with a code or
 password. Ship each alone.
 
@@ -2815,7 +2856,8 @@ password. Ship each alone.
   extractors, JWT, session service, credential modules and `RateLimitBackend` stay
   public.
 - **Using the page shells.** `LoginPage`, `ForgotPasswordFlow` and
-  `PasswordRequirements` keep working.
+  `PasswordRequirements` keep working. Before step 11, the first two move from callback
+  props to `flow`.
 
 The list of consumers is in
 [contract 023](023-release-and-compatibility-rollout.md).

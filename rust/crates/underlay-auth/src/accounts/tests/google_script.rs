@@ -26,6 +26,8 @@ const REDIRECT: &str = "https://acme.example/google";
 #[derive(Clone)]
 pub(super) struct Google {
     pub url: String,
+    /// Where it sends people back to.
+    pub redirect: String,
     /// By code: the challenge it was given for, and who agreed.
     codes: Arc<Mutex<HashMap<String, (String, Value)>>>,
     /// What it says instead, by path.
@@ -69,9 +71,14 @@ pub(super) fn elsewhere(id: &str, address: &str) -> Value {
 
 impl Google {
     pub async fn new() -> Self {
+        Self::sending_back_to(REDIRECT).await
+    }
+
+    pub async fn sending_back_to(redirect: &str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let google = Self {
             url: format!("http://{}", listener.local_addr().unwrap()),
+            redirect: redirect.to_string(),
             codes: Arc::default(),
             says: Arc::default(),
             held: Arc::default(),
@@ -136,7 +143,7 @@ impl Google {
         if form["client_id"] != "acme" || form["client_secret"] != CLIENT_SECRET {
             return refused;
         }
-        if form["redirect_uri"] != REDIRECT || form["grant_type"] != "authorization_code" {
+        if form["redirect_uri"] != self.redirect || form["grant_type"] != "authorization_code" {
             return refused;
         }
         let mut codes = self.codes.lock().unwrap();
@@ -184,7 +191,7 @@ impl Google {
 
     /// Let these flows use it.
     pub fn serves(&self, accounts: Accounts<Acme>) -> Accounts<Acme> {
-        let config = GoogleOAuthConfig::new("acme", CLIENT_SECRET, REDIRECT);
+        let config = GoogleOAuthConfig::new("acme", CLIENT_SECRET, &self.redirect);
         let service = GoogleOAuthService::new(config).unwrap();
         let cipher = SecretCipher::from_key_string("KEY", KEY).unwrap();
         accounts.with_google(
@@ -199,7 +206,7 @@ impl Google {
         let asked: HashMap<_, _> = url.query_pairs().into_owned().collect();
         assert_eq!(url.host_str(), Some("accounts.google.com"));
         assert_eq!(asked["code_challenge_method"], "S256");
-        assert_eq!(asked["redirect_uri"], REDIRECT);
+        assert_eq!(asked["redirect_uri"], self.redirect);
         assert!(!asked.contains_key("access_type"));
         let code = format!("code/{}", Uuid::new_v7());
         let agreed = (asked["code_challenge"].clone(), who.clone());

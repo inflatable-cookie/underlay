@@ -79,6 +79,12 @@ async function readUntypedBody(res: Response): Promise<unknown> {
 	return null;
 }
 
+/** `Retry-After` in seconds. The date form is not read. */
+function retryAfterSeconds(res: Response): number | undefined {
+	const raw = res.headers?.get?.("retry-after") ?? "";
+	return /^\d+$/.test(raw) ? Number(raw) : undefined;
+}
+
 function requestAborted(): UnderlayHttpError {
 	return new UnderlayHttpError(0, "Request aborted", {
 		error: { code: "aborted", message: "Request aborted" },
@@ -273,7 +279,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 					if (canRetry) {
 						retryStatus = res.status;
 					} else {
-						throw new UnderlayHttpError(res.status, message, envelope);
+						throw new UnderlayHttpError(res.status, message, envelope, retryAfterSeconds(res));
 					}
 				} else {
 					const responseHeaders = headersToRecord(res.headers);

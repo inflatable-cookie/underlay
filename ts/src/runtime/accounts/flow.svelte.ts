@@ -1,0 +1,155 @@
+import { onDestroy } from "svelte";
+import { UnderlayHttpError } from "../../client/errors";
+import type { PasskeyError } from "../../utils/webauthn";
+
+/** Why a step did not go through. Words for it are the page's. */
+export interface Refusal {
+	/**
+	 * The shared code, such as `auth.2fa_invalid`, or the app's own. `passkey.` and a
+	 * `PasskeyErrorCode` if the browser gave no passkey, `passkey.cancelled` above all.
+	 */
+	code: string;
+	/** The server's plain words, for a page that has none for this code. */
+	message: string;
+	/** 0 if the server was not reached. */
+	status: number;
+	/** Seconds to wait, for a limit. */
+	retryAfter: number | null;
+}
+
+export function toRefusal(error: unknown): Refusal {
+	// The passkey hooks wrap what the server said.
+	const cause = (error as Partial<PasskeyError> | null)?.cause;
+	const said = cause instanceof UnderlayHttpError ? cause : error;
+	const found = said as { code?: string; message?: string; status?: number } | null;
+	const fromServer = said instanceof UnderlayHttpError;
+	const code = found?.code ?? "unknown";
+	return {
+		code: !fromServer && cause !== undefined ? `passkey.${code}` : code,
+		message: found?.message ?? "",
+		status: found?.status ?? 0,
+		retryAfter: (fromServer && said.retryAfter) || null,
+	};
+}
+
+export interface FlowOptions {
+	/** Seconds before a code can be sent again. Defaults to 30. */
+	resendAfter?: number;
+}
+
+/**
+ * What every flow is: a step, whether it is busy, the last refusal and a resend timer.
+ *
+ * A flow changes its step in one way, by [run]. While that is busy another call does
+ * nothing, so a double press sends one request. `leave` drops the attempt: its request is
+ * aborted, and what still arrives changes nothing.
+ *
+ * Created in a component's script it is left with the component. Created anywhere else,
+ * call `leave` yourself.
+ */
+export class Flow<Step extends { step: string }> {
+	readonly #first: Step;
+	readonly #resendAfter: number;
+	#state = $state.raw() as Step;
+	#busy = $state(false);
+	#refusal = $state.raw<Refusal | null>(null);
+	#resendIn = $state(0);
+	#attempt = new AbortController();
+	#timer: ReturnType<typeof setInterval> | undefined;
+
+	constructor(first: Step, { resendAfter = 30 }: FlowOptions = {}) {
+		this.#first = first;
+		this.#state = first;
+		this.#resendAfter = resendAfter;
+		try {
+			onDestroy(() => this.leave());
+		} catch {
+			// Not in a component.
+		}
+	}
+
+	/** Its `step`, and what the page needs for that step. */
+	get state(): Step {
+		return this.#state;
+	}
+
+	get busy(): boolean {
+		return this.#busy;
+	}
+
+	get refusal(): Refusal | null {
+		return this.#refusal;
+	}
+
+	/** Seconds until a code can be sent again. */
+	get resendIn(): number {
+		return this.#resendIn;
+	}
+
+	/** Go back to the first step and forget the rest. */
+	leave(): void {
+		this.#attempt.abort();
+		this.#attempt = new AbortController();
+		this.#state = this.#first;
+		this.#busy = false;
+		this.#refusal = null;
+		this.#wait(0);
+	}
+
+	/**
+	 * Do one thing and go to the step it gives. `sends` says whether that step waits for a
+	 * code that was just sent.
+	 */
+	protected async run(
+		work: (signal: AbortSignal) => Promise<Step>,
+		sends?: (next: Step) => boolean,
+	): Promise<void> {
+		if (this.#busy) return;
+		const { signal } = this.#attempt;
+		this.#busy = true;
+		this.#refusal = null;
+		try {
+			const next = await work(signal);
+			if (signal.aborted) return;
+			this.#state = next;
+			if (sends?.(next)) this.#wait(this.#resendAfter);
+		} catch (error) {
+			if (signal.aborted) return;
+			const refusal = toRefusal(error);
+			this.#state = this.after(refusal.code) ?? this.#state;
+			this.#refusal = refusal;
+			if (sends && refusal.retryAfter) this.#wait(refusal.retryAfter);
+		}
+		this.#busy = false;
+	}
+
+	/** [run], for a code asked for again. It does nothing while `resendIn` is not 0. */
+	protected async resending(work: (signal: AbortSignal) => Promise<Step>): Promise<void> {
+		if (this.#resendIn === 0) await this.run(work, () => true);
+	}
+
+	/** The step a refusal leads to, if not the one it came from. */
+	protected after(code: string): Step | undefined {
+		const over = ["auth.challenge_invalid", "auth.sensitive_action.proof_invalid"];
+		return over.includes(code) ? this.#first : undefined;
+	}
+
+	/** Change the step in the middle of a run, because something was used up. */
+	protected move(to: Step, signal: AbortSignal): void {
+		if (!signal.aborted) this.#state = to;
+	}
+
+	#wait(seconds: number): void {
+		clearInterval(this.#timer);
+		const until = Date.now() + seconds * 1000;
+		const tick = () => {
+			this.#resendIn = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+			if (this.#resendIn === 0) clearInterval(this.#timer);
+		};
+		if (seconds > 0) this.#timer = setInterval(tick, 1000);
+		tick();
+	}
+}
+
+/** A code was sent, whatever the step is. */
+export const sent = () => true;
