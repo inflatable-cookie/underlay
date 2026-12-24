@@ -18,14 +18,14 @@ use crate::settings::{
 };
 use crate::{PaymentId, Payments, RestoreNumber};
 
-async fn db_now(shop: &Shop) -> DateTime<Utc> {
+pub(super) async fn db_now(shop: &Shop) -> DateTime<Utc> {
     sqlx::query_scalar("SELECT now()")
         .fetch_one(shop.pool())
         .await
         .unwrap()
 }
 
-async fn account_id(shop: &Shop) -> Uuid {
+pub(super) async fn account_id(shop: &Shop) -> Uuid {
     sqlx::query_scalar("SELECT id FROM payment.account WHERE name = 'main'")
         .fetch_one(shop.pool())
         .await
@@ -33,7 +33,7 @@ async fn account_id(shop: &Shop) -> Uuid {
 }
 
 /// Insert a finalized payment (plus optional object/refund/dispute/event) at exact times.
-async fn insert_payment(
+pub(super) async fn insert_payment(
     shop: &Shop,
     status: &str,
     created_at: DateTime<Utc>,
@@ -62,7 +62,7 @@ async fn insert_payment(
     id
 }
 
-async fn insert_event(
+pub(super) async fn insert_event(
     shop: &Shop,
     event_id: &str,
     kind: &str,

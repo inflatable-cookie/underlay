@@ -1,6 +1,10 @@
 //! Deleting old events and (once Q-012 is settled) old payments. See
 //! [contract 062](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/062-payment-event-intake.md#personal-data-and-deleting-a-person).
 //!
+//! Each batch asks first whether a legal hold keeps the rows. It asks about
+//! everyone, so one person's hold pauses all of it. An event can name nobody, and
+//! might be theirs.
+//!
 //! Batches lock rows in contract order (events, subscriptions, payments) with
 //! `SKIP LOCKED`, so live events never wait for clean-up and two runs at once
 //! do not block each other.
@@ -11,9 +15,11 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgConnection;
+use underlay_db::{ask_before_delete, DeleteRefused};
 use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
+use crate::people::LINK;
 use crate::start::BEGIN;
 use crate::{jobs, locks, rows, Payments};
 
@@ -78,6 +84,13 @@ fn days_ago(now: DateTime<Utc>, days: u32) -> DateTime<Utc> {
 }
 
 impl Payments {
+    /// Ask before this transaction locks a row. A hold placed after it waits for the
+    /// transaction to end.
+    async fn ask_for_everyone(&self, conn: &mut PgConnection) -> PaymentResult<()> {
+        let guard = self.inner.delete_guard.as_deref();
+        Ok(ask_before_delete(guard, conn, LINK, None).await?)
+    }
+
     /// Delete payments older than [`KeepSettings::payments_days`](crate::KeepSettings::payments_days),
     /// with everything that belongs to them, and final subscriptions that are
     /// that old and have no payment left. Works in batches.
@@ -85,6 +98,9 @@ impl Payments {
     /// Stays off until Q-012 is settled. Nothing schedules this call.
     ///
     /// # Errors
+    ///
+    /// [`PaymentError::NotNow`] while a hold keeps any payment link, or nobody can
+    /// say whether one does. Batches that finished before it stay deleted.
     ///
     /// [`PaymentError::CleanupDisabled`] while
     /// [`KeepSettings::remove_old_payments`](crate::KeepSettings::remove_old_payments)
@@ -134,6 +150,7 @@ impl Payments {
     ) -> PaymentResult<(u64, Option<Uuid>)> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
+        self.ask_for_everyone(&mut tx).await?;
         let has_subscriptions = rows::has_subscription_table(&mut tx).await?;
 
         let candidates: Vec<Uuid> = sqlx::query_scalar(
@@ -361,6 +378,7 @@ impl Payments {
     ) -> PaymentResult<(u64, Option<Uuid>)> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
+        self.ask_for_everyone(&mut tx).await?;
         if !rows::has_subscription_table(&mut tx).await? {
             return Ok((0, None));
         }
@@ -479,9 +497,18 @@ impl Payments {
 
     /// Delete one batch of old applied and ignored events, and queue the next
     /// batch if this one was full.
+    ///
+    /// While a hold is on, the door is shut or the outside log is unread, it deletes
+    /// nothing and queues nothing. The next day's run starts again from the oldest.
     pub(crate) async fn run_clean_up(&self, job: CleanUpJob, batch: i64) -> PaymentResult<u64> {
         let mut tx = self.inner.pool.begin_with(BEGIN).await?;
         locks::enter(&mut tx).await?;
+        match self.ask_for_everyone(&mut tx).await {
+            Err(PaymentError::NotNow(
+                DeleteRefused::Held | DeleteRefused::Restoring | DeleteRefused::LogUnread,
+            )) => return Ok(0),
+            asked => asked?,
+        }
         let has_subscriptions = rows::has_subscription_table(&mut tx).await?;
         let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
             .fetch_one(&mut *tx)

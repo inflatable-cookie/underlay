@@ -290,6 +290,10 @@ minimum 60 days for each) and leaves `remove_old_payments = false`.
    new migration and no new schedule to add.
 4. Delete your own housekeeping jobs that prune `payment.provider_event`. Do not add a
    job that deletes `payment.payment` rows.
+5. If the app uses `Privacy`, pass it as `delete_guard`. Without it, once `Privacy::start` has
+   run, `payments.clean_up` fails with `privacy.not_asked`. Place no hold on `payment.link` until
+   every machine runs a build whose clean-up asks. While one is on, even for one person,
+   clean-up pauses for everyone, and carries on the day after it ends.
 
 The privacy register class `payment.link` keeps `Limit::None` until Q-012 is settled.
 

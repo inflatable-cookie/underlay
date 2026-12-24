@@ -209,6 +209,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   store. `BlobAdapter` gains `put_file_create_only` and `get_to_file`, which refuse by default.
   See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-requests-and-exports-step-3).
+- **Payment clean-up asks before it deletes.** The `payments.clean_up` job and
+  `remove_old_payments` ask `PaymentSettings::delete_guard` before each batch. A hold on
+  `payment.link`, even for one person, pauses both. An app that has started `Privacy` must
+  pass it, or the job fails with `privacy.not_asked`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#clean-up-step-5).
 
 ### Breaking
 
