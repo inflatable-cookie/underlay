@@ -400,7 +400,7 @@ async fn an_address_finds_only_rows_from_the_time_staff_confirmed() {
 /// All are `ann@xn--exmple-cua.com`. The fourth has an accent of its own, and the fifth wide
 /// letters and a wide full stop. The last ones have what may be
 /// pasted with an address: spaces, a mark that nobody sees and a full stop.
-pub(super) const SPELLINGS: [&str; 12] = [
+pub(super) const SPELLINGS: [&str; 13] = [
     "ann@xn--exmple-cua.com",
     "Ann@exämple.com",
     "Ann@exÄmple.com",
@@ -411,6 +411,7 @@ pub(super) const SPELLINGS: [&str; 12] = [
     "\tann@exÄmple.com\n",
     "\u{a0}ann@xn--exmple-cua.com",
     "\u{feff}ann @ exÄmple.com",
+    "\u{202a}ann@xn--exmple-cua.com\u{202c}",
     "ann@exÄmple.com.",
     "ann@xn--exmple-cua.com.",
 ];

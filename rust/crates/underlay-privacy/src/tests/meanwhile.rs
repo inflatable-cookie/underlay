@@ -333,10 +333,15 @@ async fn an_account_that_spells_the_domain_another_way_still_uses_the_address() 
             "INSERT INTO auth.users (id, email, status) VALUES
                  (gen_random_uuid(), 'else@ex\u{e4}mple.com', 'active'),
                  (gen_random_uuid(), 'ann@xn--exmple-cua.com', 'active'),
-                 (gen_random_uuid(), 'old@EX\u{c4}MPLE.com', 'active')",
+                 (gen_random_uuid(), 'old@EX\u{c4}MPLE.com', 'active'),
+                 (gen_random_uuid(), ' Old@xn--exmple-cua.com', 'active')",
         )
         .await;
-    for other in ["ann@xn--exmple-cua.com", "old@EX\u{c4}MPLE.com"] {
+    for other in [
+        "ann@xn--exmple-cua.com",
+        "old@EX\u{c4}MPLE.com",
+        " Old@xn--exmple-cua.com",
+    ] {
         assert_eq!(office.run(request).await, Approved, "{other}");
         let gone = format!("UPDATE auth.users SET status = 'deleted' WHERE email = '{other}'");
         office.bench().run(gone).await;

@@ -35,9 +35,11 @@ impl Whom {
 /// form. Spaces, invisible marks and a last full stop, which can come with a pasted one, are
 /// left out. So all spellings of one address are equal.
 pub(crate) fn canonical(address: &str) -> String {
-    let odd = |c: char| {
-        c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}')
+    let unseen = |c| {
+        matches!(c, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
     };
+    let odd = |c: char| c.is_whitespace() || unseen(c);
     let address = address.trim_matches(odd);
     let encoded = address.rsplit_once('@').and_then(|(name, domain)| {
         let domain = idna::domain_to_ascii(domain.trim_matches(odd)).ok()?;

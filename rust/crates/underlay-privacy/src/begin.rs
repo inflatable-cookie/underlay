@@ -383,15 +383,15 @@ async fn is_in_use(conn: &mut PgConnection, deletion: &Deletion) -> PrivacyResul
     if !has_accounts(conn).await? {
         return Ok(false);
     }
-    // Accounts may spell the same domain in letters that are not ASCII, or in its `xn--` form.
+    // Those that Postgres may not compare rightly are read too, as when looking for rows.
     let proved = deletion.proved_addresses();
     let addresses: Vec<String> = proved.iter().map(|address| canonical(address)).collect();
     let found: Vec<String> = sqlx::query_scalar(
-        "SELECT email FROM auth.users WHERE lower(email COLLATE \"C\") = ANY ($1)
+        r#"SELECT email FROM auth.users WHERE lower(email COLLATE "C") = ANY ($1)
              AND status <> 'deleted' AND id IS DISTINCT FROM $2
          UNION ALL
-         SELECT email FROM auth.users WHERE email ~ '@.*[^ -~]'
-             AND status <> 'deleted' AND id IS DISTINCT FROM $2",
+         SELECT email FROM auth.users WHERE email COLLATE "C" ~ '[^\x21-\x7E]|\.$'
+             AND status <> 'deleted' AND id IS DISTINCT FROM $2"#,
     )
     .bind(&addresses)
     .bind(deletion.person_id)
