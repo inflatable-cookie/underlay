@@ -390,6 +390,12 @@ Within one class, a row may point at another person's, such as a reply to a post
 table applies unless the row hangs on the one it points at, or the key says it is always the
 same person's. It applies even then if the class deletes the target and keeps A's row.
 
+- **A kept row may wait for another kept row to go by time.** The key must neither
+  cascade nor set a value. Both rows must be kept on a person's deletion, the target
+  must have a time limit, neither table may be `untimed`, and the pointing row must have a limit no longer than the
+  target's, or go with that target. The pointing class still precedes the target's,
+  and a hold on the pointing class must also hold the target. A later-dated pointing
+  row can leave the target `blocked` until a later run.
 - **If classes share B's table, each is judged by itself,** unless the key says its row is
   always in A's own class.
 - **One exception, for a class that goes by time only,** names nobody and cannot be held: a key
