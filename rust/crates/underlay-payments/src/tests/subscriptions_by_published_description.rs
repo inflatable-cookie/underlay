@@ -938,3 +938,90 @@ async fn a_payment_the_product_asked_for_keeps_its_record() {
     shop.assert_settled().await;
     shop.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_subscription_invoice_marked_uncollectible_tells_the_subscription_hook() {
+    let shop = Shop::open().await;
+    let ann = shop.join("ann").await;
+    assert!(shop.member(&ann).await.is_paid_up());
+
+    // Renewal opens first: latest_payment is open and not uncollectible.
+    shop.stripe.put(ann.plan("active", 1));
+    shop.stripe.put(ann.money("requires_payment_method", 1));
+    shop.stripe.put(ann.applied("open", 1));
+    assert_eq!(
+        shop.happen("invoice.finalized", ann.bill("open", 1)).await,
+        200
+    );
+    shop.run_jobs().await;
+    let view = shop.member(&ann).await;
+    let latest = view.latest_payment.as_ref().unwrap();
+    assert_eq!(
+        (latest.status, latest.uncollectible),
+        (PaymentStatus::Open, false)
+    );
+    assert!(!view.is_paid_up());
+    let plan_told = shop.plan_told().await.len();
+
+    // Renewal is marked uncollectible: status stays open, latest_payment.uncollectible
+    // becomes true, subscription_changed is called, is_paid_up() stays false, no alert/flag.
+    assert_eq!(
+        shop.happen("invoice.marked_uncollectible", ann.bill("uncollectible", 1))
+            .await,
+        200
+    );
+    shop.run_jobs().await;
+    let view = shop.member(&ann).await;
+    let latest = view.latest_payment.as_ref().unwrap();
+    assert_eq!(
+        (latest.status, latest.uncollectible),
+        (PaymentStatus::Open, true)
+    );
+    assert!(latest.flags.is_empty() && view.flags.is_empty(), "{view:?}");
+    assert!(!view.is_paid_up());
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    let calls = shop.plan_told().await;
+    assert_eq!(calls.len(), plan_told + 1);
+    assert_eq!(calls.last().unwrap().1["latest_payment"]["status"], "open");
+    assert_eq!(
+        calls.last().unwrap().1["latest_payment"]["uncollectible"],
+        true
+    );
+
+    // Repeating or reordering the finalized event changes nothing.
+    assert_eq!(
+        shop.send("invoice.marked_uncollectible", ann.bill("uncollectible", 1))
+            .await,
+        200
+    );
+    assert_eq!(
+        shop.send("invoice.finalized", ann.bill("open", 1)).await,
+        200
+    );
+    shop.run_jobs().await;
+    assert_eq!(shop.plan_told().await.len(), plan_told + 1);
+
+    // Paid afterwards: clears uncollectible, tells subscription_changed, is_paid_up() is true.
+    ann.pays(&shop, 1);
+    assert_eq!(shop.happen("invoice.paid", ann.bill("paid", 1)).await, 200);
+    shop.run_jobs().await;
+    let view = shop.member(&ann).await;
+    let latest = view.latest_payment.as_ref().unwrap();
+    assert_eq!(
+        (latest.status, latest.uncollectible),
+        (PaymentStatus::Paid, false)
+    );
+    assert!(view.is_paid_up() && latest.flags.is_empty(), "{view:?}");
+    assert!(shop.plan("ann").await.0);
+    let calls = shop.plan_told().await;
+    assert_eq!(calls.len(), plan_told + 2);
+    assert_eq!(calls.last().unwrap().1["latest_payment"]["status"], "paid");
+    assert_eq!(
+        calls.last().unwrap().1["latest_payment"]["uncollectible"],
+        false
+    );
+    assert_eq!(shop.alerts.take(), [""; 0]);
+    shop.assert_settled().await;
+    shop.close().await;
+}

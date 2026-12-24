@@ -756,6 +756,7 @@ pub(crate) fn merge_away(row: &mut Row, to: Option<Uuid>) {
     view.discount = 0;
     view.credited_back = 0;
     view.paid_outside = false;
+    view.uncollectible = false;
     view.objects.clear();
     view.flags.clear();
 }

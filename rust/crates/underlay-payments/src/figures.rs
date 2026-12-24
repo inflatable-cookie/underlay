@@ -248,6 +248,10 @@ pub(crate) fn work_out(
         notes.fold(0, i64::saturating_add)
     });
     view.paid_outside = outside > 0;
+    view.uncollectible = parts
+        .invoices
+        .iter()
+        .any(|read| read.invoice.is_uncollectible());
     view.paid = currency.map(|currency| Money {
         currency,
         amount: taken.saturating_add(outside),

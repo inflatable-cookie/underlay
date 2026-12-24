@@ -304,6 +304,10 @@ impl Invoice {
         }
     }
 
+    pub(crate) fn is_uncollectible(&self) -> bool {
+        self.status == "uncollectible"
+    }
+
     /// The customer's own credit that it used. Credit is a balance below 0, and
     /// using it moves the balance up. A void invoice gives it back.
     pub(crate) fn credit(&self) -> i64 {

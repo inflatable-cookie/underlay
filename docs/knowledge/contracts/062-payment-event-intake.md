@@ -92,7 +92,9 @@ new columns are nullable or defaulted, growing lists are text checked in Rust, a
 products copy numbered migrations.
 
 The tables are in
-[the migration](../../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql).
+[the base migration](../../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql),
+with the additive `uncollectible` column in
+[migration 0003](../../../rust/crates/underlay-payments/migrations/0003_add_payment_uncollectible.sql).
 `check_schema` compares a database with them at start-up and names what is missing. It
 allows extras, so an older build runs against a newer schema.
 
@@ -191,6 +193,7 @@ Grows by: a new kind is text.
 | `amount_credited_back` | amount | No | Default 0. Given back by a credit note in a way that is not a refund |
 | `paid_at` | time | Yes | When Stripe says it was first paid. If it gives no time, as for a free checkout, the time of the first read that saw it paid |
 | `paid_outside` | `BOOLEAN` | No | Default false. Marked paid in Stripe with no card payment, such as a bank transfer |
+| `uncollectible` | `BOOLEAN` | No | Default false. True only while the invoice last read is marked uncollectible in Stripe. Older and imported rows read as false until their next read. Not an alert or attention flag |
 | `attention` | `TEXT[]` | No | Default empty. [Why staff should look](#attention) |
 | `asked_at` | time | Yes | First time the product was cleared to call Stripe |
 | `read_ticket`, `applied_ticket` | `BIGINT` | No | Default 0. [The read ticket](#the-read-ticket) |
@@ -466,7 +469,7 @@ status we do not recognise), `processing`, `open`, `ended`.
 | | `succeeded` | `paid` |
 | | `canceled` | `ended` |
 | [Invoice](https://docs.stripe.com/invoicing/integration/workflow-transitions) | `draft`, `open` | `open`, or `processing` while one of its payments is |
-| | `uncollectible` | `open`. Stripe still lets it be paid |
+| | `uncollectible` | `open`, or `processing` while one of its payments is. Stripe still lets it be paid. `uncollectible` is set on the payment, so the product is told |
 | | `paid` | `paid` |
 | | `void`, or a deleted draft | `ended` |
 
@@ -479,6 +482,17 @@ through one is still stored, and alerts.
 payment [takes four to seven working
 days](https://docs.stripe.com/payments/payment-methods/bacs-debit), and all that time
 nobody may be asked again.
+
+**`uncollectible` is a plain fact, not an alert or an `Attention` flag.** It is true only
+while the invoice we last read is marked uncollectible in Stripe (for example, the seller gave
+up on collecting it for now). Turning it on or off moves the payment's version and calls
+`payment_changed` (whether found by an event, catch-up or a repeat read); repeats and
+out-of-order events change nothing. A product that grants access or sends something before an
+invoice is paid should decide from `uncollectible` in `payment_changed` (for example, pause or
+take it back when true, and restore it if the invoice is later reopened or paid). For a
+subscription's invoice, `uncollectible` appears on `latest_payment`, changing it calls
+`subscription_changed` as for any other change of the latest payment, and `is_paid_up()` does
+not change. Products must not read `payment.*` tables for this.
 
 ### Money taken
 
@@ -1131,6 +1145,7 @@ pub struct PaymentView {
     pub credited_back: i64,
     pub paid_at: Option<DateTime<Utc>>,
     pub paid_outside: bool,
+    pub uncollectible: bool,
     pub refunds: Vec<RefundView>,   // the columns of each row
     pub disputes: Vec<DisputeView>,
     pub objects: Vec<StripeObject>, // a change in these alone is not told
@@ -1219,8 +1234,8 @@ The same calls for a subscription come with the feature: `expect_subscription`,
 [support's three](#replay-by-support). `SubscriptionView` holds the ID, Stripe's ID, account,
 record, person, status, items, `collection_method`, `latest_payment` (a whole `PaymentView`, so
 `is_settled()`, `owed()` and `kept()` work on it), `earlier_unpaid`, `cancel_at`, `ended_at` and
-flags. A change to the latest payment, or to `earlier_unpaid`, counts as a change to the
-subscription. Job handlers, the HTTP handler and read
+flags. A change to the latest payment (including `uncollectible`), or to `earlier_unpaid`, counts
+as a change to the subscription. `is_paid_up()` does not depend on `uncollectible`. Job handlers, the HTTP handler and read
 functions for staff lists come with the crate. `sweep_task()` starts the jobs for `catch_up` and
 event clean-up. `remove_old_payments` is not scheduled and stays off until Q-012 is settled. A
 `testing` feature gives a scripted Stripe and a
