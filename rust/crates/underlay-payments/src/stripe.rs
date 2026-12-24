@@ -27,6 +27,8 @@ const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// The most Stripe puts in one page of a list.
 const PAGE: usize = 100;
+/// A page of whole events can be too large to read, so then ask for fewer.
+const SMALL_PAGE: usize = 10;
 
 /// What Stripe said to one question.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,9 +55,17 @@ pub(crate) struct KeyReading {
 
 /// One page of a list, newest first.
 #[derive(Deserialize)]
-struct Page<T> {
-    data: Vec<T>,
-    has_more: bool,
+pub(crate) struct Page<T> {
+    pub data: Vec<T>,
+    pub has_more: bool,
+}
+
+impl<T: Listed> Page<T> {
+    /// Where the next page starts, if there is one.
+    pub(crate) fn next(&self) -> Option<String> {
+        let last = self.data.last().filter(|_| self.has_more);
+        last.map(|last| last.id().to_owned())
+    }
 }
 
 pub(crate) trait Listed: DeserializeOwned {
@@ -136,22 +146,44 @@ impl StripeClient {
     pub(crate) async fn list<T: Listed>(&self, path: &str, filter: &str) -> PaymentResult<Vec<T>> {
         let mut all: Vec<T> = Vec::new();
         loop {
-            let after = all
-                .last()
-                .map(|last| format!("&starting_after={}", last.id()))
-                .unwrap_or_default();
-            let page: Page<T> = self
-                .get(&format!("{path}?limit={PAGE}&{filter}{after}"))
-                .await
-                .found()?;
-            if page.has_more && page.data.is_empty() {
-                return Err(PaymentError::StripeUnreadable);
-            }
+            let after = all.last().map(Listed::id);
+            let page = self.page(path, filter, after, PAGE).await?;
             all.extend(page.data);
             if !page.has_more {
                 return Ok(all);
             }
         }
+    }
+
+    /// The page of a list after the object with this ID.
+    pub(crate) async fn one_page<T: Listed>(
+        &self,
+        path: &str,
+        filter: &str,
+        after: Option<&str>,
+    ) -> PaymentResult<Page<T>> {
+        match self.page(path, filter, after, PAGE).await {
+            Err(PaymentError::StripeUnreadable) => self.page(path, filter, after, SMALL_PAGE).await,
+            page => page,
+        }
+    }
+
+    async fn page<T: Listed>(
+        &self,
+        path: &str,
+        filter: &str,
+        after: Option<&str>,
+        limit: usize,
+    ) -> PaymentResult<Page<T>> {
+        let after = after.map_or_else(String::new, |id| format!("&starting_after={id}"));
+        let page: Page<T> = self
+            .get(&format!("{path}?limit={limit}&{filter}{after}"))
+            .await
+            .found()?;
+        if page.has_more && page.data.is_empty() {
+            return Err(PaymentError::StripeUnreadable);
+        }
+        Ok(page)
     }
 
     pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Answer<T> {

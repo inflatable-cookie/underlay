@@ -514,6 +514,16 @@ impl Picture {
         })
     }
 
+    /// Open checkouts for a subscription of ours: its ID, and when each was made.
+    pub(crate) fn open_starts(&self) -> Vec<(Uuid, DateTime<Utc>)> {
+        let open = self.starts.values().filter(|start| start.status == "open");
+        open.filter_map(|start| {
+            let name = start.metadata.as_ref()?.subscription()?;
+            Some((name, start.created.0))
+        })
+        .collect()
+    }
+
     /// The invoices that say whether a subscription is paid for now, its latest
     /// first.
     pub(crate) fn bills(&self, id: &str) -> Vec<&Invoice> {

@@ -173,7 +173,11 @@ impl Payments {
         let (account, live) = self.account_by_id(row.account_id)?;
         self.confirm(live).await?;
 
-        let since = (row.created_at - Duration::hours(1)).timestamp();
+        // A lost row was made again after its checkout.
+        let made = row
+            .asked_at
+            .map_or(row.created_at, |asked| asked.min(row.created_at));
+        let since = (made - Duration::hours(1)).timestamp();
         let is_ours =
             |made: &Carrier| made.metadata.as_ref().and_then(Metadata::subscription) == Some(id.0);
         let filter = format!("created[gte]={since}");

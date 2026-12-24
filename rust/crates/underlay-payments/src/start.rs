@@ -11,12 +11,12 @@ use uuid::Uuid;
 
 use crate::alerts::{AlertSink, PaymentAlert, PaymentProblem};
 use crate::error::{PaymentError, PaymentResult, PaymentSetupError};
-use crate::rows::HAS_SUBSCRIPTIONS;
+use crate::rows;
 use crate::settings::{AccountName, AccountSettings, PaymentSettings};
 use crate::staff::Actor;
 use crate::stripe::{Answer, KeyReading, StripeClient};
 use crate::words::Mode;
-use crate::{Inner, LiveAccount, Payments};
+use crate::{catch_up, Inner, LiveAccount, Payments};
 
 pub(crate) const BEGIN: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
 
@@ -143,6 +143,9 @@ impl Payments {
         sqlx::query("SET LOCAL lock_timeout = '5s'")
             .execute(&mut *tx)
             .await?;
+        let started = sqlx::query_scalar("SELECT now()")
+            .fetch_one(&mut *tx)
+            .await?;
         refuse_missing(&mut tx, &checks).await?;
         for (account, stripe, reading) in checks {
             let (row, found) = store(&mut tx, &settings, &account, &reading).await?;
@@ -176,6 +179,7 @@ impl Payments {
                 restore_number: settings.restore_number,
                 audit: settings.audit,
                 alerts,
+                started,
             }),
         };
         Ok(payments)
@@ -338,6 +342,12 @@ async fn store(
     }
     if row.retired {
         problems.push(PaymentProblem::Retired);
+    } else {
+        let queued = catch_up::queue_at_start(conn, row.id).await;
+        queued.map_err(|error| match error {
+            PaymentError::Database(error) => error.into_source(),
+            _ => sqlx::Error::Protocol("a job could not be queued".into()),
+        })?;
     }
     Ok((checked, problems))
 }
@@ -456,7 +466,7 @@ async fn retire(
     if row.retired {
         return Ok(());
     }
-    let subscriptions: Vec<Uuid> = if HAS_SUBSCRIPTIONS {
+    let subscriptions: Vec<Uuid> = if rows::has_subscription_table(&mut tx).await? {
         let live = sqlx::query_scalar(
             "SELECT id FROM payment.subscription
              WHERE account_id = $1

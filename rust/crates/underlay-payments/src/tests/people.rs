@@ -145,7 +145,7 @@ async fn someone_deleted_while_buying_is_on_no_row() {
 #[cfg(not(feature = "subscriptions"))]
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_subscription_row_is_cleared_with_the_feature_off() {
+async fn a_live_subscription_is_respected_with_the_feature_off() {
     let shop = Shop::open().await;
     let tables = include_str!("../../migrations/0002_create_subscription_tables.sql");
     sqlx::raw_sql(tables).execute(shop.pool()).await.unwrap();
@@ -158,9 +158,22 @@ async fn a_subscription_row_is_cleared_with_the_feature_off() {
     .execute(shop.pool())
     .await
     .unwrap();
-    forget(&shop, ErasureId(Uuid::now_v7()), person).await;
+    let mut tx = shop.pool().begin().await.unwrap();
+    let erasure = ErasureId(Uuid::now_v7());
+    let refused = shop.payments.forget_person(&mut tx, erasure, person).await;
+    assert_eq!(refused.unwrap_err().code(), "payments.subscription_live");
+    drop(tx);
+    let audit = underlay_db::audit::AuditTable::parse("product.audit_log").unwrap();
+    let account = super::main_account();
+    let staff = crate::Actor::Staff(Uuid::nil());
+    let refused = crate::retire_account(shop.pool(), &audit, &account, staff, "moved").await;
+    assert_eq!(refused.unwrap_err().code(), "payments.account_in_use");
+
+    shop.sql("UPDATE payment.subscription SET status = 'canceled'")
+        .await;
+    forget(&shop, erasure, person).await;
     let cleared: bool = sqlx::query_scalar(
-        "SELECT person_id IS NULL AND erasure_id IS NOT NULL AND status = 'active'
+        "SELECT person_id IS NULL AND erasure_id IS NOT NULL AND status = 'canceled'
          FROM payment.subscription",
     )
     .fetch_one(shop.pool())

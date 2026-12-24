@@ -5,6 +5,9 @@
 //! ```
 
 mod asking;
+mod catch_up;
+#[cfg(feature = "subscriptions")]
+mod catching_up_on_subscriptions_by_published_description;
 mod checks;
 #[cfg(feature = "subscriptions")]
 mod club;
