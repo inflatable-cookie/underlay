@@ -48,7 +48,8 @@ impl<P: AccountProduct> Accounts<P> {
     /// [`second_factor_added`](Self::second_factor_added) instead.
     ///
     /// For a code, call [`raise_by_authenticator`](Self::raise_by_authenticator) or
-    /// [`raise_by_email_finish`](Self::raise_by_email_finish). Until build step 9 this
+    /// [`raise_by_email_finish`](Self::raise_by_email_finish), and for a passkey
+    /// [`raise_by_passkey_finish`](Self::raise_by_passkey_finish). Until build step 9 this
     /// trusts `raise.proof`, so state only what was checked.
     ///
     /// # Errors

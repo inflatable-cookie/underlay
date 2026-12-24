@@ -16,6 +16,7 @@ use super::refusal::{refused, Stop};
 use super::settings::{AccountSettings, CodeSettings, SettingsError};
 use super::types::{DeviceKind, FlowError, SignInPolicy};
 use crate::jwt::JwtService;
+use crate::webauthn::WebAuthnService;
 use crate::{AuthError, AuthProvider, AuthResult, Principal, RoleSet};
 
 const READ_COMMITTED: &str = "BEGIN ISOLATION LEVEL READ COMMITTED";
@@ -30,6 +31,8 @@ pub struct Accounts<P> {
     pub(super) codes: Option<Arc<CodeParts>>,
     /// Set by [`with_authenticator`](Self::with_authenticator).
     pub(super) authenticator: Option<Arc<AuthenticatorParts>>,
+    /// Set by [`with_passkeys`](Self::with_passkeys).
+    pub(super) passkeys: Option<Arc<WebAuthnService>>,
 }
 
 impl<P> Clone for Accounts<P> {
@@ -41,6 +44,7 @@ impl<P> Clone for Accounts<P> {
             settings: self.settings.clone(),
             codes: self.codes.clone(),
             authenticator: self.authenticator.clone(),
+            passkeys: self.passkeys.clone(),
         }
     }
 }
@@ -166,6 +170,7 @@ impl<P: AccountProduct> Accounts<P> {
             settings,
             codes: None,
             authenticator: None,
+            passkeys: None,
         })
     }
 
@@ -255,6 +260,11 @@ impl<P: AccountProduct> AuthProvider for Accounts<P> {
 }
 
 impl LockedAccount {
+    /// What a challenge stores of it.
+    pub(super) fn version(&self) -> Option<(Uuid, i32)> {
+        Some((self.id, self.security_version))
+    }
+
     pub(super) async fn lock(
         conn: &mut PgConnection,
         account: Uuid,

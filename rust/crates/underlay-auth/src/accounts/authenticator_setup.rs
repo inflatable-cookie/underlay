@@ -12,7 +12,7 @@ use underlay_core::{RawUuid, Uuid};
 
 use super::action_proofs::Action;
 use super::factor_setup::{FactorAdded, Grounds, NewFactor};
-use super::live::{passkey_is_second_factor, Enrolled};
+use super::live::Enrolled;
 use super::mailer::{AccountMessage, MessageContent, SecretCode};
 use super::product::AccountProduct;
 use super::refusal::{refused, with_retry, Stop};
@@ -80,14 +80,9 @@ impl<P: AccountProduct> Accounts<P> {
     ) -> Result<AuthenticatorSetup, Stop> {
         let mut tx = self.open().await?;
         let locked = self.lock_with_session(&mut tx, account, session).await?;
-        sqlx::query(
-            "DELETE FROM auth.state WHERE user_id = $1 AND session_id = $2 AND state_type = $3",
-        )
-        .bind(account.into_inner())
-        .bind(session.into_inner())
-        .bind(Waiting::AuthenticatorSetup.as_str())
-        .execute(&mut *tx)
-        .await?;
+        let owner = Owner::Session(session);
+        self.forget_challenges(&mut tx, owner, account, Waiting::AuthenticatorSetup)
+            .await?;
         let grounds = proof.map_or(Grounds::FreshSignIn, Grounds::Proof);
         let by = self
             .may_add(&mut tx, caller, account, session, AUTHENTICATOR, grounds)
@@ -98,14 +93,14 @@ impl<P: AccountProduct> Accounts<P> {
             id,
             waiting: Waiting::AuthenticatorSetup,
             kept: Kept {
-                attempts: 0,
                 secret: Some(encrypted),
                 by,
+                ..Kept::default()
             },
             expires_at: None,
         };
         let expires_at = self
-            .insert_challenge(&mut tx, Owner::Session(session), &locked, &challenge)
+            .insert_challenge(&mut tx, owner, locked.version(), &challenge)
             .await?;
         let setup = self.to_show(id, secret, &locked.address, expires_at)?;
         tx.commit().await?;
@@ -192,7 +187,7 @@ impl<P: AccountProduct> Accounts<P> {
         };
         let owner = Owner::Browser(caller);
         let expires_at = self
-            .insert_challenge(&mut tx, owner, &claimed.locked, &challenge)
+            .insert_challenge(&mut tx, owner, claimed.locked.version(), &challenge)
             .await?;
         let setup = self.to_show(id, secret, &claimed.locked.address, expires_at)?;
         tx.commit().await?;
@@ -339,16 +334,7 @@ impl<P: AccountProduct> Accounts<P> {
         // Before anything is committed: without a mailer the person would not be told.
         self.parts()?;
         let address = with_retry!(self.try_remove(caller, account, session, proof))?;
-        if let Some(address) = address {
-            self.send_behind_the_reply(AccountMessage {
-                account: Some(account),
-                address,
-                content: MessageContent::MethodRemoved {
-                    method: Method::Authenticator,
-                },
-            })?;
-        }
-        Ok(())
+        self.tell_of_removal(account, address, Method::Authenticator)
     }
 
     /// Where to send the message, or `None` if there was nothing to remove.
@@ -378,32 +364,66 @@ impl<P: AccountProduct> Accounts<P> {
             return Err(refused("auth.last_mfa_factor", "policy_needs_second_factor").into());
         }
         move_authenticator(&mut tx, account, false).await?;
-        let asks = policy.second_factor != SecondFactor::WhenEnrolled;
-        let stays = !asks || enrolled.has_second_factor(&policy);
         let effect = SessionEffect::Lower {
-            except: stays.then_some(session),
+            except: keeps_raise(&policy, &enrolled).then_some(session),
         };
+        self.removed(tx, caller, account, effect, Method::Authenticator)
+            .await?;
+        Ok(Some(locked.address))
+    }
+
+    /// Finish removing a method: put what was proved so far out of date, tell the product
+    /// and commit.
+    pub(super) async fn removed(
+        &self,
+        mut tx: AccountTx,
+        caller: &Caller,
+        account: Uuid,
+        effect: SessionEffect<'_>,
+        method: Method,
+    ) -> Result<(), Stop> {
         change_security(&mut tx, account, effect)
             .await?
             .ok_or(AuthError::SessionRevoked)?;
         let event = AccountEvent {
             caller: caller.clone(),
             account,
-            change: AccountChange::MethodRemoved(Method::Authenticator),
+            change: AccountChange::MethodRemoved(method),
         };
         self.product
             .changed(&mut tx, &event)
             .await
             .map_err(FlowError::Unavailable)?;
-        tx.commit().await?;
-        Ok(Some(locked.address))
+        tx.commit().await
+    }
+
+    /// Nothing if there is no address, because nothing was removed.
+    pub(super) fn tell_of_removal(
+        &self,
+        account: Uuid,
+        address: Option<String>,
+        method: Method,
+    ) -> Result<(), FlowError> {
+        let Some(address) = address else {
+            return Ok(());
+        };
+        self.send_behind_the_reply(AccountMessage {
+            account: Some(account),
+            address,
+            content: MessageContent::MethodRemoved { method },
+        })
     }
 }
 
-/// Whether the policy can do without an authenticator, given what else there is. An
-/// emailed code takes its place only beside a password.
-fn may_be_without(policy: &SignInPolicy, left: &Enrolled) -> bool {
-    let passkey = policy.passkey && passkey_is_second_factor(policy) && !left.passkeys.is_empty();
+/// Whether the session a second factor was removed in stays raised. It does not if nothing
+/// that is left could raise it, where the policy asks for a second factor.
+pub(super) fn keeps_raise(policy: &SignInPolicy, left: &Enrolled) -> bool {
+    policy.second_factor == SecondFactor::WhenEnrolled || left.can_prove_second_factor(policy)
+}
+
+/// Whether the policy can do without the second factor that is going, given what is left.
+/// An emailed code takes its place only beside a password.
+pub(super) fn may_be_without(policy: &SignInPolicy, left: &Enrolled) -> bool {
     let email = policy.password && left.password && left.accepts_email(policy);
-    !policy.needs_second_factor() || passkey || email
+    !policy.needs_second_factor() || left.can_prove_second_factor(policy) || email
 }

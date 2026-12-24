@@ -36,6 +36,11 @@ impl Limits {
 
     /// A keyed hash, as hex.
     pub(super) fn hash(&self, what: &str, whose: &[&str]) -> String {
+        RawHex(&self.sign(what, whose)).to_string()
+    }
+
+    /// A keyed hash.
+    pub(super) fn sign(&self, what: &str, whose: &[&str]) -> [u8; 32] {
         let lengths: Vec<[u8; 8]> = std::iter::once(&what)
             .chain(whose)
             .map(|part| (part.len() as u64).to_be_bytes())
@@ -46,7 +51,7 @@ impl Limits {
             .zip(&lengths)
             .flat_map(|(part, length)| [length.as_slice(), part.as_bytes()])
             .collect();
-        RawHex(&self.secret.sign(&parts)).to_string()
+        self.secret.sign(&parts)
     }
 
     /// Take one place in each count, in the order given. The first that is full

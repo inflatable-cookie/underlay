@@ -686,6 +686,55 @@ Then, in one release:
 
 A support reset of someone's second factor is still your own code.
 
+## Unreleased: passkeys
+
+Additive. Removing a passkey needs auth migration `0006`, because it moves the passkey to
+`auth.removed_credential`. `Accounts` adds, renames and removes passkeys, signs people in
+with them, and uses them to confirm an action or raise a session, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-passkeys). The
+`accounts` feature now includes `webauthn-danger-state`.
+
+First, teach your web apps to ask for a proof for `passkey_remove`, which names the passkey,
+and for `passkey_add` when the sign-in is more than 15 minutes old.
+
+Then, in one release:
+
+1. Build `Accounts` with `with_passkeys`, and the same RP ID as before: another one makes
+   every passkey useless. List every site that shares it with
+   `with_additional_rp_origins`. `with_mailer` is needed too. Its secret also makes the
+   decoys, so keep it the same in every process and over time.
+2. Pass the request's `Origin` header in `Caller::origin`, unchanged. Without it every start
+   is `auth.forbidden`.
+3. Check what you store. `secret_encrypted` holds a `StoredPasskey` as JSON, and `metadata`
+   the `CredentialMetadata::Passkey` that goes with it. Convert anything else in the same
+   release. The user handle must be the account's ID, as `start_passkey_registration` sets
+   it.
+4. Replace your own code, and delete its challenges with it:
+
+   | You have | Call |
+   | --- | --- |
+   | Sign-in, with an address or the browser's picker | `passkey_start`, `passkey_finish` |
+   | Adding when signed in | `add_passkey_start`, `add_passkey_finish` |
+   | Adding after `NeedsFactorSetup` | `add_passkey_at_sign_in_start`, `add_passkey_at_sign_in_finish` |
+   | Confirming an action | `prove_by_passkey_start`, `prove_by_passkey_finish` in place of `give_proof` |
+   | Opening an area | `raise_by_passkey_start`, `raise_by_passkey_finish` |
+   | Renaming, removing | `rename_passkey`, `remove_passkey` |
+
+   Send `options` to the browser with the challenge ID, and the ID back with its answer. Any
+   answer uses the challenge up, so start again after a refusal. Finishing an add gives new
+   tokens unless it returns `FactorAdded::Kept`.
+5. Remove your own messages about added and removed passkeys.
+6. To accept only passkeys that work without an address, set
+   `with_discoverable_passkeys_required(true)`. Those already added keep working.
+
+Sign-ins started from one IP are limited to `guesses_per_ip` an hour, in a count of their
+own. A page that offers autofill starts one each time it opens, so raise it where many
+people share an IP.
+
+The `webauthn` module now returns `auth.passkey_counter_regression` when a counter goes
+back. Before, its finish calls returned `auth.passkey_authentication_failed`. Handle both if
+you still call it yourself.
+
 ## Upgrading to 0.21.5
 
 Additive. Pin `rust-v0.21.5` and `ts-v0.21.5` together.

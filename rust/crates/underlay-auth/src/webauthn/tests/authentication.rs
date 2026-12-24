@@ -250,3 +250,22 @@ fn additional_origin_reaches_signature_verification_but_unlisted_origin_is_rejec
         }
     }
 }
+
+#[cfg(feature = "webauthn-danger-state")]
+#[test]
+fn a_counter_that_goes_back_has_its_own_refusal() {
+    let service = service();
+    let mut fixture = fixture();
+    let (_, state) = service.start_passkey_authentication(Vec::new()).unwrap();
+    let mut state = serde_json::to_value(state).unwrap();
+    state["ast"]["challenge"] = fixture["challenge"].clone();
+    let state: DiscoverableAuthentication = serde_json::from_value(state).unwrap();
+    let answer = serde_json::from_value(fixture["assertion"].clone()).unwrap();
+    // The answer says 2.
+    fixture["passkey"]["cred"]["counter"] = 3.into();
+    let passkey = serde_json::from_value(fixture["passkey"].clone()).unwrap();
+    assert!(matches!(
+        service.finish_discoverable_authentication(&answer, &state, vec![passkey]),
+        Err(AuthError::PassKeyCounterRegression)
+    ));
+}

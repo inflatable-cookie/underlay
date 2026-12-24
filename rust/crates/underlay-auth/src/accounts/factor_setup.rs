@@ -263,9 +263,10 @@ impl<P: AccountProduct> Accounts<P> {
     /// Lock the account, and refuse unless a second factor may be added in this session.
     ///
     /// [`start_authenticator`](Self::start_authenticator) does all this for an
-    /// authenticator. Until Underlay adds passkeys itself, the product's own code calls
-    /// this first in a transaction from [`begin`](Self::begin), stores the passkey in
-    /// it, and finishes with [`second_factor_added`](Self::second_factor_added).
+    /// authenticator, and [`add_passkey_start`](Self::add_passkey_start) for a passkey. A
+    /// product that still stores one itself calls this first in a transaction from
+    /// [`begin`](Self::begin), stores it in that, and finishes with
+    /// [`second_factor_added`](Self::second_factor_added).
     ///
     /// The address must be verified, and the sign-in at most 15 minutes old, unless an
     /// action proof for `passkey_add` or `authenticator_add` comes with it. Once there is

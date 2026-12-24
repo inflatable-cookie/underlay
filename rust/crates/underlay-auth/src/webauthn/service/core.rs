@@ -101,7 +101,7 @@ impl WebAuthnService {
             .map_err(|err| {
                 tracing::warn!(error = ?err, "webauthn finish passkey authentication failed");
                 match err {
-                    WebauthnError::CredentialCounterUpdateFailure => {
+                    WebauthnError::CredentialPossibleCompromise => {
                         WebAuthnError::CounterRegression.into()
                     }
                     _ => WebAuthnError::AuthenticationFailed.into(),
@@ -125,7 +125,7 @@ impl WebAuthnService {
             .map_err(|err| {
                 tracing::warn!(error = ?err, "webauthn finish discoverable authentication failed");
                 match err {
-                    WebauthnError::CredentialCounterUpdateFailure => {
+                    WebauthnError::CredentialPossibleCompromise => {
                         WebAuthnError::CounterRegression.into()
                     }
                     _ => WebAuthnError::AuthenticationFailed.into(),

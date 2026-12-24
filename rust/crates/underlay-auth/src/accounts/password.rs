@@ -345,8 +345,13 @@ impl<P: AccountProduct> Accounts<P> {
                     kept: Kept::default(),
                     expires_at: None,
                 };
-                self.insert_challenge(&mut tx, Owner::Browser(caller), &locked, &challenge)
-                    .await?;
+                self.insert_challenge(
+                    &mut tx,
+                    Owner::Browser(caller),
+                    locked.version(),
+                    &challenge,
+                )
+                .await?;
                 match next {
                     Next::Authenticator { or_email } => Accepted::Waiting(PendingLogin {
                         login_state_id: id,

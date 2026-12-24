@@ -1,14 +1,15 @@
 //! Whole sign-in and account flows, built in steps.
 //!
-//! These are steps 1 to 6 of the build steps in
+//! These are steps 1 to 7 of the build steps in
 //! `docs/knowledge/contracts/030-auth-and-session-systems.md`: the stored
 //! shapes (migrations `0004` to `0006`), [`check_schema`] for start-up, [`security_changed`],
 //! sessions, emailed codes with the action proofs they earn, email entry, password
-//! sign-in with its second step, and authenticators. [`Accounts`] starts, refreshes,
+//! sign-in with its second step, authenticators, and passkeys. [`Accounts`] starts, refreshes,
 //! raises, checks, lists and ends sessions. With a mailer it also sends and checks codes,
 //! signs people in with them or with a password, and creates accounts for new addresses.
-//! With a key it sets up, checks and turns off authenticators. The flows that check the
-//! other proofs follow. Until they do, the product checks them and states each as
+//! With a key it sets up, checks and turns off authenticators, and with a
+//! [`WebAuthnService`](crate::webauthn::WebAuthnService) it adds, checks and removes
+//! passkeys. The flows that check the other proofs follow. Until they do, the product checks them and states each as
 //! [`SignInProofs`], [`RaiseProof`] or [`StatedProof`].
 
 mod action_proofs;
@@ -23,6 +24,8 @@ mod factor_setup;
 mod limits;
 mod live;
 mod mailer;
+mod passkey_setup;
+mod passkeys;
 mod password;
 mod policy;
 mod product;
@@ -47,6 +50,8 @@ pub use codes::{claim_code, CheckedCode, CodeSent, Delivery};
 pub use ending::{settle_ended_sessions, EndedSession, SessionSummary};
 pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor};
 pub use mailer::{AccountMailer, AccountMessage, MailError, MessageContent, SecretCode};
+pub use passkey_setup::{PasskeyAdded, PasskeyCreation};
+pub use passkeys::PasskeyChallenge;
 pub use policy::{check_policies, PolicyCheckError, PolicyProblem};
 pub use product::AccountProduct;
 pub use proofs::{
@@ -120,3 +125,7 @@ mod removed_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/authenticator_tests.rs"]
 mod authenticator_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/passkey_tests.rs"]
+mod passkey_tests;
