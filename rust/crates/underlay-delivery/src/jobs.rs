@@ -293,7 +293,7 @@ impl Delivery {
         Ok(())
     }
 
-    /// Go on with each group that has something due and no job.
+    /// Go on with each group that has something due or not queued yet, and no job.
     async fn wake_groups(&self) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
         let Some(paused) = self.may_send(&mut tx, MessageKind::Optional).await? else {
@@ -303,8 +303,8 @@ impl Delivery {
             "SELECT id FROM delivery.message_group g
              WHERE EXISTS (
                  SELECT FROM delivery.message m
-                 WHERE m.group_id = g.id AND m.status = 'queued'
-                     AND coalesce(m.not_before <= clock_timestamp(), TRUE))
+                 WHERE m.group_id = g.id AND (m.status = 'listed' OR (m.status = 'queued'
+                     AND coalesce(m.not_before <= clock_timestamp(), TRUE))))
              ORDER BY random() LIMIT $1",
         )
         .bind(if paused { 1 } else { SWEEP_ROWS })

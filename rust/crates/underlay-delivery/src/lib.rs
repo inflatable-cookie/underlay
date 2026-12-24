@@ -1,13 +1,13 @@
 //! Mail that is sent once and never after a stop: queueing, campaigns, automations,
 //! in-app messages, codes, provider events, consent, unsubscribe and click links, erasure and export.
 //!
-//! Applications copy [`DELIVERY_TABLES_SQL`] into their own migrations and call
-//! [`Delivery::start`] before any worker runs. It checks the schema, the three
+//! Applications copy [`DELIVERY_TABLES_SQL`] and [`DELIVERY_LIST_SQL`] into their own
+//! migrations and call [`Delivery::start`] before any worker runs. It checks the schema, the three
 //! secrets behind every stored hash ([`HashKeys`]) and the product's purposes.
 //!
 //! [`Delivery::queue`] adds a service email to the caller's own transaction, and
-//! [`Delivery::send_code`] sends a code from memory. [`Delivery::queue_group`] queues a
-//! campaign, part by part, and [`Delivery::cancel_group`] stops it.
+//! [`Delivery::send_code`] sends a code from memory. [`Delivery::queue_group`] takes
+//! a campaign's whole audience, and [`Delivery::cancel_group`] stops it.
 //! [`Delivery::queue_optional`] queues one optional email, for an automation, and
 //! [`Delivery::queue_in_app`] a message to show in the app. The product's
 //! [`check`](DeliveryProduct::check) can give either [`QuietHours`] and a [`Throttle`].
@@ -60,7 +60,7 @@ pub use erasure::{EraseKind, ErasureReceipt, Subject, SubjectAddress, TableRecei
 pub use error::{DatabaseError, DeliveryError, DeliveryResult};
 pub use events::EventResult;
 pub use export::{ExportedRow, FoundBy, SubjectExport};
-pub use groups::{GroupCounts, GroupQueued, OptionalMessage};
+pub use groups::{GroupCounts, GroupMessage, GroupQueued, LeftOut, OptionalMessage};
 pub use in_app::{InAppMessage, ShownInApp};
 pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProblem, KeyedHash};
 pub use limits::{QuietHours, Throttle};
@@ -70,7 +70,7 @@ pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
 pub use recover::{RecoveredStops, UnreadStops};
 pub use restore::RestoreRelease;
-pub use schema::{check_schema, SchemaCheckError, DELIVERY_TABLES_SQL};
+pub use schema::{check_schema, SchemaCheckError, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL};
 pub use stops::{AddressProof, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner};
 pub use underlay_db::RestoreNumber;
 pub use underlay_email::{EventKind, MessageKind};

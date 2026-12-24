@@ -18,7 +18,7 @@ use super::{held, settings};
 use crate::keys::stored_row;
 use crate::{
     check_keys, check_schema, HashKey, HashKeys, KeyCheckError, KeyUse, SchemaCheckError,
-    DELIVERY_TABLES_SQL,
+    DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL,
 };
 
 /// The migrations a product already has from the previous build.
@@ -59,7 +59,7 @@ pub(super) async fn database(files: &[&'static str]) -> TestDatabase {
 }
 
 pub(super) async fn delivery_database() -> TestDatabase {
-    database(&[DELIVERY_TABLES_SQL]).await
+    database(&[DELIVERY_TABLES_SQL, DELIVERY_LIST_SQL]).await
 }
 
 async fn run(pool: &PgPool, sql: &'static str) {
@@ -159,6 +159,7 @@ async fn the_migration_builds_the_expected_schema_from_empty_and_may_run_twice()
     assert_eq!(before.len(), include_str!("../schema.txt").lines().count());
 
     run(db.pool(), DELIVERY_TABLES_SQL).await;
+    run(db.pool(), DELIVERY_LIST_SQL).await;
     let built = catalog(db.pool()).await;
     let mut expected: Vec<_> = include_str!("../schema.txt").lines().collect();
     expected.sort_unstable();
@@ -167,6 +168,7 @@ async fn the_migration_builds_the_expected_schema_from_empty_and_may_run_twice()
 
     seed(db.pool()).await;
     run(db.pool(), DELIVERY_TABLES_SQL).await;
+    run(db.pool(), DELIVERY_LIST_SQL).await;
     assert_eq!(catalog(db.pool()).await, built);
     let keys: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.hash_key")
         .fetch_one(db.pool())
@@ -224,7 +226,10 @@ async fn the_migration_leaves_existing_data_and_the_previous_build_alone() {
         .unwrap();
 
     let before = everything_else(db.pool()).await;
-    let next: Vec<_> = PREVIOUS.into_iter().chain([DELIVERY_TABLES_SQL]).collect();
+    let next: Vec<_> = PREVIOUS
+        .into_iter()
+        .chain([DELIVERY_TABLES_SQL, DELIVERY_LIST_SQL])
+        .collect();
     migrator(&next).run(db.pool()).await.unwrap();
     assert_eq!(everything_else(db.pool()).await, before);
     assert_eq!(missing(db.pool()).await, Vec::<String>::new());

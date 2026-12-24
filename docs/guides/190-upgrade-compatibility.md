@@ -38,8 +38,10 @@ work on Nightfire 1.0.
 
 Start with an empty database. Copy
 [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql)
-into your migrations and apply the `underlay-jobs` migrations. The original delivery
-migration was edited before release. If you applied an earlier unreleased copy, replace it
+and
+[`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql)
+into your migrations and apply the `underlay-jobs` migrations. The original `0001`
+was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
 
 1. Start `MailStreams` with `must_be_test` outside production, or `not_checked` for a local
@@ -117,26 +119,35 @@ choices before sending optional mail. A yes for someone who was deleted is refus
 
 ### Campaigns
 
-Give `MailStreams::start` an optional stream, and set `SendSettings::unsubscribe`. There is
-no new migration. `DeliveryProduct::render` takes a second argument, `links`.
+Give `MailStreams::start` an optional stream, and set `SendSettings::unsubscribe`. Apply
+`0002_allow_unusable_entries.sql`, and update every worker before you hand over a campaign.
+`DeliveryProduct::render` takes a second argument, `links`.
 
 1. Put `links.unsubscribe()` in the text and the HTML of every optional template. Without it
    the message is not sent.
-2. Freeze the audience. Call `queue_group` with the campaign's ID for up to 200 people at a
-   time, before any other delivery call in the transaction that marks them as queued. Pass the time the campaign started, and
-   the same time in every part. Repeating a part is safe. On `GroupCancelled`, stop.
+2. Choose the audience and call `queue_group` once, with the campaign's ID, a `GroupMessage`
+   and everyone, in the transaction that marks the campaign as started. Tens of thousands are
+   fine. Make it the last step and the only delivery call there, and commit at once: a
+   deletion waits until you do, though a code does not. Underlay keeps the list and queues
+   it, so after the commit you need nothing more. Repeating it is safe and adds nobody. On
+   `GroupCancelled`, stop.
 3. In `check`, answer with an address the person has proved, or skip. Consent and stops are
    checked for you just before each message goes.
 4. Call `cancel_group` to stop it. A message being sent at that moment may still arrive.
-5. Show `group_counts`. `clicked` counts messages with a link opened by anyone, mail scanners
-   included. Do not call it people.
+5. Show `group_counts`. `Listed` have not been queued yet, and `because` counts by reason.
+   `clicked` counts messages with a link opened by anyone, mail scanners included. Do not
+   call it people. `group_left_out` lists those who will not get it or may not have, 200 at a
+   time.
 6. To count clicks, make one more secret of at least 32 random bytes and set
    `SendSettings::clicks`. Use `links.click(url)` in templates, and serve the address with
    `follow_click` (feature `axum`) and no sign-in. Never track a link that signs someone in.
    Keep tokens out of logs. To change the secret, first give every process the new one in
    `also_reading`. Then make it the current one, and keep the old one in `also_reading`
    until its links have ended.
-7. Delete your campaign sender and its claims for each person. Audiences, approval, templates
+7. Delete your campaign sender and its claims for each person. If you stored the frozen
+   audience yourself, let any campaign you have started finish, then delete that table, the
+   job that hands it over in parts, its progress and retry marks, and its place in your
+   deletion, export, retention and restore steps. Choosing the audience, approval, templates
    and screens stay yours.
 
 A campaign is sent one message at a time and gives way to receipts. If the provider takes

@@ -10,7 +10,7 @@ use sqlx::{PgConnection, PgPool};
 use underlay_delivery::{
     Channel, Check, Delivery, DeliveryError, DeliveryProduct, DeliveryResult, HashKey, HashKeys,
     KeyUse, MessageLinks, MessageRef, Purpose, PurposeList, PurposeShape, Recipient, RestoreNumber,
-    SendSettings, ServiceMessage, Subject, Template, DELIVERY_TABLES_SQL,
+    SendSettings, ServiceMessage, Subject, Template, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL,
 };
 use underlay_email::{
     AccountCheck, EmailAddress, EmailContent, MailStream, MailStreams, NoopAdapter,
@@ -54,10 +54,9 @@ fn address(person: Uuid) -> EmailAddress {
 
 impl Post {
     async fn open(pool: &PgPool) -> Self {
-        sqlx::raw_sql(DELIVERY_TABLES_SQL)
-            .execute(pool)
-            .await
-            .unwrap();
+        for sql in [DELIVERY_TABLES_SQL, DELIVERY_LIST_SQL] {
+            sqlx::raw_sql(sql).execute(pool).await.unwrap();
+        }
         // Which call of the hook each message came from, if any.
         sqlx::raw_sql("CREATE TABLE product.sent (message UUID PRIMARY KEY, told BIGINT UNIQUE)")
             .execute(pool)

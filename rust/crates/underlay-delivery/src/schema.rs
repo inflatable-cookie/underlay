@@ -8,6 +8,10 @@ use thiserror::Error;
 /// Copy it into the application's migration folder. It may run twice.
 pub const DELIVERY_TABLES_SQL: &str = include_str!("../migrations/0001_create_delivery_tables.sql");
 
+/// Migration 0002: a campaign's list may count a contact with an unusable address. Copy it
+/// too.
+pub const DELIVERY_LIST_SQL: &str = include_str!("../migrations/0002_allow_unusable_entries.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 const EXPECTED: &str = include_str!("schema.txt");

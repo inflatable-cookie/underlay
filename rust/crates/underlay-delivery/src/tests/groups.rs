@@ -19,21 +19,21 @@ use super::product::{
 use super::send::{clear, code, not_ready, receipt, refused, try_later, unknown};
 use super::stops::suppress;
 use crate::{
-    CodeOutcome, Delivery, DeliveryError, DeliveryResult, GroupCounts, GroupQueued, MessageKind,
-    MessageStatus, OptionalMessage, Recipient, Stop, StopOwner, Subject, SuppressionSource,
+    CodeOutcome, Delivery, DeliveryError, DeliveryResult, GroupCounts, GroupMessage, GroupQueued,
+    LeftOut, MessageKind, MessageStatus, Recipient, Stop, StopOwner, Subject, SuppressionSource,
     Template,
 };
 
-const NEWS: &str = "newsletter";
+pub(super) const NEWS: &str = "newsletter";
 const ANNS: &str = "ann@example.com";
-const GROUP: Uuid = Uuid::from_u128(0x90);
+pub(super) const GROUP: Uuid = Uuid::from_u128(0x90);
 
-fn news_with(who: Recipient, inputs: Value) -> OptionalMessage {
-    OptionalMessage::new(NEWS, who, Utc::now(), Template::new("receipt", "1", inputs))
+pub(super) fn news_with(inputs: Value) -> GroupMessage {
+    GroupMessage::new(NEWS, Utc::now(), Template::new("receipt", "1", inputs))
 }
 
-fn news(who: Recipient) -> OptionalMessage {
-    news_with(who, json!({}))
+pub(super) fn news() -> GroupMessage {
+    news_with(json!({}))
 }
 
 fn ann() -> Recipient {
@@ -51,28 +51,36 @@ async fn readers(bench: &Bench, count: usize) -> Vec<Recipient> {
     all
 }
 
-async fn queue_by(
+pub(super) async fn queue_by(
     bench: &Bench,
     delivery: &Delivery,
     group: Uuid,
-    messages: &[OptionalMessage],
+    message: &GroupMessage,
+    who: &[Recipient],
 ) -> DeliveryResult<GroupQueued> {
-    committed!(bench, |conn| delivery.queue_group(conn, group, messages))
+    committed!(bench, |conn| delivery
+        .queue_group(conn, group, message, who))
 }
 
-async fn queue(bench: &Bench, who: &[Recipient]) -> GroupQueued {
-    let messages: Vec<_> = who.iter().cloned().map(news).collect();
-    queue_by(bench, &bench.delivery, GROUP, &messages)
+pub(super) async fn queue(bench: &Bench, who: &[Recipient]) -> GroupQueued {
+    queue_by(bench, &bench.delivery, GROUP, &news(), who)
         .await
         .unwrap()
 }
 
-async fn cancel(bench: &Bench) -> u64 {
+pub(super) async fn cancel(bench: &Bench) -> u64 {
     committed!(bench, |conn| bench.delivery.cancel_group(conn, GROUP)).unwrap()
 }
 
-async fn counts(bench: &Bench) -> GroupCounts {
+pub(super) async fn counts(bench: &Bench) -> GroupCounts {
     committed!(bench, |conn| bench.delivery.group_counts(conn, GROUP)).unwrap()
+}
+
+pub(super) async fn left_out(bench: &Bench, after: Option<Uuid>) -> Vec<LeftOut> {
+    committed!(bench, |conn| bench
+        .delivery
+        .group_left_out(conn, GROUP, after))
+    .unwrap()
 }
 
 /// The status and reason of the only message.
@@ -84,7 +92,7 @@ async fn only(bench: &Bench) -> (String, Option<String>) {
 }
 
 /// Everyone the provider was called for, in order.
-fn called(bench: &Bench) -> Vec<String> {
+pub(super) fn called(bench: &Bench) -> Vec<String> {
     let calls = bench.provider.calls.lock().unwrap();
     calls.iter().map(|(_, to, _)| to.clone()).collect()
 }
@@ -102,7 +110,7 @@ async fn until_sent(bench: &Bench, count: usize) {
     }
 }
 
-async fn sweep(bench: &Bench) {
+pub(super) async fn sweep(bench: &Bench) {
     bench.later().await;
     bench.delivery.sweep().await.unwrap();
     bench.work().await;
@@ -119,29 +127,28 @@ async fn each_person_gets_a_campaign_once_however_often_anything_is_repeated() {
     let mut who = readers(&bench, 11).await;
     who.push(ann());
 
-    let messages: Vec<_> = who.iter().cloned().map(news).collect();
     let mut tx = bench.pool().begin().await.unwrap();
-    let part = bench.delivery.queue_group(&mut tx, GROUP, &messages).await;
-    assert_eq!(part.unwrap().queued, 12);
+    let message = news();
+    let saved = bench.delivery.queue_group(&mut tx, GROUP, &message, &who);
+    assert_eq!(saved.await.unwrap().queued, 12);
     tx.rollback().await.unwrap();
     assert_eq!(bench.count("delivery.message").await, 0);
     assert_eq!(bench.count("platform.job").await, 0);
 
-    // Two processes queue parts that overlap, at once. One part names someone twice,
-    // with another address, spelling and content.
+    // Two processes hand over the list at once. It names two people twice, with another
+    // address and spelling.
     let other = bench.process(0).await;
-    let twice = [
-        news_with(Recipient::person(ANN, Some(address(ANNS))), json!({"n": 2})),
-        news(Recipient::contact(address("READER1@EXAMPLE.com"))),
-    ];
-    let second: Vec<_> = messages[4..].iter().chain(&twice).cloned().collect();
+    let mut twice = who.clone();
+    twice.push(Recipient::person(ANN, Some(address(ANNS))));
+    twice.push(Recipient::contact(address("READER1@EXAMPLE.com")));
+    let message = news();
     let (one, two) = tokio::join!(
-        queue_by(&bench, &bench.delivery, GROUP, &messages[..8]),
-        queue_by(&bench, &other, GROUP, &second),
+        queue_by(&bench, &bench.delivery, GROUP, &message, &twice),
+        queue_by(&bench, &other, GROUP, &message, &twice),
     );
     let (one, two) = (one.unwrap(), two.unwrap());
     assert_eq!(one.queued + two.queued, 12);
-    assert_eq!(one.repeated + two.repeated, 6);
+    assert_eq!(one.repeated + two.repeated, 16);
     assert_eq!(bench.count("delivery.message").await, 12);
     assert_eq!(bench.count(JOBS).await, 1, "one job for the whole group");
     let alone = "platform.job WHERE priority < 0
@@ -185,9 +192,8 @@ async fn each_person_gets_a_campaign_once_however_often_anything_is_repeated() {
     assert_eq!(bench.status(*id).await, "sent");
 
     // Another campaign is another message, and she is left out of it.
-    let next: Vec<_> = who.iter().cloned().map(news).collect();
     let group = Uuid::from_u128(0x91);
-    let queued = queue_by(&bench, &bench.delivery, group, &next).await;
+    let queued = queue_by(&bench, &bench.delivery, group, &news(), &who).await;
     assert_eq!(queued.unwrap().queued, 12);
     bench.work().await;
     assert_eq!(bench.provider.sent(), 23);
@@ -290,7 +296,7 @@ async fn nobody_gets_a_campaign_without_a_yes_or_after_a_no() {
             "another purpose" => agreed(&bench, Some(ANN), to, "offers", None).await,
             _ => agreed(&bench, Some(ANN), to, NEWS, None).await,
         }
-        // They were in the audience when it was queued.
+        // They were in the audience when it was frozen.
         assert_eq!(queue(&bench, &[ann()]).await.queued, 1);
         match which {
             "only a no" => {
@@ -326,9 +332,10 @@ async fn nobody_gets_a_campaign_without_a_yes_or_after_a_no() {
             bench.run(FORGET_CONSENT).await;
             // Deleted before it was queued, too.
             let group = Uuid::from_u128(0x92);
-            let queued = queue_by(&bench, &bench.delivery, group, &[news(ann())]).await;
+            let queued = queue_by(&bench, &bench.delivery, group, &news(), &[ann()]).await;
             let queued = queued.unwrap();
             assert_eq!((queued.queued, queued.erased), (0, 1));
+            clear(&bench).await;
             bench
                 .run("DELETE FROM delivery.erasure_kind; DELETE FROM delivery.erasure")
                 .await;
@@ -389,26 +396,26 @@ async fn a_no_or_a_cancel_that_meets_a_campaign_is_never_followed_by_a_send() {
         assert_eq!(status, expected, "round {round}, {before} before");
     }
 
-    // One more is being queued and others are being sent while it is cancelled.
+    // A list is being saved, queued and sent while it is cancelled.
     for round in 0..8_u64 {
         clear(&bench).await;
         bench.run(FORGET_CONSENT).await;
         let who = readers(&bench, 6).await;
-        queue(&bench, &who[..3]).await;
-        let late: Vec<_> = who[3..].iter().cloned().map(news).collect();
+        let message = news();
         let stop = async {
             tokio::time::sleep(Duration::from_millis(round * 2)).await;
             cancel(&bench).await
         };
-        let (_, queued, _) = tokio::join!(
-            bench.work(),
-            queue_by(&bench, &bench.delivery, GROUP, &late),
-            stop,
-        );
+        let save = async {
+            let queued = queue_by(&bench, &bench.delivery, GROUP, &message, &who).await;
+            bench.work().await;
+            queued
+        };
+        let (queued, _) = tokio::join!(save, stop);
         if let Err(error) = queued {
             assert!(matches!(error, DeliveryError::GroupCancelled));
         }
-        let waiting = "delivery.message WHERE status IN ('queued', 'sending')";
+        let waiting = "delivery.message WHERE status IN ('listed', 'queued', 'sending')";
         assert_eq!(bench.count(waiting).await, 0, "round {round}");
         let sent = bench.provider.sent();
         sweep(&bench).await;
@@ -424,21 +431,20 @@ async fn cancelling_stops_everything_that_is_not_being_sent() {
     let bench = bench().await;
     let who = readers(&bench, 6).await;
 
-    // Between two parts, while the second is being queued.
-    queue(&bench, &who[..3]).await;
+    // While the list is being saved.
+    let message = news();
     let mut tx = bench.pool().begin().await.unwrap();
-    let part = [news(who[3].clone())];
-    let queued = bench.delivery.queue_group(&mut tx, GROUP, &part).await;
-    assert_eq!(queued.unwrap().queued, 1);
+    let saved = bench
+        .delivery
+        .queue_group(&mut tx, GROUP, &message, &who[..4]);
+    assert_eq!(saved.await.unwrap().queued, 4);
     let commit = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
         tx.commit().await.unwrap();
     };
     let (count, ()) = tokio::join!(cancel(&bench), commit);
-    assert_eq!(count, 4, "it waits for the part, and ends that too");
-    let late = queue_by(&bench, &bench.delivery, GROUP, &[news(who[4].clone())]).await;
-    assert_eq!(late.unwrap_err().code(), "delivery.group_cancelled");
-    let again = queue_by(&bench, &bench.delivery, GROUP, &[news(who[0].clone())]).await;
+    assert_eq!(count, 4, "it waits for the list, and ends it");
+    let again = queue_by(&bench, &bench.delivery, GROUP, &message, &who).await;
     assert_eq!(again.unwrap_err().code(), "delivery.group_cancelled");
     bench.work().await;
     sweep(&bench).await;
@@ -456,7 +462,7 @@ async fn cancelling_stops_everything_that_is_not_being_sent() {
     // Before anything was queued.
     clear(&bench).await;
     assert_eq!(cancel(&bench).await, 0);
-    let early = queue_by(&bench, &bench.delivery, GROUP, &[news(who[0].clone())]).await;
+    let early = queue_by(&bench, &bench.delivery, GROUP, &message, &who).await;
     assert_eq!(early.unwrap_err().code(), "delivery.group_cancelled");
 
     // During a call, however it ends.
@@ -620,18 +626,12 @@ async fn a_campaign_lets_a_receipt_go_first_and_slows_down_when_asked() {
 async fn a_message_nobody_can_send_keeps_no_other_back_and_starts_no_busy_loop() {
     let bench = bench().await;
     let who = readers(&bench, 6).await;
-    let messages: Vec<_> = who
-        .iter()
-        .cloned()
-        .enumerate()
-        .map(|(number, who)| match number {
-            0 | 1 => news_with(who, json!({ "broken": true })),
-            // One body lacks the unsubscribe link.
-            2 | 3 => news_with(who, json!({ "no_link": true })),
-            _ => news(who),
-        })
-        .collect();
-    queue_by(&bench, &bench.delivery, GROUP, &messages)
+    let message = news_with(json!({
+        "broken": ["reader0@example.com", "reader1@example.com"],
+        // One body lacks the unsubscribe link.
+        "no_link": ["reader2@example.com", "reader3@example.com"],
+    }));
+    queue_by(&bench, &bench.delivery, GROUP, &message, &who)
         .await
         .unwrap();
     let started = Instant::now();
@@ -658,12 +658,11 @@ async fn a_message_nobody_can_send_keeps_no_other_back_and_starts_no_busy_loop()
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_part_that_cannot_be_sent_is_refused_whole() {
+async fn a_list_that_cannot_be_sent_is_refused_whole() {
     let bench = bench().await;
     agreed(&bench, Some(ANN), ANNS, NEWS, None).await;
     let template = || Template::new("receipt", "1", json!({}));
-    let made =
-        |purpose: &str, at: DateTime<Utc>| OptionalMessage::new(purpose, ann(), at, template());
+    let made = |purpose: &str, at: DateTime<Utc>| GroupMessage::new(purpose, at, template());
     let now = Utc::now();
     let lost = Template::new("lost", "1", json!({}));
     for (bad, code) in [
@@ -672,17 +671,13 @@ async fn a_part_that_cannot_be_sent_is_refused_whole() {
         (made(NEWS, now - TimeDelta::days(31)), "delivery.expired"),
         (made(NEWS, now).until(now), "delivery.expired"),
         (
-            OptionalMessage::new(NEWS, ann(), now, lost),
+            GroupMessage::new(NEWS, now, lost),
             "delivery.template_unknown",
         ),
     ] {
-        let good = news(Recipient::contact(address("reader@example.com")));
-        let error = queue_by(&bench, &bench.delivery, GROUP, &[good, bad]).await;
+        let error = queue_by(&bench, &bench.delivery, GROUP, &bad, &[ann()]).await;
         assert_eq!(error.unwrap_err().code(), code);
     }
-    let many = vec![news(ann()); 201];
-    let error = queue_by(&bench, &bench.delivery, GROUP, &many).await;
-    assert_eq!(error.unwrap_err().code(), "delivery.too_many_recipients");
     assert_eq!(bench.count("delivery.message").await, 0);
     assert_eq!(bench.count("delivery.message_group").await, 0);
 
@@ -691,32 +686,45 @@ async fn a_part_that_cannot_be_sent_is_refused_whole() {
     how.unsubscribe = None;
     let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
     let bare = started_with(bench.pool(), held(None), acme, provider, how).await;
-    let error = queue_by(&bench, &bare.unwrap(), GROUP, &[news(ann())]).await;
+    let error = queue_by(&bench, &bare.unwrap(), GROUP, &news(), &[ann()]).await;
     let code = error.unwrap_err().code();
     assert_eq!(code, "delivery.no_unsubscribe_settings");
     let from = address("mail@acme.example");
     let service = MailStream::new(bench.provider.clone(), from, AccountCheck::NotChecked);
     let mut one = bench.delivery.clone();
     one.streams = MailStreams::start(service, None).await.unwrap().streams;
-    let error = queue_by(&bench, &one, GROUP, &[news(ann())]).await;
+    let error = queue_by(&bench, &one, GROUP, &news(), &[ann()]).await;
     assert_eq!(error.unwrap_err().code(), "delivery.no_stream");
 
     // One unusable address is counted and keeps nobody else out.
     let mut unusable = address("reader@example.com");
     unusable.email = "reader@".into();
-    let part = [news(Recipient::contact(unusable)), news(ann())];
-    let queued = queue_by(&bench, &bench.delivery, GROUP, &part).await;
-    let queued = queued.unwrap();
-    assert_eq!((queued.queued, queued.unusable), (1, 1));
+    let who = [
+        Recipient::contact(unusable.clone()),
+        Recipient::person(BO, Some(unusable)),
+        ann(),
+    ];
+    let queued = queue(&bench, &who).await;
+    assert_eq!((queued.queued, queued.unusable), (1, 2));
+    let all = counts(&bench).await;
+    let skipped = all.because(MessageStatus::Skipped, "address_unusable");
+    assert_eq!((skipped, all.total()), (2, 3));
+    let kept = "delivery.message WHERE address IS NOT NULL OR address_hash IS NOT NULL";
+    assert_eq!(bench.count(kept).await, 0, "no deletion could find it");
+    let mut out: Vec<_> = left_out(&bench, None).await;
+    out.sort_by_key(|entry| entry.person_id);
+    let who: Vec<_> = out.iter().map(|entry| entry.person_id).collect();
+    assert_eq!(who, [None, Some(BO)]);
 
     // It ends after 72 hours, and after 14 days whatever is asked.
-    let far = news(Recipient::person(BO, None)).until(now + TimeDelta::days(60));
-    queue_by(&bench, &bench.delivery, GROUP, &[far])
+    let far = news().until(now + TimeDelta::days(60));
+    let group = Uuid::from_u128(0x92);
+    queue_by(&bench, &bench.delivery, group, &far, &[ann()])
         .await
         .unwrap();
     let ends: Vec<f64> = sqlx::query_scalar(
         "SELECT extract(epoch FROM expires_at - created_at)::float8 / 3600 FROM delivery.message
-         ORDER BY 1",
+         WHERE status = 'listed' ORDER BY 1",
     )
     .fetch_all(bench.pool())
     .await
@@ -744,7 +752,7 @@ async fn a_restore_holds_a_campaign_and_repeats_none_of_it() {
     // Some may have gone before the restore, so cancelling cannot say that they did not.
     let ended = committed!(bench, |conn| restored.cancel_group(conn, GROUP)).unwrap();
     assert_eq!(ended, 0);
-    assert_eq!(counts(&bench).await.of(MessageStatus::Queued), 3);
+    assert_eq!(counts(&bench).await.of(MessageStatus::Listed), 3);
 
     let found = restored.recover_stops(started).await.unwrap();
     let kind = MessageKind::Optional;
@@ -757,14 +765,9 @@ async fn a_restore_holds_a_campaign_and_repeats_none_of_it() {
     assert_eq!((closed.closed, closed.finished), (3, true));
     assert_eq!(counts(&bench).await.of(MessageStatus::Unknown), 3);
     // The same campaign queued again, as if its rows had been lost.
-    let part = OptionalMessage::new(
-        NEWS,
-        who[0].clone(),
-        started,
-        Template::new("receipt", "1", json!({})),
-    );
+    let message = GroupMessage::new(NEWS, started, Template::new("receipt", "1", json!({})));
     let group = Uuid::from_u128(0x93);
-    let error = queue_by(&bench, &restored, group, &[part]).await;
+    let error = queue_by(&bench, &restored, group, &message, &who).await;
     assert_eq!(error.unwrap_err().code(), "delivery.expired");
     bench.work_as(&restored).await;
     assert_eq!(bench.provider.sent(), 0);
@@ -773,22 +776,25 @@ async fn a_restore_holds_a_campaign_and_repeats_none_of_it() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_part_that_waits_and_a_large_release_keep_no_code_waiting() {
+async fn a_list_that_waits_and_a_large_release_keep_no_code_waiting() {
     let bench = bench().await;
     agreed(&bench, Some(ANN), ANNS, NEWS, None).await;
     let who = readers(&bench, 1).await;
     let quick = Duration::from_secs(1);
 
-    // Another part of the group is not committed yet.
+    // The same list is being saved by another process, and is not committed yet.
+    let who = [who[0].clone(), ann()];
+    let message = news();
     let mut first = bench.pool().begin().await.unwrap();
-    let part = [news(who[0].clone())];
-    let queued = bench.delivery.queue_group(&mut first, GROUP, &part).await;
-    assert_eq!(queued.unwrap().queued, 1);
+    let saved = bench
+        .delivery
+        .queue_group(&mut first, GROUP, &message, &who);
+    assert_eq!(saved.await.unwrap().queued, 2);
     let second = tokio::spawn({
         let (delivery, pool) = (bench.delivery.clone(), bench.pool().clone());
         async move {
             let mut tx = pool.begin().await.unwrap();
-            let queued = delivery.queue_group(&mut tx, GROUP, &[news(ann())]).await;
+            let queued = delivery.queue_group(&mut tx, GROUP, &message, &who).await;
             tx.commit().await.unwrap();
             queued
         }
@@ -808,7 +814,7 @@ async fn a_part_that_waits_and_a_large_release_keep_no_code_waiting() {
     assert_eq!(sent.unwrap(), CodeOutcome::Accepted);
     assert!(started.elapsed() < quick, "{:?}", started.elapsed());
     first.commit().await.unwrap();
-    assert_eq!(second.await.unwrap().unwrap().queued, 1);
+    assert_eq!(second.await.unwrap().unwrap().repeated, 2);
 
     // A cancel that is not committed yet holds every message, and nobody's locks.
     let sent = bench.provider.sent();
@@ -876,6 +882,14 @@ async fn a_part_that_waits_and_a_large_release_keep_no_code_waiting() {
 
 #[test]
 fn nothing_about_a_group_prints_a_person() {
-    let message = news(Recipient::contact(address(ANNS)));
-    assert!(!format!("{message:?}").contains("ann@"));
+    let message = news_with(json!({ "to": ANNS }));
+    let out = LeftOut {
+        message_id: Uuid::nil(),
+        person_id: Some(ANN),
+        address: Some(address(ANNS)),
+        status: MessageStatus::Skipped,
+        reason: None,
+    };
+    let printed = format!("{message:?} {out:?}");
+    assert!(!printed.contains("ann@") && !printed.contains(&ANN.to_string()));
 }

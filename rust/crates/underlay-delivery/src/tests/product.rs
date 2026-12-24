@@ -27,7 +27,7 @@ use crate::{
     Channel, Check, ClickSettings, Delivery, DeliveryAlert, DeliveryError, DeliveryProduct,
     DeliveryResult, EventKind, HashKeys, MessageChange, MessageLinks, MessageRef, Purpose,
     PurposeList, PurposeRule, PurposeShape, QuietHours, RestoreNumber, SendSettings, StopCheck,
-    Template, Throttle, UnsubscribeSettings, DELIVERY_TABLES_SQL,
+    Template, Throttle, UnsubscribeSettings, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL,
 };
 
 /// Accounts for the delivery fixtures.
@@ -49,6 +49,8 @@ pub(super) const BO: Uuid = Uuid::from_u128(0xb0);
 pub(super) struct Acme {
     pub(super) list: PurposeList,
     pub(super) fails: AtomicBool,
+    /// The purpose or the address whose screen is broken.
+    pub(super) fails_for: Mutex<Option<&'static str>>,
     /// Why nothing is wanted any more.
     pub(super) unwanted: Mutex<Option<&'static str>>,
     pub(super) no_template: AtomicBool,
@@ -68,6 +70,7 @@ impl Acme {
         Self {
             list: purposes(1),
             fails: AtomicBool::new(false),
+            fails_for: Mutex::default(),
             unwanted: Mutex::default(),
             no_template: AtomicBool::new(false),
             quiet: Mutex::default(),
@@ -135,13 +138,19 @@ impl DeliveryProduct for Acme {
         let template = message.template.as_ref().expect("a code is never rendered");
         let mut says = self.says.lock().unwrap().clone();
         assert_ne!(says, "panic", "no template for ann@example.com");
-        if template.inputs["broken"] == true {
+        // One template, broken for some of the people it goes to.
+        let is_for = |list: &str| {
+            let to = message.address.as_ref().map(|to| to.email.as_str());
+            let list = template.inputs[list].as_array();
+            to.is_some_and(|to| list.is_some_and(|list| list.iter().any(|one| one == to)))
+        };
+        if is_for("broken") {
             return Err(DeliveryError::product("the template is broken"));
         }
         if let Some(stop) = links.unsubscribe() {
             let shop = links.click(SHOP)?;
             says = format!("{says}\n{shop}\n{stop}");
-            if template.inputs["no_link"] == true {
+            if is_for("no_link") {
                 let content = EmailContent::new("News", says).map_err(DeliveryError::product)?;
                 return Ok(content.with_html("<p>News</p>"));
             }
@@ -157,7 +166,13 @@ impl DeliveryProduct for Acme {
     }
 
     async fn changed(&self, _: &mut PgConnection, change: &MessageChange) -> DeliveryResult<()> {
-        if self.fails.load(Ordering::Relaxed) {
+        let broken = *self.fails_for.lock().unwrap();
+        if self.fails.load(Ordering::Relaxed)
+            || broken.is_some_and(|broken| {
+                let to = change.address.as_ref().map(|to| to.email.as_str());
+                broken == change.purpose || Some(broken) == to
+            })
+        {
             return Err(DeliveryError::product("the campaign screen is broken"));
         }
         let says = self.says.lock().unwrap().clone();
@@ -367,7 +382,7 @@ pub(super) async fn bench_with(acme: Acme) -> Bench {
 pub(super) async fn fresh(acme: Acme, how: SendSettings) -> Bench {
     let files: Vec<_> = PREVIOUS
         .into_iter()
-        .chain([PEOPLE, DELIVERY_TABLES_SQL])
+        .chain([PEOPLE, DELIVERY_TABLES_SQL, DELIVERY_LIST_SQL])
         .collect();
     let db = database(&files).await;
     let (acme, provider) = (Arc::new(acme), Arc::new(Provider::default()));
