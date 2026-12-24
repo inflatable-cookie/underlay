@@ -100,3 +100,18 @@ fn extract_tokens_across_multiple_cookie_headers() {
         Some("h2-csrf".to_string())
     );
 }
+
+#[test]
+fn any_cookie_is_found_by_its_whole_name() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        HeaderValue::from_static("my_theme=light; theme=dark; empty="),
+    );
+
+    assert_eq!(
+        extract_cookie_value(&headers, "theme"),
+        Some("dark".to_string())
+    );
+    assert_eq!(extract_cookie_value(&headers, "empty"), None);
+}

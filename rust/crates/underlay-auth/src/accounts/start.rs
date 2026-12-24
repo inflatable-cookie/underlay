@@ -11,7 +11,9 @@ use super::product::AccountProduct;
 use super::proofs::SignInProofs;
 use super::refusal::Stop;
 use super::service::{AccountTx, Accounts, LockedAccount};
-use super::types::{AuthOutcome, Caller, FlowError, SessionProof, SignedIn, SignedInEvent};
+use super::types::{
+    AccountEmail, AuthOutcome, Caller, FlowError, SessionProof, SignedIn, SignedInEvent,
+};
 use crate::jwt::token_fingerprint;
 use crate::session::Tokens;
 use crate::AuthError;
@@ -174,6 +176,7 @@ impl<P: AccountProduct> Accounts<P> {
         .execute(&mut *tx)
         .await?;
 
+        let email = AccountEmail::read(tx, account).await?;
         let email_code = proofs.email_code();
         let device = caller.device;
         self.product
@@ -193,6 +196,7 @@ impl<P: AccountProduct> Accounts<P> {
 
         Ok(SignedIn {
             account,
+            email,
             session,
             tokens: issued.tokens,
             access_token_expires_at: issued.access_token_expires_at,

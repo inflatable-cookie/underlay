@@ -89,6 +89,10 @@ fn the_default_policy_is_the_strict_one() {
 fn printing_a_sign_in_hides_its_tokens() {
     let signed_in = SignedIn {
         account: Uuid::new_v7(),
+        email: AccountEmail {
+            address: "robin@acme.example".to_string(),
+            verified: true,
+        },
         session: Uuid::new_v7(),
         tokens: Tokens {
             access_token: "access-value".to_string(),
@@ -110,4 +114,5 @@ fn printing_a_sign_in_hides_its_tokens() {
     };
     let printed = format!("{:?}", SignIn::Done(signed_in));
     assert!(!printed.contains("access-value") && !printed.contains("refresh-value"));
+    assert!(!printed.contains("acme.example"), "{printed}");
 }

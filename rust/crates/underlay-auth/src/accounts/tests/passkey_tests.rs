@@ -49,7 +49,7 @@ fn b64(bytes: impl AsRef<[u8]>) -> String {
 
 /// An authenticator that keeps one passkey.
 #[derive(Clone)]
-struct Device {
+pub(super) struct Device {
     key: SigningKey,
     id: Vec<u8>,
     /// Whose it is, once the site has said.
@@ -60,7 +60,7 @@ struct Device {
 }
 
 impl Device {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let random = || RawUuid::new_v4().into_bytes();
         let secret = [random(), random()].concat();
         Self {
@@ -92,7 +92,11 @@ impl Device {
     }
 
     /// `navigator.credentials.create()` on a site.
-    fn create(&mut self, creation: &PasskeyCreation, origin: &str) -> RegisterPublicKeyCredential {
+    pub(super) fn create(
+        &mut self,
+        creation: &PasskeyCreation,
+        origin: &str,
+    ) -> RegisterPublicKeyCredential {
         let options = serde_json::to_value(&creation.options).unwrap();
         let user = options["publicKey"]["user"]["id"].as_str().unwrap();
         self.owner = Some(URL_SAFE_NO_PAD.decode(user).unwrap());
@@ -125,7 +129,11 @@ impl Device {
     }
 
     /// `navigator.credentials.get()` on a site. A counter that has started goes up.
-    fn answer(&mut self, challenge: &PasskeyChallenge, origin: &str) -> PublicKeyCredential {
+    pub(super) fn answer(
+        &mut self,
+        challenge: &PasskeyChallenge,
+        origin: &str,
+    ) -> PublicKeyCredential {
         if self.counter > 0 {
             self.counter += 1;
         }
@@ -156,12 +164,12 @@ fn at(origin: &str) -> &'static Caller {
     }))
 }
 
-fn service() -> WebAuthnService {
+pub(super) fn service() -> WebAuthnService {
     let config = WebAuthnConfig::new("acme.example", SHOP, "Acme");
     WebAuthnService::new(config.with_additional_rp_origins([ADMIN])).unwrap()
 }
 
-fn keyed(accounts: Accounts<Acme>) -> (Accounts<Acme>, Mailbox) {
+pub(super) fn keyed(accounts: Accounts<Acme>) -> (Accounts<Acme>, Mailbox) {
     let (accounts, mail) = whole(accounts);
     (accounts.with_passkeys(service()), mail)
 }

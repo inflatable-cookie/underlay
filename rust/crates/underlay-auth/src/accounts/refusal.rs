@@ -18,6 +18,7 @@ fn http_status(code: &str) -> u16 {
         | "auth.missing_refresh_token"
         | "auth.unauthorized" => 401,
         "auth.forbidden"
+        | "auth.csrf.invalid"
         | "auth.recent_sign_in_required"
         | "auth.email_not_verified"
         | "auth.email_change.not_allowed"
@@ -30,6 +31,7 @@ fn http_status(code: &str) -> u16 {
         | "auth.password.exists"
         | "auth.email_change.address_unavailable" => 409,
         "resource.precondition_failed" => 412,
+        "resource.precondition_required" => 428,
         "auth.internal" => 500,
         _ => 400,
     }

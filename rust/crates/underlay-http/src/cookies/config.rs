@@ -33,6 +33,8 @@ pub struct AuthCookieConfig {
     pub(crate) cookie_prefix: String,
     /// Path for the refresh token cookie (default: "/v1/auth").
     pub(crate) refresh_token_path: String,
+    /// Leave out `Max-Age`, so the cookies go when the browser closes.
+    pub(crate) until_browser_closes: bool,
 }
 
 impl Default for AuthCookieConfig {
@@ -44,6 +46,7 @@ impl Default for AuthCookieConfig {
             same_site: SameSite::Lax,
             cookie_prefix: String::new(),
             refresh_token_path: "/v1/auth".to_string(),
+            until_browser_closes: false,
         }
     }
 }
@@ -63,6 +66,7 @@ impl AuthCookieConfig {
             same_site: SameSite::Lax,
             cookie_prefix: String::new(),
             refresh_token_path: "/v1/auth".to_string(),
+            until_browser_closes: false,
         }
     }
 
@@ -87,6 +91,13 @@ impl AuthCookieConfig {
     /// Set the refresh token max age in seconds.
     pub fn with_refresh_token_max_age(mut self, seconds: u64) -> Self {
         self.refresh_token_max_age = seconds;
+        self
+    }
+
+    /// Set cookies with no `Max-Age`, so they go when the browser closes. For a device
+    /// that several people use.
+    pub fn until_browser_closes(mut self) -> Self {
+        self.until_browser_closes = true;
         self
     }
 
