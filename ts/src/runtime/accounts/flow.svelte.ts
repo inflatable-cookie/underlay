@@ -103,6 +103,7 @@ export class Flow<Step extends { step: string }> {
 	protected async run(
 		work: (signal: AbortSignal) => Promise<Step>,
 		sends?: (next: Step) => boolean,
+		codeRequested = true,
 	): Promise<void> {
 		if (this.#busy) return;
 		const { signal } = this.#attempt;
@@ -118,7 +119,7 @@ export class Flow<Step extends { step: string }> {
 			const refusal = toRefusal(error);
 			this.#state = this.after(refusal.code) ?? this.#state;
 			this.#refusal = refusal;
-			if (sends && refusal.retryAfter) this.#wait(refusal.retryAfter);
+			if (sends && codeRequested && refusal.retryAfter) this.#wait(refusal.retryAfter);
 		}
 		this.#busy = false;
 	}

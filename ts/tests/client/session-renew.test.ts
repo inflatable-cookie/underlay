@@ -42,6 +42,24 @@ it("refreshes and tries once more after a 401", async () => {
 	expect(tried).toEqual(["first", "refreshed"]);
 });
 
+it.each(["revoked", "replaced"])(
+	"reports session_changed when its refresh is %s",
+	async (ending) => {
+		const session = createSessionCoordinator({
+			refresh: async () => {
+				if (ending === "revoked") throw refused(401, "auth.session_revoked");
+				return { accessToken: "new", sessionId: "new" };
+			},
+		});
+		session.setSession({ accessToken: "old", sessionId: "old" });
+		const operation = vi.fn(async () => {
+			throw refused(401, "auth.invalid_token");
+		});
+		await expect(session.renew(operation)).rejects.toMatchObject({ code: "session_changed" });
+		expect(operation).toHaveBeenCalledOnce();
+	},
+);
+
 it.each([
 	["with", undefined],
 	["without", {}],

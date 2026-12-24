@@ -2670,7 +2670,7 @@ New tests, in Underlay, on real Postgres:
 - first set-up: gives no session until a method is added, and is refused once one
   is enrolled
 - turning on an authenticator, or removing a method, that would leave no way in: refused
-- body mode is refused with the refresh cookie, `Origin` or `Sec-Fetch-Site`
+- body mode is refused with the refresh cookie, including an empty cookie, `Origin` or `Sec-Fetch-Site`
 - a request with no IP is limited, logged and raises an alert
 - a staff invitation from creation to first session, and staff refused by email
   entry, Google and address change

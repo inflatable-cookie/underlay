@@ -425,6 +425,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	const listeners = new Set<(next: SessionState) => void>();
 
 	let sessionGeneration = 0;
+	let revokedSessionId: string | null = null;
 	let activeLogoutGeneration: number | null = null;
 	let refreshPromise: Promise<SessionRefreshOutcome<TResult>> | null = null;
 	const lockWaitControllers = new Set<AbortController>();
@@ -509,6 +510,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	function setSession(result: TResult): void {
 		const tokens = tokensFromResult(result);
 		const next = tokensToState(tokens, false);
+		revokedSessionId = null;
 		bumpGeneration();
 		activeLogoutGeneration = null;
 		state = {
@@ -530,6 +532,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 	async function logout(
 		request?: (context: SessionRefreshContext) => Promise<unknown>,
 	): Promise<void> {
+		revokedSessionId = null;
 		const logoutGeneration = bumpGeneration();
 		activeLogoutGeneration = logoutGeneration;
 		const context: SessionRefreshContext = {
@@ -632,13 +635,14 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 
 				const result = locked.value as TResult;
 				const tokens = tokensFromResult(result);
-				const previousSessionId = state.sessionId;
+				const previousSessionId = state.sessionId ?? revokedSessionId;
 				const returnedSessionId = normalizeSessionId(tokens.sessionId);
 				const isReplaced =
 					previousSessionId !== null &&
 					returnedSessionId !== null &&
 					returnedSessionId !== previousSessionId;
 
+				revokedSessionId = null;
 				if (isReplaced) {
 					const next = tokensToState(tokens, false);
 					bumpGeneration();
@@ -703,6 +707,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 					};
 				}
 
+				revokedSessionId = state.sessionId ?? revokedSessionId;
 				state = {
 					accessToken: null,
 					refreshToken: null,
@@ -777,9 +782,19 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 			await attempt();
 		} catch (error) {
 			const refused = (error as { status?: unknown } | null)?.status === 401;
-			if (!refused || isGone() || (await startRefresh(undefined, true)).status !== "success") {
-				throw error;
+			if (!refused) throw error;
+			const outcome = isGone() ? null : await startRefresh(undefined, true);
+			if (
+				isGone() ||
+				outcome?.status === "revoked" ||
+				outcome?.status === "replaced" ||
+				outcome?.status === "stale"
+			) {
+				throw new UnderlayHttpError(0, "Session changed", {
+					error: { code: "session_changed", message: "Session changed" },
+				});
 			}
+			if (outcome?.status !== "success") throw error;
 			await attempt();
 		}
 	}

@@ -27,6 +27,13 @@ afterEach(() => {
 });
 
 describe("resend timer", () => {
+	it("does not start on a password refusal", async () => {
+		const accounts = fakeAccounts({ passwordSignIn: refused("auth.rate_limited", 60, 429) });
+		const flow = new flows.SignIn(accounts);
+		await flow.password(ROBIN, "password");
+		expect(flow.refusal?.retryAfter).toBe(60);
+		expect(flow.resendIn).toBe(0);
+	});
 	it("counts down, holds a resend back and replaces the last attempt", async () => {
 		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
 		const flow = new flows.SignIn(accounts, { resendAfter: 3 });
