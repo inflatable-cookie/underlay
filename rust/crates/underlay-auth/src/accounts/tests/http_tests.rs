@@ -756,7 +756,11 @@ async fn replies_do_not_say_who_has_an_account() {
                 body["email"] = json!(address);
                 let answer = Client::browser(router.clone()).post(path, body).await;
                 accounts.finish_sending().await;
-                seen.push((answer.status, answer.headers().to_string(), shape(&answer.body)));
+                seen.push((
+                    answer.status,
+                    answer.headers().to_string(),
+                    shape(&answer.body),
+                ));
             }
             assert_eq!(seen[0], seen[1], "{path}");
             assert_eq!(seen[0], seen[2], "{path}");
@@ -775,7 +779,11 @@ async fn replies_do_not_say_who_has_an_account() {
             accounts.finish_sending().await;
             let guess = json!({ "attempt_id": started["attempt_id"], "code": "not it" });
             let answer = browser.post(finish, guess).await;
-            seen.push((answer.status, answer.headers().to_string(), answer.body.clone()));
+            seen.push((
+                answer.status,
+                answer.headers().to_string(),
+                answer.body.clone(),
+            ));
         }
         assert_eq!(seen[0], seen[1], "{finish}");
     }

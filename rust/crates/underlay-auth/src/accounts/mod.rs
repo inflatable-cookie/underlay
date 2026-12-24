@@ -12,7 +12,7 @@
 //! passkeys. It sets, changes and resets passwords, moves an account to another address,
 //! and has the functions for support staff. With a
 //! [`GoogleOAuthService`](crate::oauth::GoogleOAuthService) it signs people in with Google,
-//! and adds, shows and removes the link. With the `accounts-http` feature, [`http`] has the
+//! and adds, shows and removes the link. With the `accounts-http` feature, `http` has the
 //! Axum handlers, which are the server half of step 10.
 
 mod action_proofs;

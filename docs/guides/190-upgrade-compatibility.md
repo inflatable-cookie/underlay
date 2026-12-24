@@ -1131,6 +1131,111 @@ Starts from one IP are limited to `guesses_per_ip` an hour, in a count of their 
 `GoogleUserInfo` has a new field, `hd`. Add it wherever you build one, such as in tests. Its
 `Debug` no longer prints what it holds.
 
+## Unreleased: shared web handlers
+
+Additive, with no migration. The new `accounts-http` feature of `underlay-auth` has Axum
+handlers for every account flow, in `underlay_auth::accounts::http`. Mount the ones you want
+at the paths you have. The rules are in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#web). Typed calls for
+TypeScript follow in a later change.
+
+```rust
+let cookies = AuthCookieConfig::default();
+let web = AccountsHttp::new(accounts, cookies)?; // stop start-up on an error
+let routes = Router::new()
+    .route("/v1/auth/csrf", get(http::csrf_token::<Acme>))
+    .route("/v1/auth/login", post(http::password_sign_in::<Acme>))
+    .route("/v1/auth/login/second", post(http::second_factor::<Acme>))
+    .route("/v1/auth/refresh", post(http::refresh::<Acme>))
+    .route("/v1/auth/logout", post(http::sign_out::<Acme>))
+    .with_state(web);
+```
+
+1. Implement `SignedInFields` for your `AccountProduct`. It adds your own fields to every
+   signed-in reply. With none, write `type Fields = NoFields;`.
+2. Add `Extension(TrustedProxyConfig)` if you are behind a proxy, and serve with
+   `ConnectInfo`. All requests whose IP cannot be told share one strict limit, and raise an
+   alert.
+3. If your pages are on another origin, let CORS allow credentials and the headers
+   `x-csrf-token`, `x-auth-token-mode` and `if-match`, and expose `etag` and `retry-after`.
+4. Mount `refresh`, `sign_out` and the sign-in Google handlers under the cookie path, which is
+   `/v1/auth` unless you change it. The browser sends the cookies nowhere else. The two that
+   link a Google account need it too.
+5. Teach your web apps to:
+   - get a token from `csrf_token` and send it as `x-csrf-token` with a refresh and a
+     sign-out
+   - read `status` in the replies that can ask for more: `signed_in`, `second_factor`,
+     `factor_setup` or `email_code`
+   - send the `ETag` of the methods list as `If-Match` with `email_change_start`. If your own
+     reply gives the account instead, make its `ETag` with `account_etag`
+   - sign in again after a password change, which clears the cookies
+6. Clients that are not browsers send `X-Auth-Token-Mode: body` with every request that signs
+   in, raises or refreshes, and with a sign-out. They get the refresh token in the body, and
+   Google's `cookie` value too. Send it back in the body of the next start, the finish and the
+   confirm. They must not send `Origin`, `Sec-Fetch-Site` or the refresh cookie.
+7. For a device several people use, add `Extension(DeviceKind::Shared)` to its requests, on
+   `csrf_token` and `refresh` too. You decide which devices those are.
+8. If live clients know other error codes, give the route `Extension(Renames(&[…]))`. A rename
+   matches a code, and a reason if you name one, and changes only the code and status sent.
+   Reasons are in the log. A body that cannot be read is always `auth.validation_failed`.
+
+Each handler calls one method of `Accounts`. When you mount it, delete your own handler with
+its request and reply types, and what the last column names.
+
+| Handler | Method | Delete as well |
+| --- | --- | --- |
+| `email_entry_start`, `email_entry_finish` | The same names | |
+| `password_sign_in` | `password_sign_in` | |
+| `second_factor`, `second_factor_by_email` | The same names | |
+| `first_authenticator_start`, `first_authenticator_finish` | `start_authenticator_at_sign_in`, `finish_authenticator_at_sign_in` | |
+| `first_passkey_start`, `first_passkey_finish` | `add_passkey_at_sign_in_start`, `add_passkey_at_sign_in_finish` | |
+| `passkey_start`, `passkey_finish` | The same names | |
+| `reset_start`, `reset_verify`, `reset_finish` | The same names | |
+| `google_start`, `google_finish`, `google_confirm` | The same names | Code that sets and reads Google's cookie |
+| `google_add_start`, `google_add_finish`, `google_remove` | `add_google_start`, `add_google_finish`, `remove_google` | |
+| `csrf_token` (GET) | None | Your CSRF token route |
+| `refresh` | `refresh` | Code that sets the refresh cookie, and your body mode checks |
+| `sign_out`, `sign_out_everywhere` | The same names | Code that clears cookies, and your CSRF check on these routes |
+| `sessions` (GET), `end_session` (ID in the path) | The same names | |
+| `methods` (GET) | `sign_in_methods`, which is new | Queries on `auth.credential`, and a route for `google_status` |
+| `verify_email_start`, `verify_email_finish` | The same names | |
+| `request_code` | `request_code` | Your own list of purposes a client may name |
+| `prove_by_code`, `prove_by_authenticator`, `prove_by_password` | The same names | |
+| `prove_by_passkey_start`, `prove_by_passkey_finish` | The same names | |
+| `raise_by_authenticator` | `raise_by_authenticator` | |
+| `raise_by_email_start`, `raise_by_email_finish` | The same names | |
+| `raise_by_passkey_start`, `raise_by_passkey_finish` | The same names | |
+| `authenticator_start`, `authenticator_finish`, `authenticator_remove` | `start_authenticator`, `finish_authenticator`, `remove_authenticator` | |
+| `passkey_add_start`, `passkey_add_finish` | `add_passkey_start`, `add_passkey_finish` | |
+| `passkey_rename`, `passkey_remove` (ID in the path) | `rename_passkey`, `remove_passkey` | |
+| `password_set`, `password_change` | `set_password`, `change_password` | |
+| `email_change_start`, `email_change_finish` | `change_email_start`, `change_email_finish` | Your `If-Match` check |
+
+Once every route has moved, delete your map from refusals to replies.
+
+These have no handler:
+
+- **Support functions.** You decide who may call them, so keep your own routes.
+- **`contact_confirm`.** Its finish belongs in your own transaction.
+
+For a route of your own, take `Call<Acme>` or `InSession<Acme>` as an argument. They have the
+`Caller`, the account and session, and `answer`, `done`, `refuse`, `sign_in`,
+`signed_in_reply` and `renewed_reply`, which reply as the shared handlers do.
+
+To publish the types in your own OpenAPI document, and generate TypeScript from it, turn on
+the `openapi` feature. Describe each route you mount with `#[utoipa::path]`, because only you
+know its path. A reply is wrapped in `data`:
+
+```rust
+#[utoipa::path(post, path = "/v1/auth/login", request_body = PasswordSignIn,
+    responses((status = 200, body = ApiSingleResponse<SignInReply<AcmeFields>>)))]
+```
+
+**If you use `Accounts` directly:** `SignedIn` and `RenewedSession` have a new field, `email`.
+Add it wherever you build one, such as in tests.
+
+Way back: the previous build. Its own handlers read the same tables and the same cookies.
+
 ## Upgrading to 0.21.5
 
 Additive. Pin `rust-v0.21.5` and `ts-v0.21.5` together.

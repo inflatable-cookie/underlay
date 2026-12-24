@@ -55,12 +55,7 @@ fn an_app_publishes_them_in_its_own_document() {
         schemas[found[0]].to_string()
     };
     let reply = named("SignedInReply");
-    for part in [
-        "access_token",
-        "shop",
-        "second_factor",
-        "refresh_token",
-    ] {
+    for part in ["access_token", "shop", "second_factor", "refresh_token"] {
         assert!(reply.contains(part), "{part} in {reply}");
     }
     let sign_in = named("ApiSingleResponse_SignInReply");

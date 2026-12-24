@@ -16,6 +16,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Shared web handlers for the account flows.** The `accounts-http` feature of
+  `underlay-auth` has an Axum handler for each flow, with fixed request and reply types. Apps
+  mount the ones they want at their own paths, add their own fields to the signed-in reply
+  with `SignedInFields`, and keep old error codes with `Renames`. The refresh token goes only
+  in an `HttpOnly` cookie, except to clients that are not browsers. `openapi` gives the types
+  schemas. `Accounts::sign_in_methods` lists the ways into an account. In `underlay-http`,
+  `AuthCookieConfig::until_browser_closes` leaves out `Max-Age`, and `extract_cookie_value` is
+  public. `SignedIn` and `RenewedSession` gain `email` (breaking for code that builds one).
+  See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-web-handlers).
 - **Account notices are saved with the change they report (breaking for unreleased
   `AccountMailer` and `CodeMailer`).** A crash or a provider outage no longer loses one, and
   a change whose notice cannot be saved does not happen. `AccountMailer` now has `send_code`

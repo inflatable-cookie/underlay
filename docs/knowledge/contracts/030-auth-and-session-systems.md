@@ -52,6 +52,7 @@ Primary:
 - [`rust/crates/underlay-auth/src/accounts/password_change.rs`](../../../rust/crates/underlay-auth/src/accounts/password_change.rs), setting, changing and resetting a password
 - [`rust/crates/underlay-auth/src/accounts/address_change.rs`](../../../rust/crates/underlay-auth/src/accounts/address_change.rs), an owner's change of address
 - [`rust/crates/underlay-auth/src/accounts/support.rs`](../../../rust/crates/underlay-auth/src/accounts/support.rs), what support may do
+- [`rust/crates/underlay-auth/src/accounts/http/mod.rs`](../../../rust/crates/underlay-auth/src/accounts/http/mod.rs), the Axum handlers
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/migrations/0005_password_cost_index.sql`](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 - [`rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql`](../../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql)
@@ -584,7 +585,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 9 are built.
+Status: decided 2026-12-22. Steps 1 to 9 and the server half of 10 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -743,8 +744,8 @@ Existing shared codes do not change. A product with live clients may already sen
 a different code or status for a shared condition, and can keep it. Each refusal
 carries a reason that is logged but never sent. The product supplies a small
 per-route rename table, which matches on code and reason and changes only the
-code and status in the reply. Until step 10 the product's own handlers do this;
-from step 10 the shared ones do. `client/accounts` accepts a renamed code as the
+code and status in the reply. The [shared handlers](#web) apply it, and a product's own
+handlers do it themselves. `client/accounts` accepts a renamed code as the
 same refusal. New products have no renames.
 
 Two kinds of reply are not flow refusals. Checks on the request itself are
@@ -1601,8 +1602,8 @@ session is refused, whoever wrote the row.
 Removing a passkey or authenticator that is not there succeeds, changes nothing
 and leaves the proof usable. Someone else's passkey gets the same reply.
 
-A missing `If-Match` gets the product's usual 428 reply. For the header it did send, the
-product passes the account's `updated_at`, which is compared with the account locked. A
+A missing `If-Match` is `resource.precondition_required`, 428. For the header that was sent, the
+handler passes the account's `updated_at`, which is compared with the account locked. A
 stale one is `resource.precondition_failed`, 412, and leaves the proof usable.
 Every write Underlay makes to `auth.users` moves `updated_at`, except counting wrong
 passwords and clearing that count. Otherwise a stranger who guesses at a password could
@@ -1684,7 +1685,7 @@ Lockout covers password sign-in only.
 | Refusal | When |
 | --- | --- |
 | `auth.wrong_credentials` (400) | Wrong password, locked or not, including the one that locks |
-| `auth.rate_limited` (429) | Correct password while locked. `Retry-After` header and `retry_after_seconds` give the seconds left |
+| `auth.rate_limited` (429) | Correct password while locked. The `Retry-After` header gives the seconds left |
 
 Status is checked before lockout. Neither shows until the password is right, and an
 account whose policy does not allow a password always gets `auth.wrong_credentials`.
@@ -2428,12 +2429,36 @@ What a browser gets:
 - **Second factor needed:** `login_state_id` and the choices. In email entry it is
   the refusal `auth.2fa_required`, and the page sends finish again with both codes.
 - **Refused:** the usual error envelope with a stable code and, for limits, the
-  wait.
+  wait in the `Retry-After` header.
 - **Methods list:** kinds, labels and dates. Never secrets, hashes or credential
   IDs.
 
-On a shared device the cookie has no `Max-Age`, so it goes when the browser
-closes.
+On a shared device the cookies have no `Max-Age`, so they go when the browser
+closes. On others the refresh cookie lasts as long as its token. The product says which
+requests come from a shared device.
+
+How the handlers work:
+
+- **One call each.** A handler reads a request, calls one method and writes the reply. A
+  rule belongs in the method. The [upgrade guide](../../guides/190-upgrade-compatibility.md#unreleased-shared-web-handlers)
+  lists each handler and its method.
+- **Every reply is `no-store`,** refusals too.
+- **CSRF.** Refresh and sign-out act on a cookie, so `x-csrf-token` must repeat the CSRF
+  cookie. Without it they are `auth.csrf.invalid`, 403. Every other handler acts on an access
+  token, or on a proof in a JSON body.
+- **Refresh token.** Without body mode it is read only from the cookie. A refused refresh keeps
+  the cookie, because another tab may have just renewed it. A sign-out clears the cookies
+  even if the token is refused, but not if storage fails.
+- **Google.** The callback cookie sits on the refresh cookie's path. A page that sends its
+  value in the body is ignored. In body mode the value goes in the body both ways.
+- **Unreadable bodies** are `auth.validation_failed`, with nothing quoted, because the text
+  could be a secret.
+- **The product's part:** paths, CORS, the trusted proxy, which devices are shared, its own
+  fields in the signed-in reply, and renames. Support functions and `contact_confirm` have no
+  handlers: the product decides who may call the first, and finishes the second in its own
+  transaction.
+- **OpenAPI.** With the `openapi` feature the types have schemas. The product describes the
+  routes, because it owns the paths.
 
 In TypeScript, `client/accounts` adds typed calls for each handler and
 `runtime/accounts` adds page-free state for each flow: step, busy, refusal and
@@ -2710,7 +2735,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 7. Passkeys (built) | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security (built) | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google (built) | Link, create, sign in, status, disconnect | Google routes |
-| 10. Web | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
+| 10. Web (handlers built) | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
 | 11. Clean up | Retires replaced traits and the old email-code service. Breaking, so the closing release is a minor one | Drops the replaced code and limit tables, with their clean-up jobs and privacy entries |
 
 At each step the product deletes its own copy of what moved. The file-by-file list
