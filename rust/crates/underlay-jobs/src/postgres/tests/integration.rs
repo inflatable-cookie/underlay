@@ -2216,6 +2216,25 @@ async fn stalled_job_dead_lettering(pool: &PgPool, repo: &JobRepository) {
         .unwrap();
     assert_eq!(claimed.id, id);
 
+    // One found it long ago, and it has had a new worker since. That one keeps it.
+    repo.reset_if_stalled(id, 600).await.unwrap();
+    let kept = repo.get(id).await.unwrap().unwrap();
+    assert_eq!(kept.status, JobStatus::Running);
+    let other = repo
+        .create("stalled.other", json!({}), &JobConfig::with_retries(2))
+        .await
+        .unwrap();
+    let types = ["stalled.other".to_string()];
+    repo.fetch_next(&types).await.unwrap().unwrap();
+    age_heartbeat(pool, other).await;
+    repo.reset_if_stalled(other, 600).await.unwrap();
+    let given_back = repo.get(other).await.unwrap().unwrap();
+    assert_eq!(given_back.status, JobStatus::Pending);
+    repo.fetch_next(&types).await.unwrap().unwrap();
+    repo.reset_if_stalled(other, 600).await.unwrap();
+    let kept = repo.get(other).await.unwrap().unwrap();
+    assert_eq!((kept.status, kept.attempts), (JobStatus::Running, 2));
+
     // Competing maintenance workers both saw the same stalled job.
     let (first, second) = tokio::join!(repo.reset_stalled(id), repo.reset_stalled(id));
     first.unwrap();

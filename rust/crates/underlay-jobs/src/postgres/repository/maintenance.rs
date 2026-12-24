@@ -57,8 +57,29 @@ impl JobRepository {
     /// is applied instead of resetting the claim. A timed-shutdown marker on
     /// the final permitted attempt gets one durable grace retry; ordinary
     /// repeated crashes still consume attempts and eventually dead-letter.
+    ///
+    /// It does not check that the job has stalled. Use [`Self::reset_if_stalled`]
+    /// when time has passed since [`Self::find_stalled`] found it.
     #[instrument(skip(self))]
     pub async fn reset_stalled(&self, job_id: Uuid) -> Result<()> {
+        self.reset(job_id, None).await
+    }
+
+    /// Do what [`Self::reset_stalled`] does, but only if the job still has had
+    /// no heartbeat for `timeout_seconds`.
+    ///
+    /// It looks again with the row locked. So a job that was recovered and
+    /// claimed again since [`Self::find_stalled`] is left with its new worker.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database error if the job cannot be read or changed.
+    #[instrument(skip(self))]
+    pub async fn reset_if_stalled(&self, job_id: Uuid, timeout_seconds: i64) -> Result<()> {
+        self.reset(job_id, Some(timeout_seconds)).await
+    }
+
+    async fn reset(&self, job_id: Uuid, timeout_seconds: Option<i64>) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         // Serialize recovery with outcome-resolution fallback inserts for this
         // job so recovery and a concurrent completed-outcome resolution cannot
@@ -259,6 +280,24 @@ impl JobRepository {
         if row.status != "claimed" && row.status != "running" {
             tx.commit().await?;
             return Ok(());
+        }
+
+        if let Some(timeout_seconds) = timeout_seconds {
+            let has_stalled: bool = sqlx::query_scalar(
+                r#"
+                SELECT COALESCE(heartbeat_at, claimed_at, started_at, created_at)
+                    < clock_timestamp() - make_interval(secs => $2::double precision)
+                FROM platform.job WHERE id = $1
+                "#,
+            )
+            .bind(to_raw(job_id))
+            .bind(timeout_seconds)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !has_stalled {
+                tx.commit().await?;
+                return Ok(());
+            }
         }
 
         let is_timed_marker = row.last_error.as_deref() == Some(SHUTDOWN_DRAIN_MARKER);

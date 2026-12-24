@@ -34,7 +34,7 @@ impl Shop {
 
     /// Pretend that this process started long ago, so that its own start does
     /// not hold the account.
-    fn run_for_months(&mut self) {
+    pub(super) fn run_for_months(&mut self) {
         let inner = Arc::get_mut(&mut self.payments.inner).unwrap();
         inner.started -= chrono::Duration::days(90);
     }
@@ -49,7 +49,7 @@ impl Shop {
     }
 
     /// They paid, and we did not hear.
-    fn miss_payment(&self, id: PaymentId, n: &str, ago: i64) -> Vec<u8> {
+    pub(super) fn miss_payment(&self, id: PaymentId, n: &str, ago: i64) -> Vec<u8> {
         let (session, pi) = (format!("cs_{n}"), format!("pi_{n}"));
         self.stripe.put(intent(&pi, "succeeded", 5000));
         let paid = with(
@@ -141,7 +141,7 @@ impl Shop {
             .unwrap();
     }
 
-    async fn marker(&self) -> chrono::DateTime<Utc> {
+    pub(super) async fn marker(&self) -> chrono::DateTime<Utc> {
         self.left_over().await.caught_up_to
     }
 

@@ -39,7 +39,7 @@ async fn forget(shop: &Shop, id: ErasureId, person: Uuid) -> PaymentResult<Erasu
 /// Have one worker take the next job, and stop once Stripe has answered a path
 /// that starts like `path`. A worker reads once to learn which payment it is
 /// about, and again with a ticket. It is the second reading that stops.
-async fn pause(shop: &Shop, path: &str) -> (Arc<Notify>, JoinHandle<()>) {
+pub(super) async fn pause(shop: &Shop, path: &str) -> (Arc<Notify>, JoinHandle<()>) {
     let first = shop.stripe.hold(path);
     let runner = shop.runner();
     let slow = tokio::spawn(async move {

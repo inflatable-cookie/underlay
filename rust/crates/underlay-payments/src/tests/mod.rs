@@ -13,6 +13,7 @@ mod checks;
 mod club;
 mod database;
 mod event;
+mod killed;
 mod messages;
 mod money;
 mod moves;
