@@ -151,6 +151,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   Check the [invoice gate](../docs/knowledge/contracts/062-payment-event-intake.md#invoice-gate)
   before taking real payments. See the
   [adoption guide](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events).
+  Its sweep recovers its own jobs when a worker is killed, with the new
+  `JobRepository::reset_if_stalled` in `underlay-jobs`.
 - **A register of personal data, checked against the database (additive).** Step 1 of
   [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
   The new `underlay-privacy` crate holds the `privacy` tables, the register for every

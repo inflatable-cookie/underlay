@@ -164,6 +164,8 @@ and rebuild your disposable database. A live-system move needs its own design.
    requests or starting workers. Give it an audit table and an `AlertSink` that reaches
    staff. Register the job handlers in every worker and schedule `sweep_task()`. It also starts the
    hourly [catch-up](#catching-up-on-missed-events). Without it, nobody can be asked to pay after two hours.
+   It also [recovers our jobs](../knowledge/contracts/062-payment-event-intake.md#when-a-worker-is-killed) when a
+   worker is killed. A schedule of your own for it must allow overlap.
 4. Pass the Stripe signature header and the exact body to `receive`, or mount
    `receive_request` with the `axum` feature. Answer 200 after the event and its job are
    stored. Keep the body out of logs and storage.

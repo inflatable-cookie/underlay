@@ -2,12 +2,12 @@
 //! `running`, and only our own sweep gives it back.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use underlay_jobs::postgres::{JobRepository, ScheduledTaskRepository, Scheduler};
 
 use super::objects::{intent, refund, session};
-use super::review::pause;
+use super::review::{pause, PAUSE};
 use super::shop::{paid_session, Shop};
 use crate::{sweep_task, ObjectKind};
 
@@ -162,6 +162,7 @@ async fn a_killed_sweep_does_not_stop_the_next() {
         .unwrap();
     let runner = shop.runner();
     let worker = tokio::spawn(async move { runner.run_once().await });
+    let give_up = Instant::now() + PAUSE * 20;
     let waits = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock')";
     while !sqlx::query_scalar::<_, bool>(waits)
@@ -169,6 +170,7 @@ async fn a_killed_sweep_does_not_stop_the_next() {
         .await
         .unwrap()
     {
+        assert!(Instant::now() < give_up, "the sweep never waited");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     worker.abort();
@@ -232,11 +234,19 @@ async fn sweeps_that_overlap_start_one_run() {
     let shop = Shop::open_long().await;
     shop.sql("UPDATE payment.account SET caught_up_to = now() - interval '90 minutes'")
         .await;
-    let sweeps = (0..4).map(|_| {
+    // Both look before either can add its run.
+    let mut other = shop.pool().begin().await.unwrap();
+    sqlx::query("LOCK TABLE platform.job IN SHARE MODE")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let sweeps = (0..2).map(|_| {
         let payments = shop.payments.clone();
         tokio::spawn(async move { payments.sweep().await })
     });
     let sweeps: Vec<_> = sweeps.collect();
+    tokio::time::sleep(PAUSE).await;
+    other.rollback().await.unwrap();
     for sweep in sweeps {
         sweep.await.unwrap().unwrap();
     }

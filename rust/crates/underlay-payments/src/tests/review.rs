@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Long enough for anything that does not wait to have finished.
-const PAUSE: Duration = Duration::from_millis(500);
+pub(super) const PAUSE: Duration = Duration::from_millis(500);
 
 async fn forget(shop: &Shop, id: ErasureId, person: Uuid) -> PaymentResult<ErasureReceipt> {
     let mut tx = shop.pool().begin().await.unwrap();

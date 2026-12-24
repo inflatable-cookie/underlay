@@ -889,6 +889,25 @@ how far it got. They have a lower priority than every other payment job, so live
 even with one worker and a slow Stripe. The marker moves in the last one. If the chain is lost,
 the sweep starts a new run from `caught_up_to`.
 
+#### When a worker is killed
+
+Its job stays `claimed` or `running`, and nothing else would replace it. So each sweep first gives
+back any `payments.*` job that has had no sign of life for 10 minutes. A worker stops a job of ours
+after 5, so by then it is gone.
+
+| Killed | What happens |
+| --- | --- |
+| An event or a payment read | It is tried again. An event also waits for its next try, as [above](#retry-and-give-up) |
+| Catch-up | It goes on from where that job began. Out of tries, a new run starts from `caught_up_to` |
+| The sweep | It may overlap itself, so the next one starts on time and ends the dead one as failed |
+
+A worker that was only paused may come back later. It no longer owns the job, and its
+[read ticket](#the-read-ticket) is old, so it changes nothing that is newer. Two sweeps at once start
+one run.
+
+**The product does nothing more** than run the scheduler and a worker. If it makes its own schedule
+for `payments.sweep`, that must allow overlap. Its own recovery of stalled jobs does no harm.
+
 Stripe [lists newest first](https://docs.stripe.com/api/pagination). That does not matter,
 because the marker moves only at the end and nothing depends on event order.
 
@@ -1375,6 +1394,8 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - an unmatched payment alerts when it is found and again when it is paid
 - each staff action needs a reason, and leaves one audit row with who, what and why
 - a crash between two event lists leaves `caught_up_to` where it was
+- a worker killed in an event, a read, catch-up and the sweep, with the product recovering nothing.
+  A job taken 9 minutes ago is left alone, and a paused worker that comes back changes nothing
 - the same restore without raising the number, from a day-old and a ten-minute-old backup:
   held at once, and nobody is asked twice. Pause between storing the events and reading
   them: still held. Again with the payment row lost; with the event delivered just before
@@ -1447,6 +1468,9 @@ Postgres with the scripted Stripe. No serious finding is open.
 **Fixed:**
 
 - Money that arrived on a payment already flagged `unmatched` raised no alert.
+- A worker killed in the middle of a job left it `running` for good. The event, read or catch-up
+  was never done, and after two hours nobody could be asked to pay. A killed sweep stopped every
+  later one. See [When a worker is killed](#when-a-worker-is-killed).
 - A guest who asked for the same record and amount was given the payment of someone deleted, and
   could never pay it.
 
