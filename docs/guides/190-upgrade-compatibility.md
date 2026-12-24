@@ -40,7 +40,8 @@ Start with an empty database. Copy
 [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql),
 [`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql) and
-[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql)
+[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql) and
+[`0005_keep_group_totals.sql`](../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original `0001`
 was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -82,8 +83,9 @@ Check with `effigy rust:test:db -- -p underlay-delivery`.
 
 ### Messaging clean-up
 
-Breaking in the next minor release. Apply migration 0004 (`DELIVERY_RETENTION_SQL`)
-before the new build. It works with clicks already stored.
+Breaking in the next minor release. Apply migrations 0004 (`DELIVERY_RETENTION_SQL`) and
+0005 (`DELIVERY_TOTALS_SQL`) before the new build. They work with clicks and messages already
+stored. 0005 marks each grouped message that has a click, so it reads `delivery.click` once.
 
 1. Choose `SendSettings::history_days` and set 30 or more. Call
    `send_settings.privacy_retention(&mut privacy_settings)` to install the
@@ -107,6 +109,35 @@ before the new build. It works with clicks already stored.
    `DeliveryOutcome` variants where you used `SendResult` and send-specific
    `EmailError` variants. For queued mail and account codes, use Delivery's
    queue and code paths.
+
+5. Keep a campaign's totals. Clean-up now adds each deleted message of a group to
+   `delivery.group_total`, and `group_counts` reads live messages and those totals together,
+   so a campaign's numbers do not fall when its history goes. `GroupCounts::read` is how many
+   in-app messages were read. It is a part of `Sent`. `clicked` and `read` no longer fall when a
+   click record expires or someone is erased. `group_left_out` lists people, so it returns
+   fewer after clean-up. For a list of campaigns call `group_counts_for` with the page's
+   groups, in place of `group_counts` once for each row.
+
+   If the app keeps such totals itself, with its own table or a trigger on
+   `delivery.message`, move them once and drop both. In one transaction, drop the trigger,
+   copy the rows, and drop the table, before the first clean-up runs on the new build. A
+   trigger that is still there counts each message twice. `acme.campaign_totals` stands for
+   the app's table, with one row for each group, status and reason:
+
+   ```sql
+   BEGIN;
+   DROP TRIGGER IF EXISTS campaign_totals_on_delete ON delivery.message;
+   INSERT INTO delivery.group_total (group_id, status, reason, count, clicked, read)
+   SELECT k.group_id, k.status, coalesce(k.reason, ''), k.count, k.clicked, k.read
+   FROM acme.campaign_totals k
+   JOIN delivery.message_group g ON g.id = k.group_id;
+   DROP TABLE acme.campaign_totals;
+   COMMIT;
+   ```
+
+   Set `clicked` and `read` to 0 where the app did not keep them. Each must be at most
+   `count`. A click record that expired before migration 0005 is not counted in `clicked`,
+   because nothing remained of it to find.
 
 Check the app's database, hold, unsubscribe and provider tests after the
 migration. In Underlay, run
@@ -186,7 +217,7 @@ Give `MailStreams::start` an optional stream, and set `SendSettings::unsubscribe
 3. In `check`, answer with an address the person has proved, or skip. Consent and stops are
    checked for you just before each message goes.
 4. Call `cancel_group` to stop it. A message being sent at that moment may still arrive.
-5. Show `group_counts`. `Listed` have not been queued yet, and `because` counts by reason.
+5. Show `group_counts`, or `group_counts_for` for a list of campaigns. `Listed` have not been queued yet, and `because` counts by reason. `read` is how many in-app messages were read, a part of `Sent`.
    `clicked` counts messages with a link opened by anyone, mail scanners included. Do not
    call it people. `group_left_out` lists those who will not get it or may not have, 200 at a
    time.

@@ -91,7 +91,9 @@ In the tables below:
 The tables, checks and triggers are in
 [0001](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [0002](../../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql) and
-[0003](../../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql).
+[0003](../../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql),
+[0004](../../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql) and
+[0005](../../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql).
 `check_schema` compares a database with them at start-up and names what is missing. It
 allows extras, so an older build runs against a newer schema.
 
@@ -193,6 +195,21 @@ the purpose list version, the [restore release](#restoring-a-backup) of each kin
 time (null). Whichever of `queue_group` and `cancel_group` comes first creates it. It is
 kept as long as message history. Its messages are [its list](#a-groups-list).
 
+### Totals: `delivery.group_total`
+
+What a group's messages were when [clean-up](#clean-up) or an erasure deleted them, so that
+`group_counts` gives the same answer before and after. Each batch that deletes messages adds
+its own rows, one for each group, `status` and `reason`, and a reader adds them up. Columns:
+`group_id UUID` (foreign key to `delivery.message_group`), `status TEXT`, `reason TEXT` (empty
+where the message had none), and the `BIGINT` counts `count`, `clicked` and `read`. All not
+null. No key, so the same group, status and reason may have several rows. Index:
+`(group_id)`. `CHECK`: `clicked` and `read` are each between 0 and `count`.
+
+It holds no person, address, message ID or time, so it leads to nobody and
+[the privacy register](063-privacy-requests-retention-and-audit.md) lists it as plain data. It
+is kept as long as its group row is. `clicked` and `read` are parts of `count`, not more
+messages.
+
 ### Message: `delivery.message`
 
 | Column | Type | Null | Notes |
@@ -212,6 +229,7 @@ kept as long as message history. Its messages are [its list](#a-groups-list).
 | `not_before`, `expires_at` | time | Yes; no | When it may go, and when it is no longer worth sending |
 | `status`, `reason`, `status_at` | `TEXT`, `TEXT`, time | No; yes; no | See below. `reason` is a short fixed word |
 | `read_at` | time | Yes | In-app only |
+| `clicked` | `BOOLEAN` | No | Default false. Set in the transaction that counts the first click on the message, and never unset. It outlives the click record, so a group's `clicked` does not fall when the click expires. Migration 0005 sets it for every grouped message that has a click now |
 | `created_at` | time | No | Now |
 | `erasure_id`, `forgotten_at` | | Yes | `forgotten_at` is set when the row is cleared. Nothing may put an address back |
 
@@ -512,6 +530,11 @@ each other for good. Take locks in this order, and skip what a call does not nee
   person and address locks. Whoever asked is waiting, and must not see that its owner is busy.
   An erasure finds it, or is seen by it, as with a group's list. While an erasure or a group's
   list holds that lock, an address change waits, whether the address is taken or not.
+- **Totals.** A call that deletes messages of a group adds rows to `delivery.group_total` in
+  the same transaction, and nothing updates or locks a row there. So a clean-up and an
+  erasure never wait for each other over the totals, and the order of the kinds an erasure
+  clears in one transaction does not matter to them. The insert's foreign key takes a share
+  lock on the group's row, which conflicts only with deleting it and with nothing here.
 - **Queueing a list** in parts locks only the rows it moves, and skips any that are locked.
   An erasure or a cancel finds an entry whether it is `listed` or `queued`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
@@ -584,7 +607,7 @@ mistake that belongs to someone else.
 | | Open attempt | The call cannot be recalled. Its result is still recorded, without an address or provider ID |
 | | Provider event | Provider message ID and address hash cleared. The event hash stays, so a repeat is still a repeat |
 | | Click | Deleted |
-| `InApp` | In-app message and its clicks | Deleted |
+| `InApp` | In-app message and its clicks | Deleted. A message of a group is added to [the group's totals](#totals-deliverygroup_total) first |
 | `Stops` | Live stop | Person, address and message link cleared. Hash, scope, reason and times stay for as long as the product sends mail, or we would mail someone who told us to stop |
 | | Lifted stop | Deleted |
 | `Consent` | Consent record | Deleted. If the product gives a keep date: `forgotten_at` and `keep_until` set, and person, address, `actor`, evidence and import key cleared. The rest, with the hash of the address, stays until that date, then the row goes |
@@ -958,6 +981,12 @@ locking and removing rows in each batch. Locked rows can wait for another run.
   days from queueing, the longest a link could have lived. A live click record
   keeps its message, so counting and its hold keep working. A signed click link
   can still redirect after the message is gone.
+- **A group's totals stay.** Deleting a message that belongs to a group adds it to
+  `delivery.group_total` in the same transaction, by status, reason, whether a link was
+  opened and whether it was read. A batch that rolls back adds nothing. The code does this, and
+  not a trigger, because only clean-up and the erasure of in-app messages delete messages. An
+  app that deletes message rows itself must add them too, or `group_counts` will fall. The
+  totals hold no one, and clean-up never removes them.
 - Forgotten consent evidence goes after `keep_until`. Consent still used for
   an answer has no timed expiry. Marked records stay until their erasure kind
   clears them, with the same hold protection as other records in the class.
@@ -1130,7 +1159,15 @@ never sign someone in. Service messages with codes have no tracked links.
 **What the counts mean.** `group_counts` gives each message one status, so the statuses add
 up to everyone queued. `clicked` is how many messages had any counted link opened at least
 once, by anyone or anything. A repeat does not change it. A mail scanner does, so it is not
-a number of people. It falls when someone is deleted.
+a number of people. `read` is how many in-app messages were read (`read_at`). A read message
+is still `sent`, so `read` is a part of `sent` and not a status of its own.
+
+The counts are of the messages that exist and of those [clean-up](#clean-up) or an erasure has
+deleted, read together by one statement, so a message is in one or the other and the answer is
+the same before and after it goes. None of them falls when someone is deleted, a click record
+expires or a message is cleaned up, because a bare count names nobody. `group_counts_for`
+reads a page of groups with one query and gives every group asked for. `group_left_out` lists
+people, so it returns fewer once their messages are deleted. The counts are the record.
 
 ### Campaigns, automations and in-app messages
 
@@ -1186,7 +1223,7 @@ a deletion before it is queued.
   because no deletion could find an address that has no hash. For a contact, the row then
   names nobody.
 - **Counts.** Everyone handed over has one row, and `group_counts` gives them by status and
-  by reason. `group_left_out` lists who will not get it and who may not have: `skipped`,
+  by reason, and keeps them after [clean-up](#clean-up). `group_left_out` lists who will not get it and who may not have: `skipped`,
   `cancelled`, `expired`, `failed` and `unknown`. It names nobody who is in an erasure.
 - **During a restore hold** nothing is queued or ended, even if the group is cancelled or
   past its end. [The release](#restoring-a-backup) ends every entry as `unknown`.
@@ -1387,6 +1424,9 @@ impl Delivery {
         -> DeliveryResult<u64>;
     pub async fn group_counts(&self, conn: &mut PgConnection, group: Uuid)
         -> DeliveryResult<GroupCounts>;
+    /// The same for several groups, with one query. Every group asked for is in the answer.
+    pub async fn group_counts_for(&self, conn: &mut PgConnection, groups: &[Uuid])
+        -> DeliveryResult<BTreeMap<Uuid, GroupCounts>>;
     /// Who was left out or is in doubt, 200 at a time.
     pub async fn group_left_out(&self, conn: &mut PgConnection, group: Uuid,
         after: Option<Uuid>) -> DeliveryResult<Vec<LeftOut>>;

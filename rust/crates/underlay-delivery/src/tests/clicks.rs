@@ -43,7 +43,7 @@ fn secret(letter: u8) -> ClickSettings {
 }
 
 /// Ann and Bo were sent a campaign. The messages, and the token in each.
-async fn sent(bench: &Bench) -> [(Uuid, String); 2] {
+pub(super) async fn sent(bench: &Bench) -> [(Uuid, String); 2] {
     for (person, to) in [(ANN, "ann@example.com"), (BO, "bo@example.com")] {
         super::consent::agreed(bench, Some(person), to, NEWS, None).await;
     }
@@ -337,7 +337,11 @@ async fn a_deleted_persons_clicks_go_and_none_comes_back() {
     assert_eq!(table.unwrap().deleted, [click]);
     assert_eq!(bench.delivery.click(&link).await.unwrap(), SHOP);
     assert_eq!(stored(&bench).await, [(bo, SHOP.into(), 1)]);
-    assert_eq!(clicked(&bench).await, 1);
+    assert_eq!(
+        clicked(&bench).await,
+        2,
+        "a total names nobody, so it stays"
+    );
     assert!(export(&bench, &who)
         .await
         .rows

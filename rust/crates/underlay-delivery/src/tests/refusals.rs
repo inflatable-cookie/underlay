@@ -587,6 +587,11 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
             "click_message_id_link_key",
         ),
         (
+            "group_total",
+            json!({ "group_id": Uuid::from_u128(0x51), "status": "sent", "count": 1, "clicked": 2 }),
+            "group_total_parts",
+        ),
+        (
             "throttle_claim",
             throttle(json!({ "person_id": null, "address_hash": "\\x01" })),
             "throttle_claim_hash_pair",
