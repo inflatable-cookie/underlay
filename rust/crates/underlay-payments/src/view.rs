@@ -274,7 +274,8 @@ pub struct PaymentView {
     pub account: AccountName,
     /// Empty when unmatched.
     pub record: Option<RecordRef>,
-    /// Empty for a guest, or once the person is cleared.
+    /// Empty for a guest, or once the person is cleared. For an unmatched one of a
+    /// subscription, see the subscription's.
     pub person: Option<Uuid>,
     pub status: PaymentStatus,
     pub expected: Option<ExpectedAmount>,
@@ -325,6 +326,9 @@ pub struct SubscriptionView {
     /// Empty when unmatched.
     pub record: Option<RecordRef>,
     /// Empty for someone with no account, or once the person is cleared.
+    ///
+    /// An unmatched one can have the person of another that the same ask made.
+    /// It gives them nothing, and your hook is told no person until it is matched.
     pub person: Option<Uuid>,
     /// `Active` does not mean paid.
     pub status: SubscriptionStatus,
@@ -415,7 +419,22 @@ impl DisputeView {
     }
 }
 
+impl SubscriptionView {
+    /// What the hook is told: nobody, for one with no record.
+    pub(crate) fn for_hook(mut self) -> Self {
+        self.person = self.person.filter(|_| self.record.is_some());
+        self.latest_payment = self.latest_payment.map(PaymentView::for_hook);
+        self
+    }
+}
+
 impl PaymentView {
+    /// What the hook is told: nobody, for one with no record.
+    pub(crate) fn for_hook(mut self) -> Self {
+        self.person = self.person.filter(|_| self.record.is_some());
+        self
+    }
+
     /// Was it paid as asked, before any refund or dispute?
     pub fn is_settled(&self) -> bool {
         self.status == PaymentStatus::Paid

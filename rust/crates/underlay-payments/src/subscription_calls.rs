@@ -18,7 +18,7 @@ use crate::rows::{self, Lock, Rows};
 use crate::settings::AccountName;
 use crate::staff::{Actor, MAX_PAGE};
 use crate::start::{check_reason, BEGIN};
-use crate::subscriptions::{load, lock_one, save, SubscriptionRow, SubscriptionRows};
+use crate::subscriptions::{load, lock_one, payments_of, save, SubscriptionRow, SubscriptionRows};
 use crate::view::{RecordRef, StripeObject, SubscriptionId, SubscriptionView, Why};
 use crate::words::{Attention, ObjectKind, PaymentSource, SubscriptionStatus};
 use crate::{locks, LiveAccount, Payments};
@@ -361,10 +361,13 @@ impl Payments {
     }
 
     /// Say which record an unmatched subscription is for. Its payments get the
-    /// same record.
+    /// same record. `person` replaces one that it took from another subscription,
+    /// and `None` leaves that as it is.
     ///
     /// # Errors
     ///
+    /// [`PaymentError::PersonErased`] if it belongs to someone who was deleted and
+    /// can still charge them: cancel it at Stripe. Nor does it take a new person.
     /// [`PaymentError::AlreadyMatched`], and [`PaymentError::RecordBusy`] while
     /// the record has another that is not over.
     pub async fn match_subscription(
@@ -388,6 +391,9 @@ impl Payments {
         if row.view.record.is_some() || row.view.provider_id.is_none() {
             return Err(PaymentError::AlreadyMatched);
         }
+        if row.erasure.is_some() && (person.is_some() || row.is_live()) {
+            return Err(PaymentError::PersonErased);
+        }
         if let Some(person) = person {
             if !self.is_active(&mut tx, person).await? {
                 return Err(PaymentError::PersonErased);
@@ -409,7 +415,16 @@ impl Payments {
         self.audit(&mut tx, about, by, "payments.subscription_matched", details)
             .await?;
         let (_, live) = self.account_by_id(row.account_id)?;
-        fill(&mut row, Some(record), person);
+        row.view.record = Some(record);
+        // Whoever staff name knows better than Stripe's metadata.
+        row.view.person = person.or(row.view.person);
+        for flag in [
+            Attention::Unmatched,
+            Attention::LostRow,
+            Attention::PersonDeleted,
+        ] {
+            row.set_flag(flag, false);
+        }
         let mut payments = lend_to_payments(&mut tx, &row).await?;
         self.save_and_tell(&mut tx, &mut payments, live, Why::Support)
             .await?;
@@ -557,28 +572,9 @@ pub(crate) async fn whole_views(
     Ok(views.collect())
 }
 
-/// Fill what is empty, and nothing else.
-fn fill(row: &mut SubscriptionRow, record: Option<RecordRef>, person: Option<Uuid>) {
-    if row.view.record.is_none() {
-        row.view.record = record;
-    }
-    if row.view.person.is_none() && row.erasure.is_none() {
-        row.view.person = person;
-    }
-    if row.view.record.is_some() {
-        row.set_flag(Attention::Unmatched, false);
-        row.set_flag(Attention::LostRow, false);
-    }
-}
-
 /// Lock the payments of a subscription, and give each its record and person.
 async fn lend_to_payments(conn: &mut PgConnection, row: &SubscriptionRow) -> PaymentResult<Rows> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT payment_id FROM payment.subscription_payment WHERE subscription_id = $1",
-    )
-    .bind(row.view.id)
-    .fetch_all(&mut *conn)
-    .await?;
+    let ids = payments_of(conn, &[row.view.id.0]).await?;
     let mut payments = rows::load(conn, ids, Lock::Yes).await?;
     payments.retain(|_, payment| payment.is_subscriptions);
     for payment in payments.values_mut() {

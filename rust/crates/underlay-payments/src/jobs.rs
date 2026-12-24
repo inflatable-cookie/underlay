@@ -548,6 +548,7 @@ impl Payments {
         for live in self.inner.accounts.values() {
             self.sweep_events(live.id).await?;
             self.sweep_behind(live.id).await?;
+            self.sweep_nobodys(live.id).await?;
             self.sweep_catch_up(live.id).await?;
         }
         self.sweep_clean_up().await?;
@@ -593,6 +594,42 @@ impl Payments {
         .await?;
         for event in due {
             queue_event(&mut tx, event, None).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Read each subscription that can still charge and that nobody knows, once
+    /// after each start. An older build may have stored it without the person of
+    /// the one it names, and a deletion would not see it.
+    async fn sweep_nobodys(&self, account: Uuid) -> PaymentResult<()> {
+        if !rows::HAS_SUBSCRIPTIONS {
+            return Ok(());
+        }
+        let mut tx = self.inner.pool.begin_with(BEGIN).await?;
+        let due: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM payment.subscription
+             WHERE account_id = $1 AND status NOT IN ('canceled', 'incomplete_expired', 'never_started')
+                 AND record_kind IS NULL AND person_id IS NULL AND erasure_id IS NULL
+                 AND provider_subscription_id IS NOT NULL AND applied_read_at < $2
+                 AND (read_ticket = applied_ticket OR updated_at < now() - interval '1 hour')
+                 AND id::text <> ALL (SELECT payload->>'payment' FROM platform.job
+                     WHERE job_type = $3 AND status IN ('pending', 'claimed', 'running'))
+             ORDER BY id LIMIT $4",
+        )
+        .bind(account)
+        .bind(self.inner.started)
+        .bind(PAYMENT)
+        .bind(SWEEP_LIMIT)
+        .fetch_all(&mut *tx)
+        .await?;
+        for payment in due {
+            let job = PaymentJob {
+                payment,
+                read: true,
+                is_subscription: true,
+            };
+            queue(&mut tx, PAYMENT, &job, None).await?;
         }
         tx.commit().await?;
         Ok(())

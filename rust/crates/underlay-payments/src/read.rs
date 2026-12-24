@@ -106,6 +106,7 @@ impl Payments {
                 // Each needs its own ticket, from before it was read.
                 continue;
             }
+            (picture.read_customers(&live.stripe, is_live, &known)).await?;
 
             // 3. Apply it, if nothing newer has been.
             match self.apply(reading, live, &picture, &tickets, started).await {
@@ -176,10 +177,18 @@ impl Payments {
         let records = records_of(&looked, &looked_bills);
         locks::records(&mut tx, &records).await?;
         let twins = rows::ids_for_records(&mut tx, &records).await?;
-        let all: Vec<Uuid> = ids.iter().copied().chain(twins).collect();
+        // One that nobody knows may take a person, and lend them to all of these.
+        let loose = looked_bills.iter().filter(|(_, row)| row.is_nobodys());
+        let loose: Vec<Uuid> = loose.map(|(id, _)| *id).collect();
+        let theirs = subscriptions::payments_of(&mut tx, &loose).await?;
+        let all = ids.iter().copied().chain(twins).chain(theirs);
+        let all: Vec<Uuid> = all.collect();
         // Every subscription at once, so that they are locked in order of ID.
         let own_bills: Vec<Uuid> = bills.iter().copied().collect();
-        rows::lock_owners(&mut tx, &all, &own_bills).await?;
+        let named = known.asked.keys().copied();
+        let named: Vec<Uuid> = named.filter(|id| !bills.contains(id)).collect();
+        rows::lock_owners(&mut tx, &all, &[&own_bills[..], &named].concat()).await?;
+        let named = subscriptions::load(&mut tx, named, Lock::Yes).await?;
         let mut subs = subscriptions::load(&mut tx, own_bills, Lock::Yes).await?;
         let mut now = rows::load(&mut tx, all, Lock::Yes).await?;
         let own: Rows = (now.iter())
@@ -239,6 +248,9 @@ impl Payments {
                 subs.insert(name, row);
             }
         }
+        let Some(took) = subscriptions::take_persons(&mut subs, &named, picture) else {
+            return Ok(Applied::Changed);
+        };
         let mut new: BTreeMap<String, Uuid> = BTreeMap::new();
         let mut objects: BTreeMap<Uuid, Vec<StripeObject>> =
             ids.iter().map(|id| (*id, Vec::new())).collect();
@@ -288,6 +300,15 @@ impl Payments {
             row.applied_ticket = tickets.get(id).copied().unwrap_or(1);
             row.applied_read_at = Some(started);
         }
+        let mut lent = HashSet::new();
+        for (id, row) in now.iter_mut().filter(|(id, _)| !objects.contains_key(id)) {
+            let link = row.link.as_ref().filter(|_| row.is_subscriptions);
+            let of = link.filter(|link| took.contains(&link.id.0));
+            if let Some(of) = of.and_then(|link| subs.get(&link.id.0)) {
+                of.lend(row);
+                lent.insert(*id);
+            }
+        }
         figures::flag_all(&mut now);
         for (id, row) in &mut subs {
             let bills = picture.bills(row.view.provider_id.as_deref().unwrap_or_default());
@@ -315,6 +336,8 @@ impl Payments {
                 is_unmatched && (was_lost || has_no_row(&mut tx, "subscription", &named).await?);
             row.set_flag(Attention::Unmatched, is_unmatched);
             row.set_flag(Attention::LostRow, is_lost);
+            let is_gone = is_unmatched && row.erasure.is_some() && row.is_live();
+            row.set_flag(Attention::PersonDeleted, is_gone);
             row.applied_ticket = tickets.get(id).copied().unwrap_or(1);
             row.applied_read_at = Some(started);
             if !subs_before.contains_key(id) {
@@ -327,13 +350,21 @@ impl Payments {
             }
         }
 
+        for id in objects.keys() {
+            let row = now.get_mut(id).ok_or(PaymentError::PaymentUnknown)?;
+            let link = row.link.as_ref().filter(|_| row.is_subscriptions);
+            let of = link.and_then(|link| subs.get(&link.id.0));
+            let is_gone = of.is_some_and(|of| of.view.flags.contains(&Attention::PersonDeleted));
+            row.set_flag(Attention::PersonDeleted, is_gone);
+        }
+
         for (id, row) in &mut now {
             let old = before.get(id);
             let is_news = old.is_none_or(|old| old.told_facts() != row.told_facts());
             if is_news {
                 row.version += 1;
             }
-            if is_news || objects.contains_key(id) {
+            if is_news || objects.contains_key(id) || lent.contains(id) {
                 rows::save(&mut tx, row).await?;
             }
         }
@@ -426,7 +457,8 @@ impl Payments {
             let has_more = old.is_some_and(|old| taken(row) > taken(old));
             for flag in row.view.flags.iter().filter(|flag| flag.alerts()) {
                 let had = old.is_some_and(|old| old.view.flags.contains(flag));
-                if !had || (*flag == Attention::Unmatched && has_more) {
+                let again = matches!(flag, Attention::Unmatched | Attention::PersonDeleted);
+                if !had || (again && has_more) {
                     self.alert(
                         &row.view.account,
                         PaymentProblem::PaymentFlagged {
@@ -469,7 +501,7 @@ impl Payments {
             return Ok(());
         }
         let change = PaymentChange {
-            now: row.view.clone(),
+            now: row.view.clone().for_hook(),
             why: self.why(conn, live, why).await?,
         };
         let told = self
@@ -500,7 +532,7 @@ impl Payments {
             return Ok(());
         }
         let change = SubscriptionChange {
-            now: row.whole_view(latest),
+            now: row.whole_view(latest).for_hook(),
             why: self.why(conn, live, why).await?,
         };
         #[cfg(feature = "subscriptions")]
@@ -616,17 +648,22 @@ async fn know(conn: &mut PgConnection, account: Uuid, picture: &Picture) -> Paym
         .fetch_all(&mut *conn)
         .await?;
         known.subscriptions = made.into_iter().collect();
-        let unmade: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM payment.subscription
-             WHERE account_id = $1 AND id = ANY($2) AND provider_subscription_id IS NULL
-                 AND status = $3",
+        // Only this account's, here too.
+        let asked: Vec<(Uuid, Option<String>, bool)> = sqlx::query_as(
+            "SELECT id, provider_subscription_id,
+                    provider_subscription_id IS NULL AND status = $3
+             FROM payment.subscription WHERE account_id = $1 AND id = ANY($2)",
         )
         .bind(account)
         .bind(picture.all_subscription_names())
         .bind(SubscriptionStatus::Expected.as_str())
         .fetch_all(conn)
         .await?;
-        known.unmade = unmade.into_iter().collect();
+        let unmade = asked.iter().filter(|(_, _, is_unmade)| *is_unmade);
+        known.unmade = unmade.map(|(id, ..)| *id).collect();
+        known.asked = (asked.into_iter())
+            .map(|(id, made, _)| (id, made))
+            .collect();
     }
     Ok(known)
 }

@@ -180,7 +180,7 @@ Grows by: a new kind is text.
 | `record_kind`, `record_id` | `TEXT` | Yes | The product's record. Null when unmatched. Never a person |
 | `purpose` | `TEXT` | No | Default `main`. `subscription` is ours, for a subscription's own payments, and `expect` refuses it |
 | `asks_again` | `BOOLEAN` | No | Default false. The product meant to ask again for something already paid |
-| `person_id` | `UUID` | Yes | Null for someone with no account, or once cleared |
+| `person_id` | `UUID` | Yes | Null for someone with no account, or once cleared. An unmatched one can have one: see [A second subscription](#a-second-subscription-from-one-ask) |
 | `erasure_id` | `UUID` | Yes | Foreign key, `ON DELETE RESTRICT`. Set once the person is cleared |
 | `expected_currency`, `amount_expected`, `amount_rule` | `TEXT`, amount, `TEXT` | Yes | What was asked. The rule is `exact`, or `up_to` when Stripe may apply a discount |
 | `status` | `TEXT` | No | `open`, `processing`, `paid`, `ended` or `unknown`. See [below](#from-stripes-status-to-ours) |
@@ -369,7 +369,7 @@ Grows by: a new reason is text.
 | --- | --- |
 | Event bodies | At most 256 KiB is read into memory. The fields above are kept and the rest is dropped when the request ends. Stripe [gives the full event back](https://docs.stripe.com/api/events/retrieve) for 30 days |
 | Card number, brand, last four digits, expiry | Checkout happens on Stripe's pages. The adapter's types have no card fields |
-| Name, email, address, phone, tax number, Stripe customer ID | The product keeps what its invoices need |
+| Name, email, address, phone, tax number, Stripe customer ID | The product keeps what its invoices need. The customer IDs of two subscriptions are [compared in memory](#a-second-subscription-from-one-ask) |
 | Stripe's free text, notes and `metadata` | Only our own payment or subscription ID is read from `metadata` |
 
 ### Personal data and deleting a person
@@ -397,7 +397,8 @@ relies on this section.
   restore takes a new ID.
 - **It refuses** with `payments.subscription_live` while they have a subscription that can
   still charge. That includes an `expected` one once it has been asked for, because someone
-  could still finish that checkout and be charged every month with nobody attached. The
+  could still finish that checkout and be charged every month with nobody attached. So does an
+  unmatched [second one](#a-second-subscription-from-one-ask) from the same ask. The
   product cancels the subscription or closes the checkout first.
 - **Nothing puts a person back.** `expect` and `match_record` take the same
   [person lock](#locks), then call the product's `person_active`. If it says no, both
@@ -405,7 +406,8 @@ relies on this section.
   cleared payment too.
 - Later refunds and disputes on a cleared payment still apply. The hook gets no person.
 - **`export_person`** returns their payments, refunds, disputes and subscriptions, without
-  fingerprints or staff IDs. [A privacy
+  fingerprints or staff IDs. It includes an unmatched [second
+  subscription](#a-second-subscription-from-one-ask) and its payments, since they paid for it. [A privacy
   export](063-privacy-requests-retention-and-audit.md#export) reads the same rows from its
   register instead.
 - **`remove_old_payments`** deletes payments older than `KeepSettings::payments_days` (set by
@@ -527,10 +529,12 @@ Each applied read works the flags out again, so a fixed one goes by itself.
 | `refund_missing` | A refund we stored is no longer listed |
 | `unknown_status` | A status we do not know |
 | `not_told` | The hook kept failing. The product has not acted on this |
+| `person_deleted` | An unmatched subscription, or a payment of one, that can still charge someone who was deleted. **Cancel it at Stripe first.** Goes when that is read |
 | `product:<reason>` | The hook returned `Flag`. Goes when it next returns `Done` |
 
-`unmatched`, `lost_row`, `currency_differs`, `paid_twice`, `unknown_status` and `not_told` alert.
-`unmatched` alerts again each time more money arrives on the payment.
+`unmatched`, `lost_row`, `currency_differs`, `paid_twice`, `unknown_status`, `not_told` and
+`person_deleted` alert. `unmatched` and `person_deleted` alert again each time more money arrives
+on the payment, and for each new payment.
 
 ### Moved objects
 
@@ -595,7 +599,9 @@ Take locks in this order, and skip what a call does not need:
 - **Who takes them.** `expect` and `match_record` take the person lock, if there is
   a person, then the record lock. `forget_person` takes the person lock. `may_ask`,
   `attach`, `cancel_expected`, `lock_payments` and every applied read take the record lock.
-  A payment of a subscription locks the subscription first.
+  A payment of a subscription locks the subscription first. A read also locks the
+  subscriptions that its own one names. `forget_person` lists the person's subscriptions again
+  once it has locked them, until there is no new one.
 - **Look, lock, look again.** A call reads without a lock to learn what it needs. After
   locking, it reads everything it decides on again, and starts again if the record, person
   or subscription changed.
@@ -760,10 +766,35 @@ the ID in `metadata` finds it, and `find_asked_subscription` looks at once. If t
 it has been asked for. One whose checkout can no longer be used becomes `never_started`.
 
 The subscription's ID goes in the `metadata` of the checkout and, through `subscription_data`, of
-the subscription. If one ask makes two subscriptions, the second is stored as unmatched and alerts.
-So is one that carries no ID of ours. Staff give it a record with `match_subscription`.
+the subscription. One that carries no ID of ours is stored as unmatched and alerts. Staff give it a
+record with `match_subscription`.
 
 Money asked for this way always has a row waiting for it.
+
+#### A second subscription from one ask
+
+A fault or a mistake at Stripe can make two subscriptions with the same ID of ours. The first has
+the row. The second is stored as unmatched and alerts, and so does each renewal. It gives nobody
+anything, and does not count as the record's one subscription.
+
+It still charges someone, so **it takes the person of the row it names**, and `forget_person` refuses
+until it is cancelled.
+
+| | |
+| --- | --- |
+| When the name is believed | It names a subscription of ours, in the same account and mode, that Stripe has made, and both have the same customer at Stripe. Anyone who can write `metadata` could name any row |
+| Otherwise | It has no person, as if it named nothing. That includes a row that Stripe never made a subscription for: there is no customer to compare |
+| The person was deleted first | It takes the row's `erasure_id` and no person, and is flagged `person_deleted`. Every renewal says so |
+| Its payments | Have the same person or `erasure_id`, older ones too |
+| The hook | Is told no person for anything unmatched, so it cannot give access by mistake. Staff lists and the export show it |
+| `match_subscription` | Keeps the person if staff name none. One that staff name replaces it. Refused with `payments.person_erased` while it can still charge someone deleted, and never gives a deleted person's subscription to another |
+| Stored by an earlier build | The next read puts it right. The sweep reads each live one that has nobody, once after each start |
+
+**The product gives every checkout for one person the same Stripe `customer`.** Otherwise Stripe makes
+a new one each time, the two do not match, and the second has no person.
+
+**A second payment from one ask has no such gap.** Whatever carries a payment's ID joins that payment's
+row, so it has the same person and is cleared with it. Asking twice is flagged `paid_twice`.
 
 ### Receive and verify
 
@@ -876,7 +907,7 @@ because someone could still pay it. One never asked for is ended. If the record 
 paid, the match is allowed and flagged `paid_twice`: the money is real.
 
 A subscription has the last three as well, for itself and its payments: `refresh_subscription`,
-`tell_subscription_again` and `match_subscription`.
+`tell_subscription_again` and [`match_subscription`](#a-second-subscription-from-one-ask).
 
 All of these write an audit row naming who and why. None can create a state Stripe does not
 report, so running one twice does no harm. The product decides who may use them.
@@ -1004,7 +1035,8 @@ to remember.
 2. Let catch-up finish, from the backup's own `caught_up_to`. Payments made since the backup are
    found again. Any whose row was lost show as unmatched, with the money recorded.
 3. Run the deletions made since the backup again. They come after catch-up, because until then a
-   cancelled subscription still looks live and `forget_person` refuses.
+   cancelled subscription still looks live and `forget_person` refuses. If it still refuses, there is
+   a [second subscription](#a-second-subscription-from-one-ask) to cancel.
 4. Clear what is [left over](#left-over).
 5. Go through the other unmatched payments and subscriptions. The restore also forgot any match
    that staff made since the backup, and Stripe never knew of it. Such a payment has no
@@ -1079,7 +1111,7 @@ pub struct PaymentView {
     pub id: PaymentId,
     pub account: AccountName,
     pub record: Option<RecordRef>, // kind, ID and purpose; None when unmatched
-    pub person: Option<Uuid>,      // None for a guest, or once cleared
+    pub person: Option<Uuid>,      // None for a guest, once cleared, or in a hook if unmatched
     pub status: PaymentStatus,
     pub expected: Option<ExpectedAmount>, // currency, amount, rule
     pub paid: Option<Money>,       // in Stripe's currency; None until it reports one
@@ -1433,6 +1465,10 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 
 - clear a person, then a late refund arrives and the call is repeated. No person comes back
 - a live subscription refuses clearing, and so does an open subscription checkout
+- a second subscription from one ask refuses it too. It arrives before, during and after the
+  deletion, with real pauses. Forged and foreign names, another customer and none; a renewal after
+  the deletion; export, matching, a restored backup, and rows an earlier build stored
+- a second payment from one ask is on the same row, and stays cleared
 - deleting a product user deletes no payment row
 - a payment goes seven years after its last refund, flagged or not, and not while it can change
 - every column with personal data is cleared and exported, so a new one cannot be missed
@@ -1489,15 +1525,15 @@ Postgres with the scripted Stripe. No serious finding is open.
   later one. See [When a worker is killed](#when-a-worker-is-killed).
 - A guest who asked for the same record and amount was given the payment of someone deleted, and
   could never pay it.
+- `forget_person` did not refuse for a second subscription made from one ask, so it went on charging
+  someone deleted. Fixed after the review. See [A second
+  subscription](#a-second-subscription-from-one-ask).
 
 **Left to the restore steps,** because neither our rows nor Stripe can show it: a match made since the
 backup, and whose a lost subscription is. See [Restore a backup](#restore-a-backup).
 
-**Open, not serious:** `forget_person` does not refuse for a second subscription made from one ask.
-It is stored with no person, so after a deletion it would go on charging until staff act on the
-alert that it and each renewal raise. It takes an earlier fault or a mistake at Stripe to make one.
-Giving it the person of the subscription it names would close this, but changes what an unmatched
-row holds. Until then, products go through `unmatched` subscriptions before a deletion.
+**Left to staff:** a subscription that nothing ties to a person, because it names no row of ours or has
+another customer at Stripe. `forget_person` cannot refuse for it. It alerts, and so does each renewal.
 
 **Open until the [invoice gate](#invoice-gate).** Stripe's description does not settle these, and the
 scripted Stripe only repeats it:

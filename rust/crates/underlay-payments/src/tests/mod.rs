@@ -26,6 +26,8 @@ mod receive;
 mod refusals;
 mod replay;
 mod review;
+#[cfg(feature = "subscriptions")]
+mod second_subscription_by_published_description;
 mod shop;
 mod start;
 #[cfg(feature = "subscriptions")]
