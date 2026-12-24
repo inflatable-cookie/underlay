@@ -1,9 +1,9 @@
-//! The route handler for unsubscribe links.
+//! The route handlers for unsubscribe and click links.
 
 use std::collections::HashMap;
 
 use axum::extract::{DefaultBodyLimit, Form, FromRequest, Multipart, Request};
-use axum::http::header::CONTENT_TYPE;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION, REFERRER_POLICY};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 
@@ -41,6 +41,30 @@ pub async fn one_click(
         return Err(DeliveryError::NotOneClick);
     }
     delivery.unsubscribe(token).await
+}
+
+/// Send whoever opened a click link on, and count it.
+///
+/// Use it for `GET`, which axum also uses for `HEAD`, on the address in the link. Only a
+/// `GET` counts. The route must be public. A link we did not sign leads nowhere: 404,
+/// or 410 once it is too old.
+pub async fn follow_click(delivery: &Delivery, method: &Method, token: &str) -> Response {
+    let target = if method == Method::GET {
+        delivery.click(token).await
+    } else {
+        delivery.read_click_link(token)
+    };
+    match target {
+        Ok(target) => {
+            let headers = [
+                (LOCATION, target.as_str()),
+                (CACHE_CONTROL, "no-store"),
+                (REFERRER_POLICY, "no-referrer"),
+            ];
+            (StatusCode::FOUND, headers).into_response()
+        }
+        Err(error) => error.into_response(),
+    }
 }
 
 /// Whether the body has the one field that counts, in either encoding.

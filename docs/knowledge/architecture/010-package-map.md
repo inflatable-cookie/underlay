@@ -38,7 +38,7 @@ batches, proven against the live consumer fleet.
 |-------|---------|
 | `underlay-jobs` | Job contracts, runner, registry, dead letters, and opt-in domain events and PostgreSQL persistence, scheduling and outbox |
 | `underlay-email` | Email infrastructure with pluggable backends (SMTP, SES, Postmark), delivery outcomes, webhook checks, the mail account guard and templates |
-| `underlay-delivery` | Stops, consent, unsubscribe links, provider events, erasure and export for messages, with their tables and hash keys, built in steps under [contract 061](../contracts/061-message-delivery-and-consent.md) |
+| `underlay-delivery` | Service mail, campaigns, stops, consent, unsubscribe and click links, provider events, erasure and export for messages, with their tables and hash keys, built in steps under [contract 061](../contracts/061-message-delivery-and-consent.md) |
 | `underlay-payments` | Payment tables, start-up account checks, the event store, payments with their refunds and disputes, optional subscriptions, asking for money once, and the staff lists, built in steps under [contract 062](../contracts/062-payment-event-intake.md) |
 | `underlay-privacy` | The `privacy` tables, the register of personal data with its check, legal holds, timed deletion and file removal, built in steps under [contract 063](../contracts/063-privacy-requests-retention-and-audit.md) |
 | `underlay-ai-runtime` | Provider-agnostic AI runtime contracts, OpenAI-compatible client, routing candidate selection |

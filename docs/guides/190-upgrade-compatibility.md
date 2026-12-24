@@ -64,8 +64,9 @@ and rebuild your disposable database. A live-system move needs its own design.
    Export uses those same times. Its `others` flag tells staff something was left out.
 
 After a restore, raise the restore number before any process starts. Run lost erasures
-again, then `recover_stops`, then `release_after_restore` per kind. Waiting messages of
-that kind end as `unknown`. Campaign senders must treat `StopCheck::Held` as “not now”.
+again, then `recover_stops`, then `release_after_restore` per kind. Commit and call it
+again until it is `finished`; mail of that kind stays held until then. Waiting messages of
+that kind end as `unknown`. Your own optional senders must treat `StopCheck::Held` as “not now”.
 
 Leave SMTP `with_resend_refusing_duplicates` off until a test account proves it refuses
 duplicates. Before changing to another provider account with it on, stop workers and
@@ -95,7 +96,7 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
    `record_consent` with `WithdrawnBy::ProviderEvent` for an unsubscribe, and for a complaint
    about optional mail as well. If the unsubscribe is about service mail, or you cannot tell
    which message it was, call `suppress` with `Stop::unsubscribed_from_all` instead.
-6. In every sender of optional mail, call `check_stops`, then `unsubscribe_link` in the same
+6. In every sender of optional mail that is not a [campaign](#campaigns), call `check_stops`, then `unsubscribe_link` in the same
    transaction, and send with `OutgoingEmail::optional`.
 7. Serve the link's address without sign-in, cookies, CSRF check or redirect. `GET` calls
    `read_unsubscribe_link` and shows a button. The button and mail providers `POST`
@@ -113,6 +114,33 @@ becomes a stop too. For a historical stop, including an unsubscribe from everyth
 call `import_stop` with the stop and its original time. It marks newly recorded stops
 as `import` and respects a later lift. Both import calls use your transaction. Import
 choices before sending optional mail. A yes for someone who was deleted is refused.
+
+### Campaigns
+
+Give `MailStreams::start` an optional stream, and set `SendSettings::unsubscribe`. There is
+no new migration. `DeliveryProduct::render` takes a second argument, `links`.
+
+1. Put `links.unsubscribe()` in the text and the HTML of every optional template. Without it
+   the message is not sent.
+2. Freeze the audience. Call `queue_group` with the campaign's ID for up to 200 people at a
+   time, before any other delivery call in the transaction that marks them as queued. Pass the time the campaign started, and
+   the same time in every part. Repeating a part is safe. On `GroupCancelled`, stop.
+3. In `check`, answer with an address the person has proved, or skip. Consent and stops are
+   checked for you just before each message goes.
+4. Call `cancel_group` to stop it. A message being sent at that moment may still arrive.
+5. Show `group_counts`. `clicked` counts messages with a link opened by anyone, mail scanners
+   included. Do not call it people.
+6. To count clicks, make one more secret of at least 32 random bytes and set
+   `SendSettings::clicks`. Use `links.click(url)` in templates, and serve the address with
+   `follow_click` (feature `axum`) and no sign-in. Never track a link that signs someone in.
+   Keep tokens out of logs. To change the secret, first give every process the new one in
+   `also_reading`. Then make it the current one, and keep the old one in `also_reading`
+   until its links have ended.
+7. Delete your campaign sender and its claims for each person. Audiences, approval, templates
+   and screens stay yours.
+
+A campaign is sent one message at a time and gives way to receipts. If the provider takes
+200 ms for each, 100,000 take about six hours. Each message ends after 72 hours unless you say, and 14 days at most.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 

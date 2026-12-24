@@ -113,6 +113,14 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   change nothing until they adopt the new entry points. See
   [contract 060](../docs/knowledge/contracts/060-jobs-events-and-operator-systems.md)
   and the [jobs guide](../docs/guides/055-background-jobs.md).
+- **Campaigns, step 4 of message delivery.** `Delivery` gains `queue_group`,
+  `cancel_group` and `group_counts` for optional mail that goes once to each person, and
+  sends it with the consent, stop and unsubscribe rules. `SendSettings::clicks` and
+  `MessageLinks::click` make signed click links, which `click` and `follow_click` count and
+  follow. Clicks are part of erasure and export. `DeliveryProduct::render` takes the
+  message's links, and `SendSettings` has a new field. `release_after_restore` ends at most
+  200 messages a call: repeat it until `finished`. There is no new migration. See the
+  [adoption steps](../docs/guides/190-upgrade-compatibility.md#campaigns).
 - **Message delivery and consent (additive to the last release).**
   `underlay-delivery` starts on a fresh schema with a versioned purpose list, key rotation,
   stops and provider events, queued service mail, codes, retries, and a restore hold.
@@ -168,6 +176,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Changed
 
+- `underlay-jobs` claims a job when it is due by the database's clock, and dates claims and
+  retries by it too. The scheduler decides by it as well. A worker whose clock ran behind used to leave due jobs waiting, and one
+  ahead ran them early.
 - `MailStreams::start` compares senders as they are sent, so two that differ only in
   spaces or case count as one. The SES adapter blames the sender for "not verified" only
   if SES names it. The Postmark adapter accepts a 404 or 422 only when it checks a stream.

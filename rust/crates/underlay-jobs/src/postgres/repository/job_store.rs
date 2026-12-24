@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use crate::postgres::postgres_rows::JobRow;
 use crate::{
@@ -24,7 +24,6 @@ async fn claim_next(
         return Ok(None);
     }
 
-    let now = Utc::now();
     let mut tx = pool.begin().await?;
     // Serialize this claim with reconciliation for the same claim id. If the
     // client loses the response mid-commit, the transaction still holds this
@@ -34,14 +33,16 @@ async fn claim_next(
         .bind(claim_id)
         .execute(&mut *tx)
         .await?;
-    let has_resolution_table: bool =
-        sqlx::query_scalar("SELECT to_regclass('platform.job_outcome_resolution') IS NOT NULL")
-            .fetch_one(&mut *tx)
-            .await?;
-    let has_recovery_table: bool =
-        sqlx::query_scalar("SELECT to_regclass('platform.job_claim_recovery') IS NOT NULL")
-            .fetch_one(&mut *tx)
-            .await?;
+    // The database's clock says what is due. Workers' clocks differ from it and
+    // from each other, and a slow one would leave a due job waiting.
+    let (now, has_resolution_table, has_recovery_table): (DateTime<Utc>, bool, bool) =
+        sqlx::query_as(
+            "SELECT clock_timestamp(),
+                    to_regclass('platform.job_outcome_resolution') IS NOT NULL,
+                    to_regclass('platform.job_claim_recovery') IS NOT NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
     let resolution_guard = if has_resolution_table {
         "AND NOT EXISTS (SELECT 1 FROM platform.job_outcome_resolution r WHERE r.job_id = j.id)"
     } else {

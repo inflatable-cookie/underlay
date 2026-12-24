@@ -15,8 +15,8 @@ use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
     Channel, CodeMessage, Decision, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
-    HashKey, HashKeys, KeyUse, Purpose, PurposeList, PurposeRule, PurposeShape, Recipient,
-    StartError, Stop, StopCheck, StopOwner, Subject,
+    HashKey, HashKeys, KeyUse, OptionalMessage, Purpose, PurposeList, PurposeRule, PurposeShape,
+    Recipient, StartError, Stop, StopCheck, StopOwner, Subject, Template,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -216,7 +216,7 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
-const CALLS: usize = 15;
+const CALLS: usize = 17;
 
 /// The link in an email Ann got. The same email always has the same one.
 static ANNS_LINK: OnceLock<String> = OnceLock::new();
@@ -260,7 +260,7 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
         8 => {
             let queued = committed!(bench, |conn| delivery.queue(conn, &receipt(&key)));
             match queued {
-                Ok(queued) => delivery.send_queued(queued.id).await,
+                Ok(queued) => delivery.send_queued(queued.id).await.map(drop),
                 Err(DeliveryError::PersonErased) => Ok(()),
                 Err(error) => Err(error),
             }
@@ -294,6 +294,22 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             let old = choice(&key, Some(ANN), "offers", Decision::Withdrawn, 5);
             import(bench, &old).await.map(drop)
         }
+        // Both use the same few groups.
+        15 => {
+            let group = Uuid::from_u128(round as u128 % 2 + 1);
+            let template = Template::new("receipt", "1", serde_json::json!({}));
+            let who = Recipient::person(ANN, Some(address(INBOX)));
+            let part = OptionalMessage::new("offers", who, chrono::Utc::now(), template);
+            match committed!(bench, |conn| delivery.queue_group(conn, group, &[part])) {
+                Ok(_) => delivery.send_group(group, Uuid::now_v7()).await,
+                Err(DeliveryError::GroupCancelled) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        16 => {
+            let group = Uuid::from_u128(round as u128 % 2 + 1);
+            committed!(bench, |conn| delivery.cancel_group(conn, group)).map(drop)
+        }
         _ => unreachable!(),
     }
 }
@@ -308,7 +324,8 @@ async fn every_pair_of_calls_can_meet() {
             bench
                 .run(
                     "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
-                      DELETE FROM delivery.message; DELETE FROM delivery.erasure_kind;
+                      DELETE FROM delivery.message; DELETE FROM delivery.message_group;
+                      DELETE FROM delivery.erasure_kind;
                       DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure",
                 )
                 .await;

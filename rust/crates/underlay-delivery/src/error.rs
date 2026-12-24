@@ -70,9 +70,18 @@ pub enum DeliveryError {
     ChoiceInFuture,
     #[error("settings do not say how to make unsubscribe links")]
     NoUnsubscribeSettings,
-    #[error("there is no such unsubscribe link")]
+    #[error("settings do not say how to make click links")]
+    NoClickSettings,
+    #[error("a click link must lead to a plain HTTPS URL of at most 1,000 characters")]
+    BadClickTarget,
+    #[error("no stream is set up for optional mail")]
+    NoStream,
+    /// Queue nothing more for it.
+    #[error("the group was cancelled")]
+    GroupCancelled,
+    #[error("there is no such link")]
     TokenUnknown,
-    #[error("the unsubscribe link is too old")]
+    #[error("the link is too old")]
     TokenExpired,
     #[error("the request does not ask to unsubscribe")]
     NotOneClick,
@@ -123,6 +132,10 @@ impl DeliveryError {
             Self::ChoiceDiffers => "delivery.choice_differs",
             Self::ChoiceInFuture => "delivery.choice_in_future",
             Self::NoUnsubscribeSettings => "delivery.no_unsubscribe_settings",
+            Self::NoClickSettings => "delivery.no_click_settings",
+            Self::BadClickTarget => "delivery.bad_click_target",
+            Self::NoStream => "delivery.no_stream",
+            Self::GroupCancelled => "delivery.group_cancelled",
             Self::TokenUnknown => "delivery.token_unknown",
             Self::TokenExpired => "delivery.token_expired",
             Self::NotOneClick => "delivery.not_one_click",

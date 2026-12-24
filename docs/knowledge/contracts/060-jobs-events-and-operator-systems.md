@@ -214,6 +214,8 @@ Rules:
 - the shared Postgres path uses durable queue records with explicit status
   transitions
 - claim semantics rely on `FOR UPDATE SKIP LOCKED`
+- when a job or scheduled task is due, a retry's date and a heartbeat's age all use the
+  database's clock, so a worker whose own clock is wrong claims nothing early or late
 - retry and failure storage semantics belong in the shared repo implementation,
   not in each app’s handlers
 - interruption disposition atomically fences the running claim (attempt count,
