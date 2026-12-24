@@ -14,10 +14,11 @@ use tokio::net::{TcpListener, TcpStream};
 use underlay_core::Uuid;
 
 use super::code_tests::{me, Mailbox};
-use super::email_entry_tests::whole;
+use super::email_entry_tests::{whole, KEY};
 use super::session_tests::*;
 use super::*;
 use crate::oauth::{GoogleOAuthConfig, GoogleOAuthService};
+use crate::SecretCipher;
 
 pub(super) const CLIENT_SECRET: &str = "acme-google-client-secret";
 const REDIRECT: &str = "https://acme.example/google";
@@ -185,7 +186,11 @@ impl Google {
     pub fn serves(&self, accounts: Accounts<Acme>) -> Accounts<Acme> {
         let config = GoogleOAuthConfig::new("acme", CLIENT_SECRET, REDIRECT);
         let service = GoogleOAuthService::new(config).unwrap();
-        accounts.with_google(service.asking(&self.url, Duration::from_millis(900)))
+        let cipher = SecretCipher::from_key_string("KEY", KEY).unwrap();
+        accounts.with_google(
+            service.asking(&self.url, Duration::from_millis(900)),
+            cipher,
+        )
     }
 
     /// The person agrees, and Google sends their browser back.

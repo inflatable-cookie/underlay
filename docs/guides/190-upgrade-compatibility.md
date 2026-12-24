@@ -922,7 +922,9 @@ First, teach your web apps to:
 Then, in one release:
 
 1. Build `Accounts` with `with_google` and `with_mailer`. Keep the client, the redirect URI
-   and the `openid` and `email` scopes you have.
+   and the `openid` and `email` scopes you have. `with_google` also takes a `SecretCipher`,
+   which encrypts the address of a linked Google account. Use the one you pass to
+   `with_authenticator`, and stop start-up if its key is not set.
 2. Replace your own code, and delete its state storage with it:
 
    | You have | Call |
@@ -951,6 +953,17 @@ Then, in one release:
    UPDATE auth.credential SET secret_encrypted = 'oauth:no-refresh-token'
    WHERE type = 'oauth_google';
    ```
+9. If your older build filled `auth.users.provider_verified_email`, clear the plain text once
+   that build has stopped. `google_status` gives no address for those people until they next
+   sign in with Google, which stores it again, encrypted. Read it only through
+   `google_status`.
+
+   ```sql
+   UPDATE auth.users SET provider_verified_email = NULL, updated_at = clock_timestamp()
+   WHERE provider_verified_email NOT LIKE 'enc:v1:%';
+   ```
+
+   Backups made before this still hold the plain text.
 
 Links made before this keep working. They need `metadata.google_user_id`, which `0003`
 already checks. An address outside `@gmail.com` that Google returns without a hosted domain

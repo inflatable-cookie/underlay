@@ -9,6 +9,7 @@ use underlay_core::{RawUuid, Uuid};
 use super::authenticator::AuthenticatorParts;
 use super::codes::CodeParts;
 use super::factor_setup::Adding;
+use super::google::GoogleParts;
 use super::live::StoredSession;
 use super::policy::policy_for_roles;
 use super::product::AccountProduct;
@@ -16,7 +17,6 @@ use super::refusal::{refused, Stop};
 use super::settings::{AccountSettings, CodeSettings, SettingsError};
 use super::types::{DeviceKind, FlowError, SignInPolicy};
 use crate::jwt::JwtService;
-use crate::oauth::GoogleOAuthService;
 #[cfg(feature = "password-hibp")]
 use crate::password::HibpRangeClient;
 use crate::webauthn::WebAuthnService;
@@ -37,7 +37,7 @@ pub struct Accounts<P> {
     /// Set by [`with_passkeys`](Self::with_passkeys).
     pub(super) passkeys: Option<Arc<WebAuthnService>>,
     /// Set by [`with_google`](Self::with_google).
-    pub(super) google: Option<Arc<GoogleOAuthService>>,
+    pub(super) google: Option<Arc<GoogleParts>>,
     /// Set by [`with_breached_passwords`](Self::with_breached_passwords).
     #[cfg(feature = "password-hibp")]
     pub(super) breached: Option<Arc<dyn HibpRangeClient>>,

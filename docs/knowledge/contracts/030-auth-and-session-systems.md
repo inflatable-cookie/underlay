@@ -1418,8 +1418,8 @@ or `code sent` → `signed in`, or `refused`, `expired`.
 - **Unknown Google ID:** joins the account with the same address, or creates one
   through the product's gate.
 - **What is kept:** Google's account ID, and the address if Google marks it verified, to
-  show the person. The address is in plain text, like the account's own. The ID and the
-  name wait with the challenge while a code is out. No Google token is kept.
+  show the person. The address is encrypted. The ID and the name wait with the challenge
+  while a code is out, and only that code's row says where it went. No Google token is kept.
 
 **When Google speaks for an address.** Only if Google marks it verified, and either it
 ends in `@gmail.com` or Google also returns a hosted domain (`hd`). Google
@@ -1804,7 +1804,7 @@ these rows.
 | `status` | `TEXT` | No | `active` | `CHECK`: `active`, `suspended`, `deleted` |
 | `suspension_reason` | `TEXT` | Yes | None | Product text |
 | `email_verified_at` | `TIMESTAMPTZ` | Yes | None | When the current address was [proved](#unproved-addresses) |
-| `provider_verified_email` | `TEXT` | Yes | None | Address on the linked Google account, folded. Shown to the person, never used to find an account |
+| `provider_verified_email` | `TEXT` | Yes | None | Address on the linked Google account, folded, then encrypted. Shown to the person, never used to find an account. Plain text from an older build is not shown, and the next sign-in with Google replaces it |
 | `failed_login_count` | `INTEGER` | No | `0` | |
 | `lockout_until` | `TIMESTAMPTZ` | Yes | None | |
 | `factor_setup_until` | `TIMESTAMPTZ` | Yes | None | New. The [set-up window](#flow-first-enrolment-from-an-emailed-code) is open until then. Null means never opened. Closing it, or a two-factor reset, sets the time to now |
@@ -2274,7 +2274,7 @@ mailer and the secret that hides addresses in the limit keys; without it, every 
 method is `Unavailable`. `with_authenticator` adds the key and settings that authenticators
 use; without it, whatever must set one up or check one is `Unavailable`.
 `with_passkeys` adds the RP ID and the sites, and passkeys need `with_mailer` too, whose
-secret makes the decoys. `with_google` adds the client, and needs `with_mailer` as well. `encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
+secret makes the decoys. `with_google` adds the client and the key for the Google address, and needs `with_mailer` as well. `encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
 and fails if the key does not open the rest. Each flow method takes a `Caller`:
 
 - `email_entry_start`, `email_entry_finish`; `verify_email_start`,

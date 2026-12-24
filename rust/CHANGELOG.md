@@ -85,7 +85,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - **Google, step 9 of the shared sign-in flows (additive, apart from one new field).**
   `Accounts::with_google` adds `google_start`, `google_finish` and `google_confirm` to sign
   in, join and create accounts; `add_google_start`, `add_google_finish`, `google_status` and
-  `remove_google` for a link. The `accounts` feature now includes `oauth`. `GoogleUserInfo`
+  `remove_google` for a link. The linked Google address is stored encrypted. The `accounts` feature now includes `oauth`. `GoogleUserInfo`
   gains `hd`, which stops code that builds one from compiling until it sets it, and its
   `Debug` no longer prints what it holds. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-google).

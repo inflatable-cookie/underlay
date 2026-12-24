@@ -15,6 +15,7 @@ use super::postgres_tests::{count, exec};
 use super::session_race_tests::{make, waiting, Change, CHANGES};
 use super::session_tests::*;
 use super::*;
+use crate::SecretCipher;
 
 const ROBIN: &str = "robin@acme.example";
 const GONE: &str = "auth.challenge_invalid";
@@ -1040,8 +1041,8 @@ async fn nothing_of_googles_is_stored_logged_or_printed() {
             assert!(!text.contains(secret.as_str()), "{place}: {secret}");
         }
     }
-    // Who it was is in no log and nothing printed either. The tables hold the ID and the
-    // address on the account, and nothing else of the profile.
+    // Who it was is in no log and nothing printed either. The tables hold the ID, and
+    // nothing else of the profile that can be read.
     for person in ["zed", "google-id", "Robin Acme"] {
         assert!(!logged.contains(person), "{person}: {logged}");
         assert!(!printed.contains(person), "{person}: {printed}");
@@ -1051,5 +1052,71 @@ async fn nothing_of_googles_is_stored_logged_or_printed() {
     }
     let after = everything(pool).await;
     assert!(after.contains("google-id-0") && !after.contains("Robin Acme"));
+    world.done().await;
+}
+
+/// Addresses that are only Google's, so nothing else has a reason to store them.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_dump_does_not_show_the_address_of_a_linked_google_account() {
+    let world = World::new().await;
+    let pool = world.pool();
+    let (accounts, _, google) = with_google(&world).await;
+    let robin = member(&world, "robin", &["learner"]).await;
+    let session = world.sign_in(&robin).await.session;
+    let shown = async || {
+        let status = accounts.google_status(robin.id).await.unwrap();
+        status.unwrap().address
+    };
+    let hidden = async || {
+        let dump = everything(pool).await.to_lowercase();
+        assert!(dump.contains(ROBIN), "{dump}");
+        for part in ["home-of", "work-of", "mail.example"] {
+            assert!(!dump.contains(part), "{part}: {dump}");
+        }
+    };
+
+    let start = accounts.add_google_start(robin.id, session, None, None);
+    let person = gmail("robin", "Home-of-robin@mail.example");
+    let back = google.agree(&start.await.unwrap(), &person);
+    hidden().await;
+    let callback = back.callback();
+    let linked = accounts.add_google_finish(me(), robin.id, session, &callback);
+    linked.await.unwrap();
+    hidden().await;
+    assert_eq!(shown().await.as_deref(), Some("home-of-robin@mail.example"));
+
+    // The same address again changes nothing. Another one replaces it.
+    let stored = async || -> (String, chrono::DateTime<chrono::Utc>) {
+        sqlx::query_as("SELECT provider_verified_email, updated_at FROM auth.users WHERE id = $1")
+            .bind(robin.id.into_inner())
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    };
+    let before = stored().await;
+    done(google.sign_in(&accounts, &person).await);
+    assert_eq!(stored().await, before);
+    let moved = gmail("robin", "work-of-robin@mail.example");
+    done(google.sign_in(&accounts, &moved).await);
+    assert_ne!(stored().await.0, before.0);
+    hidden().await;
+    assert_eq!(shown().await.as_deref(), Some("work-of-robin@mail.example"));
+
+    // Plain text from an older build is not shown, and the next sign-in encrypts it.
+    let plain = "UPDATE auth.users SET provider_verified_email = 'work-of-robin@mail.example'";
+    exec(pool, plain.into()).await;
+    assert_eq!(shown().await, None);
+    done(google.sign_in(&accounts, &moved).await);
+    hidden().await;
+    assert_eq!(shown().await.as_deref(), Some("work-of-robin@mail.example"));
+
+    // Another key is an error, not a link without an address.
+    let other = SecretCipher::from_key_string("KEY", &SecretCipher::generate_key()).unwrap();
+    let sealed = other.encrypt("work-of-robin@mail.example").unwrap();
+    let set = format!("UPDATE auth.users SET provider_verified_email = '{sealed}'");
+    exec(pool, set).await;
+    let failed = accounts.google_status(robin.id).await;
+    assert!(matches!(failed, Err(FlowError::Unavailable(_))));
     world.done().await;
 }

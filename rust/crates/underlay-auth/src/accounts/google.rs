@@ -35,9 +35,29 @@ use super::types::{
     Purpose, SignIn, SignedIn,
 };
 use crate::oauth::{GoogleOAuthService, OAuthProvider, NO_GOOGLE_REFRESH_TOKEN};
-use crate::CredentialMetadata;
+use crate::{AuthError, AuthResult, CredentialMetadata, SecretCipher};
 
 const CODE: &Purpose = &Purpose::GoogleConfirm;
+
+/// What [`Accounts::with_google`] adds.
+pub(super) struct GoogleParts {
+    client: GoogleOAuthService,
+    cipher: SecretCipher,
+}
+
+impl GoogleParts {
+    /// Read a stored address. `None` for one an older build left in plain text: the next
+    /// sign-in with Google replaces it.
+    pub(super) fn open_address(&self, stored: &str) -> AuthResult<Option<String>> {
+        if !SecretCipher::is_encrypted(stored) {
+            return Ok(None);
+        }
+        let opened = self.cipher.decrypt(stored);
+        opened
+            .map(Some)
+            .map_err(|_| AuthError::Internal("this key does not open a Google address".into()))
+    }
+}
 
 /// Where to send the browser, and the cookie it has to bring back.
 pub struct GoogleStart {
@@ -101,13 +121,16 @@ pub(super) struct Shown {
 
 impl<P: AccountProduct> Accounts<P> {
     /// Let people use Google. It also needs [`with_mailer`](Self::with_mailer). The scopes
-    /// must include `openid` and `email`, as the usual ones do.
-    pub fn with_google(mut self, google: GoogleOAuthService) -> Self {
-        self.google = Some(Arc::new(google));
+    /// must include `openid` and `email`, as the usual ones do. `cipher` encrypts the
+    /// address of a linked Google account, which is kept only to show the person.
+    #[must_use]
+    pub fn with_google(mut self, client: GoogleOAuthService, cipher: SecretCipher) -> Self {
+        let cipher = cipher.with_plain_migration(false);
+        self.google = Some(Arc::new(GoogleParts { client, cipher }));
         self
     }
 
-    pub(super) fn google(&self) -> Result<&GoogleOAuthService, FlowError> {
+    pub(super) fn google(&self) -> Result<&GoogleParts, FlowError> {
         self.parts()?;
         self.google
             .as_deref()
@@ -156,6 +179,7 @@ impl<P: AccountProduct> Accounts<P> {
         let state = random_text();
         let url = self
             .google()?
+            .client
             .start_login_with(&state, &self.pkce_verifier(&state, &cookie)?)?;
         let owner = Owner::Cookie {
             value: &cookie,
@@ -265,7 +289,7 @@ impl<P: AccountProduct> Accounts<P> {
         of: Option<(Uuid, Uuid)>,
         waiting: Waiting,
     ) -> Result<(Shown, Option<(Uuid, i32)>, Kept), FlowError> {
-        let google = self.google()?;
+        let google = &self.google()?.client;
         let cookie = callback.cookie.ok_or_else(|| invalid("cookie_missing"))?;
         let owner = Owner::Cookie {
             value: cookie,
@@ -460,7 +484,7 @@ impl<P: AccountProduct> Accounts<P> {
             .execute(&mut *tx)
             .await?;
         if shown.verified {
-            keep_address(&mut tx, account, shown).await?;
+            keep_address(self.google()?, &mut tx, account, shown).await?;
         }
         let signed_in = self
             .start_by_google(
@@ -517,7 +541,7 @@ impl<P: AccountProduct> Accounts<P> {
         } else {
             None
         };
-        let Some(credential) = insert_link(&mut tx, account, shown).await? else {
+        let Some(credential) = insert_link(self.google()?, &mut tx, account, shown).await? else {
             return Ok(None);
         };
         let added = AccountChange::MethodAdded(Method::Google);
@@ -554,7 +578,7 @@ impl<P: AccountProduct> Accounts<P> {
             return Ok(None);
         };
         claim_confirmed(&mut tx, shown).await?;
-        let Some(credential) = insert_link(&mut tx, account, shown).await? else {
+        let Some(credential) = insert_link(self.google()?, &mut tx, account, shown).await? else {
             return Ok(None);
         };
         self.tell_created(&mut tx, account, &who, answers).await?;
@@ -648,10 +672,11 @@ async fn linked_to(conn: &mut PgConnection, google_id: &str) -> Result<Option<Uu
 /// Link the ID to an account that has no link, and keep its address to show. `None` if
 /// another account has the ID: the unique index decides, also between two requests at once.
 pub(super) async fn insert_link(
+    google: &GoogleParts,
     conn: &mut PgConnection,
     account: Uuid,
     shown: &Shown,
-) -> Result<Option<Uuid>, sqlx::Error> {
+) -> Result<Option<Uuid>, Stop> {
     let id = Uuid::new_v7();
     let stored = sqlx::query(
         "INSERT INTO auth.credential \
@@ -671,22 +696,44 @@ pub(super) async fn insert_link(
     if stored.rows_affected() == 0 {
         return Ok(None);
     }
-    keep_address(conn, account, shown).await?;
+    keep_address(google, conn, account, shown).await?;
     Ok(Some(id))
 }
 
-/// Keep the Google account's address, to show the person. It finds nobody.
+/// Keep the Google account's address, encrypted, to show the person. It finds nobody. Call
+/// it with the account locked.
 async fn keep_address(
+    google: &GoogleParts,
     conn: &mut PgConnection,
     account: Uuid,
     shown: &Shown,
-) -> Result<(), sqlx::Error> {
+) -> Result<(), Stop> {
+    let address = shown.address.as_deref().filter(|_| shown.verified);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT provider_verified_email FROM auth.users WHERE id = $1")
+            .bind(account.into_inner())
+            .fetch_one(&mut *conn)
+            .await?;
+    // It encrypts differently each time, so compare what is inside. What this key does not
+    // open is replaced.
+    let same = match &stored {
+        Some(stored) => google
+            .open_address(stored)
+            .is_ok_and(|opened| opened.is_some() && opened.as_deref() == address),
+        None => address.is_none(),
+    };
+    if same {
+        return Ok(());
+    }
+    let encrypted = address
+        .map(|address| google.cipher.encrypt(address))
+        .transpose()?;
     sqlx::query(
         "UPDATE auth.users SET provider_verified_email = $2, updated_at = clock_timestamp() \
-         WHERE id = $1 AND provider_verified_email IS DISTINCT FROM $2",
+         WHERE id = $1",
     )
     .bind(account.into_inner())
-    .bind(shown.address.as_ref().filter(|_| shown.verified))
+    .bind(encrypted)
     .execute(conn)
     .await?;
     Ok(())

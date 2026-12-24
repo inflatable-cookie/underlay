@@ -158,7 +158,10 @@ impl<P: AccountProduct> Accounts<P> {
         if started.version != locked.version() {
             return Err(invalid("proof_out_of_date").into());
         }
-        if insert_link(&mut tx, locked.id, shown).await?.is_none() {
+        if insert_link(self.google()?, &mut tx, locked.id, shown)
+            .await?
+            .is_none()
+        {
             return Err(already_connected("linked_to_another_account").into());
         }
         let added = AccountChange::MethodAdded(Method::Google);
@@ -171,8 +174,10 @@ impl<P: AccountProduct> Accounts<P> {
     ///
     /// # Errors
     ///
-    /// [`FlowError::Unavailable`].
+    /// `auth.bad_request` without [`with_google`](Self::with_google).
+    /// [`FlowError::Unavailable`], also if the key does not open the stored address.
     pub async fn google_status(&self, account: Uuid) -> Result<Option<GoogleLink>, FlowError> {
+        let google = self.google()?;
         let found: Option<(Option<String>, DateTime<Utc>)> = sqlx::query_as(
             "SELECT u.provider_verified_email, c.created_at \
              FROM auth.credential AS c JOIN auth.users AS u ON u.id = c.user_id \
@@ -182,7 +187,14 @@ impl<P: AccountProduct> Accounts<P> {
         .fetch_optional(&self.pool)
         .await
         .map_err(Stop::from)?;
-        Ok(found.map(|(address, linked_at)| GoogleLink { address, linked_at }))
+        let Some((stored, linked_at)) = found else {
+            return Ok(None);
+        };
+        let address = match stored {
+            Some(stored) => google.open_address(&stored).map_err(Stop::from)?,
+            None => None,
+        };
+        Ok(Some(GoogleLink { address, linked_at }))
     }
 
     /// Remove the Google link. `proof` is an action proof for `google_remove`, which this
