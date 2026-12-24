@@ -15,7 +15,7 @@ use crate::password::hibp::HttpHibpRangeClient;
 ///
 /// Caps CPU and memory spent in Argon2id and prevents oversized inputs from
 /// causing denial of service while remaining generous for passphrases.
-pub(super) const MAX_PASSWORD_BYTES: usize = 1024;
+pub(crate) const MAX_PASSWORD_BYTES: usize = 1024;
 
 /// Service for password-based authentication.
 #[derive(Debug, Clone)]

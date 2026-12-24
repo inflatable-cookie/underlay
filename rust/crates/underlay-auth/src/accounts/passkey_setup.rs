@@ -70,6 +70,8 @@ impl<P: AccountProduct> Accounts<P> {
         session: Uuid,
         proof: Option<Uuid>,
     ) -> Result<PasskeyCreation, FlowError> {
+        // Now, not at the finish: without a mailer the person would not be told.
+        self.parts()?;
         with_retry!(self.try_add_start(caller, account, session, proof))
     }
 

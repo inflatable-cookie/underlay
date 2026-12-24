@@ -39,6 +39,7 @@ accounts = [
   "uuid",
   "webauthn-rs",
   "webauthn-rs-proto",
+  "zxcvbn",
 ]
 axum = [
   "aes-gcm",

@@ -69,6 +69,19 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   and the `accounts` feature now includes `webauthn-danger-state`. Turning an authenticator
   off no longer leaves a session raised because of a passkey the policy does not allow. See
   the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-passkeys).
+- **Account security, step 8 of the shared sign-in flows (additive, apart from four new
+  message kinds).** `Accounts` gains `set_password`, `change_password`, `reset_finish` and
+  `prove_by_password`; `with_breached_passwords` behind `password-hibp`;
+  `change_email_start` and `change_email_finish`; and for support, in the product's own
+  transaction, `unlock`, `reset_two_factor`, `change_email` and `end_sessions`, with
+  `send_notice` for after the commit. `PasswordSettings` gains the length and strength of a
+  new password and a cap on guesses in a session. Mailers get
+  `MessageContent::PasswordChanged`, `AddressChanged`, `AddressTaken` and
+  `SecondFactorReset`, which `CodeMailer` sends, and which stop a mailer that matches every
+  kind from compiling until it handles them. The `accounts` feature now includes
+  `password`. `add_passkey_start`, `prove_by_passkey_start` and `raise_by_passkey_start`
+  now fail at once without a mailer. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-security).
 - **A passkey counter that goes back has its own error.** The finish calls of
   `WebAuthnService` now return `PassKeyCounterRegression` for it. They returned
   `PassKeyAuthenticationFailed`.

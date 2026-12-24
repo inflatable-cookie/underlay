@@ -91,6 +91,20 @@ fn render(message: &AccountMessage) -> Result<EmailContent, DeliveryError> {
             "Something was removed from your account",
             format!("Removed: {}", method.as_str()),
         ),
+        MessageContent::PasswordChanged { methods } => EmailContent::new(
+            "Your password was changed",
+            format!("Still on your account: {}", methods.len()),
+        ),
+        MessageContent::AddressChanged => {
+            EmailContent::new("Your account has moved", "It has another address")
+        }
+        MessageContent::AddressTaken => {
+            EmailContent::new("You have an account already", "Someone gave this address")
+        }
+        MessageContent::SecondFactorReset { removed } => EmailContent::new(
+            "Your second factor was reset",
+            format!("Reset: {}", removed.len()),
+        ),
         MessageContent::RecoveryCodeUsed { left } => {
             EmailContent::new("A recovery code was used", format!("Left: {left}"))
         }
@@ -328,6 +342,20 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
         (MessageContent::MethodAdded { method }, "Added: passkey"),
         (MessageContent::MethodRemoved { method }, "Removed: passkey"),
         (MessageContent::RecoveryCodeUsed { left: 9 }, "Left: 9"),
+        (
+            MessageContent::PasswordChanged {
+                methods: vec![method],
+            },
+            "Still on your account: 1",
+        ),
+        (MessageContent::AddressChanged, "It has another address"),
+        (MessageContent::AddressTaken, "Someone gave this address"),
+        (
+            MessageContent::SecondFactorReset {
+                removed: vec![method, method],
+            },
+            "Reset: 2",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -347,7 +375,7 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
         .await
         .unwrap();
     assert_eq!(mailer.send(notice(to)).await, Err(MailError::NotSent));
-    assert_eq!(bench.provider.sent(), 6);
+    assert_eq!(bench.provider.sent(), 10);
     let last = rows(&bench).await.pop().unwrap();
     assert_eq!(last, ("skipped".into(), Some("suppressed".into())));
 
@@ -356,13 +384,13 @@ async fn a_notice_has_the_stops_holds_and_outcomes_of_other_service_mail() {
     let held = CodeMailer::new(restored, "sign_in", render);
     let other = "bo@example.com";
     assert_eq!(held.send(notice(other)).await, Err(MailError::NotSent));
-    assert_eq!(bench.provider.sent(), 6);
+    assert_eq!(bench.provider.sent(), 10);
     let last = rows(&bench).await.pop().unwrap();
     assert_eq!(last, ("failed".into(), Some("held".into())));
 
     // A purpose the product does not have is a failure to send, not a crash.
     let wrong = CodeMailer::new(bench.delivery.clone(), "nothing", render);
     assert_eq!(wrong.send(notice(other)).await, Err(MailError::NotSent));
-    assert_eq!(bench.provider.sent(), 6);
+    assert_eq!(bench.provider.sent(), 10);
     bench.done().await;
 }

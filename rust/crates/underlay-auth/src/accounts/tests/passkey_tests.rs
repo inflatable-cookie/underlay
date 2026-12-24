@@ -872,6 +872,26 @@ async fn a_decoy_is_the_same_each_time_and_needs_the_key() {
     }
     let said = unavailable(world.accounts.passkey_start(shop, None).await);
     assert!(said.contains("with_passkeys"), "{said}");
+    // The rest say so at the start too, and not once the person has touched their key.
+    let session = robin.session;
+    let action = remove(robin.who.id, session, "x");
+    let said = [
+        unavailable(
+            keyless
+                .add_passkey_start(shop, robin.who.id, session, None)
+                .await,
+        ),
+        unavailable(keyless.prove_by_passkey_start(shop, &action).await),
+        unavailable(
+            keyless
+                .raise_by_passkey_start(shop, robin.who.id, session)
+                .await,
+        ),
+    ];
+    assert!(
+        said.iter().all(|said| said.contains("with_mailer")),
+        "{said:?}"
+    );
 
     // Only from the sites on the list, and only so often from one place.
     for origin in ["https://acme.example.net", "http://acme.example", "null"] {

@@ -49,6 +49,10 @@ where
             MessageContent::AddressVerified { .. }
             | MessageContent::MethodAdded { .. }
             | MessageContent::MethodRemoved { .. }
+            | MessageContent::PasswordChanged { .. }
+            | MessageContent::AddressChanged
+            | MessageContent::AddressTaken
+            | MessageContent::SecondFactorReset { .. }
             | MessageContent::RecoveryCodeUsed { .. } => Ends::In(NOTICE_LASTS),
         };
         let to = EmailAddress::new(&message.address).map_err(|_| crate::AddressError)?;

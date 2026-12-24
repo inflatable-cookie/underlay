@@ -31,7 +31,7 @@ pub(super) async fn waiting(pool: &PgPool, n: i64) {
 }
 
 /// Stop every flow at the product's step that touches this table.
-async fn hold<'a>(pool: &'a PgPool, table: &str) -> Transaction<'a, Postgres> {
+pub(super) async fn hold<'a>(pool: &'a PgPool, table: &str) -> Transaction<'a, Postgres> {
     let mut tx = pool.begin().await.unwrap();
     let lock = format!("LOCK TABLE auth.{table} IN ACCESS EXCLUSIVE MODE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(lock))

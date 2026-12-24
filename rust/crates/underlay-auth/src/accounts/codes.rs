@@ -38,7 +38,7 @@ pub(super) struct CodeParts {
     /// Compared when there is no code, so that takes as long as when there is one.
     decoy: String,
     /// Each hash takes 64 MiB and a core, and anyone can ask for one.
-    hashing: Arc<Semaphore>,
+    pub hashing: Arc<Semaphore>,
 }
 
 impl CodeParts {
@@ -585,7 +585,7 @@ impl<P: AccountProduct> Accounts<P> {
     }
 
     /// Why there was no code to guess at.
-    async fn why_no_code(
+    pub(super) async fn why_no_code(
         &self,
         account: Uuid,
         purpose: &Purpose,

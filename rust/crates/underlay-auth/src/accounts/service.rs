@@ -16,6 +16,8 @@ use super::refusal::{refused, Stop};
 use super::settings::{AccountSettings, CodeSettings, SettingsError};
 use super::types::{DeviceKind, FlowError, SignInPolicy};
 use crate::jwt::JwtService;
+#[cfg(feature = "password-hibp")]
+use crate::password::HibpRangeClient;
 use crate::webauthn::WebAuthnService;
 use crate::{AuthError, AuthProvider, AuthResult, Principal, RoleSet};
 
@@ -33,6 +35,9 @@ pub struct Accounts<P> {
     pub(super) authenticator: Option<Arc<AuthenticatorParts>>,
     /// Set by [`with_passkeys`](Self::with_passkeys).
     pub(super) passkeys: Option<Arc<WebAuthnService>>,
+    /// Set by [`with_breached_passwords`](Self::with_breached_passwords).
+    #[cfg(feature = "password-hibp")]
+    pub(super) breached: Option<Arc<dyn HibpRangeClient>>,
 }
 
 impl<P> Clone for Accounts<P> {
@@ -45,6 +50,8 @@ impl<P> Clone for Accounts<P> {
             codes: self.codes.clone(),
             authenticator: self.authenticator.clone(),
             passkeys: self.passkeys.clone(),
+            #[cfg(feature = "password-hibp")]
+            breached: self.breached.clone(),
         }
     }
 }
@@ -171,6 +178,8 @@ impl<P: AccountProduct> Accounts<P> {
             codes: None,
             authenticator: None,
             passkeys: None,
+            #[cfg(feature = "password-hibp")]
+            breached: None,
         })
     }
 

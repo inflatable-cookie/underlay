@@ -275,7 +275,7 @@ impl<P: AccountProduct> Accounts<P> {
         .await
     }
 
-    async fn sessions_ended(
+    pub(super) async fn sessions_ended(
         &self,
         conn: &mut PgConnection,
         caller: &Caller,
@@ -283,18 +283,28 @@ impl<P: AccountProduct> Accounts<P> {
         sessions: Vec<Uuid>,
         reason: &str,
     ) -> Result<(), FlowError> {
+        let change = AccountChange::SessionsEnded {
+            sessions,
+            reason: reason.to_string(),
+        };
+        self.report(conn, caller, account, change).await
+    }
+
+    /// Tell the product what changed, in the transaction that changes it.
+    pub(super) async fn report(
+        &self,
+        conn: &mut PgConnection,
+        caller: &Caller,
+        account: Uuid,
+        change: AccountChange,
+    ) -> Result<(), FlowError> {
+        let event = AccountEvent {
+            caller: caller.clone(),
+            account,
+            change,
+        };
         self.product
-            .changed(
-                conn,
-                &AccountEvent {
-                    caller: caller.clone(),
-                    account,
-                    change: AccountChange::SessionsEnded {
-                        sessions,
-                        reason: reason.to_string(),
-                    },
-                },
-            )
+            .changed(conn, &event)
             .await
             .map_err(FlowError::Unavailable)
     }

@@ -122,6 +122,16 @@ impl Mailbox {
             .collect()
     }
 
+    /// What an address was told about its account, other than codes.
+    pub fn told(&self, address: &str) -> Vec<String> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter()
+            .filter(|message| message.address == address)
+            .filter(|message| !matches!(message.content, MessageContent::Code { .. }))
+            .map(|message| format!("{:?}", message.content))
+            .collect()
+    }
+
     pub fn all_codes(&self) -> Vec<String> {
         let sent = self.sent.lock().unwrap();
         sent.iter()

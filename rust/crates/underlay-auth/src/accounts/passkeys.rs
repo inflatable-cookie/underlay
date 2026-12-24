@@ -517,6 +517,7 @@ impl<P: AccountProduct> Accounts<P> {
         caller: &Caller,
         action: &Action<'_>,
     ) -> Result<PasskeyChallenge, FlowError> {
+        self.parts()?;
         check_action(action)?;
         with_retry!(self.try_ask(caller, action.account, action.session, Some(action)))
     }
@@ -573,6 +574,7 @@ impl<P: AccountProduct> Accounts<P> {
         account: Uuid,
         session: Uuid,
     ) -> Result<PasskeyChallenge, FlowError> {
+        self.parts()?;
         with_retry!(self.try_ask(caller, account, session, None))
     }
 

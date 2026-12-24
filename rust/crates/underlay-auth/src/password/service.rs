@@ -9,6 +9,8 @@ mod repository;
 
 pub use config::{CompromisedPasswordStrategy, PasswordConfig};
 pub use core::PasswordAuthService;
+#[cfg(feature = "accounts")]
+pub(crate) use core::MAX_PASSWORD_BYTES;
 pub use repository::{FailedLoginAttempt, PasswordAuthRepository};
 
 #[cfg(test)]

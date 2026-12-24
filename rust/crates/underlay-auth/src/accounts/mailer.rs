@@ -73,6 +73,17 @@ pub enum MessageContent {
     MethodAdded { method: Method },
     /// This method was removed from the account.
     MethodRemoved { method: Method },
+    /// The password was changed or reset, and every session ended. `methods` are the
+    /// others still on the account, one entry for each. Name them, so that a person who
+    /// does not recognise one can act.
+    PasswordChanged { methods: Vec<Method> },
+    /// The account has moved to another address. This goes to the one it had.
+    AddressChanged,
+    /// Someone asked to move their account to this address, which already has one. Nothing
+    /// changed. Do not say who asked.
+    AddressTaken,
+    /// Support removed these, one entry for each, and every session ended.
+    SecondFactorReset { removed: Vec<Method> },
     /// A recovery code was used in place of the authenticator. `left` still work.
     RecoveryCodeUsed { left: usize },
 }
@@ -85,6 +96,10 @@ impl MessageContent {
             Self::AddressVerified { .. } => "address_verified",
             Self::MethodAdded { .. } => "method_added",
             Self::MethodRemoved { .. } => "method_removed",
+            Self::PasswordChanged { .. } => "password_changed",
+            Self::AddressChanged => "address_changed",
+            Self::AddressTaken => "address_taken",
+            Self::SecondFactorReset { .. } => "second_factor_reset",
             Self::RecoveryCodeUsed { .. } => "recovery_code_used",
         }
     }
