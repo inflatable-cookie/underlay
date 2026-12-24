@@ -175,7 +175,8 @@ and rebuild your disposable database. A live-system move needs its own design.
    An event about an unrecognised payment still gets recorded. Staff can review its
    unmatched flag and use `match_record` when they know which record it belongs to.
 7. Call `forget_person` in the deletion transaction and include `export_person` in your
-   export. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
+   export. First cancel every subscription the customer has at Stripe, and close their open checkouts
+   and invoices. `forget_person` cannot refuse for a subscription flagged `unmatched`. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
 
 Keep test payments in Stripe's test mode until the relevant cases pass the
 [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate).
@@ -214,14 +215,16 @@ To go back, release any held account, then run the earlier build.
 5. Clear what `left_over` still lists. Match each payment or subscription that was paid with
    `match_record` or `match_subscription`. Expire each open checkout at Stripe.
 6. Go through every other payment and subscription flagged `unmatched`. A match made since the backup
-   is forgotten, so make it again. Otherwise its record looks unpaid and can be asked for twice.
+   is forgotten, so make it again. Otherwise its record looks unpaid and can be asked for twice. If
+   that says `payments.record_busy`, call `find_asked` or `find_asked_subscription` on the record's
+   own one first.
 7. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
 
 Begin no new deletion before step 7. A subscription whose row was lost does not say whose it is, so
 `forget_person` cannot refuse for it.
 
-If you forget to raise the number, the account is still held until everything is read, but receipts
-may go out twice.
+Always raise the number. Without it the account is held only until everything is read, and then
+lifts by itself. Receipts may go out twice, and nobody is told to make the matches in step 6 again.
 
 ### Subscriptions
 

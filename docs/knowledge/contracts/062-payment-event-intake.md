@@ -928,7 +928,9 @@ twice. Events are still received and applied. It is held when any of these is tr
 
 The last one covers a backup restored without telling anyone. Its marker is from before the
 restore, so nothing is asked for until catch-up has looked, and what it finds sets the hold
-above until it is read. A database is never swapped under a running process.
+above until it is read. A database is never swapped under a running process. It does not cover [a
+match that staff made](#restore-a-backup) since the backup: nothing finds that, and the hold can
+lift by itself. So always raise the number.
 
 #### Left over
 
@@ -972,13 +974,14 @@ to remember.
 4. Clear what is [left over](#left-over).
 5. Go through the other unmatched payments and subscriptions. The restore also forgot any match
    that staff made since the backup, and Stripe never knew of it. Such a payment has no
-   `lost_row` flag, so it is not left over. Until it is matched again, its record looks unpaid.
+   `lost_row` flag, so it is not left over. Until it is matched again, its record looks unpaid. If
+   the match is refused with `payments.record_busy`, the record has another payment that may still
+   be paid. Call `find_asked` on that one first.
 6. Lift the hold.
 
 **Begin no new deletion before step 6.** A subscription whose row was lost does not say whose
 it is, so `forget_person` cannot refuse for it, and it would go on charging someone who was deleted.
-Contract 063's [door](063-privacy-requests-retention-and-audit.md#restoring-a-backup) keeps
-requests out until then.
+Contract 063's door does not cover this: it opens before the hold is lifted.
 
 It never lifts by itself after a restore, because only the product knows that step 3 is done.
 
@@ -1449,6 +1452,12 @@ Postgres with the scripted Stripe. No serious finding is open.
 
 **Left to the restore steps,** because neither our rows nor Stripe can show it: a match made since the
 backup, and whose a lost subscription is. See [Restore a backup](#restore-a-backup).
+
+**Open, not serious:** `forget_person` does not refuse for a second subscription made from one ask.
+It is stored with no person, so after a deletion it would go on charging until staff act on the
+alert that it and each renewal raise. It takes an earlier fault or a mistake at Stripe to make one.
+Giving it the person of the subscription it names would close this, but changes what an unmatched
+row holds. Until then, products go through `unmatched` subscriptions before a deletion.
 
 **Open until the [invoice gate](#invoice-gate).** Stripe's description does not settle these, and the
 scripted Stripe only repeats it:

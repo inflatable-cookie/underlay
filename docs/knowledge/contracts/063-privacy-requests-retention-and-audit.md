@@ -870,7 +870,9 @@ never open it or free a held row. Remove the file to open it again.
    062](062-payment-event-intake.md#restore-a-backup) says. Until then a cancelled subscription
    still looks live, and hooks may give access back to someone deleted.
 4. **Run `restore`** until it opens the door.
-5. **Payments:** clear what is left over and lift the hold.
+5. **Payments:** clear what is left over, [make lost matches
+   again](062-payment-event-intake.md#restore-a-backup), and lift the hold. Begin no new deletion
+   before that.
 6. **Timed deletion:** run the schedule. `too_many` is likely here; confirm it.
 7. **Messages:** run `recover_stops`, look at [what is
    lost](061-message-delivery-and-consent.md#what-is-lost), and release mail.
