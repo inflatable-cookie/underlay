@@ -1,9 +1,9 @@
 //! Payment events from Stripe: checked, stored once, and handed to the product.
 //!
-//! Applications copy [`PAYMENT_TABLES_SQL`] into their own migrations and call
-//! [`Payments::start`] before any worker runs or request is served. It checks
-//! the schema, every key and every account, and is the only way to get a
-//! [`Payments`].
+//! Applications copy [`PAYMENT_TABLES_SQL`] and [`PAYMENT_UNCOLLECTIBLE_SQL`]
+//! into their own migrations and call [`Payments::start`] before any worker
+//! runs or request is served. It checks the schema, every key and every
+//! account, and is the only way to get a [`Payments`].
 //!
 //! [`Payments::receive`] checks and stores an event, and queues a job in the
 //! same transaction. Jobs read Stripe and apply what they find through [`PaymentProduct`].
@@ -75,7 +75,7 @@ pub use people::{ErasureId, ErasureReceipt, PersonPayments};
 pub use receive::EventId;
 #[cfg(feature = "subscriptions")]
 pub use schema::SUBSCRIPTION_TABLES_SQL;
-pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL};
+pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL, PAYMENT_UNCOLLECTIBLE_SQL};
 pub use settings::{
     AccountMustBe, AccountName, AccountSettings, KeepSettings, PaymentSettings, UnknownMustBe,
     DEFAULT_APPLIED_EVENT_DAYS, DEFAULT_IGNORED_EVENT_DAYS, MIN_EVENT_HISTORY_DAYS,

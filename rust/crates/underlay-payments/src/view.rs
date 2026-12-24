@@ -290,6 +290,9 @@ pub struct PaymentView {
     pub paid_at: Option<DateTime<Utc>>,
     /// Marked paid in Stripe with no card payment, such as a bank transfer.
     pub paid_outside: bool,
+    /// True only while the invoice last read is marked uncollectible in Stripe.
+    /// Status stays `open` (or `processing`), because it can still be paid.
+    pub uncollectible: bool,
     pub refunds: Vec<RefundView>,
     pub disputes: Vec<DisputeView>,
     /// The Stripe objects it is made of. A change in these alone is not told.
