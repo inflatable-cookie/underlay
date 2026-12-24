@@ -208,7 +208,14 @@ impl Privacy {
                 }
                 let table = quote(entry.table.name);
                 let column = quote(column.name);
-                let sql = format!("SELECT EXISTS (SELECT FROM {table} WHERE {column}::text = $1)");
+                // This crate's own row stays when its file goes, to say that it went.
+                let live = match entry.table.name {
+                    "privacy.export_file" => "deleted_at IS NULL",
+                    _ => "TRUE",
+                };
+                let sql = format!(
+                    "SELECT EXISTS (SELECT FROM {table} WHERE {column}::text = $1 AND {live})"
+                );
                 let named: bool = sqlx::query_scalar(AssertSqlSafe(sql))
                     .bind(key)
                     .fetch_one(&mut *conn)

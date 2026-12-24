@@ -8,6 +8,8 @@ use chrono::Utc;
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
+#[cfg(unix)]
+use super::bounded::copy_to_file;
 use super::bounded::{create_only, read_bounded};
 use super::config::LocalConfig;
 use super::mime::guess_content_type;
@@ -146,25 +148,21 @@ impl LocalAdapter {
     async fn create_only_destination(
         &self,
         key: &str,
-        data: &[u8],
+        data: impl std::io::Read + Send + 'static,
         content_type: &str,
         owned: Option<OwnedPublicationFacts>,
     ) -> BlobResult<StoredObject> {
         validate_local_object_key(key)?;
         #[cfg(unix)]
-        {
-            create_only(&self.base_dir, key, data, owned).await?;
-        }
+        let size = create_only(&self.base_dir, key, data, owned).await?;
         #[cfg(not(unix))]
-        {
-            create_only(key, data, owned).await?;
-        }
+        let size = create_only(key, data, owned).await?;
 
         Ok(StoredObject {
             provider: "local".to_string(),
             bucket: self.config.bucket_name().to_string(),
             key: key.to_string(),
-            size: data.len() as u64,
+            size,
             content_type: content_type.to_string(),
             etag: None,
         })
@@ -322,8 +320,26 @@ impl BlobAdapter for LocalAdapter {
         data: &[u8],
         content_type: &str,
     ) -> BlobResult<StoredObject> {
+        let data = std::io::Cursor::new(data.to_vec());
         self.create_only_destination(key, data, content_type, None)
             .await
+    }
+
+    async fn put_file_create_only(
+        &self,
+        key: &str,
+        mut file: std::fs::File,
+        content_type: &str,
+    ) -> BlobResult<StoredObject> {
+        std::io::Seek::rewind(&mut file)?;
+        self.create_only_destination(key, file, content_type, None)
+            .await
+    }
+
+    #[cfg(unix)]
+    async fn get_to_file(&self, key: &str, to: std::fs::File) -> BlobResult<u64> {
+        validate_local_object_key(key)?;
+        copy_to_file(&self.base_dir, key, to).await
     }
 
     async fn put_bytes_create_only_owned(
@@ -333,6 +349,7 @@ impl BlobAdapter for LocalAdapter {
         content_type: &str,
         facts: &OwnedPublicationFacts,
     ) -> BlobResult<StoredObject> {
+        let data = std::io::Cursor::new(data.to_vec());
         self.create_only_destination(key, data, content_type, Some(facts.clone()))
             .await
     }

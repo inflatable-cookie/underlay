@@ -418,3 +418,86 @@ async fn listing_reads_every_page_and_fails_rather_than_stop_short() {
     let (adapter, _) = s3_adapter_with_replay(vec![page(first, 200, one), page(next, 403, "")]);
     adapter.list_keys("log/").await.unwrap_err();
 }
+
+fn object_event(method: &str, response: http::Response<SdkBody>) -> ReplayEvent {
+    let request = http::Request::builder()
+        .method(method)
+        .uri("https://fixture-bucket.s3.us-east-1.amazonaws.com/exports/a.zip")
+        .body(SdkBody::empty())
+        .unwrap();
+    ReplayEvent::new(request, response)
+}
+
+fn scratch_file(name: &str) -> std::fs::File {
+    let path = std::env::temp_dir().join(format!(
+        "underlay-s3-{name}-{}-{:?}",
+        std::process::id(),
+        std::time::SystemTime::now()
+    ));
+    let file = std::fs::File::options()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    file
+}
+
+#[tokio::test]
+async fn a_file_is_sent_from_its_start_in_one_conditional_put() {
+    use std::io::Write;
+    let ok = http::Response::new(SdkBody::empty());
+    let (adapter, replay) = s3_adapter_with_replay(vec![
+        object_event("PUT", ok),
+        object_event("PUT", json_response(412)),
+    ]);
+    let mut file = scratch_file("put");
+    file.write_all(b"all the words").unwrap();
+    let again = file.try_clone().unwrap();
+
+    let stored = adapter
+        .put_file_create_only("exports/a.zip", file, "application/zip")
+        .await
+        .unwrap();
+    assert_eq!(stored.size, 13);
+    {
+        let sent = replay.actual_requests().next().unwrap();
+        assert_eq!(sent.headers().get("if-none-match"), Some("*"));
+    }
+    let taken = adapter
+        .put_file_create_only("exports/a.zip", again, "application/zip")
+        .await;
+    assert!(matches!(taken, Err(BlobError::DestinationExists(_))));
+}
+
+#[tokio::test]
+async fn an_object_is_read_to_a_file_whole_or_not_at_all() {
+    use std::io::{Read, Seek};
+    let answer = |length: &str| {
+        http::Response::builder()
+            .header("Content-Length", length)
+            .body(SdkBody::from("words"))
+            .unwrap()
+    };
+    let (adapter, _) = s3_adapter_with_replay(vec![
+        object_event("GET", answer("5")),
+        object_event("GET", answer("9")),
+        object_event("GET", json_response(404)),
+    ]);
+    let mut file = scratch_file("get");
+    let to = || file.try_clone().unwrap();
+    assert_eq!(adapter.get_to_file("exports/a.zip", to()).await.unwrap(), 5);
+    adapter
+        .get_to_file("exports/a.zip", to())
+        .await
+        .expect_err("it stopped before its end");
+    adapter
+        .get_to_file("exports/a.zip", to())
+        .await
+        .expect_err("there is none");
+    file.rewind().unwrap();
+    let mut read = String::new();
+    file.read_to_string(&mut read).unwrap();
+    assert!(read.starts_with("words"));
+}

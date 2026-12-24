@@ -19,12 +19,14 @@ axum = "0.8"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde", "clock"] }
 cron = "0.17"
+futures-util = { version = "0.3", default-features = false }
 pastey = "0.1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sqlx = { version = "0.9", features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "migrate", "chrono", "json"] }
 thiserror = "2"
+tempfile = "3"
 tokio = "1"
 toml = "1.2"
 deunicode = "1.6"
@@ -47,6 +49,7 @@ http = "1"
 underlay-core = { path = "rust/crates/underlay-core", default-features = false }
 underlay-config = { path = "rust/crates/underlay-config" }
 uuid = { version = "1", features = ["serde", "v7"] }
+zip = { version = "9", default-features = false }
 utoipa = "6.0.0"
 
 # Hashing / encoding shared deps (hoisted g08.020 to prevent version drift)

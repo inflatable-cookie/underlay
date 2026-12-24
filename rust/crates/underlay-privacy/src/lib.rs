@@ -1,5 +1,5 @@
-//! Which tables and columns hold personal data, what stops them being deleted, and
-//! deleting them when their time is up.
+//! Which tables and columns hold personal data, what stops them being deleted, deleting
+//! them when their time is up, and giving someone a copy of theirs.
 //!
 //! Applications copy [`PRIVACY_TABLES_SQL`] and [`PRIVACY_DOOR_SQL`] into their own
 //! migrations, add up a [`Register`] from the parts in [`parts`] and their own
@@ -10,15 +10,17 @@
 //!   that deletes, as its [`DeleteGuard`]
 //! - ask [`may_delete`](DeleteGuard::may_delete) before each delete of their own
 //! - call [`name_file`] and [`drop_file`] wherever a row names a stored file
-//! - run both jobs, and put `door` in front of their routes
+//! - register the jobs, schedule both tasks, and put `door` in front of their routes
+//! - let people [`ask`](Privacy::ask) for their data and [fetch](Privacy::open_export) it
 //!
 //! `underlay-privacy-draft`, or [`draft`], writes the first version of a
 //! product's own part.
 //!
-//! These are steps 1 and 2 of the build. Nothing here exports or deletes a person yet.
+//! These are steps 1 to 3 of the build. Nothing here deletes a person yet.
 //! See
 //! [contract 063](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
 
+mod build;
 mod catalog;
 mod check;
 mod class;
@@ -26,12 +28,14 @@ mod class;
 mod door;
 mod draft;
 mod error;
+mod export;
 mod files;
 mod holds;
 mod jobs;
 mod log;
 pub mod parts;
 mod register;
+mod requests;
 mod rows;
 mod schema;
 mod settings;
@@ -41,16 +45,23 @@ mod tree;
 
 pub use check::{Finding, Problem};
 pub use class::{
-    CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period, Table, Tables,
+    About, Also, CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period,
+    Table, Tables,
 };
 #[cfg(feature = "axum")]
 pub use door::door;
 pub use draft::draft;
 pub use error::{PrivacyError, PrivacyResult};
+pub use export::{ExportSettings, ReadyExport, TellReady};
 pub use files::{drop_file, name_file};
 pub use holds::{Held, LiveHold, NewHold, PlacedHold};
 pub use log::OutsideLog;
+pub use parts::EXPORTS;
 pub use register::Register;
+pub use requests::{
+    ExportLink, Identity, KnownAs, KnownAsKind, NewRequest, Proved, RequestDetails, RequestKind,
+    RequestState, RequestStatus,
+};
 pub use rows::OldRows;
 pub use schema::{check_schema, SchemaCheckError, PRIVACY_DOOR_SQL, PRIVACY_TABLES_SQL};
 pub use settings::{PrivacySettings, StartError};

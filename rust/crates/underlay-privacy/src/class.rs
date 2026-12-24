@@ -131,11 +131,30 @@ pub enum LeadsTo {
     Nobody,
 }
 
+/// A second person some rows are about, such as whom an audit row says was changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Also {
+    /// The column that holds their ID.
+    pub person: &'static str,
+    /// SQL that is true where it does.
+    pub when: &'static str,
+}
+
+/// Whom a column is about, on a table with [`Table::also`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About {
+    /// The one the table [leads to](LeadsTo).
+    First,
+    /// The one [`Also`] names.
+    Second,
+}
+
 #[derive(Debug, Clone)]
 pub struct Table {
     /// With its schema, such as `acme.answer`.
     pub name: &'static str,
     pub leads_to: LeadsTo,
+    pub also: Option<Also>,
     pub columns: Vec<Column>,
     /// SQL that is true for these rows, when several classes of one part share the
     /// table, or one class lists it twice. Each row must match exactly one.
@@ -157,6 +176,7 @@ impl Table {
         Self {
             name,
             leads_to,
+            also: None,
             columns: Vec::new(),
             condition: None,
             counts_from: None,
@@ -175,6 +195,16 @@ impl Table {
                 name,
                 ..like.clone()
             }));
+        self
+    }
+
+    /// `person` holds a second person's ID where `when` is true. Both can export the row,
+    /// each without what is about the other, and a hold on either keeps it.
+    ///
+    /// Every exported column that is not [`Kind::Plain`] then says whom it is
+    /// [about](Column::about_first).
+    pub fn also(mut self, person: &'static str, when: &'static str) -> Self {
+        self.also = Some(Also { person, when });
         self
     }
 
@@ -220,6 +250,8 @@ pub struct Column {
     pub kind: Kind,
     pub on_blank: Option<OnBlank>,
     pub exported: bool,
+    /// Only on a table with a second person. The other one never sees it.
+    pub about: Option<About>,
     /// The row this key points at is always the same person's.
     pub same_person: bool,
     /// The row this key points at is always in this class, although other classes
@@ -269,6 +301,7 @@ impl From<Kind> for Column {
             kind,
             on_blank: None,
             exported: false,
+            about: None,
             same_person: false,
             same_class: false,
         }
@@ -278,6 +311,18 @@ impl From<Kind> for Column {
 impl Column {
     pub fn exported(mut self) -> Self {
         self.exported = true;
+        self
+    }
+
+    /// It is about the person the table leads to.
+    pub fn about_first(mut self) -> Self {
+        self.about = Some(About::First);
+        self
+    }
+
+    /// It is about the person [`Table::also`] names.
+    pub fn about_second(mut self) -> Self {
+        self.about = Some(About::Second);
         self
     }
 

@@ -3,12 +3,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::catalog::{Catalog, ForeignKey};
-use crate::class::{CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete};
+use crate::class::{Also, CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete};
 use crate::register::{leads_to_person, Entry, Register};
-use crate::rows::hangs_on;
+use crate::rows::{condition, hangs_on, quote};
 
 /// One thing to put right. It names a table, column or class, never a row or
 /// what a row holds.
@@ -46,6 +46,8 @@ pub enum Problem {
     KeyToOtherPerson,
     KeyHoldNotShared,
     FileInJson,
+    SecondPersonMisplaced,
+    SecondPersonNeverApplies,
 }
 
 impl Problem {
@@ -75,6 +77,13 @@ impl Problem {
                 "is a key to a row that may be another person's, so one could block the other"
             }
             Self::KeyHoldNotShared => "is a key from a class that can be held to one that cannot",
+            Self::SecondPersonMisplaced => {
+                "names a second person, which needs a first in another column, rows that stay \
+                 when either goes, and no other table that leads through it"
+            }
+            Self::SecondPersonNeverApplies => {
+                "names a second person by a condition that does not run, or can never be true"
+            }
             Self::FileInJson => "has a storage key inside JSON: give it a column of its own",
         }
     }
@@ -105,7 +114,7 @@ impl Register {
     ///
     /// The catalogue could not be read.
     pub async fn check(&self, conn: &mut PgConnection) -> Result<Vec<Finding>, sqlx::Error> {
-        let catalog = Catalog::read(conn).await?;
+        let catalog = Catalog::read(&mut *conn).await?;
         let entries = self.entries();
         let mut found = Findings::default();
         self.check_classes(&mut found);
@@ -116,6 +125,15 @@ impl Register {
             let never = self.points_at_nothing(&entries, entry, &catalog);
             found.add_if(never, Problem::Undecided, entry.table.name);
             check_blank(entry, &catalog, &mut found);
+            check_json(entry, &catalog, &mut found);
+            if let Some(also) = entry.table.also {
+                check_second(&entries, entry, also, &mut found);
+                let table = entry.table.name;
+                let is_there = catalog.has_column(table, also.person);
+                found.add_if(!is_there, Problem::Gone, format!("{table}.{}", also.person));
+                let dead = is_there && !can_apply(conn, entry, also).await?;
+                found.add_if(dead, Problem::SecondPersonNeverApplies, table);
+            }
         }
         for key in &catalog.foreign_keys {
             self.check_key(&entries, key, &mut found);
@@ -493,6 +511,74 @@ fn hides_file(kind: &Kind) -> bool {
         .any(|(_, kind)| matches!(kind, Kind::File { .. }) || hides_file(kind))
 }
 
+/// An export could not leave out keys that nobody has listed.
+fn check_json(entry: &Entry<'_>, catalog: &Catalog, found: &mut Findings) {
+    for (_, column) in entry.columns.iter().filter(|(_, column)| column.exported) {
+        let table = entry.table.name;
+        let is_json = matches!(catalog.type_of(table, column.name), Some("json" | "jsonb"));
+        let unlisted = is_json && !matches!(column.kind, Kind::Json(_) | Kind::Plain);
+        let at = format!("{table}.{}", column.name);
+        found.add_if(unlisted, Problem::Undecided, at);
+    }
+}
+
+fn check_second(entries: &[Entry<'_>], entry: &Entry<'_>, also: Also, found: &mut Findings) {
+    let table = entry.table;
+    let first = match table.leads_to {
+        LeadsTo::Person(column) => Some(column),
+        LeadsTo::PersonOrAddress { person, .. } => Some(person),
+        _ => None,
+    };
+    let is_person = |name: &str| { entry.column(name) }.is_none_or(|c| c.kind == Kind::Person);
+    for name in first.into_iter().chain([also.person]) {
+        let at = format!("{}.{name}", table.name);
+        found.add_if(!is_person(name), Problem::Undecided, at);
+    }
+    let has_first = match table.leads_to {
+        LeadsTo::Row { .. } => leads_to_person(entries, table),
+        _ => first.is_some_and(|first| first != also.person),
+    };
+    // Neither may delete a row that is the other's too.
+    let stays = !matches!(entry.on_delete(), Some(OnDelete::Delete) | None);
+    // Nobody could say whose a row that hangs on this one is.
+    let leads_on = entries.iter().any(|other| {
+        matches!(other.table.leads_to, LeadsTo::Row { table: next, .. } if next == table.name)
+    });
+    let misplaced = !has_first || !stays || leads_on;
+    found.add_if(misplaced, Problem::SecondPersonMisplaced, table.name);
+}
+
+/// Does the condition run, and could a row meet it? Postgres answers from the condition and
+/// the table's own rules, and reads no row.
+async fn can_apply(
+    conn: &mut PgConnection,
+    entry: &Entry<'_>,
+    also: Also,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    sqlx::query("SET LOCAL constraint_exclusion = on")
+        .execute(&mut *tx)
+        .await?;
+    let sql = format!(
+        "EXPLAIN SELECT FROM {} WHERE ({}) AND ({}) AND {} IS NOT NULL",
+        quote(entry.table.name),
+        condition(entry.table),
+        also.when,
+        quote(also.person),
+    );
+    let plan: Result<Vec<String>, _> = sqlx::query_scalar(AssertSqlSafe(sql))
+        .fetch_all(&mut *tx)
+        .await;
+    tx.rollback().await?;
+    match plan {
+        Ok(plan) => Ok(!plan
+            .iter()
+            .any(|line| line.contains("One-Time Filter: false"))),
+        Err(sqlx::Error::Database(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Each decision about a table and its columns is made, and they agree.
 fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
     let table = entry.table;
@@ -511,6 +597,9 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
                 if entries.iter().any(|e| e.table.name == table && e.is_class(class.name)));
         let undated = matches!(class.limit, Limit::After(_)) && !dated;
         found.add_if(undated, Problem::Undecided, table.name);
+        let marked = entry.columns.iter().any(|(_, column)| column.exported);
+        let nobodys = class.export == Export::Marked && marked && !leads_to_person(entries, table);
+        found.add_if(nobodys, Problem::LeadsToNobody, table.name);
     }
 
     for (_, column) in &entry.columns {
@@ -520,6 +609,11 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
         let private = matches!(column.kind, Kind::OthersText | Kind::Secret);
         found.add_if(private && column.exported, Problem::NeverExported, &at);
         let plain = column.kind == Kind::Plain;
+        let whose = match table.also {
+            Some(_) => column.exported && !plain && column.about.is_none(),
+            None => column.about.is_some(),
+        };
+        found.add_if(whose, Problem::Undecided, &at);
         if entry.class.is_none() {
             found.add_if(!plain, Problem::PersonalInPlain, &at);
         } else if blanks(entry) {

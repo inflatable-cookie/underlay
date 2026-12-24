@@ -94,6 +94,22 @@ pub(crate) fn hangs_on(
     }
 }
 
+/// Which column of `target` a key points at. With no foreign key, its `id`.
+pub(crate) fn target_of<'k>(
+    keys: &'k [ForeignKey],
+    table: &str,
+    key: &str,
+    target: &str,
+) -> &'k str {
+    keys.iter()
+        .filter(|fk| fk.table_name == table && fk.target == target)
+        .find_map(|fk| {
+            let place = fk.columns.iter().position(|column| column == key)?;
+            fk.target_columns.get(place)
+        })
+        .map_or("id", String::as_str)
+}
+
 pub(crate) fn quote(name: &str) -> String {
     let parts = name.split('.').map(|part| part.replace('"', "\"\""));
     let parts: Vec<_> = parts.map(|part| format!("\"{part}\"")).collect();
@@ -112,9 +128,13 @@ pub(crate) fn condition(table: &Table) -> &str {
 /// The same where two tables are read, so that no column name means both.
 fn condition_on(table: &Table, alias: &str) -> String {
     match table.condition {
-        Some(condition) => format!("(SELECT {condition} FROM (SELECT {alias}.*) AS it)"),
+        Some(condition) => on_row(condition, alias),
         None => "TRUE".to_owned(),
     }
+}
+
+fn on_row(condition: &str, alias: &str) -> String {
+    format!("(SELECT {condition} FROM (SELECT {alias}.*) AS it)")
 }
 
 impl<'a> Rows<'a> {
@@ -234,6 +254,19 @@ impl<'a> Rows<'a> {
         self.person_from(table, alias, &mut vec![table.name])
     }
 
+    /// Everyone a row names, as a SQL list. One who is null, or no UUID, is nobody.
+    fn people(&self, table: &Table, alias: &str) -> String {
+        let first = self.person(table, alias);
+        match table.also {
+            Some(also) => format!(
+                "ARRAY[{first}, CASE WHEN {} THEN lower({alias}.{}::text) END]",
+                on_row(also.when, alias),
+                quote(also.person),
+            ),
+            None => format!("ARRAY[{first}]"),
+        }
+    }
+
     fn person_from(&self, table: &Table, alias: &str, path: &mut Vec<&'a str>) -> String {
         match table.leads_to {
             LeadsTo::Person(column) | LeadsTo::PersonOrAddress { person: column, .. } => {
@@ -257,24 +290,12 @@ impl<'a> Rows<'a> {
                 format!(
                     "(SELECT CASE {owners} END FROM {} {up} WHERE {up}.{} = {alias}.{})",
                     quote(next),
-                    quote(self.target_of(table.name, key, next)),
+                    quote(target_of(self.keys, table.name, key, next)),
                     quote(key),
                 )
             }
             _ => "NULL::text".to_owned(),
         }
-    }
-
-    /// Which column of `target` a key points at. With no foreign key, its `id`.
-    fn target_of(&self, table: &str, key: &str, target: &str) -> &str {
-        self.keys
-            .iter()
-            .filter(|fk| fk.table_name == table && fk.target == target)
-            .find_map(|fk| {
-                let place = fk.columns.iter().position(|column| column == key)?;
-                fk.target_columns.get(place)
-            })
-            .map_or("id", String::as_str)
     }
 
     /// Is the row kept, for whoever owns it or for a product's own columns on it?
@@ -291,10 +312,9 @@ impl<'a> Rows<'a> {
             .filter(|other| !other.owns_rows && other.name == table.name);
         let kept = std::iter::once(table).chain(columns_on_it).map(|table| {
             format!(
-                "(SELECT person IS NULL OR person !~ {UUID}
-                      OR person = ANY ('{{{people}}}'::text[])
-                  FROM (SELECT {} AS person) AS leads)",
-                self.person(table, alias)
+                "(SELECT count(*) = 0 OR bool_or(person = ANY ('{{{people}}}'::text[]))
+                  FROM unnest({}) AS leads (person) WHERE person ~ {UUID})",
+                self.people(table, alias)
             )
         });
         format!("({})", kept.collect::<Vec<_>>().join(" OR "))
@@ -367,10 +387,11 @@ impl<'a> Rows<'a> {
         let mut sum = (0, 0, 0);
         for entry in self.own() {
             let sql = format!(
-                "SELECT count(*), count(*) FILTER (WHERE person = $1),
-                     count(*) FILTER (WHERE person IS NULL OR person !~ {UUID})
-                 FROM (SELECT {} AS person FROM {} t WHERE {}) AS leads",
-                self.person(entry.table, "t"),
+                "SELECT count(*), count(*) FILTER (WHERE $1 = ANY (people)),
+                     count(*) FILTER (WHERE NOT EXISTS (
+                         SELECT FROM unnest(people) AS person WHERE person ~ {UUID}))
+                 FROM (SELECT {} AS people FROM {} t WHERE {}) AS leads",
+                self.people(entry.table, "t"),
                 quote(entry.table.name),
                 condition(entry.table),
             );

@@ -402,3 +402,45 @@ async fn test_local_adapter_lists_keys_under_a_prefix() {
     assert_eq!(adapter.list_keys("").await.unwrap().len(), 5);
     let _ = fs::remove_dir_all(&root_dir).await;
 }
+
+#[tokio::test]
+async fn test_local_adapter_moves_whole_files_and_never_overwrites_one() {
+    use std::io::{Read, Seek, Write};
+    let root_dir = create_unique_test_dir("underlay-blob-file-test");
+    let config = LocalConfig::new(root_dir.join("storage"), "http://localhost:8080");
+    let adapter = LocalAdapter::new(config).await.unwrap();
+    let open = |name: &str| {
+        std::fs::File::options()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(root_dir.join(name))
+            .unwrap()
+    };
+    let mut from = open("from");
+    from.write_all(b"all the words").unwrap();
+    let again = from.try_clone().unwrap();
+    let stored = adapter
+        .put_file_create_only("exports/a.zip", from, "application/zip")
+        .await
+        .unwrap();
+    assert_eq!(stored.size, 13);
+    let taken = adapter.put_file_create_only("exports/a.zip", again, "application/zip");
+    assert!(matches!(taken.await, Err(BlobError::DestinationExists(_))));
+
+    let mut to = open("to");
+    let copy = to.try_clone().unwrap();
+    assert_eq!(
+        adapter.get_to_file("exports/a.zip", copy).await.unwrap(),
+        13
+    );
+    to.rewind().unwrap();
+    let mut read = String::new();
+    to.read_to_string(&mut read).unwrap();
+    assert_eq!(read, "all the words");
+    let missing = adapter.get_to_file("exports/b.zip", to).await;
+    assert!(matches!(missing, Err(BlobError::NotFound(_))));
+
+    let _ = fs::remove_dir_all(&root_dir).await;
+}
