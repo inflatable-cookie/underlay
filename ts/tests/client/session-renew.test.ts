@@ -42,11 +42,16 @@ it("refreshes and tries once more after a 401", async () => {
 	expect(tried).toEqual(["first", "refreshed"]);
 });
 
-it("does not bring back a session that ended meanwhile", async () => {
+it.each([
+	["with", undefined],
+	["without", {}],
+])("does not bring back a session that ended meanwhile, %s Web Locks", async (_, browser) => {
+	if (browser) vi.stubGlobal("navigator", browser);
 	const session = signedIn();
 	const { promise, resolve } = Promise.withResolvers<SessionTokens>();
-	const raise = session.renew(() => promise);
-	await vi.waitFor(() => Promise.resolve());
+	const operation = vi.fn(() => promise);
+	const raise = session.renew(operation);
+	await vi.waitFor(() => expect(operation).toHaveBeenCalled());
 	session.logout();
 	resolve({ accessToken: "too late" });
 	await expect(raise).rejects.toMatchObject({ code: "session_changed" });
