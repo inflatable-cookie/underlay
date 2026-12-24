@@ -19,7 +19,9 @@ pub use builders::{
     logged_in_cookie, refresh_token_cookie,
 };
 pub use config::AuthCookieConfig;
-pub use extractors::{extract_csrf_token, extract_refresh_token, extract_refresh_token_default};
+pub use extractors::{
+    extract_cookie_value, extract_csrf_token, extract_refresh_token, extract_refresh_token_default,
+};
 pub use headers::{clear_auth_cookies, clear_csrf_cookie, set_auth_cookies, set_csrf_cookie};
 pub use policy::SameSite;
 pub use typed_values::{CookieDomain, CookieName, CookiePath};

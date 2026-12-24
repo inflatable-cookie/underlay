@@ -103,3 +103,20 @@ fn csrf_cookie_reuses_value_validation() {
         Err(AuthCookieError::InvalidValue)
     );
 }
+
+#[test]
+fn cookies_can_go_when_the_browser_closes() {
+    let config = AuthCookieConfig::default().until_browser_closes();
+
+    for cookie in [
+        refresh_token_cookie("test-token", &config).unwrap(),
+        logged_in_cookie(&config).unwrap(),
+        csrf_token_cookie("test-token", &config).unwrap(),
+    ] {
+        assert!(!cookie.contains("Max-Age"), "{cookie}");
+        assert!(cookie.ends_with("; Secure"), "{cookie}");
+    }
+    assert!(clear_refresh_token_cookie(&config)
+        .unwrap()
+        .contains("Max-Age=0"));
+}

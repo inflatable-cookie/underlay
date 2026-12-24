@@ -1,7 +1,10 @@
 use super::AuthCookieConfig;
 use axum::http::{header, HeaderMap};
 
-fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
+/// Extract any cookie from the Cookie header by its full name.
+///
+/// Returns None if the cookie is not present or empty.
+pub fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
     let prefix = format!("{cookie_name}=");
 
     for header_value in headers.get_all(header::COOKIE) {

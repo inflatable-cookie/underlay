@@ -10,7 +10,9 @@ use super::product::AccountProduct;
 use super::refusal::{refused, with_retry, Stop};
 use super::service::{account_status, refuse_status, Accounts};
 use super::start::Issued;
-use super::types::{Caller, DeviceKind, FlowError, SecondFactorState, SessionProof, SignInPolicy};
+use super::types::{
+    AccountEmail, Caller, DeviceKind, FlowError, SecondFactorState, SessionProof, SignInPolicy,
+};
 use crate::jwt::{token_fingerprint, RefreshTokenClaims};
 use crate::session::replay::classify_previous_refresh_token;
 use crate::session::{SessionFingerprint, Tokens};
@@ -20,6 +22,7 @@ use crate::AuthError;
 #[derive(Debug, Clone)]
 pub struct RenewedSession {
     pub account: Uuid,
+    pub email: AccountEmail,
     pub session: Uuid,
     pub tokens: Tokens,
     pub access_token_expires_at: DateTime<Utc>,
@@ -185,12 +188,12 @@ impl<P: AccountProduct> Accounts<P> {
                     access_token_expires_at,
                     refresh_token_expires_at: session.refresh_token_expires_at(),
                 };
-                let enrolled = Enrolled::read(conn, account).await?;
                 let roles = session.roles.0.clone();
                 let proofs = session.proofs();
-                Ok(Refreshed::Renewed(self.renewed(
-                    &session, issued, roles, &policy, &enrolled, &proofs,
-                )))
+                let renewed = self
+                    .renewed(conn, &session, issued, roles, &policy, &proofs)
+                    .await?;
+                Ok(Refreshed::Renewed(renewed))
             }
             Ok(None) | Err(AuthError::TokenInvalid) if was_current => {
                 Err(AuthError::TokenInvalid.into())
@@ -255,21 +258,24 @@ impl<P: AccountProduct> Accounts<P> {
         .bind(session.now)
         .execute(&mut *conn)
         .await?;
-        let enrolled = Enrolled::read(conn, session.account()).await?;
-        Ok(self.renewed(&session, issued, roles, policy, &enrolled, proofs))
+        self.renewed(conn, &session, issued, roles, policy, proofs)
+            .await
     }
 
-    fn renewed(
+    async fn renewed(
         &self,
+        conn: &mut PgConnection,
         session: &StoredSession,
         issued: Issued,
         roles: Vec<String>,
         policy: &SignInPolicy,
-        enrolled: &Enrolled,
         proofs: &[SessionProof],
-    ) -> RenewedSession {
-        RenewedSession {
+    ) -> Result<RenewedSession, Stop> {
+        let email = AccountEmail::read(conn, session.account()).await?;
+        let enrolled = Enrolled::read(conn, session.account()).await?;
+        Ok(RenewedSession {
             account: session.account(),
+            email,
             session: session.id(),
             tokens: issued.tokens,
             access_token_expires_at: issued.access_token_expires_at,
@@ -283,7 +289,7 @@ impl<P: AccountProduct> Accounts<P> {
                 session.latest_end,
                 session.now,
             ),
-        }
+        })
     }
 }
 

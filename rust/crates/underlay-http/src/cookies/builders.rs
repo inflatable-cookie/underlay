@@ -1,5 +1,13 @@
 use super::{validation::validate_cookie_value, AuthCookieConfig, AuthCookieError};
 
+fn max_age(config: &AuthCookieConfig) -> String {
+    if config.until_browser_closes {
+        String::new()
+    } else {
+        format!("; Max-Age={}", config.refresh_token_max_age)
+    }
+}
+
 /// Build a Set-Cookie header value for the refresh token.
 ///
 /// The refresh token cookie is:
@@ -14,12 +22,12 @@ pub fn refresh_token_cookie(
     config.validate()?;
     validate_cookie_value(token)?;
     let mut cookie = format!(
-        "{}={}; HttpOnly; SameSite={}; Path={}; Max-Age={}",
+        "{}={}; HttpOnly; SameSite={}; Path={}{}",
         config.refresh_token_name(),
         token,
         config.same_site.as_str(),
         config.refresh_token_path,
-        config.refresh_token_max_age
+        max_age(config)
     );
 
     if config.secure {
@@ -64,10 +72,10 @@ pub fn clear_refresh_token_cookie(config: &AuthCookieConfig) -> Result<String, A
 pub fn logged_in_cookie(config: &AuthCookieConfig) -> Result<String, AuthCookieError> {
     config.validate()?;
     let mut cookie = format!(
-        "{}=1; SameSite={}; Path=/; Max-Age={}",
+        "{}=1; SameSite={}; Path=/{}",
         config.logged_in_name(),
         config.same_site.as_str(),
-        config.refresh_token_max_age
+        max_age(config)
     );
 
     if config.secure {
@@ -113,11 +121,11 @@ pub fn csrf_token_cookie(
     config.validate()?;
     validate_cookie_value(token)?;
     let mut cookie = format!(
-        "{}={}; SameSite={}; Path=/; Max-Age={}",
+        "{}={}; SameSite={}; Path=/{}",
         config.csrf_token_name(),
         token,
         config.same_site.as_str(),
-        config.refresh_token_max_age
+        max_age(config)
     );
 
     if config.secure {

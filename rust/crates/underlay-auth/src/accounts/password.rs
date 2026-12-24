@@ -63,7 +63,7 @@ pub(super) const PASSWORD_SQL: &str = r#"
 
 /// What a correct password leads to.
 enum Accepted {
-    Done(SignedIn),
+    Done(Box<SignedIn>),
     Waiting(PendingLogin),
     /// The code for this challenge still has to be sent.
     ByEmail(Uuid),
@@ -176,7 +176,7 @@ impl<P: AccountProduct> Accounts<P> {
                 self.watch_failures(caller)?;
                 return Err(refusal);
             }
-            Accepted::Done(signed_in) => SignIn::Done(signed_in),
+            Accepted::Done(signed_in) => SignIn::Done(*signed_in),
             Accepted::Waiting(pending) => SignIn::NeedsSecondFactor(pending),
             Accepted::ByEmail(challenge) => {
                 SignIn::NeedsSecondFactor(self.second_factor_by_email(caller, challenge).await?)
@@ -335,7 +335,7 @@ impl<P: AccountProduct> Accounts<P> {
                     second_factor_requested: requested,
                     auth_outcome: AuthOutcome::Signin,
                 };
-                Accepted::Done(self.start(&mut tx, new, false).await?)
+                Accepted::Done(Box::new(self.start(&mut tx, new, false).await?))
             }
             Next::Authenticator { .. } | Next::EmailCode => {
                 let id = Uuid::from(RawUuid::new_v4());
