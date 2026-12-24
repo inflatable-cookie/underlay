@@ -84,7 +84,9 @@ impl<P: AccountProduct> Accounts<P> {
     pub async fn unlock(&self, conn: &mut PgConnection, account: Uuid) -> Result<bool, FlowError> {
         let locked = lock_for_support(conn, account).await?;
         sqlx::query(
-            "UPDATE auth.users SET failed_login_count = 0, lockout_until = NULL WHERE id = $1",
+            "UPDATE auth.users SET failed_login_count = 0, lockout_until = NULL, \
+                 updated_at = clock_timestamp() \
+             WHERE id = $1",
         )
         .bind(account.into_inner())
         .execute(conn)

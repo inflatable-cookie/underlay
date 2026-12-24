@@ -115,7 +115,7 @@ pub(super) fn can_be_an_address(address: &str) -> bool {
 
 impl<P: AccountProduct> Accounts<P> {
     /// Record that an address was proved by the product's own reset or Google code,
-    /// until Underlay has those flows. Nothing else may set `email_verified_at` on an
+    /// for a product that has not moved to Underlay's yet. Nothing else may set `email_verified_at` on an
     /// account that exists.
     ///
     /// Call it in the transaction of the reset or sign-in, every time. Call it before
@@ -260,7 +260,7 @@ impl<P: AccountProduct> Accounts<P> {
     /// Lock the account, and refuse to add a method unless this session is still live
     /// and the address is verified.
     ///
-    /// Until Underlay adds methods itself, the product's own code calls it first in the
+    /// A product that still adds methods with its own code calls it first in the
     /// transaction that stores a password or Google link. For an authenticator or passkey
     /// it calls [`add_factor_in_session`](Self::add_factor_in_session) instead. Checking
     /// the session before that is not enough: the address may be proved for the first

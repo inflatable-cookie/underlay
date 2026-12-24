@@ -161,6 +161,7 @@ async fn callback_links_an_existing_email_only_with_opt_in_and_a_verified_email(
             token_set: token_set_with_refresh(),
             userinfo: super::super::GoogleUserInfo {
                 email_verified: Some(email_verified),
+                hd: None,
                 ..verified_userinfo()
             },
         })

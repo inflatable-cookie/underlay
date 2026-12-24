@@ -187,7 +187,8 @@ impl<P: AccountProduct> Accounts<P> {
         let open_until = if enrolled.is_empty() {
             sqlx::query_scalar(
                 "UPDATE auth.users \
-                 SET factor_setup_until = clock_timestamp() + make_interval(secs => $2) \
+                 SET factor_setup_until = clock_timestamp() + make_interval(secs => $2), \
+                     updated_at = clock_timestamp() \
                  WHERE id = $1 RETURNING factor_setup_until",
             )
             .bind(account.into_inner())
@@ -516,7 +517,8 @@ impl<P: AccountProduct> Accounts<P> {
         let counts = method == Method::Authenticator || passkey_is_second_factor(&policy);
         if counts {
             sqlx::query(
-                "UPDATE auth.users SET factor_setup_until = clock_timestamp() \
+                "UPDATE auth.users SET factor_setup_until = clock_timestamp(), \
+                     updated_at = clock_timestamp() \
                  WHERE id = $1 AND factor_setup_until > clock_timestamp()",
             )
             .bind(account.into_inner())

@@ -7,6 +7,7 @@
 use sqlx::PgConnection;
 use underlay_core::Uuid;
 
+use super::address_change_tests::updated_at;
 use super::address_change_tests::{address_of, start};
 use super::code_tests::*;
 use super::email_entry_tests::*;
@@ -109,6 +110,8 @@ async fn support_works_inside_the_products_transaction_or_not_at_all() {
     .await;
     for help in HELP {
         for again in [false, true] {
+            // An app's `If-Match` compares this column.
+            let seen = updated_at(&world, robin.id).await;
             let mut tx = pool.begin().await.unwrap();
             let given = give(&accounts, &mut tx, robin.id, help).await;
             let expected = if help == Help::ChangeEmail && again {
@@ -118,6 +121,8 @@ async fn support_works_inside_the_products_transaction_or_not_at_all() {
             };
             assert_eq!(code(&given), expected, "{help:?} {again}");
             tx.commit().await.unwrap();
+            let moved = updated_at(&world, robin.id).await > seen;
+            assert_eq!(moved, given.is_ok(), "{help:?} {again}");
         }
     }
     let suspended = "auth.users WHERE status = 'suspended'";
@@ -134,6 +139,11 @@ async fn unlocking_and_ending_sessions_do_only_that() {
     let robin = member(&world, "robin", &["learner"]).await;
     let sam = member(&world, "sam", &["learner"]).await;
     let theirs = world.sign_in(&sam).await.session;
+    // Anyone can get a password wrong, so that must not fail the owner's `If-Match`.
+    let seen = updated_at(&world, robin.id).await;
+    let guess = accounts.password_sign_in(me(), "robin@acme.example", "wrong", false);
+    assert_eq!(next(&guess.await), "auth.wrong_credentials");
+    assert_eq!(updated_at(&world, robin.id).await, seen);
     let mut sessions = Vec::new();
     for _ in 0..3 {
         sessions.push(world.sign_in(&robin).await.session);
@@ -330,7 +340,7 @@ async fn support_moves_an_account_to_an_address_nobody_has_proved() {
     let proof = accounts
         .prove_by_authenticator(me(), &to_move, &typed)
         .await;
-    let seen = super::address_change_tests::updated_at(&world, robin.id).await;
+    let seen = updated_at(&world, robin.id).await;
     let (proof, session) = (proof.unwrap().id, signed_in.session);
     let away = accounts
         .change_email_start(me(), robin.id, session, proof, seen, "x@acme.example")

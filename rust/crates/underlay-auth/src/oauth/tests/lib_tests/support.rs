@@ -286,6 +286,7 @@ pub(crate) fn verified_userinfo() -> GoogleUserInfo {
         sub: "google-sub".to_string(),
         email: Some("claire@example.com".to_string()),
         email_verified: Some(true),
+        hd: None,
         name: Some("Claire".to_string()),
         given_name: None,
         family_name: None,
@@ -297,6 +298,7 @@ pub(crate) fn verified_userinfo() -> GoogleUserInfo {
 pub(crate) fn unverified_userinfo() -> GoogleUserInfo {
     GoogleUserInfo {
         email_verified: Some(false),
+        hd: None,
         ..verified_userinfo()
     }
 }

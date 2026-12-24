@@ -887,7 +887,11 @@ Then, in one release:
 
 2. For a change of address, answer a request without `If-Match` with your usual 428. When
    the header is your `ETag` for the row you read, pass that row's `updated_at`. Every
-   write to `auth.users` that your `ETag` covers must move `updated_at`.
+   write of yours to `auth.users` that your `ETag` covers must move `updated_at`.
+   Underlay's own writes do, with one exception: counting wrong passwords, and clearing
+   that count at sign-in. If they moved it, anyone guessing at a password could keep making
+   the owner's change fail. So leave `failed_login_count` and `lockout_until` out of your
+   `ETag`.
 3. Carry over your own rules for new passwords in `PasswordSettings`: `min_length` and
    `min_strength`. For the breached-password check, turn on `password-hibp` and call
    `with_breached_passwords`. If that service is down, nobody can set a password.
@@ -914,6 +918,79 @@ Then, in one release:
 
 Creating and suspending accounts stay your own code. Call `security_changed` when you
 suspend or reactivate one.
+
+## Unreleased: Google
+
+Additive, with no migration, apart from one new field on `GoogleUserInfo`. It needs auth
+migration `0006`, because a removed link moves to `auth.removed_credential`. `Accounts`
+signs people in with Google, creates and joins accounts, and links, shows and removes a
+Google account, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-google). The
+`accounts` feature now includes `oauth`.
+
+First, teach your web apps to:
+
+- ask for the code when the reply is `NeedsEmailCode`, and send it with its `attempt_id`
+  from the same browser
+- ask for a proof for `google_remove`, and for `google_add` when the sign-in is more than 15
+  minutes old
+- ask anything a new account needs before they send someone to Google. After any error from
+  `google_finish` the person starts with Google again
+
+Then, in one release:
+
+1. Build `Accounts` with `with_google` and `with_mailer`. Keep the client, the redirect URI
+   and the `openid` and `email` scopes you have. `with_google` also takes a `SecretCipher`,
+   which encrypts the address of a linked Google account. Use the one you pass to
+   `with_authenticator`, and stop start-up if its key is not set.
+2. Replace your own code, and delete its state storage with it:
+
+   | You have | Call |
+   | --- | --- |
+   | Sign-in and sign-up | `google_start`, `google_finish`, then `google_confirm` after `NeedsEmailCode` |
+   | Linking when signed in | `add_google_start`, `add_google_finish` |
+   | Showing the link | `google_status` |
+   | Disconnecting | `remove_google` |
+
+3. Send the browser to `authorization_url`, and set `cookie` as an `HttpOnly`, `Secure`,
+   `SameSite=Lax` cookie for 30 minutes. A name that starts with `__Host-` keeps other
+   subdomains from setting it. If the browser already has one, pass its value to the next
+   start. Pass it to finish and to `google_confirm` too. Without it nobody can finish.
+   Never log the URL or the callback's query.
+4. If sign-in and linking share a redirect URI, remember in the browser which one was
+   started. A callback for one is refused by the other, and still works in the right one.
+5. Pass Google's `error` parameter on as it is, so that saying no to Google gets
+   `auth.oauth_access_denied`.
+6. Show what `first_proof` says was removed, as for email entry.
+7. Remove your own messages about linked and removed Google accounts. Mailers get
+   `MethodAdded` and `MethodRemoved` with `Method::Google`.
+8. Retire any route that refreshes a Google token. Underlay stores none. Once nothing uses
+   the old ones, clear them:
+
+   ```sql
+   UPDATE auth.credential SET secret_encrypted = 'oauth:no-refresh-token'
+   WHERE type = 'oauth_google';
+   ```
+9. If your older build filled `auth.users.provider_verified_email`, clear the plain text once
+   that build has stopped. `google_status` gives no address for those people until they next
+   sign in with Google, which stores it again, encrypted. Read it only through
+   `google_status`.
+
+   ```sql
+   UPDATE auth.users SET provider_verified_email = NULL, updated_at = clock_timestamp()
+   WHERE provider_verified_email NOT LIKE 'enc:v1:%';
+   ```
+
+   Backups made before this still hold the plain text.
+
+Links made before this keep working. They need `metadata.google_user_id`, which `0003`
+already checks. An address outside `@gmail.com` that Google returns without a hosted domain
+no longer joins or creates an account by itself: the person gets a code first.
+
+Starts from one IP are limited to `guesses_per_ip` an hour, in a count of their own.
+
+`GoogleUserInfo` has a new field, `hd`. Add it wherever you build one, such as in tests. Its
+`Debug` no longer prints what it holds.
 
 ## Upgrading to 0.21.5
 
