@@ -86,6 +86,45 @@ impl fmt::Debug for StopLift {
 type Seen = (Uuid, DateTime<Utc>, Option<String>);
 
 impl Delivery {
+    /// Whether optional mail is stopped for this recipient. A person can learn about
+    /// their own stop at any address, or a stop at the address they use. A contact gets
+    /// `NotStopped`: this read has no proof with which to safely reveal an address stop.
+    ///
+    /// This read takes no person or address locks, so it does not wait behind a send.
+    /// Its answer may be out of date; [`lift_own_stop`](Self::lift_own_stop) checks again.
+    ///
+    /// # Errors
+    ///
+    /// `NoAddress` if the recipient has no address, or `PersonErased` if their erasure
+    /// has started.
+    pub async fn optional_mail(
+        &self,
+        conn: &mut PgConnection,
+        who: &Recipient,
+    ) -> DeliveryResult<OptionalMail> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self.optional_mail_in(conn, who).await;
+        entered.leave(conn, result).await
+    }
+
+    async fn optional_mail_in(
+        &self,
+        conn: &mut PgConnection,
+        who: &Recipient,
+    ) -> DeliveryResult<OptionalMail> {
+        let address = who.address.as_ref().ok_or(DeliveryError::NoAddress)?;
+        let canonical = CanonicalAddress::new(address)?;
+        let keys = self.live_keys(conn).await?;
+        let Some(person) = who.person else {
+            return Ok(OptionalMail::NotStopped);
+        };
+        if erasure_of(conn, person).await?.is_some() {
+            return Err(DeliveryError::PersonErased);
+        }
+        self.optional_mail_at(conn, &keys, Some(person), &canonical)
+            .await
+    }
+
     /// The words to show beside the button that lifts a stop on everything. `None` if the
     /// purpose list names none, or none are published in this locale.
     pub async fn current_lift_wording(
@@ -209,12 +248,14 @@ impl Delivery {
         }
         Ok(Released {
             stops,
-            optional: self.optional_mail(conn, &keys, person, &canonical).await?,
+            optional: self
+                .optional_mail_at(conn, &keys, person, &canonical)
+                .await?,
         })
     }
 
     /// Needs the locks of the person and the address.
-    pub(crate) async fn optional_mail(
+    pub(crate) async fn optional_mail_at(
         &self,
         conn: &mut PgConnection,
         keys: &LiveKeys<'_>,

@@ -16,6 +16,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Optional-mail preference read (additive).** `Delivery::optional_mail` lets a signed-in
+  preference page show whether the person stopped all optional mail themselves. It does not
+  wait behind sends and may return an answer that is a moment old; `lift_own_stop` checks again.
+  A contact gets `NotStopped`, so a public form cannot learn whether an address is stopped.
 - **Account notices are saved with the change they report (breaking for unreleased
   `AccountMailer` and `CodeMailer`).** A crash or a provider outage no longer loses one, and
   a change whose notice cannot be saved does not happen. `AccountMailer` now has `send_code`

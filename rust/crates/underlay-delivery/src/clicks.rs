@@ -208,8 +208,19 @@ impl Delivery {
     ///
     /// `TokenUnknown` or `TokenExpired`. Send them nowhere.
     pub async fn click(&self, token: &str) -> DeliveryResult<String> {
+        self.click_with_time(token, COUNT_TIME).await
+    }
+
+    /// Let one concurrency test hold a count longer while it arranges an erasure.
+    #[cfg(test)]
+    pub(crate) async fn click_with_test_time(&self, token: &str) -> DeliveryResult<String> {
+        self.click_with_time(token, Duration::from_secs(5)).await
+    }
+
+    async fn click_with_time(&self, token: &str, count_time: Duration) -> DeliveryResult<String> {
         let (message, target, ends) = self.click_settings()?.read(token)?;
-        match tokio::time::timeout(COUNT_TIME, self.count(message, &target, ends)).await {
+        match tokio::time::timeout(count_time, self.count(message, &target, ends, count_time)).await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(message_id = %message, %error, "a click was not counted")
@@ -233,11 +244,17 @@ impl Delivery {
         settings.ok_or(DeliveryError::NoClickSettings)
     }
 
-    async fn count(&self, message: Uuid, link: &str, ends: DateTime<Utc>) -> DeliveryResult<()> {
+    async fn count(
+        &self,
+        message: Uuid,
+        link: &str,
+        ends: DateTime<Utc>,
+        count_time: Duration,
+    ) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
         // Postgres must stop too, or the connection stays busy.
         sqlx::query("SELECT set_config('statement_timeout', $1, TRUE)")
-            .bind(format!("{}ms", COUNT_TIME.as_millis()))
+            .bind(format!("{}ms", count_time.as_millis()))
             .execute(&mut *tx)
             .await?;
         // The lock lets an erasure go first or last, never in between.

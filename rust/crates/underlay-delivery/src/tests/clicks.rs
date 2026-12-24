@@ -18,8 +18,20 @@ use crate::{
 
 const NEWS: &str = "newsletter";
 const GROUP: Uuid = Uuid::from_u128(0x90);
-const SLOW: &str = "pg_stat_activity WHERE datname = current_database()
-    AND wait_event = 'PgSleep'";
+const LOCKED: &str = "pg_stat_activity WHERE datname = current_database()
+    AND wait_event_type = 'Lock'";
+const CLICK_LOCK: i64 = 233;
+
+async fn until_lock_waiters(bench: &Bench, at_least: i64) {
+    let started = Instant::now();
+    while bench.count(LOCKED).await < at_least {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "calls did not reach the lock"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
 
 fn secret(letter: u8) -> ClickSettings {
     ClickSettings::new(vec![letter; 32], CLICK).unwrap()
@@ -334,26 +346,34 @@ async fn a_deleted_persons_clicks_go_and_none_comes_back() {
         DELETE FROM delivery.erasure";
     bench.run(forget_all).await;
     let [(_, link), _] = sent(&bench).await;
+    let mut gate = bench.pool().begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CLICK_LOCK)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     bench
         .run(
             "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql
-                 AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$;
+                 AS $$ BEGIN PERFORM pg_advisory_xact_lock(233); RETURN NEW; END $$;
              CREATE TRIGGER slow BEFORE INSERT ON delivery.click
                  FOR EACH ROW EXECUTE FUNCTION slow()",
         )
         .await;
-    let started = Instant::now();
     let forget = async {
-        while bench.count(SLOW).await == 0 {
-            assert!(started.elapsed() < Duration::from_secs(4), "it never slept");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
         let _ = committed!(bench, |conn| bench
             .delivery
             .forget_person(conn, id, &who, None))
         .unwrap();
     };
-    let (clicked, ()) = tokio::join!(bench.delivery.click(&link), forget);
+    let release = async {
+        // Both the click trigger and erasure are waiting. The test controls when the
+        // click continues, so scheduling delays cannot make the observation miss it.
+        until_lock_waiters(&bench, 2).await;
+        gate.commit().await.unwrap();
+    };
+    let (clicked, (), ()) =
+        tokio::join!(bench.delivery.click_with_test_time(&link), forget, release);
     assert_eq!(clicked.unwrap(), SHOP);
     assert_eq!(stored(&bench).await, []);
     bench
