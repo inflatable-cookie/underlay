@@ -219,7 +219,8 @@ pub struct PaymentSettings {
     pub restore_number: RestoreNumber,
     /// Where changed keys and secrets, and what staff do, are written down.
     pub audit: AuditTable,
-    /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
+    /// The app's `underlay_privacy::Privacy`. Clearing a person and every
+    /// clean-up ask it first.
     /// `None` works only until `Privacy::start` has run in this database.
     pub delete_guard: Option<Arc<dyn DeleteGuard>>,
     /// How long old events and payments are kept.

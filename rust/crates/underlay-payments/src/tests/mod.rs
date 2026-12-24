@@ -14,6 +14,7 @@ mod cleanup;
 mod club;
 mod database;
 mod event;
+mod holds;
 mod killed;
 mod messages;
 mod money;

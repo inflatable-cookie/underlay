@@ -425,6 +425,17 @@ relies on this section.
   90, minimum 60). Unsettled, `received` and `stuck` events stay. An event stays if its account is
   held or behind it, or if its payment (or subscription) needs attention, is not yet told or read,
   is live, or has a pending refund or open dispute; for a subscription, it must also be final.
+- **Both clean-ups ask first** whether [a legal
+  hold](063-privacy-requests-retention-and-audit.md#asking-before-a-delete) keeps `payment.link`,
+  the class that events are in too. Each batch asks in its own transaction, before it locks a row,
+  so a hold placed meanwhile waits for that batch and stops the next. They ask about everyone at
+  once, because an event can name nobody: **one person's hold pauses all of it.**
+  - `payments.clean_up` then deletes nothing and ends without an error or alert. So it does while
+    the door is shut or the outside log is unread. The next day's run starts again from the oldest.
+  - `remove_old_payments` returns the refusal, such as `privacy.held`. Batches that finished before
+    it stay deleted.
+  - With no `delete_guard`, both work until privacy has started in that database. After that both
+    fail with `privacy.not_asked`, as `forget_person` does.
 - **Batching and catch-up.** Both clean-up paths work in batches with `FOR NO KEY UPDATE SKIP
   LOCKED` in lock order (events, subscriptions, payments) and give way to live events. Each batch
   that deletes rows records the cutoff in the audit table (`payments.events_cleaned`,
@@ -1471,6 +1482,9 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
 - a second payment from one ask is on the same row, and stays cleared
 - deleting a product user deletes no payment row
 - a payment goes seven years after its last refund, flagged or not, and not while it can change
+- a hold on one person or everyone, a shut door and an unread log each keep every event and old
+  payment, and clean-up carries on the day after. A hold placed during a batch, with a real pause,
+  stops the next one. No guard, before and after privacy has started
 - every column with personal data is cleared and exported, so a new one cannot be missed
 - without the `subscriptions` feature, no subscription table, setting or hook exists
 - the three apps above as test products
