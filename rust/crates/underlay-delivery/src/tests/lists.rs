@@ -335,10 +335,10 @@ async fn a_deletion_finds_everyone_on_a_list_however_they_meet() {
                 .await
                 .unwrap();
             part = slice(&bench);
-            until_part_held_on(&mut *gate).await;
+            until_part_held_on(&mut gate).await;
             let start = bench.delivery.start_erasure(&mut tx, ERASURE, &subject);
             let release = async {
-                until_lock_waiters_on(&mut *gate, 2).await;
+                until_lock_waiters_on(&mut gate, 2).await;
                 gate.commit().await.unwrap();
             };
             let (started, ()) = tokio::join!(start, release);
@@ -354,7 +354,7 @@ async fn a_deletion_finds_everyone_on_a_list_however_they_meet() {
                 .await
                 .unwrap();
             part = slice(&bench);
-            until_part_held_on(&mut *gate).await;
+            until_part_held_on(&mut gate).await;
             tx.commit().await.unwrap();
             gate.commit().await.unwrap();
         }
@@ -473,10 +473,10 @@ async fn cancelling_ends_a_list_that_is_being_queued() {
     // One part has 200 rows and has not committed. The other 30 are only listed.
     queue(&bench, &who).await;
     let part = slice(&bench);
-    until_part_held_on(&mut *gate).await;
+    until_part_held_on(&mut gate).await;
     let cancelling = cancel(&bench);
     let release = async {
-        until_lock_waiters_on(&mut *gate, 2).await;
+        until_lock_waiters_on(&mut gate, 2).await;
         gate.commit().await.unwrap();
     };
     let (cancelled, ()) = tokio::join!(cancelling, release);
