@@ -39,6 +39,11 @@
 			"types": "./ts/src/runtime/auth.ts",
 			"default": "./ts/src/runtime/auth.ts"
 		},
+		"./runtime/accounts": {
+			"svelte": "./ts/src/runtime/accounts.ts",
+			"types": "./ts/src/runtime/accounts.ts",
+			"default": "./ts/src/runtime/accounts.ts"
+		},
 		"./runtime/browser": {
 			"svelte": "./ts/src/runtime/browser.ts",
 			"types": "./ts/src/runtime/browser.ts",
@@ -140,6 +145,10 @@
 		"./client/auth": {
 			"types": "./ts/src/client/auth.ts",
 			"default": "./ts/src/client/auth.ts"
+		},
+		"./client/accounts": {
+			"types": "./ts/src/client/accounts.ts",
+			"default": "./ts/src/client/accounts.ts"
 		},
 		"./client/session": {
 			"types": "./ts/src/client/session.ts",
@@ -322,6 +331,7 @@
 		"bits-ui": "^2.22.0",
 		"lucide-static": "^1.84.0",
 		"lucide-svelte": "^1.0.1",
+		"playwright-core": "1.66.1",
 		"prettier": "3.10.1",
 		"svelte": "^5.59.2",
 		"svelte-check": "^4.7.8",

@@ -319,6 +319,8 @@ Rules:
 - these components are retained because they encode shared auth flow mechanics
   beyond one app’s page wording
 - they are the exception in a mostly non-visual pattern layer
+- they only draw. The steps and rules are in `runtime/accounts`, under
+  [contract 030](030-auth-and-session-systems.md#web)
 
 ## Ownership Split
 

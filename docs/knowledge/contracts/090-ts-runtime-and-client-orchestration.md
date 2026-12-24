@@ -121,13 +121,13 @@ All other public subpaths in `package.json` `exports` import neither `$app/*`
 nor `@sveltejs/kit` (including type-only imports):
 
 - **Config and server (3):** `./config`, `./server`, `./server/config-stack`
-- **Runtime (16):** `./runtime`, `./runtime/ai`, `./runtime/auth`,
+- **Runtime (17):** `./runtime`, `./runtime/accounts`, `./runtime/ai`, `./runtime/auth`,
   `./runtime/browser`, `./runtime/collections`, `./runtime/data`,
   `./runtime/feedback`, `./runtime/forms`, `./runtime/media`,
   `./runtime/media/detail`, `./runtime/media/types`, `./runtime/media/upload`,
   `./runtime/navigation`, `./runtime/relations`, `./runtime/reorder`,
   `./runtime/selection`
-- **Client (16):** `./client/auth`, `./client/auth-types`,
+- **Client (17):** `./client/accounts`, `./client/auth`, `./client/auth-types`,
   `./client/envelopes`, `./client/errors`, `./client/format`, `./client/http`,
   `./client/media`, `./client/page-lists`, `./client/pagination`,
   `./client/query`, `./client/restore`, `./client/route-protection`,
@@ -144,7 +144,7 @@ nor `@sveltejs/kit` (including type-only imports):
 - **CSS (4):** `./styles/base.css`, `./styles/forms.css`,
   `./styles/optimistic.css`, `./styles/tokens.css`
 
-Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 50
+Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 52
 TS/JS subpaths and 4 CSS subpaths above (subject to their other optional peers,
 such as Svelte 5, Zod, Poodle, or Nightfire). They cannot import `./client`,
 `./client/navigation`, `./client/sveltekit`, `./patterns`, or `./templates`.
@@ -156,6 +156,7 @@ pattern-owned implementations.
 
 Subpaths:
 
+- `runtime/accounts`
 - `runtime/ai`
 - `runtime/auth`
 - `runtime/browser`
@@ -285,6 +286,8 @@ Rules:
 
 The current runtime domains are:
 
+- `runtime/accounts`: the state of each account flow over `client/accounts`, owned by
+  [contract 030](030-auth-and-session-systems.md#web)
 - `runtime/ai`: AI routing ops controller re-export
 - `runtime/auth`: auth configuration, auth-state helpers, passkey/authenticated
   data re-exports

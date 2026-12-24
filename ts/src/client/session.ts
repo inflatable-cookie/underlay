@@ -1,3 +1,4 @@
+import { UnderlayHttpError } from "./errors";
 import {
 	isAuthTokenInvalidError,
 	isCsrfInvalidError,
@@ -191,6 +192,16 @@ export interface SessionCoordinator<TResult = SessionTokens> {
 		operation?: SessionRefreshOperation<TResult>,
 		options?: { suppressLogoutCallback?: boolean },
 	): Promise<SessionRefreshOutcome<TResult>>;
+
+	/**
+	 * Run a request that gives this same session new tokens, such as raising it. It
+	 * takes turns with refreshes in every tab, because both replace the refresh
+	 * cookie. The operation gets the access token to send, and resolves to `null`
+	 * if the session stayed as it was. A 401 refreshes and tries once more. Any
+	 * other refusal is thrown and leaves the session alone. Throws
+	 * `session_changed` if the session ended or was replaced meanwhile.
+	 */
+	renew(operation: (accessToken: string) => Promise<TResult | null>): Promise<void>;
 
 	/** Restore on startup via refresh without calling `onLogout` on refusal. */
 	initialize(operation?: SessionRefreshOperation<TResult>): Promise<SessionRefreshOutcome<TResult>>;
@@ -733,6 +744,46 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		return startRefresh(operation, !(refreshOptions?.suppressLogoutCallback ?? false));
 	}
 
+	async function renew(operation: (accessToken: string) => Promise<TResult | null>): Promise<void> {
+		const generation = sessionGeneration;
+		const isGone = () => generation !== sessionGeneration;
+		const attempt = async (): Promise<void> => {
+			// A refresh that is due takes the lock itself, so it cannot wait until we hold it.
+			const known = await getTokenProvider()();
+			const controller = new AbortController();
+			lockWaitControllers.add(controller);
+			try {
+				const locked = await runWithLock(
+					lockName,
+					controller,
+					lockWaitTimeoutMs,
+					// Another tab's turn may have come first, but this page's token is still good.
+					async () => (known === null ? STALE : await operation(state.accessToken ?? known)),
+					isGone,
+				);
+				if (locked.kind === "stale" || locked.value === STALE) {
+					throw new UnderlayHttpError(0, "Session changed", {
+						error: { code: "session_changed", message: "Session changed" },
+					});
+				}
+				if (locked.value !== null) {
+					updateState(tokensToState(tokensFromResult(locked.value as TResult), true));
+				}
+			} finally {
+				lockWaitControllers.delete(controller);
+			}
+		};
+		try {
+			await attempt();
+		} catch (error) {
+			const refused = (error as { status?: unknown } | null)?.status === 401;
+			if (!refused || isGone() || (await startRefresh(undefined, true)).status !== "success") {
+				throw error;
+			}
+			await attempt();
+		}
+	}
+
 	function initialize(
 		operation?: SessionRefreshOperation<TResult>,
 	): Promise<SessionRefreshOutcome<TResult>> {
@@ -780,6 +831,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		setSession,
 		logout,
 		refresh,
+		renew,
 		initialize,
 		getTokenProvider,
 	};

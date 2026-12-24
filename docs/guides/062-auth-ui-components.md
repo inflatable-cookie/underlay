@@ -191,6 +191,17 @@ when the caller already owns password-policy loading.
 Full-featured login page supporting multiple authentication methods. Compose it
 inside a local auth-page shell built over Poodle `Card`.
 
+With the shared account handlers, pass a `SignIn` flow. The callback props are for your own
+backend, and go in a later release.
+
+```svelte
+<LoginPage flow={signIn} methods={['password', 'passkey', 'google']} onComplete={handleComplete} />
+```
+
+It draws the first step and the second factor. Draw the other steps of `signIn.state`
+yourself, such as `factor_setup`. See the
+[upgrade guide](190-upgrade-compatibility.md#unreleased-shared-browser-code).
+
 ```svelte
 <LoginPage
   methods={['password', 'passkey', 'google']}
@@ -212,6 +223,7 @@ inside a local auth-page shell built over Poodle `Card`.
 **Props:**
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
+| `flow` | `SignIn` | - | Shared flow. Replaces the callbacks below, except `onComplete` and `onSkipSetup` |
 | `methods` | `('password' \| 'passkey' \| 'google')[]` | `['password']` | Enabled login methods |
 | `onPasswordLogin` | `(email, password) => Promise<LoginResult>` | - | Password login handler |
 | `onTwoFactorVerify` | `(stateId, code) => Promise<void>` | - | 2FA verification handler |
@@ -240,7 +252,8 @@ interface LoginResult {
 ### ForgotPasswordFlow
 
 Multi-step password reset flow: email → verify → reset → success. Compose it
-inside a local auth-page shell built over Poodle `Card`.
+inside a local auth-page shell built over Poodle `Card`. With the shared account handlers,
+pass `flow={new PasswordReset(accounts)}` in place of the first three callbacks.
 
 ```svelte
 <ForgotPasswordFlow
@@ -257,9 +270,10 @@ inside a local auth-page shell built over Poodle `Card`.
 **Props:**
 | Prop | Type | Default | Description |
 |------|------|---------|-------------|
-| `onRequestCode` | `(email) => Promise<void>` | required | Request reset code |
-| `onVerifyCode` | `(email, code) => Promise<{resetToken}>` | required | Verify code |
-| `onResetPassword` | `(token, password) => Promise<void>` | required | Set new password |
+| `flow` | `PasswordReset` | - | Shared flow. Replaces the next three |
+| `onRequestCode` | `(email) => Promise<void>` | without `flow` | Request reset code |
+| `onVerifyCode` | `(email, code) => Promise<{resetToken}>` | without `flow` | Verify code |
+| `onResetPassword` | `(token, password) => Promise<void>` | without `flow` | Set new password |
 | `fetchRequirements` | `() => Promise<PasswordRequirements>` | required | Get password rules |
 | `loginHref` | `string` | `"/login"` | Link to login page |
 | `emailHint` | `string` | Default text | Hint for email step |
