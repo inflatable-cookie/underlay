@@ -354,12 +354,13 @@ async fn a_purchase_and_a_deletion_wait_for_each_other() {
     assert_eq!(shop.view(bought).await.person, None);
 }
 
-/// A dispute that was won is lost after all, while a worker still holds the
-/// answer that it was won. No other rule would notice.
+/// Staff read a payment again, and the answer that its dispute was won is slow
+/// to come. Meanwhile it is lost. With no event of its own, only the ticket says
+/// that this answer is old.
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn a_paused_worker_cannot_give_disputed_money_back() {
-    let shop = Shop::open().await;
+async fn a_slow_refresh_cannot_give_disputed_money_back() {
+    let shop = Arc::new(Shop::open().await);
     let id = shop.checkout("o1", "cs_1").await;
     shop.pay(id, "cs_1", "pi_1").await;
     shop.happen(
@@ -367,23 +368,24 @@ async fn a_paused_worker_cannot_give_disputed_money_back() {
         dispute("dp_1", "pi_1", 5000, "won"),
     )
     .await;
-    let (let_go, slow) = pause(&shop, "/v1/disputes?").await;
-    shop.happen(
-        "charge.dispute.updated",
-        dispute("dp_1", "pi_1", 5000, "lost"),
-    )
-    .await;
+    shop.run_jobs().await;
+    let let_go = shop.stripe.hold("/v1/disputes?");
+    let slow = {
+        let shop = shop.clone();
+        tokio::spawn(async move { shop.payments.refresh(id, staff(), "they rang").await })
+    };
+    shop.stripe.until_held().await;
+    let lost = dispute("dp_1", "pi_1", 5000, "lost");
+    shop.happen("charge.dispute.updated", lost).await;
     shop.run_jobs().await;
     assert_eq!(shop.order("o1").await, (false, 1));
     let told = shop.told().await.len();
     let_go.notify_one();
-    slow.await.unwrap();
-    shop.run_later().await;
-    assert_eq!(kept(&shop.view(id).await), 0);
+    assert_eq!(kept(&slow.await.unwrap().unwrap()), 0);
     assert_eq!(shop.order("o1").await, (false, 1));
-    assert_eq!(shop.told().await.len(), told, "old news was told");
+    let told = shop.told().await.split_off(told);
+    assert!(told.is_empty(), "old news was told: {told:?}");
     shop.assert_settled().await;
-    shop.close().await;
 }
 
 /// The same news arrives while the old answer is on its way, and no other
@@ -761,16 +763,30 @@ mod subscriptions_by_published_description {
         assert_eq!(shop.subs().await.len(), 1);
     }
 
-    /// A renewal fails while a worker still holds the answer that they are paid
-    /// up. No other rule would notice.
+    /// The same for a renewal that fails while the answer that they are paid up
+    /// is on its way.
     #[tokio::test]
     #[ignore = "requires Postgres"]
-    async fn a_paused_read_cannot_make_an_unpaid_one_paid_up() {
-        let shop = Shop::open().await;
+    async fn a_slow_refresh_cannot_make_an_unpaid_one_paid_up() {
+        let shop = Arc::new(Shop::open().await);
         let ann = shop.join("ann").await;
-        shop.send("customer.subscription.updated", ann.plan("active", 0))
-            .await;
-        let (let_go, slow) = pause(&shop, "/v1/subscriptions/sub_ann").await;
+        let id = ann.id.unwrap();
+        let path = "/v1/subscriptions/sub_ann";
+        // It reads once to learn which payments are part of it.
+        let first = shop.stripe.hold(path);
+        let slow = {
+            let shop = shop.clone();
+            tokio::spawn(async move {
+                let payments = &shop.payments;
+                payments
+                    .refresh_subscription(id, staff(), "they rang")
+                    .await
+            })
+        };
+        shop.stripe.until_held().await;
+        let let_go = shop.stripe.hold(path);
+        first.notify_one();
+        shop.stripe.until_held().await;
         shop.stripe.put(ann.money("requires_payment_method", 1));
         shop.stripe.put(ann.applied("open", 1));
         shop.stripe.put(ann.bill("open", 1));
@@ -778,14 +794,13 @@ mod subscriptions_by_published_description {
             .await;
         shop.run_jobs().await;
         assert!(!shop.plan("ann").await.0);
+        let told = shop.plan_told().await.len();
         let_go.notify_one();
-        slow.await.unwrap();
-        shop.run_later().await;
-        let view = shop.member(&ann).await;
+        let view = slow.await.unwrap().unwrap();
         assert_eq!(view.status, SubscriptionStatus::PastDue);
         assert_eq!(shop.plan("ann").await, (false, 1));
+        assert_eq!(shop.plan_told().await.len(), told, "old news was told");
         shop.assert_settled().await;
-        shop.close().await;
     }
 
     #[tokio::test]
