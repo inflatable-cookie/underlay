@@ -376,3 +376,62 @@ async fn a_row_that_was_written_late_joins_and_is_cleared_once() {
     assert!(!everything(&bench).await.contains("late"));
     bench.done().await;
 }
+
+/// A bounce of a late message names nobody. Whichever kind went first, it loses its address
+/// with the message, and what support lifts after that stays lifted.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_stop_that_a_late_message_caused_goes_with_it() {
+    let bench = open_bench().await;
+    let person = Uuid::from_u128(7);
+    let who = Subject::person(person);
+    let start = committed!(bench, |conn| bench
+        .delivery
+        .start_erasure(conn, ERASURE, &who));
+    let _ = start.unwrap();
+    let erase =
+        async |kind| committed!(bench, |conn| bench.delivery.erase(conn, ERASURE, kind)).unwrap();
+    let _ = erase(EraseKind::Stops).await;
+    for number in 1..=2 {
+        let key = |kind| format!("(SELECT min(id) FROM delivery.hash_key WHERE use = '{kind}')");
+        let (address_key, dedupe_key) = (key("address"), key("dedupe"));
+        let late = format!(
+            "WITH late AS (
+                 INSERT INTO delivery.message (id, dedupe_hash, dedupe_key_id, channel, kind,
+                     purpose, person_id, address, address_hash, address_key_id, expires_at, status,
+                     status_at)
+                 VALUES (gen_random_uuid(), 'x{number}', {dedupe_key}, 'email', 'service',
+                     'offers', '{person}', 'late@example.com', 'h', {address_key}, now(), 'sent',
+                     now())
+                 RETURNING id)
+             INSERT INTO delivery.suppression (id, address, address_hash, address_key_id, scope,
+                 reason, source, message_id, stopped_at)
+             SELECT gen_random_uuid(), 'late@example.com', 'y{number}', {address_key}, 'all',
+                 'hard_bounce', 'provider_event', id, now() FROM late"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(late))
+            .execute(bench.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let marked = committed!(bench, |conn| {
+            bench.delivery.mark_late(conn, ERASURE, person)
+        });
+        marked.unwrap();
+        let done = erase(EraseKind::Messages).await;
+        assert_eq!(done.repeated, number == 2);
+        let mut tables = done.tables.iter();
+        assert!(tables.any(|t| t.table == "suppression" && t.cleared.len() == 1));
+        assert!(!everything(&bench).await.contains("late@"), "{number}");
+        // Support lifts it, and that is not forgotten.
+        sqlx::raw_sql(
+            "UPDATE delivery.suppression SET released_at = now(), release_reason = 'mistake'",
+        )
+        .execute(bench.pool())
+        .await
+        .unwrap();
+        bench.delivery.sweep().await.unwrap();
+        let _ = erase(EraseKind::Messages).await;
+        assert_eq!(bench.count("delivery.suppression").await, number);
+    }
+    bench.done().await;
+}

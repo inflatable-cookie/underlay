@@ -552,7 +552,8 @@ its date comes, anyone's hold on consent keeps it until the hold ends.
 **Rows that come late.** Code that does not check may still write about the person after the
 start. `mark_late` lets those rows join the erasure, by the person alone. `erase` then clears
 them, also those of a kind that it cleared before. A stop or token that a late message caused
-may name nobody, so it goes when that message does. Privacy calls both each time it clears.
+may name nobody, so it is cleared when that message is. A stop
+that support lifted after it was cleared stays lifted. Privacy calls both each time it clears.
 
 An erasure cannot be undone. A product with a cooling-off period waits before starting
 one. Someone who comes back is a new person or contact, with new consent.

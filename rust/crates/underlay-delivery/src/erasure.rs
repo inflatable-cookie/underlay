@@ -216,6 +216,10 @@ pub struct TableReceipt {
 }
 
 impl TableReceipt {
+    fn has_rows(&self) -> bool {
+        !(self.cleared.is_empty() && self.deleted.is_empty())
+    }
+
     fn of(table: &'static str) -> Self {
         Self {
             table,
@@ -692,16 +696,18 @@ impl Delivery {
         .await?;
         // Rows may have joined since the first time.
         let mut tables = clear_kind(conn, id, kind).await?;
+        if kind == EraseKind::Messages {
+            // A stop or token of a late message may name nobody, so no other call would look
+            // for it.
+            let guard = self.settings.delete_guard.as_deref();
+            let mut again = clear_again(conn, guard, id).await?;
+            again.retain(TableReceipt::has_rows);
+            tables.extend(again);
+        }
         let at = match first {
             Some(at) => at,
             None => {
-                if kind == EraseKind::Messages {
-                    // A stop or token of a late message may name nobody, so no other call
-                    // would look for it.
-                    let guard = self.settings.delete_guard.as_deref();
-                    tables.extend(clear_again(conn, guard, id).await?);
-                }
-                tables.retain(|table| !(table.cleared.is_empty() && table.deleted.is_empty()));
+                tables.retain(TableReceipt::has_rows);
                 sqlx::query_scalar(
                     "SELECT cleared_at FROM delivery.erasure_kind
                      WHERE erasure_id = $1 AND kind = $2",
@@ -840,8 +846,7 @@ const LATE: [(EraseKind, &str); 4] = [
         EraseKind::Stops,
         "SELECT id FROM delivery.erasure e
          WHERE EXISTS (SELECT FROM delivery.suppression s WHERE s.erasure_id = e.id
-                 AND (s.released_at IS NOT NULL
-                     OR num_nonnulls(s.address, s.person_id, s.message_id) > 0))
+                 AND num_nonnulls(s.address, s.person_id, s.message_id) > 0)
              AND EXISTS (SELECT FROM delivery.erasure_kind k
                  WHERE k.erasure_id = e.id AND k.kind = 'stops')
          ORDER BY id LIMIT 100 FOR SHARE SKIP LOCKED",
@@ -1391,11 +1396,14 @@ async fn clear_messages(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec
     Ok(cleared.chain([deleted]).collect())
 }
 
+/// One that was lifted after its name was cleared stays: an older bounce must not undo that.
 async fn clear_stops(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {
     let stops: Vec<(Uuid, bool)> = sqlx::query_as(
         "SELECT id, released_at IS NOT NULL FROM delivery.suppression
          WHERE erasure_id = $1
-             AND (released_at IS NOT NULL OR num_nonnulls(address, person_id, message_id) > 0)
+             AND (num_nonnulls(address, person_id, message_id) > 0
+                 OR released_at < (SELECT cleared_at FROM delivery.erasure_kind
+                     WHERE erasure_id = $1 AND kind = 'stops'))
          ORDER BY id FOR UPDATE",
     )
     .bind(id)
