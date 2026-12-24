@@ -386,7 +386,7 @@ fn person_column(table: &Table) -> Option<&'static str> {
 
 /// Which of the two people a column is about, on a table that has two. One by which the row
 /// leads to a person is about them. Any other that does not say goes with either.
-fn whom_about(table: &Table, column: &Column) -> Option<About> {
+pub(crate) fn whom_about(table: &Table, column: &Column) -> Option<About> {
     let also = table.also?;
     if also.person == column.name {
         Some(About::Second)

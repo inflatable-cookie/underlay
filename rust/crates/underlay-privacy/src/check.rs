@@ -9,6 +9,7 @@ use crate::catalog::{Catalog, ForeignKey};
 use crate::class::{
     About, Also, CanHold, Class, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete, Period,
 };
+use crate::clear::whom_about;
 use crate::register::{leads_to_person, Entry, Register};
 use crate::rows::{condition, hangs_on, quote};
 
@@ -770,7 +771,7 @@ fn check_blank(entry: &Entry<'_>, catalog: &Catalog, found: &mut Findings) {
         }
         // On a row that still leads to them, nobody could tell a late value from a cleared
         // one. An account has no late row.
-        let about = entry.column(name).and_then(|column| column.about);
+        let about = { entry.column(name) }.and_then(|c| whom_about(entry.table, c));
         let firsts = entry.table.leads_to.columns().into_iter();
         let firsts = firsts.filter(|_| about != Some(About::Second));
         let second = entry.table.also.map(|also| also.person);

@@ -314,7 +314,12 @@ async fn a_column_that_cannot_be_blanked_is_named() {
         + "ALTER TABLE acme.a ADD COLUMN second_id UUID;";
     let theirs = with_second(crate::Column::about_second);
     bench.expect(&sql, &theirs, &no_value).await;
+    // The first person's own ID may be new each time too: it ends what leads to them.
     let firsts = with_second(crate::Column::about_first);
+    let sql = sql.replace(
+        "person_id UUID",
+        "person_id UUID NOT NULL DEFAULT gen_random_uuid()",
+    );
     bench.expect(&sql, &firsts, &[]).await;
     bench.done().await;
 }

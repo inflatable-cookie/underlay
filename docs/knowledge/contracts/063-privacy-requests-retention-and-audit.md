@@ -367,7 +367,8 @@ It compares the register with the real database. In a product's tests it fails i
 - `Blank` would fail: a column with neither null nor a default, or a unique rule that two
   blanked rows would break. So does a default that differs each time, such as a random or a
   current one, on a row that still names the person: nobody could tell a late value from a
-  cleared one. Let the column be null. A class with its own code for that column passes
+  cleared one. A call or cast that Postgres does not mark as immutable counts too, so write a
+  plain literal, or let the column be null. A class with its own code for that column passes
 - a personal column on a `Blank` row is neither cleared nor said to stay
 - a class that is cleared has a table that leads to nobody, a table in no class has a personal
   column or points at a class, or a type that is never exported is marked for export

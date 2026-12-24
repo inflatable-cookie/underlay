@@ -695,6 +695,12 @@ impl Delivery {
         let at = match first {
             Some(at) => at,
             None => {
+                if kind == EraseKind::Messages {
+                    // A stop or token of a late message may name nobody, so no other call
+                    // would look for it.
+                    let guard = self.settings.delete_guard.as_deref();
+                    tables.extend(clear_again(conn, guard, id).await?);
+                }
                 tables.retain(|table| !(table.cleared.is_empty() && table.deleted.is_empty()));
                 sqlx::query_scalar(
                     "SELECT cleared_at FROM delivery.erasure_kind
@@ -820,7 +826,7 @@ pub(crate) async fn erased_contacts(
 
 /// The kinds that a message which joins late has rows of, and the erasures that still have
 /// some although the kind was cleared.
-const LATE: [(EraseKind, &str); 3] = [
+const LATE: [(EraseKind, &str); 4] = [
     (
         EraseKind::Messages,
         "SELECT id FROM delivery.erasure e
@@ -828,6 +834,16 @@ const LATE: [(EraseKind, &str); 3] = [
                  AND m.forgotten_at IS NULL AND m.channel <> 'in_app')
              AND EXISTS (SELECT FROM delivery.erasure_kind k
                  WHERE k.erasure_id = e.id AND k.kind = 'messages')
+         ORDER BY id LIMIT 100 FOR SHARE SKIP LOCKED",
+    ),
+    (
+        EraseKind::Stops,
+        "SELECT id FROM delivery.erasure e
+         WHERE EXISTS (SELECT FROM delivery.suppression s WHERE s.erasure_id = e.id
+                 AND (s.released_at IS NOT NULL
+                     OR num_nonnulls(s.address, s.person_id, s.message_id) > 0))
+             AND EXISTS (SELECT FROM delivery.erasure_kind k
+                 WHERE k.erasure_id = e.id AND k.kind = 'stops')
          ORDER BY id LIMIT 100 FOR SHARE SKIP LOCKED",
     ),
     (
@@ -920,22 +936,31 @@ pub(crate) async fn join_erased(
         mark_events(conn, id, messages, &given).await?;
         mark_tokens(conn, id, None, messages, &given).await?;
         mark_throttles(conn, id, None, messages, &given).await?;
-        // A kind that is not cleared yet may be held, and clears these with the rest.
-        let cleared: Vec<String> =
-            sqlx::query_scalar("SELECT kind FROM delivery.erasure_kind WHERE erasure_id = $1")
-                .bind(id)
-                .fetch_all(&mut *conn)
-                .await?;
-        for (kind, _) in LATE {
-            if !cleared.iter().any(|word| word == kind.stored().as_str()) {
-                continue;
-            }
-            if may_clear(conn, guard, kind.class()).await? {
-                let _ = clear_kind(conn, id, kind).await?;
-            }
-        }
+        let _ = clear_again(conn, guard, id).await?;
     }
     Ok(!joining.is_empty())
+}
+
+/// Clear what a late message brought along, of each kind that was cleared before. A kind that
+/// is not cleared yet may be held, and clears it with the rest. Needs the lock of the erasure.
+async fn clear_again(
+    conn: &mut PgConnection,
+    guard: Option<&dyn DeleteGuard>,
+    id: Uuid,
+) -> DeliveryResult<Vec<TableReceipt>> {
+    let cleared: Vec<String> =
+        sqlx::query_scalar("SELECT kind FROM delivery.erasure_kind WHERE erasure_id = $1")
+            .bind(id)
+            .fetch_all(&mut *conn)
+            .await?;
+    let mut tables = Vec::new();
+    for (kind, _) in LATE {
+        let before = cleared.iter().any(|word| word == kind.stored().as_str());
+        if before && may_clear(conn, guard, kind.class()).await? {
+            tables.extend(clear_kind(conn, id, kind).await?);
+        }
+    }
+    Ok(tables)
 }
 
 /// Events follow their message. One with no message is found by its hash and time.

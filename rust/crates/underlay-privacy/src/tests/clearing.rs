@@ -611,6 +611,15 @@ async fn late_records_of_messages_are_cleared_too() {
                  'unsubscribed', 'import', 'ANN', now())",
         ),
         (
+            // It names nobody, and only the message says that it is hers.
+            "suppression",
+            "(id, address, address_hash, address_key_id, scope, reason, source, message_id,
+                 stopped_at)
+             SELECT gen_random_uuid(), 'ann-late@example.com', 'y', 'address-1', 'all',
+                 'hard_bounce', 'provider_event', id, now()
+             FROM delivery.message WHERE dedupe_hash = 'x'",
+        ),
+        (
             "unsubscribe_token",
             "(id, token_hash, person_id, address, address_hash, address_key_id, purpose, expires_at)
              VALUES (gen_random_uuid(), 'z', 'ANN', 'ann-late@example.com', 'z', 'address-1', 'p',
