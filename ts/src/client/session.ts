@@ -744,9 +744,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 		return startRefresh(operation, !(refreshOptions?.suppressLogoutCallback ?? false));
 	}
 
-	async function renew(
-		operation: (accessToken: string) => Promise<TResult | null>,
-	): Promise<void> {
+	async function renew(operation: (accessToken: string) => Promise<TResult | null>): Promise<void> {
 		const generation = sessionGeneration;
 		const isGone = () => generation !== sessionGeneration;
 		const attempt = async (): Promise<void> => {

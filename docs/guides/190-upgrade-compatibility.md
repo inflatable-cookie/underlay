@@ -1136,8 +1136,8 @@ Starts from one IP are limited to `guesses_per_ip` an hour, in a count of their 
 Additive, with no migration. The new `accounts-http` feature of `underlay-auth` has Axum
 handlers for every account flow, in `underlay_auth::accounts::http`. Mount the ones you want
 at the paths you have. The rules are in
-[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#web). Typed calls for
-TypeScript follow in a later change.
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#web). The browser half is
+[below](#unreleased-shared-browser-code).
 
 ```rust
 let cookies = AuthCookieConfig::default();
@@ -1235,6 +1235,119 @@ know its path. A reply is wrapped in `data`:
 Add it wherever you build one, such as in tests.
 
 Way back: the previous build. Its own handlers read the same tables and the same cookies.
+
+## Unreleased: shared browser code
+
+Additive. `client/accounts` calls the [handlers above](#unreleased-shared-web-handlers), and
+`runtime/accounts` has the state of each flow for your own pages. The rules are in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#web).
+
+**1. Create one client:**
+
+```ts
+import { createAccountsClient } from "@inflatable-cookie/underlay/client/accounts";
+import { configureSessionCoordinator } from "@inflatable-cookie/underlay/client/session";
+
+export const accounts = createAccountsClient<AcmeFields, AcmeAnswers>({
+	baseUrl: API,
+	paths: {
+		csrfToken: "/v1/auth/csrf",
+		refresh: "/v1/auth/refresh",
+		signOut: "/v1/auth/logout",
+		passwordSignIn: "/v1/auth/login",
+		passkeyRemove: "DELETE /v1/auth/passkeys/{id}",
+		// …one for each handler you mounted
+	},
+	lockName: "acme-session",
+	onChange: (who) => (currentUser = who?.user ?? null),
+});
+if (typeof window !== "undefined") {
+	configureSessionCoordinator(accounts.session, { origins: [API] });
+}
+```
+
+- Call `accounts.session.initialize()` when the app mounts. Its answer says whether there was
+  a session. Never use the client while rendering on a server, where people would share it.
+- `AcmeFields` are your fields in the signed-in reply, and `AcmeAnswers` your sign-up answers.
+- Each call has the name of its handler. A path is a POST unless it says otherwise.
+- If a route has `Renames`, give the same codes in `renames`, by handler, so that a page sees
+  the shared ones: `{ passwordSignIn: { "login.failed": "auth.wrong_credentials" } }`.
+- `lockName` must differ between apps on one origin.
+- `onChange` hears of a sign-in, refresh, raise and sign-out. After the person changes or verifies their address, call
+  `accounts.session.refresh()` to hear of it.
+
+**2. Create a flow in the component that draws it.** It is left with the component.
+
+```svelte
+<script lang="ts">
+	import { SignIn } from "@inflatable-cookie/underlay/runtime/accounts";
+	const signIn = new SignIn(accounts);
+	let code = $state("");
+
+	function finish(event: SubmitEvent) {
+		event.preventDefault();
+		signIn.finishCode(code);
+	}
+</script>
+
+{#if signIn.state.step === "code"}
+	<form onsubmit={finish}>…</form>
+	<button disabled={signIn.busy || signIn.resendIn > 0} onclick={() => signIn.resendCode()}>
+		Send another code
+	</button>
+{/if}
+{#if signIn.refusal}<p>{wordsFor(signIn.refusal)}</p>{/if}
+```
+
+| Flow | For |
+| --- | --- |
+| `SignIn` | Emailed code, password, second factor, passkey, Google and first set-up |
+| `PasswordReset` | A new password by emailed code. Give it `attempt_id` from a link that support sent |
+| `Raise` | A second factor in the session there is |
+| `VerifyEmail` | Proving the account's address |
+| `AddPasskey`, `AddAuthenticator`, `LinkGoogle`, `RemoveMethod` | Sign-in methods |
+| `SetPassword`, `ChangePassword`, `ChangeEmail` | The password and the address |
+| `ActionProof` | A proof for an action of your own, such as `product.export` |
+| `Methods`, `Sessions` | The two lists |
+
+**3. Draw every step.** `state.step` says where the person is and `state` has what that step
+needs:
+
+- `SignIn` can go to `code`, `second_factor`, `factor_setup`, `done` or `linked`. If your
+  sign-up needs answers, your own refusal leaves the code usable. Call `finishCode` again with
+  the answers.
+- Flows for methods, the password and the address have the step `prove` when a proof is
+  needed. Call one of the `prove…` methods, then the action again.
+- Show recovery codes before the page moves on. They are in `state` once.
+- Nobody is signed in after `ChangePassword`. Send them to your sign-in page.
+- `refusal.code` is the shared code, your own, or `passkey.cancelled` and the like if the
+  browser gave no passkey. `refusal.retryAfter` is the wait in seconds.
+
+**4. On the page Google returns to,** create a `SignIn` and call `returnFromGoogle()` when it
+mounts. It finishes linking too, with the step `linked`. Use one page for both.
+
+**5. Sign out** with `accounts.signOut()`. If it rejects, the server did not end the session.
+Say so and offer it again.
+
+Then delete your own copies of these:
+
+- the auth calls with their request and reply types, and the map from error codes
+- the access token store, refresh call, cross-tab lock and CSRF token cache
+- the steps, busy flags, resend timers and double-press guards of your auth pages
+- the passkey start and finish calls
+- what you kept in browser storage for Google, for linking or for a half-finished sign-in. Also
+  clear the old keys once
+- a refresh token kept in the page. Those sessions cannot move to the cookie, so people sign in
+  once more
+
+`LoginPage` and `ForgotPasswordFlow` take a flow in the new `flow` prop. Their callback props
+still work and go in a later release, so move to `flow` when you adopt this. Two changes
+apply now:
+
+- `UnderlayHttpError` has `retryAfter`, in seconds
+- `SessionCoordinator` has a new method, `renew`. Add it to a mock that has the whole type
+
+Way back: the previous build of your web app. The handlers and cookies are the same.
 
 ## Upgrading to 0.21.5
 

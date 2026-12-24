@@ -1,4 +1,4 @@
-import type { GoogleStarted } from "../../client/account-types";
+import type { GoogleAddFinish, GoogleStarted } from "../../client/account-types";
 
 /** This tab's trip to Google: what it is for, and a hash of the state that belongs to it. */
 const TRIP = "underlay.google";
@@ -17,7 +17,7 @@ export async function goToGoogle(
 	start: Promise<GoogleStarted>,
 	signal: AbortSignal,
 	left: () => void,
-	go: GoTo = (url) => location.assign(url),
+	go?: GoTo,
 ): Promise<never> {
 	const { authorization_url } = await start;
 	const state = new URL(authorization_url).searchParams.get("state") ?? "";
@@ -26,8 +26,22 @@ export async function goToGoogle(
 	sessionStorage.setItem(TRIP, `${trip} ${hash}`);
 	// The back button can bring this page back as it was, still busy.
 	addEventListener("pageshow", (event) => event.persisted && left(), { signal });
-	go(authorization_url);
+	if (go) go(authorization_url);
+	else location.assign(authorization_url);
 	return new Promise(() => {});
+}
+
+/** What Google sent this page, taken out of the address bar. Null if it sent nothing. */
+export function takeAnswer(): GoogleAddFinish | null {
+	const asked = new URLSearchParams(location.search);
+	const state = asked.get("state");
+	if (state === null) return null;
+	history.replaceState(history.state, "", location.pathname);
+	return {
+		state,
+		code: asked.get("code") ?? undefined,
+		error: asked.get("error") ?? undefined,
+	};
 }
 
 /** What this tab went to Google for, if this is the way back from that. It says so once. */

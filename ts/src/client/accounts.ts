@@ -232,7 +232,7 @@ function withoutToken<T extends object>(reply: T): Omit<T, "access_token"> {
 
 /**
  * Typed calls for the shared account handlers, and the session they start, renew and end.
- * Create one in the browser only: on a server it would be shared between people.
+ * Never use it while rendering on a server, where people would share it.
  */
 export function createAccountsClient<Fields = object, Answers = unknown>(
 	options: AccountsClientOptions<Fields>,

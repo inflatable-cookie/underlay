@@ -757,7 +757,7 @@ Notes:
 
 - This is additive. Existing passkey implementations do not need to change immediately.
 - Conditional mediation support still depends on the browser; detect it through the shared helper instead of assuming uniform support.
-- Existing `LoginPage` / `LoginPasskeyTab` composites remain app-owned wrappers around `onPasskeyLogin(email?)`. They do not adopt the new hooks internally yet because the hook contract needs explicit start/finish callbacks, not a single app-owned login action.
+- With the shared account handlers, use the flows in `runtime/accounts` instead of these hooks. They run the hooks for you. See the [upgrade guide](190-upgrade-compatibility.md#unreleased-shared-browser-code).
 - Build passkey settings screens directly in the app over the shared hooks and
   Poodle primitives. Underlay no longer exposes a shared `PasskeyManager`
   surface.
@@ -784,8 +784,7 @@ Operational rule:
 The completion decision for this Underlay batch is:
 
 - keep `usePasskeyRegistration()` and `usePasskeyAuthentication()` as the recommended shared surface
-- keep `LoginPage` and `LoginPasskeyTab` app-owned until a consuming app proves that widening the composite prop contract is worth the migration cost
-- treat existing auth composites as wrappers around app-owned backend start/finish actions, not as the canonical shared WebAuthn orchestration layer
+- give `LoginPage` a `SignIn` flow to have it run the passkey steps, or keep `onPasskeyLogin(email?)` for your own backend
 
 ---
 

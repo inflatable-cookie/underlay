@@ -8,7 +8,7 @@ import type {
 import type { AccountsClient } from "../../client/accounts";
 import { UnderlayHttpError } from "../../client/errors";
 import { Flow, sent, type FlowOptions } from "./flow.svelte";
-import { goToGoogle, tripOf, type GoTo } from "./google";
+import { goToGoogle, takeAnswer, tripOf, type GoTo } from "./google";
 import { makePasskey, usePasskey } from "./passkey";
 
 export type SignInStep<Fields = object> =
@@ -129,27 +129,22 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 	 * out of the address bar. Anything this tab did not start is `auth.challenge_invalid`.
 	 */
 	returnFromGoogle(answers?: Answers): Promise<void> {
-		const asked = new URLSearchParams(location.search);
-		const state = asked.get("state");
-		if (state === null || this.busy) return Promise.resolve();
-		history.replaceState(history.state, "", location.pathname);
-		const code = asked.get("code") ?? undefined;
-		const error = asked.get("error") ?? undefined;
+		const answer = this.busy ? null : takeAnswer();
+		if (answer === null) return Promise.resolve();
 		return this.run(async (signal) => {
 			const accounts = this.#accounts;
-			const trip = await tripOf(state);
+			const trip = await tripOf(answer.state);
 			if (trip === null) {
 				const message = "This browser did not start that.";
 				const body = { error: { code: "auth.challenge_invalid", message } };
 				throw new UnderlayHttpError(0, message, body);
 			}
 			if (trip === "sign_in") {
-				const ask = { state, code, error, answers };
-				return this.#next(await accounts.googleFinish(ask, { signal }));
+				return this.#next(await accounts.googleFinish({ ...answer, answers }, { signal }));
 			}
 			// The page is new, and has no access token yet.
 			if (accounts.session.getAccessToken() === null) await accounts.session.initialize();
-			await accounts.googleAddFinish({ state, code, error }, { signal });
+			await accounts.googleAddFinish(answer, { signal });
 			return { step: "linked" };
 		});
 	}
