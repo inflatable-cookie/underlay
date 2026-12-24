@@ -15,13 +15,14 @@ use crate::address::CanonicalAddress;
 use crate::delivery::{begin, Delivery, Recipient, MAX_RECIPIENTS};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::jobs::{caught, enqueue_group, is_group_live, send_is_due};
+use crate::limits::settle_claims;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{MessageChange, Template};
 use crate::purposes::StoredPurposes;
-use crate::queue::{erasures_of, find, NewMessage, Sent};
+use crate::queue::{erasures_of, find, NewMessage, Queued, Sent};
 use crate::restore::is_held;
 use crate::send::is_paused;
-use crate::words::MessageStatus;
+use crate::words::{Channel, MessageStatus};
 
 pub(crate) const GROUP_CANCELLED: &str = "group_cancelled";
 
@@ -36,7 +37,7 @@ const LONGEST_SLOW_DOWN: Duration = Duration::from_secs(60);
 /// in a row is the provider.
 const TROUBLE_IN_A_ROW: u32 = 3;
 
-/// An optional email to queue as part of a group. A service message is another type,
+/// An optional email to queue as part of a group, or alone. A service message is another type,
 /// and does not fit:
 ///
 /// ```compile_fail,E0308
@@ -60,8 +61,8 @@ impl OptionalMessage {
     /// an account, answer [`check`](crate::DeliveryProduct::check) only with an address
     /// they have proved, or anyone could sign up somebody else's.
     ///
-    /// `happened_at` is when the campaign was started. Give the same time each time it
-    /// is queued again.
+    /// `happened_at` is when the campaign was started, or when the event behind an
+    /// automation happened. Give the same time each time it is queued again.
     pub fn new(
         purpose: impl Into<String>,
         who: Recipient,
@@ -156,6 +157,42 @@ struct Cancelled {
 }
 
 impl Delivery {
+    /// Queue one optional email, such as an automation's. It commits or rolls back with the
+    /// caller's own change, and is sent once for each key, after everything more urgent.
+    ///
+    /// `key` is as for [`ServiceMessage`](crate::ServiceMessage::new), made from the
+    /// automation, the event and the person. All messages share one set of keys.
+    ///
+    /// # Errors
+    ///
+    /// As [`queue`](Self::queue), and `NoUnsubscribeSettings` or `NoStream` if nothing
+    /// optional can be sent.
+    pub async fn queue_optional(
+        &self,
+        conn: &mut PgConnection,
+        key: &str,
+        message: &OptionalMessage,
+    ) -> DeliveryResult<Queued> {
+        self.can_send_optional()?;
+        let (sent, template) = (&message.sent, &message.template);
+        let kind = Some(MessageKind::Optional);
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self
+            .queue_in(conn, key, sent, template, Channel::Email, kind)
+            .await;
+        entered.leave(conn, result).await
+    }
+
+    fn can_send_optional(&self) -> DeliveryResult<()> {
+        if self.settings.unsubscribe.is_none() {
+            return Err(DeliveryError::NoUnsubscribeSettings);
+        }
+        if self.streams.names(MessageKind::Optional).is_none() {
+            return Err(DeliveryError::NoStream);
+        }
+        Ok(())
+    }
+
     /// Queue one part of a group, at most 200 messages. It commits or rolls back with
     /// the caller's own change. Each person gets one message in a group, however often
     /// a part is repeated and whichever parts name them.
@@ -191,12 +228,7 @@ impl Delivery {
         if messages.len() > MAX_RECIPIENTS {
             return Err(DeliveryError::TooManyRecipients);
         }
-        if self.settings.unsubscribe.is_none() {
-            return Err(DeliveryError::NoUnsubscribeSettings);
-        }
-        if self.streams.names(kind).is_none() {
-            return Err(DeliveryError::NoStream);
-        }
+        self.can_send_optional()?;
         let mut counts = GroupQueued::default();
         let mut usable = Vec::with_capacity(messages.len());
         for message in messages {
@@ -217,7 +249,7 @@ impl Delivery {
         let purposes = StoredPurposes::read(conn).await?;
         for message in messages {
             self.purposes
-                .for_email(&purposes, &message.sent.purpose, kind)?;
+                .for_new(&purposes, &message.sent.purpose, Channel::Email, Some(kind))?;
         }
         if cancelled {
             return Err(DeliveryError::GroupCancelled);
@@ -235,6 +267,7 @@ impl Delivery {
             }
             let new = NewMessage {
                 key: Some(&key),
+                channel: Channel::Email,
                 kind,
                 group: Some(group),
                 sent,
@@ -308,6 +341,8 @@ impl Delivery {
         .bind(GROUP_CANCELLED)
         .fetch_all(&mut *conn)
         .await?;
+        let ids: Vec<_> = cancelled.iter().map(|message| message.id).collect();
+        settle_claims(conn, &ids).await?;
         let mut count = 0;
         for message in cancelled {
             let address = message.address.map(EmailAddress::new).transpose();

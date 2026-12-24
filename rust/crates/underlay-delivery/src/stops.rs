@@ -432,6 +432,45 @@ impl Delivery {
         Ok(if stopped { Some(SUPPRESSED) } else { no })
     }
 
+    /// The same for a message in the app. It goes to no address, so a stop on one does not
+    /// count, but the person's own does, whichever address it was made at.
+    ///
+    /// One for just this purpose ends when they agree again. Needs the person's lock.
+    pub(crate) async fn refused_in_app(
+        &self,
+        conn: &mut PgConnection,
+        purposes: &StoredPurposes,
+        person: Uuid,
+        purpose: &str,
+    ) -> DeliveryResult<Option<&'static str>> {
+        let kind = self.purposes.kind(purposes, purpose)?;
+        if kind == MessageKind::Service {
+            return Ok(None);
+        }
+        let chain = purposes.chain(purpose);
+        let names: Vec<_> = chain.iter().map(|&key| key.to_owned()).collect();
+        let answer = current(conn, Whose::Person(person), &names).await?;
+        let agreed_at = match &answer {
+            Some(answer) if answer.is_granted() => Some(answer.decided_at),
+            Some(_) => return Ok(Some(SuppressionReason::Unsubscribed.as_str())),
+            None if self.purposes.needs_consent(purposes, purpose) => return Ok(Some(NO_CONSENT)),
+            None => None,
+        };
+        let own: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT scope, reason, stopped_at FROM delivery.suppression
+             WHERE person_id = $1 AND released_at IS NULL",
+        )
+        .bind(person)
+        .fetch_all(conn)
+        .await?;
+        let stopped = own.iter().any(|(scope, reason, since)| {
+            let ended = agreed_at.is_some_and(|agreed| agreed > *since)
+                && is_own_purpose(scope, reason, &chain);
+            !ended && blocks(scope, reason, kind, &chain)
+        });
+        Ok(stopped.then_some(SUPPRESSED))
+    }
+
     /// Every live stop at an address, for support.
     pub async fn stops_at(
         &self,

@@ -131,6 +131,19 @@ pub(crate) const EXPORTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "throttle_claim",
+        &[
+            "id",
+            "person_id",
+            "throttle_key",
+            "message_id",
+            "state",
+            "reserved_at",
+            "ends_at",
+            "erasure_id",
+        ],
+    ),
+    (
         "erasure",
         &["id", "person_id", "started_at", "subject_cleared_at"],
     ),
@@ -258,6 +271,17 @@ macro_rules! found {
             OR (t.person_id IS NULL AND EXISTS (
                 SELECT FROM given WHERE key = t.address_key_id AND hash = t.address_hash
                     AND t.created_at >= since AND t.created_at < until))
+    ),
+    throttle AS (
+        SELECT c.*, CASE
+            WHEN c.person_id = $1 OR c.erasure_id IN (SELECT id FROM own_erasure)
+                OR m.found = 'person' THEN 'person'
+            ELSE 'hash' END AS found
+        FROM delivery.throttle_claim c LEFT JOIN message m ON m.id = c.message_id
+        WHERE c.person_id = $1 OR c.erasure_id IN (SELECT id FROM own_erasure)
+            OR (c.person_id IS NULL AND (m.id IS NOT NULL OR EXISTS (
+                SELECT FROM given WHERE key = c.address_key_id AND hash = c.address_hash
+                    AND c.reserved_at >= since AND c.reserved_at < until)))
     )"
     };
 }
@@ -290,6 +314,9 @@ const ROWS: &str = concat!(
     UNION ALL
     SELECT 9, 'click', m.found, FALSE, to_jsonb(c)
     FROM delivery.click c JOIN message m ON m.id = c.message_id
+    UNION ALL
+    SELECT 10, 'throttle_claim', found, address_hash IS NOT NULL, to_jsonb(throttle)
+    FROM throttle
     ORDER BY 1, 5"
 );
 
@@ -316,6 +343,9 @@ const OTHERS: &str = concat!(
         SELECT address_key_id, address_hash FROM delivery.unsubscribe_token
         WHERE id NOT IN (SELECT id FROM token)
         UNION ALL
+        SELECT address_key_id, address_hash FROM delivery.throttle_claim
+        WHERE id NOT IN (SELECT id FROM throttle)
+        UNION ALL
         SELECT address_key_id, address_hash FROM delivery.erasure_address
         WHERE erasure_id NOT IN (SELECT id FROM erasure)
     )
@@ -324,7 +354,7 @@ const OTHERS: &str = concat!(
 );
 
 impl Delivery {
-    /// Everything held in the kinds built so far, from one moment. Changes
+    /// Everything held, from one moment. Changes
     /// nothing. The transaction must be repeatable read.
     ///
     /// The product proves who is asking and adds its own tables.
