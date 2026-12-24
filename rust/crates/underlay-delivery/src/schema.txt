@@ -232,6 +232,7 @@ index consent_record (erasure_id) partial
 index consent_record (person_id) partial
 index consent_record (person_id, purpose, decided_at, sequence) partial
 index erasure_address (address_key_id, address_hash)
+index group_total (group_id)
 index message (address_key_id, address_hash) partial
 index message (erasure_id) partial
 index message (group_id, status)
@@ -261,7 +262,6 @@ primary key consent_wording (key, version, locale)
 primary key erasure (id)
 primary key erasure_address (erasure_id, address_key_id, address_hash)
 primary key erasure_kind (erasure_id, kind)
-primary key group_total (group_id, status, reason)
 primary key hash_key (id)
 primary key marker (name)
 primary key message (id)

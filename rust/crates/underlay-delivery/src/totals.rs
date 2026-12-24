@@ -6,10 +6,10 @@
 //! this is done here and not in a trigger. A trigger would also count a row an app
 //! deletes by hand, which Underlay cannot tell apart from a mistake.
 //!
-//! The row of `delivery.group_total` is locked after the message rows, and last in its
-//! transaction, as one of the "rows that belong to those" in the lock order. Its rows
-//! are taken in one fixed order, so two transactions that add to the same group never
-//! wait on each other in a circle.
+//! Each call adds rows of its own and nothing updates one, so no call waits for another's
+//! totals: a clean-up and an erasure cannot deadlock over them, however many kinds an
+//! erasure clears in one transaction. The only lock taken is the foreign key's share lock
+//! on the group's row, which conflicts with nothing Underlay does. A reader adds the rows up.
 
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
@@ -41,19 +41,13 @@ pub(crate) async fn keep(conn: &mut PgConnection, gone: &[Gone]) -> Result<(), s
     let reasons: Vec<&str> = gone.iter().map(|row| row.reason.as_str()).collect();
     let clicked: Vec<bool> = gone.iter().map(|row| row.clicked).collect();
     let read: Vec<bool> = gone.iter().map(|row| row.read).collect();
-    // Sorted, so that two batches take the same rows in the same order.
     sqlx::query(
-        "INSERT INTO delivery.group_total AS t (group_id, status, reason, count, clicked, read)
+        "INSERT INTO delivery.group_total (group_id, status, reason, count, clicked, read)
          SELECT group_id, status, reason, count(*), count(*) FILTER (WHERE clicked),
                 count(*) FILTER (WHERE read)
          FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bool[], $5::bool[])
               AS g (group_id, status, reason, clicked, read)
-         GROUP BY group_id, status, reason
-         ORDER BY group_id, status, reason
-         ON CONFLICT (group_id, status, reason) DO UPDATE
-         SET count = t.count + excluded.count,
-             clicked = t.clicked + excluded.clicked,
-             read = t.read + excluded.read",
+         GROUP BY group_id, status, reason",
     )
     .bind(groups)
     .bind(statuses)

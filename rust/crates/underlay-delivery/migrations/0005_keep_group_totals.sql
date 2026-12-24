@@ -17,6 +17,10 @@ WHERE NOT m.clicked
 
 -- What the messages of a group were when they were deleted. The totals name nobody: no
 -- person, address, message ID or time. `reason` is empty where a message had none.
+--
+-- Each batch that deletes messages adds its own rows, and a reader adds them up. There is no
+-- key, so no two transactions ever wait for one row, and a clean-up and an erasure cannot
+-- deadlock over it whatever else the erasure's transaction does.
 CREATE TABLE IF NOT EXISTS delivery.group_total (
     group_id UUID NOT NULL REFERENCES delivery.message_group (id),
     status TEXT NOT NULL,
@@ -24,8 +28,10 @@ CREATE TABLE IF NOT EXISTS delivery.group_total (
     count BIGINT NOT NULL,
     clicked BIGINT NOT NULL DEFAULT 0,
     read BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (group_id, status, reason),
     CONSTRAINT group_total_parts CHECK (
         count >= 0 AND clicked BETWEEN 0 AND count AND read BETWEEN 0 AND count
     )
 );
+
+CREATE INDEX IF NOT EXISTS group_total_group_idx
+    ON delivery.group_total (group_id);

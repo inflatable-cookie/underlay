@@ -198,11 +198,12 @@ kept as long as message history. Its messages are [its list](#a-groups-list).
 ### Totals: `delivery.group_total`
 
 What a group's messages were when [clean-up](#clean-up) or an erasure deleted them, so that
-`group_counts` gives the same answer before and after. One row for each group, `status` and
-`reason`: `group_id UUID` (foreign key to `delivery.message_group`), `status TEXT`, `reason TEXT`
-(empty where the message had none), and the `BIGINT` counts `count`, `clicked` and `read`. All not
-null. Primary key: `(group_id, status, reason)`. `CHECK`: `clicked` and `read` are each between 0
-and `count`.
+`group_counts` gives the same answer before and after. Each batch that deletes messages adds
+its own rows, one for each group, `status` and `reason`, and a reader adds them up. Columns:
+`group_id UUID` (foreign key to `delivery.message_group`), `status TEXT`, `reason TEXT` (empty
+where the message had none), and the `BIGINT` counts `count`, `clicked` and `read`. All not
+null. No key, so the same group, status and reason may have several rows. Index:
+`(group_id)`. `CHECK`: `clicked` and `read` are each between 0 and `count`.
 
 It holds no person, address, message ID or time, so it leads to nobody and
 [the privacy register](063-privacy-requests-retention-and-audit.md) lists it as plain data. It
@@ -484,7 +485,7 @@ each other for good. Take locks in this order, and skip what a call does not nee
 6. The list lock.
 7. The erasure row.
 8. Message rows, by ID.
-9. Rows that belong to those, such as `delivery.group_total`.
+9. Rows that belong to those.
 
 - Key, person and address locks are transaction-level advisory locks. Several of one sort
   are taken in order of lock number.
@@ -529,13 +530,11 @@ each other for good. Take locks in this order, and skip what a call does not nee
   person and address locks. Whoever asked is waiting, and must not see that its owner is busy.
   An erasure finds it, or is seen by it, as with a group's list. While an erasure or a group's
   list holds that lock, an address change waits, whether the address is taken or not.
-- **Totals.** A call that deletes messages of a group adds them to `delivery.group_total` in
-  the same transaction. It does so after it holds the message rows it deletes, and takes the
-  totals rows in order of group, status and reason. So two clean-ups, or a clean-up and an
-  erasure, that add to one group wait one behind the other and never in a circle. A clean-up
-  never waits for a message row, because it skips locked ones, and an erasure has locked every
-  row it deletes or clears before it adds anything. No lock is taken on the group's row: the
-  totals only refer to it, and that does not conflict with a call that holds it.
+- **Totals.** A call that deletes messages of a group adds rows to `delivery.group_total` in
+  the same transaction, and nothing updates or locks a row there. So a clean-up and an
+  erasure never wait for each other over the totals, and the order of the kinds an erasure
+  clears in one transaction does not matter to them. The insert's foreign key takes a share
+  lock on the group's row, which conflicts only with deleting it and with nothing here.
 - **Queueing a list** in parts locks only the rows it moves, and skips any that are locked.
   An erasure or a cancel finds an entry whether it is `listed` or `queued`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may

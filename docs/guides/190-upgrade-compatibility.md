@@ -40,7 +40,8 @@ Start with an empty database. Copy
 [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql),
 [`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql) and
-[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql)
+[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql) and
+[`0005_keep_group_totals.sql`](../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original `0001`
 was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -126,13 +127,10 @@ stored. 0005 marks each grouped message that has a click, so it reads `delivery.
    ```sql
    BEGIN;
    DROP TRIGGER IF EXISTS campaign_totals_on_delete ON delivery.message;
-   INSERT INTO delivery.group_total AS t (group_id, status, reason, count, clicked, read)
+   INSERT INTO delivery.group_total (group_id, status, reason, count, clicked, read)
    SELECT k.group_id, k.status, coalesce(k.reason, ''), k.count, k.clicked, k.read
    FROM acme.campaign_totals k
-   JOIN delivery.message_group g ON g.id = k.group_id
-   ON CONFLICT (group_id, status, reason) DO UPDATE
-   SET count = t.count + excluded.count, clicked = t.clicked + excluded.clicked,
-       read = t.read + excluded.read;
+   JOIN delivery.message_group g ON g.id = k.group_id;
    DROP TABLE acme.campaign_totals;
    COMMIT;
    ```

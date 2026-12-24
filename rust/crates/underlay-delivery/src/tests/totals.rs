@@ -466,6 +466,50 @@ async fn batches_and_an_erasure_at_once_neither_deadlock_nor_lose_a_count() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn an_erasure_that_clears_two_kinds_in_one_transaction_never_holds_up_a_clean_up() {
+    let bench = bench().await;
+    let pool = bench.pool();
+    // Ann's in-app messages and an email, and Bo's in-app messages, all due.
+    New::in_app(true).add(pool).await;
+    New::in_app(false).add(pool).await;
+    New::email("sent").add(pool).await;
+    for number in 0..5 {
+        New::in_app(number == 0).of(BO).add(pool).await;
+    }
+    let before = counts(&bench, GROUP).await;
+    assert_eq!(before.total(), 8);
+    let _ = start(&bench, 1, &Subject::person(ANN)).await.unwrap();
+
+    // The erasure has cleared the in-app kind and is not finished. A clean-up of the same
+    // group still goes through, and does not wait for the totals the erasure added.
+    let mut tx = pool.begin().await.unwrap();
+    let id = Uuid::from_u128(1);
+    let _ = bench
+        .delivery
+        .erase(&mut tx, id, EraseKind::InApp)
+        .await
+        .unwrap();
+    let cleaned = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        remove(pool, "delivery.in_app", Held::People(vec![]), 100),
+    )
+    .await
+    .expect("the clean-up waited for the erasure");
+    assert_eq!(cleaned, 5);
+    let _ = bench
+        .delivery
+        .erase(&mut tx, id, EraseKind::Messages)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(counts(&bench, GROUP).await, before);
+    assert_eq!(live_and_kept(&bench, GROUP).await, (1, 7));
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn several_groups_are_read_at_once_and_agree_with_one_at_a_time() {
     let bench = bench().await;
     let pool = bench.pool();
