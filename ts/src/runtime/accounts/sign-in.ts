@@ -81,6 +81,7 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 					await this.#accounts.passwordSignIn({ email, password, second_factor }, { signal }),
 				),
 			(next) => next.step === "second_factor" && next.choices.join() === "email_totp",
+			false,
 		);
 	}
 

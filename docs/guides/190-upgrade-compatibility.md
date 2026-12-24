@@ -1335,7 +1335,7 @@ needs:
   browser gave no passkey. `refusal.retryAfter` is the wait in seconds.
 
 **4. On the page Google returns to,** create a `SignIn` and call `returnFromGoogle()` when it
-mounts. It finishes linking too, with the step `linked`. Use one page for both.
+mounts. If a new account needs sign-up answers, pass them to the first `returnFromGoogle(answers)` call; otherwise send the person to Google again, because the first call uses the challenge. It finishes linking too, with the step `linked`. Use one page for both.
 
 **5. Sign out** with `accounts.signOut()`. If it rejects, the server did not end the session.
 Say so and offer it again.
