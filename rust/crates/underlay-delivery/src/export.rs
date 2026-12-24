@@ -59,6 +59,10 @@ pub(crate) const EXPORTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "click",
+        &["id", "message_id", "link", "first_at", "last_at", "count"],
+    ),
+    (
         "provider_event",
         &[
             "id",
@@ -283,6 +287,9 @@ const ROWS: &str = concat!(
     SELECT 7, 'consent_record', found, address_hash IS NOT NULL, to_jsonb(consent) FROM consent
     UNION ALL
     SELECT 8, 'unsubscribe_token', found, TRUE, to_jsonb(token) FROM token
+    UNION ALL
+    SELECT 9, 'click', m.found, FALSE, to_jsonb(c)
+    FROM delivery.click c JOIN message m ON m.id = c.message_id
     ORDER BY 1, 5"
 );
 

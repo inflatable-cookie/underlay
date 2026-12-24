@@ -263,12 +263,12 @@ impl JobRepository {
 
         let is_timed_marker = row.last_error.as_deref() == Some(SHUTDOWN_DRAIN_MARKER);
         if is_timed_marker {
-            let fresh_heartbeat = row.heartbeat_at.is_some_and(|heartbeat| {
-                chrono::Utc::now()
-                    .signed_duration_since(heartbeat)
-                    .to_std()
-                    .is_ok_and(|age| age < std::time::Duration::from_secs(5))
-            });
+            let fresh_heartbeat: bool = sqlx::query_scalar(
+                "SELECT coalesce($1 > clock_timestamp() - interval '5 seconds', FALSE)",
+            )
+            .bind(row.heartbeat_at)
+            .fetch_one(&mut *tx)
+            .await?;
             if fresh_heartbeat {
                 // The original timed worker is still actively heartbeating;
                 // recovery must not release its claim to a replacement.

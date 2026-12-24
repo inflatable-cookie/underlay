@@ -1,4 +1,5 @@
-//! The one lock order: keys, then people, then addresses, then rows.
+//! The one lock order: keys, then a group's row, then people, then addresses, then
+//! other rows.
 //!
 //! See [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#locks).
 

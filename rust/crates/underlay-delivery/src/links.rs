@@ -17,7 +17,7 @@ use crate::consent::{Withdrawal, ONE_CLICK};
 use crate::delivery::{begin, once_more, Delivery, Recipient};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::MAX_LOOKS;
-use crate::keys::HashKeys;
+use crate::keys::{HashKeys, LiveKeys};
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::stops::{erasure_of, lock_erasures, optional_chain, At, NewStop};
 use crate::words::{SuppressionReason, SuppressionScope, SuppressionSource};
@@ -98,6 +98,63 @@ impl UnsubscribeSettings {
         hex(&self.secret.sign(&parts))
     }
 
+    /// The link in a queued message. It is known before the address is, so that the
+    /// message can be rendered first.
+    pub(crate) fn of_message(&self, message: Uuid) -> DeliveryResult<UnsubscribeUrl> {
+        let parts: [&[u8]; 2] = [b"unsubscribe-message", message.as_bytes()];
+        self.url_of(&hex(&self.secret.sign(&parts)))
+    }
+
+    /// Write down whom a link is for, and return when it ends. Needs their locks. A
+    /// message that is tried again may go to a newer address of the same person.
+    pub(crate) async fn store(
+        &self,
+        conn: &mut PgConnection,
+        keys: &LiveKeys<'_>,
+        url: &UnsubscribeUrl,
+        who: &Named<'_>,
+        address: &EmailAddress,
+        message: Option<Uuid>,
+    ) -> DeliveryResult<DateTime<Utc>> {
+        let hashed = keys.address(who.canonical)?;
+        Ok(sqlx::query_scalar(
+            "INSERT INTO delivery.unsubscribe_token AS t
+                 (id, token_hash, person_id, address, address_hash, address_key_id, purpose,
+                  message_id, created_at, expires_at)
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, now, now + make_interval(secs => $9)
+             FROM clock_timestamp() AS now
+             ON CONFLICT (token_hash) DO UPDATE
+             -- One that an erasure holds gets no address back.
+             SET address = CASE WHEN t.erasure_id IS NULL THEN excluded.address
+                     ELSE t.address END,
+                 address_hash = excluded.address_hash, address_key_id = excluded.address_key_id
+             RETURNING expires_at",
+        )
+        .bind(Uuid::now_v7())
+        .bind(hash(self.token_in(url)).as_slice())
+        .bind(who.person)
+        .bind(&address.email)
+        .bind(hashed.hash().as_slice())
+        .bind(hashed.key_id())
+        .bind(who.purpose)
+        .bind(message)
+        .bind(self.life.as_seconds_f64())
+        .fetch_one(conn)
+        .await?)
+    }
+
+    pub(crate) fn token_in<'a>(&self, url: &'a UnsubscribeUrl) -> &'a str {
+        url.as_str().strip_prefix(&self.url).unwrap_or_default()
+    }
+
+    fn url_of(&self, token: &str) -> DeliveryResult<UnsubscribeUrl> {
+        UnsubscribeUrl::new(format!("{}{token}", self.url)).map_err(DeliveryError::product)
+    }
+
+    pub(crate) fn is_secret(&self, secret: &HmacSecret) -> bool {
+        self.secret.is_same_key(secret)
+    }
+
     pub(crate) fn check(&self, keys: &HashKeys) -> Result<(), UnsubscribeSettingsError> {
         if keys.hold_secret(&self.secret) {
             Err(UnsubscribeSettingsError::SecretUsedTwice)
@@ -156,10 +213,10 @@ pub struct Unsubscribed {
 }
 
 /// Whom a new token is for.
-struct Named<'a> {
-    person: Option<Uuid>,
-    purpose: &'a str,
-    canonical: &'a CanonicalAddress,
+pub(crate) struct Named<'a> {
+    pub(crate) person: Option<Uuid>,
+    pub(crate) purpose: &'a str,
+    pub(crate) canonical: &'a CanonicalAddress,
 }
 
 /// A link that was found.
@@ -219,37 +276,11 @@ impl Delivery {
             purpose,
             canonical: &canonical,
         };
-        let token = settings.token(message, &named);
-        let hashed = keys.address(&canonical)?;
-        sqlx::query(
-            "INSERT INTO delivery.unsubscribe_token
-                 (id, token_hash, person_id, address, address_hash, address_key_id, purpose,
-                  created_at, expires_at)
-             SELECT $1, $2, $3, $4, $5, $6, $7, now, now + make_interval(secs => $8)
-             FROM clock_timestamp() AS now
-             ON CONFLICT (token_hash) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(hash(&token).as_slice())
-        .bind(who.person)
-        .bind(&address.email)
-        .bind(hashed.hash().as_slice())
-        .bind(hashed.key_id())
-        .bind(purpose)
-        .bind(settings.life.as_seconds_f64())
-        .execute(&mut *conn)
-        .await?;
-        let expires_at = sqlx::query_scalar(
-            "SELECT expires_at FROM delivery.unsubscribe_token WHERE token_hash = $1",
-        )
-        .bind(hash(&token).as_slice())
-        .fetch_one(conn)
-        .await?;
-        Ok(UnsubscribeLink {
-            url: UnsubscribeUrl::new(format!("{}{token}", settings.url))
-                .map_err(DeliveryError::product)?,
-            expires_at,
-        })
+        let url = settings.url_of(&settings.token(message, &named))?;
+        let expires_at = settings
+            .store(conn, &keys, &url, &named, address, None)
+            .await?;
+        Ok(UnsubscribeLink { url, expires_at })
     }
 
     /// What a link would stop, for the page that asks. Changes nothing, so a mail
@@ -372,6 +403,6 @@ fn hash(token: &str) -> [u8; 32] {
     Sha256::digest(token).into()
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

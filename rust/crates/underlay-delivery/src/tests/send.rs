@@ -35,19 +35,19 @@ pub(super) fn try_later() -> DeliveryOutcome {
     }
 }
 
-fn refused() -> DeliveryOutcome {
+pub(super) fn refused() -> DeliveryOutcome {
     DeliveryOutcome::Refused {
         reason: OutcomeReason::Recipient,
     }
 }
 
-fn not_ready() -> DeliveryOutcome {
+pub(super) fn not_ready() -> DeliveryOutcome {
     DeliveryOutcome::NotReady {
         reason: OutcomeReason::Credentials,
     }
 }
 
-fn unknown() -> DeliveryOutcome {
+pub(super) fn unknown() -> DeliveryOutcome {
     DeliveryOutcome::Unknown {
         reason: OutcomeReason::ConnectionLost,
     }
@@ -77,7 +77,7 @@ pub(super) async fn queue(bench: &Bench, key: &str) -> Uuid {
     queued.unwrap().id
 }
 
-fn code(person: Option<Uuid>, to: &str) -> CodeMessage {
+pub(super) fn code(person: Option<Uuid>, to: &str) -> CodeMessage {
     let content = EmailContent::new("Your code", format!("Your code is {CODE}")).unwrap();
     let ends_at = Utc::now() + TimeDelta::minutes(10);
     CodeMessage::new("sign_in", person, address(to), content, ends_at)
@@ -96,11 +96,13 @@ async fn code_row(bench: &Bench) -> (String, Option<String>) {
         .unwrap()
 }
 
-async fn clear(bench: &Bench) {
+pub(super) async fn clear(bench: &Bench) {
     bench
         .run(
             "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
-             DELETE FROM delivery.message; DELETE FROM platform.job;
+             DELETE FROM delivery.unsubscribe_token;
+             DELETE FROM delivery.message; DELETE FROM delivery.message_group;
+             DELETE FROM platform.job;
              DELETE FROM delivery.marker WHERE name LIKE 'paused:%'",
         )
         .await;
@@ -1053,28 +1055,11 @@ async fn an_unclear_answer_is_repeated_only_where_the_provider_refuses_a_second_
     bench.done().await;
 }
 
-#[tokio::test]
-#[ignore = "requires Postgres"]
-async fn optional_mail_that_a_later_build_queued_is_left_for_it() {
-    let bench = bench().await;
-    super::consent::agreed(&bench, Some(ANN), TO, "newsletter", None).await;
-    let id = bench.message(Some(ANN), TO, "newsletter", "queued").await;
-    bench
-        .run(
-            "UPDATE delivery.message SET template_key = 'receipt', template_version = 1,
-                 inputs = '{}'",
-        )
-        .await;
-    bench.delivery.sweep().await.unwrap();
-    bench.work().await;
-    assert_eq!(bench.status(id).await, "queued");
-    assert_eq!(bench.provider.sent(), 0);
-    bench.done().await;
-}
-
 async fn release(conn: &mut PgConnection, delivery: &Delivery) -> DeliveryResult<u64> {
     let kind = MessageKind::Service;
-    delivery.release_after_restore(conn, kind, None).await
+    let released = delivery.release_after_restore(conn, kind, None).await?;
+    assert!(released.finished);
+    Ok(released.closed)
 }
 
 #[tokio::test]
@@ -1165,12 +1150,12 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
     .unwrap_err();
     assert_eq!(error.code(), "delivery.losses_not_accepted");
     let lost = restored.recover_stops(Utc::now()).await.unwrap();
-    committed!(bench, |conn| restored.release_after_restore(
+    let released = committed!(bench, |conn| restored.release_after_restore(
         conn,
         optional,
         Some(&lost)
-    ))
-    .unwrap();
+    ));
+    assert!(released.unwrap().finished);
     let check = committed!(bench, |conn| restored.check_stops(conn, &who, "offers")).unwrap();
     assert_eq!(check, crate::StopCheck::Clear);
     bench.done().await;

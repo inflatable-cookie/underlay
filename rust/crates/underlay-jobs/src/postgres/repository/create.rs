@@ -83,33 +83,31 @@ impl JobRepository {
 
     /// Claim a batch of pending jobs for processing.
     ///
-    /// Uses `FOR UPDATE SKIP LOCKED` for safe concurrent access.
+    /// Uses `FOR UPDATE SKIP LOCKED` for safe concurrent access. The database's
+    /// clock says what is due.
     #[instrument(skip(self))]
     pub async fn claim_batch(&self, worker_id: &str, limit: usize) -> Result<Vec<Job>> {
-        let now = Utc::now();
-
         let rows = sqlx::query_as::<_, JobRow>(
             r#"
             WITH claimable AS (
                 SELECT id
                 FROM platform.job
                 WHERE status = 'pending'
-                  AND (scheduled_for IS NULL OR scheduled_for <= $1)
+                  AND (scheduled_for IS NULL OR scheduled_for <= statement_timestamp())
                 ORDER BY priority DESC, scheduled_for NULLS FIRST, created_at
-                LIMIT $2
+                LIMIT $1
                 FOR UPDATE SKIP LOCKED
             )
             UPDATE platform.job j
             SET status = 'claimed',
-                claimed_at = $1,
-                claimed_by = $3,
+                claimed_at = statement_timestamp(),
+                claimed_by = $2,
                 attempts = attempts + 1
             FROM claimable c
             WHERE j.id = c.id
             RETURNING j.*
             "#,
         )
-        .bind(now)
         .bind(limit as i64)
         .bind(worker_id)
         .fetch_all(&self.pool)

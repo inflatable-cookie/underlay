@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use underlay_email::{DeliveryOutcome, EmailAddress, EmailContent};
+use underlay_email::{DeliveryOutcome, EmailAddress, EmailContent, MessageKind};
 use uuid::Uuid;
 
 use crate::delivery::{begin, once_more, Delivery, Recipient};
@@ -28,6 +28,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct CodeMessage {
     sent: Sent,
+    ends_at: DateTime<Utc>,
     content: EmailContent,
 }
 
@@ -47,9 +48,11 @@ impl CodeMessage {
             Some(person) => Recipient::person(person, Some(address)),
             None => Recipient::contact(address),
         };
-        let mut sent = Sent::new(purpose, who, Utc::now());
-        sent.expires_at = ends_at;
-        Self { sent, content }
+        Self {
+            sent: Sent::new(purpose, who, Utc::now()),
+            ends_at,
+            content,
+        }
     }
 }
 
@@ -86,7 +89,7 @@ impl Delivery {
     /// Nothing was sent. `Busy` means that another change to the same person or
     /// address did not finish in time.
     pub async fn send_code(&self, message: CodeMessage) -> DeliveryResult<CodeOutcome> {
-        let id = once_more!(self.add_code(&message.sent))?;
+        let id = once_more!(self.add_code(&message.sent, message.ends_at))?;
         let mut waits = TRY_AGAIN.into_iter();
         loop {
             let again = waits.next();
@@ -120,7 +123,7 @@ impl Delivery {
         }
     }
 
-    async fn add_code(&self, sent: &Sent) -> DeliveryResult<Uuid> {
+    async fn add_code(&self, sent: &Sent, ends_at: DateTime<Utc>) -> DeliveryResult<Uuid> {
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         let (keys, canonical) = self.lock_sent(&mut tx, sent).await?;
@@ -131,7 +134,10 @@ impl Delivery {
         }
         let new = NewMessage {
             key: None,
+            kind: MessageKind::Service,
+            group: None,
             sent,
+            expires_at: ends_at,
             canonical: canonical.as_ref(),
             template: None,
             status: MessageStatus::Sending,

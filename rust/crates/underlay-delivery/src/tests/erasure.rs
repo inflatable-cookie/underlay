@@ -47,7 +47,7 @@ async fn erase(bench: &Bench, id: u128, kind: EraseKind) -> Result<ErasureReceip
     committed!(bench, |conn| bench.delivery.erase(conn, id, kind))
 }
 
-async fn export(bench: &Bench, who: &Subject) -> SubjectExport {
+pub(super) async fn export(bench: &Bench, who: &Subject) -> SubjectExport {
     let begin = "BEGIN ISOLATION LEVEL REPEATABLE READ";
     let mut tx = bench.pool().begin_with(begin).await.unwrap();
     bench.delivery.export_subject(&mut tx, who).await.unwrap()
@@ -642,7 +642,7 @@ async fn every_column_is_exported_or_left_out_for_a_reason() {
             ("consent_wording", _) => Some("the product's words; the record repeats them"),
             ("consent_record", "sequence" | "evidence") => Some("order, and what the server saw"),
             ("consent_record", "actor") => Some("staff; says support instead"),
-            ("message_group" | "click", _) => Some("step 4"),
+            ("message_group", _) => Some("about the campaign, not a person"),
             ("throttle_claim", _) => Some("step 5"),
             ("erasure_address", _) => Some("only hashes; the erasure says it has some"),
             (_, column) if column.ends_with("_hash") || column.ends_with("_key_id") => {
