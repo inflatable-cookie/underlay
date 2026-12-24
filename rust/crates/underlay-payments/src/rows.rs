@@ -91,6 +91,7 @@ impl Row {
                 credited_back: 0,
                 paid_at: None,
                 paid_outside: false,
+                uncollectible: false,
                 refunds: Vec::new(),
                 disputes: Vec::new(),
                 objects: Vec::new(),
@@ -161,6 +162,7 @@ struct Columns {
     amount_credited_back: i64,
     paid_at: Option<DateTime<Utc>>,
     paid_outside: bool,
+    uncollectible: bool,
     attention: Vec<String>,
     asked_at: Option<DateTime<Utc>>,
     read_ticket: i64,
@@ -230,6 +232,7 @@ impl Columns {
                 credited_back: self.amount_credited_back,
                 paid_at: self.paid_at,
                 paid_outside: self.paid_outside,
+                uncollectible: self.uncollectible,
                 refunds: Vec::new(),
                 disputes: Vec::new(),
                 objects: Vec::new(),
@@ -272,7 +275,7 @@ pub(crate) async fn load(
                 p.purpose, p.asks_again, p.person_id, p.erasure_id, p.expected_currency,
                 p.amount_expected, p.amount_rule, p.status, p.currency,
                 p.amount_paid, p.amount_credit, p.amount_discount, p.amount_credited_back,
-                p.paid_at, p.paid_outside, p.attention, p.asked_at, p.read_ticket,
+                p.paid_at, p.paid_outside, p.uncollectible, p.attention, p.asked_at, p.read_ticket,
                 p.applied_ticket, p.applied_read_at, p.version, p.told_version, p.merged_into,
                 p.created_at
          FROM payment.payment p JOIN payment.account a ON a.id = p.account_id
@@ -440,10 +443,10 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()
              (id, account_id, source, record_kind, record_id, purpose, asks_again, person_id,
               expected_currency, amount_expected, amount_rule, status, currency, amount_paid,
               amount_credit, amount_discount, amount_credited_back, paid_at, paid_outside,
-              attention, asked_at, read_ticket, applied_ticket, applied_read_at, version,
-              told_version, merged_into, created_at, erasure_id)
+              uncollectible, attention, asked_at, read_ticket, applied_ticket, applied_read_at,
+              version, told_version, merged_into, created_at, erasure_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-                 $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
+                 $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)
          ON CONFLICT (id) DO UPDATE SET
              record_kind = EXCLUDED.record_kind, record_id = EXCLUDED.record_id,
              purpose = EXCLUDED.purpose, person_id = EXCLUDED.person_id,
@@ -453,7 +456,8 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()
              amount_paid = EXCLUDED.amount_paid, amount_credit = EXCLUDED.amount_credit,
              amount_discount = EXCLUDED.amount_discount,
              amount_credited_back = EXCLUDED.amount_credited_back, paid_at = EXCLUDED.paid_at,
-             paid_outside = EXCLUDED.paid_outside, attention = EXCLUDED.attention,
+             paid_outside = EXCLUDED.paid_outside, uncollectible = EXCLUDED.uncollectible,
+             attention = EXCLUDED.attention,
              asked_at = EXCLUDED.asked_at, read_ticket = EXCLUDED.read_ticket,
              applied_ticket = EXCLUDED.applied_ticket, applied_read_at = EXCLUDED.applied_read_at,
              version = EXCLUDED.version, told_version = EXCLUDED.told_version,
@@ -483,6 +487,7 @@ pub(crate) async fn save(conn: &mut PgConnection, row: &Row) -> PaymentResult<()
     .bind(view.credited_back)
     .bind(view.paid_at)
     .bind(view.paid_outside)
+    .bind(view.uncollectible)
     .bind(flags)
     .bind(row.asked_at)
     .bind(row.read_ticket)

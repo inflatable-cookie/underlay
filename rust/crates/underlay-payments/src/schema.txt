@@ -79,6 +79,7 @@ column payment.record_kind text
 column payment.source text not null
 column payment.status text not null
 column payment.told_version bigint not null default
+column payment.uncollectible boolean not null default
 column payment.updated_at timestamp with time zone not null default
 column payment.version bigint not null default
 column payment_object.account_id uuid not null

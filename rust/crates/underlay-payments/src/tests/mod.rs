@@ -56,11 +56,18 @@ use crate::{
 
 /// Every migration this build needs.
 #[cfg(not(feature = "subscriptions"))]
-const TABLES: &str = crate::PAYMENT_TABLES_SQL;
+const TABLES: &str = concat!(
+    include_str!("../../migrations/0001_create_payment_tables.sql"),
+    "\n",
+    include_str!("../../migrations/0003_add_payment_uncollectible.sql")
+);
 #[cfg(feature = "subscriptions")]
 const TABLES: &str = concat!(
     include_str!("../../migrations/0001_create_payment_tables.sql"),
-    include_str!("../../migrations/0002_create_subscription_tables.sql")
+    "\n",
+    include_str!("../../migrations/0002_create_subscription_tables.sql"),
+    "\n",
+    include_str!("../../migrations/0003_add_payment_uncollectible.sql")
 );
 
 /// What a product already has: an audit table, and somewhere to note its work.

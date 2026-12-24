@@ -204,6 +204,8 @@ Check with `effigy rust:test:db -- -p underlay-delivery`.
 
 Start with an empty database. Copy
 [`0001_create_payment_tables.sql`](../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql)
+and
+[`0003_add_payment_uncollectible.sql`](../../rust/crates/underlay-payments/migrations/0003_add_payment_uncollectible.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original payment
 migration was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -364,6 +366,30 @@ then recorded as unmatched. Before the first sale:
 Once you have sold one, leave the feature on. With it off, their news is not read, so
 `forget_person` goes on refusing for one that has since been cancelled, an export leaves them out,
 and `subscription_changed` misses refunds.
+
+### Uncollectible invoices
+
+An invoice marked uncollectible in Stripe still reads as `open` (or `processing`), because it
+can still be paid. `PaymentView` now carries `uncollectible: bool`, which is true only while
+the invoice last read is marked uncollectible.
+
+1. Copy
+   [`0003_add_payment_uncollectible.sql`](../../rust/crates/underlay-payments/migrations/0003_add_payment_uncollectible.sql)
+   (`PAYMENT_UNCOLLECTIBLE_SQL`) into your migrations after `0001`, whether or not you use
+   `subscriptions`. It is additive and safe to run twice; existing and imported rows read as
+   `false` until their next read.
+2. In `payment_changed`, if your product grants access or delivers something before an invoice
+   is paid, pause or take it back when `change.now.uncollectible` becomes `true`, and restore
+   it if the invoice is later reopened or paid. Turning `uncollectible` on or off notifies the
+   hook on events, catch-up and repeat reads; repeats and out-of-order events change nothing.
+   It is not an alert and not an `Attention` flag.
+3. For a subscription's invoice, read `uncollectible` from `latest_payment` in
+   `subscription_changed`. Changing it notifies `subscription_changed` like any other change of
+   the latest payment, and `is_paid_up()` does not change.
+4. Do not read `payment.*` tables directly to detect uncollectible invoices; rely on
+   `PaymentView::uncollectible` in the hooks.
+
+Check with `effigy rust:test:db -- -p underlay-payments`.
 
 ## Adopting the privacy register, step 1
 

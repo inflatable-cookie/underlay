@@ -514,7 +514,10 @@ pub fn payments() -> Tables {
                         Plain.exported(),
                     )
                     .columns("amount_credit amount_discount", Plain.exported())
-                    .columns("amount_credited_back paid_outside", Plain.exported())
+                    .columns(
+                        "amount_credited_back paid_outside uncollectible",
+                        Plain.exported(),
+                    )
                     .columns("created_at", Plain.exported())
                     .columns("merged_into", Plain.same_person())
                     .columns("person_id", Person.blanked_by_own_code())
