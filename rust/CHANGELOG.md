@@ -4,6 +4,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **Messaging clean-up (breaking).** Set `SendSettings::history_days`, apply
+  `DELIVERY_RETENTION_SQL` and use the privacy schedule for delivery retention.
+  `Delivery::rehash_addresses` moves address-bearing rows after key promotion and
+  reports the references left on old keys. Direct sends use `deliver`.
+  `EmailAdapter::send`, `EmailManager::send`, `EmailManager::send_email` and
+  `SendResult` were removed.
+  [Upgrade steps](../docs/guides/190-upgrade-compatibility.md#messaging-clean-up)
+
 ### Added
 
 - **Account notices are saved with the change they report (breaking for unreleased

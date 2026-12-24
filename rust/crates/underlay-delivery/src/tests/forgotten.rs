@@ -252,7 +252,12 @@ async fn what_joins_an_erasure_late_is_cleared_with_its_kind() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let busy = bench.delivery.close(id, Some("test")).await;
+    let busy = tokio::time::timeout(
+        Duration::from_secs(1),
+        bench.delivery.close(id, Some("test")),
+    )
+    .await
+    .expect("joining must skip the locked erasure");
     assert!(matches!(busy, Err(DeliveryError::Busy)), "{busy:?}");
     tx.rollback().await.unwrap();
 

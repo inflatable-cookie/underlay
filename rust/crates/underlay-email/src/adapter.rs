@@ -8,7 +8,7 @@ use crate::deliver::{
 };
 use crate::error::EmailResult;
 use crate::events::ProviderStops;
-use crate::types::{Email, EmailAddress, SendResult};
+use crate::types::EmailAddress;
 
 /// Trait for email sending backends.
 ///
@@ -19,13 +19,6 @@ use crate::types::{Email, EmailAddress, SendResult};
 /// - etc.
 #[async_trait]
 pub trait EmailAdapter: Send + Sync {
-    /// Send an email.
-    ///
-    /// Returns a `SendResult` indicating success or failure.
-    /// The implementation should not panic on failure; instead,
-    /// it should return an error via `EmailResult`.
-    async fn send(&self, email: &Email) -> EmailResult<SendResult>;
-
     /// Get the name of this adapter (for logging/debugging).
     fn name(&self) -> &'static str;
 
@@ -43,8 +36,6 @@ pub trait EmailAdapter: Send + Sync {
     /// [`PROVIDER_CALL_TIME`](crate::PROVIDER_CALL_TIME) here. Anything it does
     /// not recognise is [`Unknown`](DeliveryOutcome::Unknown).
     ///
-    /// The default makes no call. It does not use [`send`](Self::send), whose
-    /// errors cannot tell a failure after handing the message over from one before.
     async fn deliver(&self, _from: &EmailAddress, _message: &OutgoingEmail) -> DeliveryOutcome {
         DeliveryOutcome::not_ready(OutcomeReason::NotSupported)
     }
@@ -96,10 +87,6 @@ impl NoopAdapter {
 
 #[async_trait]
 impl EmailAdapter for NoopAdapter {
-    async fn send(&self, email: &Email) -> EmailResult<SendResult> {
-        Ok(SendResult::success(email.id, Some("noop".to_string())))
-    }
-
     fn name(&self) -> &'static str {
         "noop"
     }

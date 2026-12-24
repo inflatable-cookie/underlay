@@ -5734,6 +5734,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "sqlx",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tower",
@@ -5743,6 +5744,8 @@ dependencies = [
  "underlay-db",
  "underlay-email",
  "underlay-jobs",
+ "underlay-privacy",
+ "underlay-storage",
  "underlay-testing",
  "uuid",
 ]

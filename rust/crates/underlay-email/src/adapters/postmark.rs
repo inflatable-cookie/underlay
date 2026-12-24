@@ -19,7 +19,7 @@ use crate::error::{EmailError, EmailResult};
 use crate::events::{
     clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops,
 };
-use crate::types::{Email, EmailAddress, SendResult};
+use crate::types::{Email, EmailAddress};
 
 const DEFAULT_BASE_URL: &str = "https://api.postmarkapp.com";
 const TOKEN_HEADER: &str = "x-postmark-server-token";
@@ -262,39 +262,6 @@ struct Suppressed {
 
 #[async_trait]
 impl EmailAdapter for PostmarkAdapter {
-    /// A timeout returns [`EmailError::TransportError`], and Postmark may still
-    /// have accepted the message.
-    async fn send(&self, email: &Email) -> EmailResult<SendResult> {
-        validate(email)?;
-        let response = self
-            .client
-            .post(format!("{}/email", self.base_url))
-            .json(&request(email, &self.message_stream))
-            .send()
-            .await
-            .map_err(transport_error)?;
-        let status = response.status();
-        let body = read(response, MAX_REPLY_BYTES)
-            .await
-            .map_err(transport_error)?
-            .unwrap_or_default();
-        // Proxies and outages can answer with something other than JSON.
-        let reply: Option<Reply> = serde_json::from_slice(&body).ok();
-        if status.is_success() {
-            return match reply {
-                Some(Reply {
-                    error_code: 0,
-                    message_id: Some(id),
-                }) if !id.is_empty() => Ok(SendResult::success(email.id, Some(id))),
-                Some(reply) if reply.error_code != 0 => Err(api_error(status, reply)),
-                _ => Err(EmailError::TransportError(
-                    "Postmark accepted the request without a message ID".into(),
-                )),
-            };
-        }
-        Err(api_error(status, reply.unwrap_or_default()))
-    }
-
     fn name(&self) -> &'static str {
         "postmark"
     }
@@ -575,60 +542,6 @@ fn failed_call(error: &reqwest::Error) -> DeliveryOutcome {
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let seconds: u64 = headers.get(RETRY_AFTER)?.to_str().ok()?.parse().ok()?;
     (seconds <= 86_400).then(|| Duration::from_secs(seconds))
-}
-
-/// The error for `send`. It leaves out Postmark's message, which can quote the
-/// recipient.
-fn api_error(status: StatusCode, reply: Reply) -> EmailError {
-    let detail = format!(
-        "Postmark error {} (HTTP {})",
-        reply.error_code,
-        status.as_u16()
-    );
-    match (status, reply.error_code) {
-        (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _) | (_, 10) => {
-            EmailError::AuthenticationFailed(detail)
-        }
-        (StatusCode::TOO_MANY_REQUESTS, _) => EmailError::RateLimited(detail),
-        (StatusCode::SERVICE_UNAVAILABLE, _) | (_, 100) => EmailError::AdapterUnavailable(detail),
-        // 300: malformed message or address. 406: inactive recipient.
-        (_, 300 | 406) | (StatusCode::PAYLOAD_TOO_LARGE, _) => EmailError::Rejected(detail),
-        (status, _) if status.is_server_error() => EmailError::TransportError(detail),
-        // What is left concerns the account: sender signature, credits, stream.
-        _ => EmailError::ConfigError(detail),
-    }
-}
-
-fn transport_error(error: reqwest::Error) -> EmailError {
-    if error.is_connect() {
-        EmailError::ConnectionFailed("could not connect to Postmark".into())
-    } else if error.is_timeout() {
-        EmailError::TransportError(
-            "Postmark request timed out; the message may have been accepted".into(),
-        )
-    } else {
-        EmailError::TransportError(error.without_url().to_string())
-    }
-}
-
-/// `Email` has public fields, so a hand-built message can reach `send` unchecked.
-fn validate(email: &Email) -> EmailResult<()> {
-    if email.to.is_empty() {
-        return Err(EmailError::MissingField("at least one recipient"));
-    }
-    if email.text_body.is_none() && email.html_body.is_none() {
-        return Err(EmailError::MissingField("text_body or html_body"));
-    }
-    if email
-        .headers
-        .keys()
-        .any(|name| name.eq_ignore_ascii_case("x-pm-message-stream"))
-    {
-        return Err(EmailError::ConfigError(
-            "custom email header conflicts with a generated header: x-pm-message-stream".into(),
-        ));
-    }
-    email.validate_headers()
 }
 
 #[cfg(test)]

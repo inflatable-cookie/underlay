@@ -7,12 +7,8 @@ use underlay_email::ProviderStops;
 use uuid::Uuid;
 
 use super::choices::{choice, choice_at, import};
-use super::erasure::Holds;
 use super::held;
-use super::product::{
-    address, bench, committed, event, purposes, settings, started, started_with, Acme, Bench, ANN,
-    BO,
-};
+use super::product::{address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO};
 use super::stops::suppress;
 use crate::{
     AddressProof, AgreedBy, Channel, ConsentChange, ConsentEntry, Decision, Delivery,
@@ -551,7 +547,7 @@ async fn a_no_without_a_stop_outlives_the_person_as_one() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_record_kept_as_evidence_names_nobody_answers_nothing_and_goes_on_its_date() {
-    let mut bench = bench().await;
+    let bench = bench().await;
     agreed(&bench, None, INBOX, "newsletter", Some(ago(0))).await;
     let day = TimeDelta::days(1);
     let theirs = SubjectAddress::new(address(INBOX)).theirs(ago(5), Utc::now() + day);
@@ -575,24 +571,31 @@ async fn a_record_kept_as_evidence_names_nobody_answers_nothing_and_goes_on_its_
     let check = bench.check(None, INBOX, "newsletter").await;
     assert_eq!(check, StopCheck::NoConsent);
 
-    bench.delivery.sweep().await.unwrap();
-    assert_eq!(bench.count("delivery.consent_record").await, 1);
-    bench
-        .run(
-            "SELECT set_config('session_replication_role', 'replica', TRUE);
-             UPDATE delivery.consent_record SET keep_until = now()",
-        )
-        .await;
-    // Its owner is not known any more, so anyone's hold keeps it.
-    for (held_class, left) in [("delivery.consent", 1), ("delivery.stops", 0)] {
-        let mut settings = settings(0);
-        settings.delete_guard = Some(Arc::new(Holds(held_class, vec![])));
-        let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
-        let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
-        bench.delivery = started.unwrap();
-        bench.delivery.sweep().await.unwrap();
-        assert_eq!(bench.count("delivery.consent_record").await, left);
+    let rules = crate::retention::retention_rules(30);
+    let rule = &rules["delivery.consent"];
+    for (at, held, gone) in [
+        (until - TimeDelta::seconds(1), vec![], 0),
+        (until + TimeDelta::seconds(1), vec![ANN], 0),
+        (until + TimeDelta::seconds(1), vec![], 1),
+    ] {
+        let mut tx = bench.pool().begin().await.unwrap();
+        assert_eq!(
+            rule.remove(&mut tx, at, &underlay_privacy::Held::People(held), 1)
+                .await
+                .unwrap(),
+            gone
+        );
+        tx.commit().await.unwrap();
+        if at > until && gone == 0 {
+            bench
+                .run(
+                    "SELECT set_config('session_replication_role', 'replica', TRUE);
+                 UPDATE delivery.consent_record SET keep_until = now() - interval '1 minute'",
+                )
+                .await;
+        }
     }
+    assert_eq!(bench.count("delivery.consent_record").await, 0);
     bench.done().await;
 }
 

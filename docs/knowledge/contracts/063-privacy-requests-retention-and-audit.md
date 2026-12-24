@@ -438,7 +438,7 @@ People must look for these when they review a register:
 | --- | --- | --- |
 | Sign-in | Records: `session`, `login_attempt`, `security_alert_event`. Methods: `credential`, `totp_credential`, `removed_credential`. Account: `users`. These three can each be held. Challenges, which cannot: `email_code`, `state`, `verification_session`. Limits: `rate_limit_counters`, by time only | [Contract 030](030-auth-and-session-systems.md#forgetting-and-exporting-an-account), one class at a time |
 | Profile | `account.user_profile` | This crate |
-| Messages | One per [kind](061-message-delivery-and-consent.md#kinds). The erasure tables, by time only | `start_erasure`, `erase` |
+| Messages | One per [kind](061-message-delivery-and-consent.md#kinds), with the erasure receipt and its subject | `start_erasure`, `erase`, and the [delivery retention rules](061-message-delivery-and-consent.md#clean-up) |
 | Payments | Payment link | `forget_person` |
 | Jobs, events, errors, captured mail | The `platform` tables, by time only | Kept for days. Free text, such as an error message, is `OthersText` |
 | Audit | The product's audit table | IP and the person's own details blanked. The row stays for its period |
@@ -449,11 +449,13 @@ People must look for these when they review a register:
   A test runs every migration in this repository against it. **A migration that adds a table or
   column fails that test until it is added there.**
 - **The schedule leaves some classes to other code:** challenges and limits to their own hourly
-  jobs, messages to contract 061's clean-up once that is built, and this crate's to step 5.
+  jobs, and this crate's proof to step 5. Delivery adds its message, in-app, token
+  and consent rules to this schedule. The delivery sweep clears finished erasure subjects.
 - **The product registers** its captured mail and audit tables, because no migration here makes
   them, and `auth.users.role`, because the role is the product's own.
-- **Consent** has no limit and is deleted. A product that sets a keep date changes it to
-  `Blank` and marks the columns, `forgotten_at` and `keep_until` included.
+- **Consent** is deleted with the person unless the app sets a keep date. An app
+  that does so changes its deletion rule to `Blank` and marks the columns,
+  `forgotten_at` and `keep_until` included. Timed deletion uses that row's keep date.
 - **A live hold keeps its person.** Only an ended one is cleared.
 
 **A stolen passkey can be removed under a hold.** Removing or replacing a method moves it to

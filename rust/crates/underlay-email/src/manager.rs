@@ -3,12 +3,10 @@ use std::time::Duration;
 
 use crate::adapter::EmailAdapter;
 use crate::error::EmailResult;
-use crate::types::{Email, EmailAddress, EmailBuilder, SendResult};
+use crate::types::{Email, EmailAddress, EmailBuilder};
 
-/// Manager for sending emails through a configured adapter.
-///
-/// The `EmailManager` provides a high-level interface for sending emails,
-/// handling common tasks like setting default from addresses and logging.
+/// Configured adapter health and a builder with the default sender address.
+/// Use `MailStream::deliver` for checked sends.
 pub struct EmailManager {
     adapter: Arc<dyn EmailAdapter>,
     default_from: EmailAddress,
@@ -58,33 +56,6 @@ impl EmailManager {
     /// Get the default from address.
     pub fn default_from(&self) -> &EmailAddress {
         &self.default_from
-    }
-
-    /// Send an email.
-    pub async fn send(&self, email: &Email) -> EmailResult<SendResult> {
-        self.adapter.send(email).await
-    }
-
-    /// Send an email using the builder pattern with the default from address.
-    pub async fn send_email(
-        &self,
-        to: EmailAddress,
-        subject: impl Into<String>,
-        text_body: impl Into<String>,
-        html_body: Option<String>,
-    ) -> EmailResult<SendResult> {
-        let mut builder = Email::builder()
-            .from(self.default_from.clone())
-            .to(to)
-            .subject(subject)
-            .text_body(text_body);
-
-        if let Some(html) = html_body {
-            builder = builder.html_body(html);
-        }
-
-        let email = builder.build()?;
-        self.send(&email).await
     }
 
     /// Create an email builder pre-configured with the default from address.

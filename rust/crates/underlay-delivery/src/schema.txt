@@ -45,6 +45,7 @@ column attempt.reason text
 column attempt.started_at timestamp with time zone not null
 column attempt.stream text not null
 column click.count integer not null
+column click.expires_at timestamp with time zone
 column click.first_at timestamp with time zone not null
 column click.id uuid not null
 column click.last_at timestamp with time zone not null
