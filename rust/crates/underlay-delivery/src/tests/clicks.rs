@@ -340,8 +340,10 @@ async fn a_deleted_persons_clicks_go_and_none_comes_back() {
                  FOR EACH ROW EXECUTE FUNCTION slow()",
         )
         .await;
+    let started = Instant::now();
     let forget = async {
         while bench.count(SLOW).await == 0 {
+            assert!(started.elapsed() < Duration::from_secs(4), "it never slept");
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let _ = committed!(bench, |conn| bench

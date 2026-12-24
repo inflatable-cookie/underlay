@@ -101,6 +101,17 @@ impl Stored {
         Ok(now.filter(|now| now.person_id == self.person_id && now.address == self.address))
     }
 
+    /// Lock the row if nobody else has it.
+    async fn is_free(&self, conn: &mut PgConnection) -> DeliveryResult<bool> {
+        let own: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM delivery.message WHERE id = $1 FOR NO KEY UPDATE SKIP LOCKED",
+        )
+        .bind(self.id)
+        .fetch_optional(conn)
+        .await?;
+        Ok(own.is_some())
+    }
+
     /// Whether an attempt may start.
     fn is_waiting(&self) -> bool {
         let waiting = if self.is_code {
@@ -297,6 +308,11 @@ impl Delivery {
         lock_addresses(conn, to.as_ref().ok().map(|(_, canonical)| canonical)).await?;
         // Before the time left is read, so that no delay after that adds to it.
         let read_at = since.elapsed();
+        // A cancel can hold a whole group for a while. Waiting for it here would keep a
+        // code to this person waiting too.
+        if seen.group_id.is_some() && !seen.is_free(conn).await? {
+            return Ok(Looked::Done(None));
+        }
         let Some(message) = seen.lock(conn).await? else {
             return Ok(Looked::Again);
         };

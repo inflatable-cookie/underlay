@@ -558,6 +558,9 @@ async fn a_campaign_lets_a_receipt_go_first_and_slows_down_when_asked() {
     for (answers, sent) in [
         (vec![busy(), busy(), fine(), busy(), busy()], 8),
         (vec![fine(), busy(), busy(), busy()], 4),
+        // Nor are messages lost to a provider that gives no clear answer.
+        (vec![unknown(), unknown(), fine(), unknown()], 8),
+        (vec![unknown(), busy(), unknown()], 3),
     ] {
         clear(&bench).await;
         queue(&bench, &who).await;
@@ -565,6 +568,20 @@ async fn a_campaign_lets_a_receipt_go_first_and_slows_down_when_asked() {
         bench.delivery.send_group(GROUP, Uuid::nil()).await.unwrap();
         assert_eq!(bench.provider.sent(), sent);
     }
+
+    // It is also left alone if something urgent ended the slice.
+    clear(&bench).await;
+    queue(&bench, &who).await;
+    committed!(bench, |conn| bench.delivery.queue(conn, &receipt("u"))).unwrap();
+    bench
+        .run("DELETE FROM platform.job WHERE job_type = 'delivery.group'")
+        .await;
+    bench.provider.will([busy()]);
+    bench.delivery.send_group(GROUP, Uuid::nil()).await.unwrap();
+    assert_eq!(bench.provider.sent(), 1);
+    let later = "platform.job WHERE job_type = 'delivery.group'
+        AND scheduled_for > clock_timestamp() + interval '20 seconds'";
+    assert_eq!(bench.count(later).await, 1);
 
     // A broken newsletter sender stops no receipt, and gets one test a minute.
     clear(&bench).await;
@@ -768,7 +785,12 @@ async fn a_part_that_waits_and_a_large_release_keep_no_code_waiting() {
     });
     let waits = "pg_stat_activity WHERE datname = current_database()
         AND wait_event_type = 'Lock'";
+    let started = Instant::now();
     while bench.count(waits).await == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "it never waited"
+        );
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let started = Instant::now();
@@ -777,6 +799,17 @@ async fn a_part_that_waits_and_a_large_release_keep_no_code_waiting() {
     assert!(started.elapsed() < quick, "{:?}", started.elapsed());
     first.commit().await.unwrap();
     assert_eq!(second.await.unwrap().unwrap().queued, 1);
+
+    // A cancel that is not committed yet holds every message, and nobody's locks.
+    let sent = bench.provider.sent();
+    let mut tx = bench.pool().begin().await.unwrap();
+    let ended = bench.delivery.cancel_group(&mut tx, GROUP).await;
+    assert_eq!(ended.unwrap(), 2);
+    let started = Instant::now();
+    bench.delivery.send_group(GROUP, Uuid::nil()).await.unwrap();
+    assert!(started.elapsed() < quick, "{:?}", started.elapsed());
+    assert_eq!(bench.provider.sent(), sent);
+    tx.rollback().await.unwrap();
 
     // A restore, with more waiting than one call ends.
     bench

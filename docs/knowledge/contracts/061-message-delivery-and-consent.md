@@ -452,7 +452,8 @@ each other for good. Take locks in this order, and skip what a call does not nee
   spellings of a domain share one lock, and it does not change with the key. Every comparison
   of two addresses uses that form too.
 - Row locks are `FOR NO KEY UPDATE`, so adding a row that points at a locked one does not
-  wait. Clean-up and the sweep skip locked rows.
+  wait. Clean-up and the sweep skip locked rows. So does a group's job, so a long cancel
+  does not leave it holding a person.
 - **Look, lock, look again.** A call reads without a lock to learn whose locks it needs.
   After taking them it reads everything it decides on again. If the person or address has
   changed, it starts again.
@@ -671,8 +672,9 @@ message ID. A group has one lower-priority job. It works through due messages fo
 seconds, stops early if a single message's job is waiting, and then queues its successor.
 A large campaign therefore cannot hold up a receipt. Codes use no job at all.
 
-A group's job also stops when the provider names a wait or a rate limit, or says
-`try_later` three times in a row. Once or twice may be one full mailbox. Its successor waits
+A group's job also stops when the provider names a wait or a rate limit, or when three
+answers in a row are `try_later` or `unknown`. One or two may be a single mailbox. An
+`unknown` is final, so without this a provider in trouble would use up the whole group. Its successor waits
 as long as the provider asked, or 30 seconds, and never more than a minute. If nothing it tried
 could be sent, it queues no successor. The sweep makes a job for any group that has a due
 message and no job, so a lost one costs about a minute. If its worker died in the middle, it
@@ -1016,7 +1018,7 @@ still accepted.
 ends every message of that kind in `queued` or `sending` as `unknown` with reason
 `restored`, because it may have gone out already. That includes messages queued during the
 hold, so keep it short. One call ends at most 200, and the product commits and calls again
-until it says `finished`. Only the last call takes the exclusive [key lock](#locks), so that
+until it says `finished`. Only a call that finds no more than that takes the exclusive [key lock](#locks), so that
 no `queue` is half-way through, and sets the marker. Until then that kind stays held. So a
 large campaign's release does not keep codes waiting. From then on `queue` refuses anything of that kind that happened before the marker's `set_at`
 with `expired`, so replayed events cannot send again either. At restore number 0 nothing

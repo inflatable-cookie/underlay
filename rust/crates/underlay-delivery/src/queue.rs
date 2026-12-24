@@ -244,7 +244,7 @@ pub(crate) async fn erasures_of(
     })
 }
 
-/// Find and lock the message with this key, stored under any hash key.
+/// Find the message with this key, stored under any hash key.
 pub(crate) async fn find(
     conn: &mut PgConnection,
     keys: &LiveKeys<'_>,
@@ -254,7 +254,7 @@ pub(crate) async fn find(
     Ok(sqlx::query_scalar(
         "SELECT id FROM delivery.message
          WHERE (dedupe_key_id, dedupe_hash) IN (SELECT * FROM unnest($1::text[], $2::bytea[]))
-         ORDER BY id LIMIT 1 FOR NO KEY UPDATE",
+         ORDER BY id LIMIT 1",
     )
     .bind(&lookup.keys)
     .bind(&lookup.hashes)

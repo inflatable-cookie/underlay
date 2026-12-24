@@ -32,9 +32,9 @@ const SLICE_ROWS: i64 = 100;
 /// How long a group waits after `try_later`, unless the provider says.
 const SLOW_DOWN: Duration = Duration::from_secs(30);
 const LONGEST_SLOW_DOWN: Duration = Duration::from_secs(60);
-/// One mailbox can answer `try_later` for itself alone. This many in a row is the
-/// provider.
-const BUSY_IN_A_ROW: u32 = 3;
+/// One mailbox can make the provider say `try_later`, or give no clear answer. This many
+/// in a row is the provider.
+const TROUBLE_IN_A_ROW: u32 = 3;
 
 /// An optional email to queue as part of a group. A service message is another type,
 /// and does not fit:
@@ -372,7 +372,7 @@ impl Delivery {
         .await?;
         let mut tried = Vec::new();
         let mut wait = Duration::ZERO;
-        let mut busy = 0;
+        let mut trouble = 0;
         for id in due {
             // The first always gets its turn, or a busy queue would stop the group.
             let over = !tried.is_empty()
@@ -386,24 +386,31 @@ impl Delivery {
                     reason,
                     wait: asked,
                 })) => {
-                    busy += 1;
-                    if asked.is_some()
-                        || reason == OutcomeReason::RateLimited
-                        || busy == BUSY_IN_A_ROW
-                    {
+                    trouble += 1;
+                    if asked.is_some() || reason == OutcomeReason::RateLimited {
                         wait = asked.unwrap_or(SLOW_DOWN).min(LONGEST_SLOW_DOWN);
                         break;
                     }
                 }
+                // Each of these is lost for good, so a provider in trouble must not get
+                // the whole group.
+                Ok(Some(DeliveryOutcome::Unknown { .. })) => trouble += 1,
                 // The sweep sends one message a minute to test a paused stream.
                 Ok(Some(DeliveryOutcome::NotReady { .. })) => return Ok(()),
                 Ok(None) if self.optional_is_paused().await? => return Ok(()),
-                Ok(_) => busy = 0,
+                Ok(_) => trouble = 0,
                 Err(error) => {
                     // It stays queued. One message must not keep the others back.
                     tracing::warn!(message_id = %id, %error, "a message was not sent");
                 }
             }
+            if trouble == TROUBLE_IN_A_ROW {
+                break;
+            }
+        }
+        // Also when something urgent ended this early, or the count would start again.
+        if trouble > 0 && wait.is_zero() {
+            wait = SLOW_DOWN;
         }
         // If none of them moved, another process may do better. The sweep asks again in
         // a minute.

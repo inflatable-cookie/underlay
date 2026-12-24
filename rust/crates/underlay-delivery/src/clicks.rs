@@ -65,8 +65,9 @@ impl ClickSettings {
         })
     }
 
-    /// Links signed with this earlier secret keep working. Leave it out once they have
-    /// all ended.
+    /// Also accept links signed with this other secret. To change the secret, give every
+    /// process the new one here first. Then sign with it, and keep the earlier one here
+    /// until its links have ended.
     pub fn also_reading(mut self, older: impl Into<Vec<u8>>) -> Self {
         self.older.push(HmacSecret::new(older));
         self
