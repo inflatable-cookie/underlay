@@ -2,6 +2,7 @@
 
 Status: decided 2026-12-22. Steps 1 to 5 of the [build steps](#build-steps) are built:
 service mail, consent, unsubscribing, campaigns, automations and in-app messages.
+[Review B](#review-b-done) is done, so step 6 may start.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -88,8 +89,9 @@ In the tables below:
   foreign key has one too, so clean-up can follow it.
 
 The tables, checks and triggers are in
-[0001](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql) and
-[0002](../../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql).
+[0001](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
+[0002](../../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql) and
+[0003](../../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql).
 `check_schema` compares a database with them at start-up and names what is missing. It
 allows extras, so an older build runs against a newer schema.
 
@@ -292,7 +294,8 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 | `hard_bounce` | `all` | Support, with a reason |
 | `complaint` | `optional` | Support, with a reason |
 | `operator_block` | `all` or `optional` | Support, with a reason |
-| `unsubscribed` | `purpose:<key>` or `optional` | Its owner agreeing again. Support, with a reason, if it names nobody and the person has proved the address since. See [Coming back](#coming-back) |
+| `unsubscribed` | `purpose:<key>` | Its owner agreeing to that purpose again. Support, with a reason, if it names nobody and the person has proved the address since. See [Coming back](#coming-back) |
+| `unsubscribed` | `optional` | Its owner, by [lifting it](#lifting-a-stop-on-everything). Agreeing to a purpose does not. Support, as above, only if it names nobody |
 
 - **Bounces, complaints and operator blocks are facts about an address.** One live row
   each: unique on `(address_key_id, address_hash, scope, reason)` where live and not
@@ -305,6 +308,8 @@ Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 - **"Already stopped" means that owner's own stop.** Someone else's stop, a bounce or a
   complaint does not count. Asking again moves `stopped_at` forward.
 - Contacts sharing one address cannot be told apart, so they share one stop.
+- **A person's own stop follows them.** It holds back their optional mail at any address, not
+  only where it was made. Anyone else at that address is stopped by it too, but only there.
 
 Released rows stay as history until an erasure covers them.
 
@@ -325,7 +330,7 @@ them and agreeing.
 | `person_id` | `UUID` | Yes | Null for a contact |
 | `address`, hash pair | `TEXT` | Yes | The address it was about |
 | `address_proved_at` | time | Yes | When the person last proved that address |
-| `purpose` | `TEXT` | No | Foreign key |
+| `purpose` | `TEXT` | Yes | Foreign key. Null only when they [lifted a stop on everything](#lifting-a-stop-on-everything), which is a yes to no purpose |
 | `decision` | `TEXT` | No | `CHECK`: `granted`, `withdrawn` |
 | `wording_key`, `wording_version`, `locale` | | Yes | Foreign key to the wording. `CHECK`: all or none |
 | `decided_at`, `recorded_at` | time | No | They differ only for an import |
@@ -344,6 +349,7 @@ where `person_id` is null.
 | --- | --- |
 | Not forgotten: `person_id` or `address` | An answer from nobody |
 | `granted` has wording, unless imported | Consent to unknown words |
+| No `purpose`: `granted`, no `actor`, not imported | A lift by support, or from another system |
 | `granted` without a person has `address_proved_at`, unless imported or forgotten | [Consent for someone else's address](#consent-change) |
 | A hash pair, unless an imported `granted` | A withdrawal that could not become a stop |
 | Forgotten: `erasure_id` and `keep_until`, and no `person_id`, `address`, `actor`, `evidence` or `import_key` | A half-cleared row |
@@ -467,7 +473,7 @@ each other for good. Take locks in this order, and skip what a call does not nee
 - **Who takes them.** Everything that queues, checks, records a result or an event, or
   changes consent, stops or an erasure takes the person lock if there is a person, and the
   address lock for each address it uses. That includes the addresses on a person's own
-  live stops when they agree, and on their consent records when an erasure starts. Both
+  live stops when they agree or lift a stop, and on their consent records when an erasure starts. Both
   are read once the person lock is held, and cannot change under it.
 - **The exception.** A stop added by hash alone has no address to lock, so it takes none.
   It may repeat one stored under another key. Agreeing, releasing and rehashing handle
@@ -775,8 +781,8 @@ transaction:
 | 3 | Not part of an [erasure](#while-a-kind-is-held); group not cancelled | `cancelled` |
 | 4 | Not past `expires_at` | `expired` |
 | 5 | The product's answer, and the purpose still has the message's kind. Optional only: the purpose, under its newest name, is not retired and still names the channel | `skipped`, with the reason. `purpose_off` for the last |
-| 6 | Suppression for this address, kind and purpose, except one [passed over](#coming-back). In the app, [the person's own stops](#campaigns-automations-and-in-app-messages) | `skipped: suppressed` |
-| 7 | Optional only: consent | `skipped: no_consent` or `unsubscribed` |
+| 6 | A stop on this address, for this kind and purpose, except one [passed over](#coming-back). Optional only: a stop the person made themselves, at any address. In the app only the second counts | `skipped: suppressed` |
+| 7 | Optional only: consent, and after a stop on everything, [a yes from since then](#lifting-a-stop-on-everything) | `skipped: no_consent` or `unsubscribed` |
 | 8 | Optional only: [quiet hours](#quiet-hours-and-throttles), in the recipient's time zone | Stays `queued` with a later `not_before`. `expired` if that is too late |
 | 9 | Optional only: throttle. A claim held by this same message passes | `skipped: throttled`, or the throttle is reserved |
 
@@ -943,7 +949,7 @@ hash.
 | | |
 | --- | --- |
 | Repeats | Judged by the current answer and stop, not by `first_used_at`. If the person has agreed since, it withdraws again. If they are already stopped, it adds another `withdrawn` record and moves `stopped_at` forward, so that a yes from between them, imported later, does not count |
-| Refusals | `token_unknown` (404), `token_expired` (410, with a way to manage preferences) |
+| Refusals | `token_unknown` (404), `token_expired` (410, with a way to manage preferences), `not_optional` (410: these are service messages now and cannot be stopped here). `GET` answers the last one too. The page never says that it unsubscribed them, and nothing asks a mail provider to try again |
 | Crash | All or nothing. The person or mail client can press again |
 | Limits | By IP, count only failed tokens, since mail providers send many good ones from one. Each good request adds a record, so the product may also limit repeats of one token, generously |
 
@@ -957,7 +963,7 @@ Tokens last two years by default and at least one.
 | States | No record, `granted`, `withdrawn` |
 | Refusals | `purpose_unknown`, `wording_out_of_date` (409, show the new text), `not_optional`, `person_erased`, `address_not_proved` |
 | Same answer again | Agreeing to new wording, or with a newer proof, adds a row. An exact repeat adds nothing. A withdrawal always adds a row |
-| Agreeing | Lifts the owner's own `unsubscribed` stops for that purpose, at every address. Never one on `optional`, a bounce, a complaint or an operator block |
+| Agreeing | Lifts the owner's own `unsubscribed` stops for that purpose, at every address. Never one on `optional`, a bounce, a complaint or an operator block. The answer says if a stop on all optional mail is still in force, and whether it is their own, so that the page can offer to [lift it](#lifting-a-stop-on-everything) |
 | Withdrawing | Always works, whatever the wording version. A version that is not known is left out of the record. Adds the owner's own stop at that address. During an erasure it adds only the stop, by hash |
 | Crash | All or nothing |
 
@@ -976,11 +982,35 @@ them up and undo their stop.
   [coming back](#coming-back). A time later than the database's now is recorded as now, or
   a fast clock would make it newer than a later stop.
 - **A public form** gives the same reply whether the address is new, agreed, stopped or
-  deleted. Agreeing gives the same reply whether or not a stop exists.
+  deleted. Agreeing gives the same reply whether or not a stop exists. What Underlay says about
+  a stop is only for someone who has proved the address.
 
 Each optional purpose has one rule, chosen by the product: `needs_consent`, or
 `allowed_until_stopped` for a purpose the law lets it send without asking. For the
 second, no record means yes and `withdrawn` means no.
+
+#### Lifting a stop on everything
+
+`lift_own_stop` is how somebody who turned everything optional off allows it again.
+
+- **What it lifts:** all of that person's own `unsubscribed` stops on `optional`, in one go,
+  whichever address they were made at. For a contact, the one made at the address they have
+  proved, by a link, a preference page or a provider's event.
+- **What it never lifts:** a bounce, a complaint, an operator block, a stop with no owner that
+  support or an import added, one in an erasure, or anyone else's. If one still stops optional
+  mail, the answer says so. Nor does it lift the provider's own block.
+- **Who may:** only they, by a clear action, with the same proof as agreeing. The product never
+  calls it for support.
+- **It starts nothing.** Each purpose needs a yes from after the stop, even one that is
+  `allowed_until_stopped`. An older yes stays in the history and does not count again. A yes
+  given while the stop was in force counts once it is lifted.
+- **The record** is a consent row with no purpose: when, where, how and the words shown. The
+  purpose list names those words with `lifting_with`. It is exported and deleted like any
+  other. If there was nothing to lift, none is added.
+- **Meeting a new stop.** The call notes which stops are there before it waits for a lock, and
+  lifts only those that are unchanged once it has it. So one made meanwhile stays.
+- **An import** of an older stop on everything is covered by a later lift, at any address. A yes
+  from before that stop does not count either.
 
 **Imports.** `import_choice` records a choice from an older system, in the product's own
 transaction. It keeps the original time, place, action and wording, and is marked `imported`.
@@ -1030,9 +1060,10 @@ a number of people. It falls when someone is deleted.
   one still needs the person's consent answer for its purpose. The message is visible when
   its check commits, its text is rendered when read, and marking it read twice does
   nothing. It is not part of a group. `until` ends the wait to be shown, not the showing.
-- **The person's own stops** count in the app at whichever address they were made, because
-  they said no themselves. One for a single purpose ends when they agree to it again. One
-  that covers everything optional stays until it is lifted. A bounce, a complaint about
+- **The person's own stops** count in the app by the same rule as for email: at whichever
+  address they were made, because they said no themselves. One for a single purpose ends when
+  they agree to it again. One that covers everything optional stays until [they lift
+  it](#lifting-a-stop-on-everything). A bounce, a complaint about
   other mail or somebody else's stop does not count.
 - **Reading.** `in_app` lists one person's newest 100, and `mark_read` changes only their own.
   Neither shows a message in an erasure. The product passes the person who is signed in.
@@ -1147,6 +1178,7 @@ has been restored, so there is no such limit. Staff can send a new message with 
 - Unsubscribes through our own links and preference pages, consent given or withdrawn,
   and staff blocks and lifts
 - Complaints and bounces the provider does not list
+- Whose a recovered unsubscribe was. It stops the address and does not follow the person
 - Which messages were sent, and which provider events were seen
 - Throttles used since the backup by messages that are not in it. A replayed event is still
   refused, but a new event for the same "once ever" could send again. A product that cannot
@@ -1280,9 +1312,15 @@ impl Delivery {
         wording: &Wording) -> DeliveryResult<()>;
     pub async fn current_wording(&self, conn: &mut PgConnection, purpose: &str,
         locale: &str) -> DeliveryResult<Option<Wording>>;
-    /// `ConsentChange` carries an optional `AddressProof`. Returns the stops lifted.
+    /// `ConsentChange` carries an optional `AddressProof`. Returns the stops lifted, and
+    /// whether all optional mail is still stopped, by them or by something else.
     pub async fn record_consent(&self, conn: &mut PgConnection,
         change: &ConsentChange) -> DeliveryResult<Released>;
+    /// Only for the person themselves. Lifts their own stops on everything.
+    pub async fn lift_own_stop(&self, conn: &mut PgConnection, lift: &StopLift)
+        -> DeliveryResult<Released>;
+    pub async fn current_lift_wording(&self, conn: &mut PgConnection, locale: &str)
+        -> DeliveryResult<Option<Wording>>;
     /// A choice from an older system. Says whether it was new.
     pub async fn import_choice(&self, conn: &mut PgConnection, old: &OldChoice)
         -> DeliveryResult<bool>;
@@ -1570,7 +1608,7 @@ Notes:
   checks each purpose's channels first. A build from before this step knows no limits, so
   none may run while automations are queued. Throttle claims keep “once ever” true. Event
   matching and automation settings stay in the product, with its checks behind `check`.
-- **Step 6** needs [Review B](#security-and-privacy-review) closed.
+- **Step 6** needed [Review B](#review-b-done) closed. It is.
 - The product with the fewest kinds of message adopts each step first.
 
 Steps 2 and 4 carry the most risk: codes let people in, and a campaign mistake
@@ -1684,6 +1722,10 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 - purposes: renamed, loosened, dropped and retired, with stops in place, and an older build
   put back
 - a stop with an unknown scope or reason
+- a stop on everything after an address change, by email and in the app; lifting it beside every
+  other kind of stop; old and new answers after the lift; a lift against a new stop, at the same
+  address and another; and an older stop imported after it
+- a link for a purpose that has become service mail
 - a forged event from another SNS topic, and a subscription confirmation for one
 - a provider holding a code because of its own list adds no stop
 - an unmatched unsubscribe, and a subscription change for each reason
@@ -1706,6 +1748,8 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 | --- | --- |
 | Signing up someone else's address, or undoing their stop | [Proof of the address](#consent-change) |
 | Losing one person's stop at a shared inbox | [An owner for each stop](#suppression-deliverysuppression) |
+| Mailing someone who refused everything, at a new address | [Their own stop follows them](#suppression-deliverysuppression) |
+| Lifting someone's stop for them, or restarting old mail with it | [Only they lift it, and it starts nothing](#lifting-a-stop-on-everything) |
 | Old stops turned off by a lost or changed key | [Start-up and per-call key checks](#keys-deliveryhash_key) |
 | Reading who was mailed from "forgotten" rows | Keyed hashes for the dedupe key, event key and content |
 | An imported choice or stop overriding newer history | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and release times |
@@ -1754,3 +1798,35 @@ erasure and export code.
 
 Out of scope: the providers themselves, the hosting platform and the later privacy
 design.
+
+### Review B: done
+
+Done on 2026-12-24, by a reviewer who wrote none of steps 1 to 5. Each item was tried on real
+Postgres with the scripted provider, with two workers and a real backup and restore. No serious
+finding is open.
+
+**Fixed:**
+
+- A worker killed in the middle of a job left it `running` for good. A killed sweep stopped every
+  later one, a receipt waited until it expired, and a paused stream stayed paused. See [When a
+  worker is killed](#when-a-worker-is-killed).
+- Someone who refused all optional mail was mailed again after they changed address. Their stop
+  now follows them.
+- Nobody could lift that stop. Now [only they can](#lifting-a-stop-on-everything).
+- After an erasure that gave no time, a deleted contact's address stayed on their entry in a
+  campaign's list, and was still returned.
+- An unsubscribe link for a purpose that had become service mail answered 503, which asks a mail
+  provider to try again. It now answers 410.
+
+**Accepted:**
+
+- `queue_group` given one person twice, first with an address that cannot be used, counts them as
+  unusable. They get nothing.
+- A code that an event settles between two tries reports `NotSent`, though it may have arrived.
+- An erasure keeps the deleted person's ID until step 6 clears it.
+- An erasure that gives no time does not stop a contact's message that is already `queued`. The
+  product's `check` does.
+
+**Left to the product:** who may release a stop, run an export or start a campaign, with an audit
+row for each; whether each purpose is service or optional, its rule and its channels; and the words
+people are shown.

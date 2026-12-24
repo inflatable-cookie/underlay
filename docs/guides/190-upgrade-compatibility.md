@@ -37,9 +37,10 @@ work on Nightfire 1.0.
 ## Adopting message delivery
 
 Start with an empty database. Copy
-[`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql)
-and
+[`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql)
+and
+[`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original `0001`
 was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -105,12 +106,22 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
 7. Serve the link's address without sign-in, cookies, CSRF check or redirect. `GET` calls
    `read_unsubscribe_link` and shows a button. The button and mail providers `POST`
    `List-Unsubscribe=One-Click`, which `one_click` (feature `axum`) checks. The page must not
-   submit itself. Send `Referrer-Policy: no-referrer`, keep tokens out of logs, and limit by
+   submit itself. If either call answers `NotOptional`, say that these are service messages now
+   and cannot be stopped here, and not that anything was turned off.
+   Send `Referrer-Policy: no-referrer`, keep tokens out of logs, and limit by
    IP only requests that get a 404. You may also limit repeats of one link, generously.
 8. On deletion, `start_erasure` turns withdrawals here into stops, so stop doing that
    yourself. A contact's own yes is deleted only if the address is given with its time.
    Without one it stays and still allows mail. The export's `others` flag shows staff that
    such rows exist.
+9. A stop on everything (`Stop::unsubscribed_from_all`) follows the person to any address, and
+   only they can lift it. Name the words with `PurposeList::lifting_with` and publish them. When
+   `record_consent` returns `OptionalMail::StoppedByThem` in `optional`, show
+   `current_lift_wording` and a button, and call `lift_own_stop` when they press it. Call it only
+   for whoever is signed in, or for a contact with a fresh proof, and never for support. It starts
+   nothing: ask again for each purpose, because an older yes no longer counts.
+   `OptionalMail::Stopped` means that something else stops their mail, which support can look at.
+   Show neither on a public form. In `ConsentEntry`, `purpose` is now `None` for a lift.
 
 **Choices from an older system.** Call `import_choice` for each, newest first for each person,
 with its own date and a key that never changes. Use a different key for each purpose. Leave out what is not known. A withdrawal
