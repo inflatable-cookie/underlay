@@ -13,13 +13,13 @@ use underlay_core::{RawUuid, Uuid};
 use super::action_proofs::Action;
 use super::factor_setup::{FactorAdded, Grounds, NewFactor};
 use super::live::Enrolled;
-use super::mailer::{AccountMessage, MessageContent, SecretCode};
+use super::mailer::{NoticeContent, SecretCode};
 use super::product::AccountProduct;
 use super::refusal::{refused, with_retry, Stop};
 use super::removed::move_authenticator;
 use super::second_step::{invalid, Kept, NewChallenge, Owner, Waiting};
 use super::security::{change_security, SessionEffect};
-use super::service::{AccountTx, Accounts};
+use super::service::{AccountTx, Accounts, LockedAccount};
 use super::types::{
     AccountChange, AccountEvent, Caller, FlowError, Method, Purpose, SecondFactor, SignInPolicy,
 };
@@ -331,25 +331,21 @@ impl<P: AccountProduct> Accounts<P> {
         session: Uuid,
         proof: Uuid,
     ) -> Result<(), FlowError> {
-        // Before anything is committed: without a mailer the person would not be told.
-        self.parts()?;
-        let address = with_retry!(self.try_remove(caller, account, session, proof))?;
-        self.tell_of_removal(account, address, Method::Authenticator)
+        with_retry!(self.try_remove(caller, account, session, proof))
     }
 
-    /// Where to send the message, or `None` if there was nothing to remove.
     async fn try_remove(
         &self,
         caller: &Caller,
         account: Uuid,
         session: Uuid,
         proof: Uuid,
-    ) -> Result<Option<String>, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let locked = self.lock_with_session(&mut tx, account, session).await?;
         let mut enrolled = Enrolled::read(&mut tx, account).await?;
         if !enrolled.authenticator {
-            return Ok(None);
+            return Ok(());
         }
         let action = Action {
             account,
@@ -367,51 +363,36 @@ impl<P: AccountProduct> Accounts<P> {
         let effect = SessionEffect::Lower {
             except: keeps_raise(&policy, &enrolled).then_some(session),
         };
-        self.removed(tx, caller, account, effect, Method::Authenticator)
-            .await?;
-        Ok(Some(locked.address))
+        self.removed(tx, caller, &locked, effect, Method::Authenticator)
+            .await
     }
 
     /// Finish removing a method: put what was proved so far out of date, tell the product
-    /// and commit.
+    /// and the person, and commit.
     pub(super) async fn removed(
         &self,
         mut tx: AccountTx,
         caller: &Caller,
-        account: Uuid,
+        locked: &LockedAccount,
         effect: SessionEffect<'_>,
         method: Method,
     ) -> Result<(), Stop> {
-        change_security(&mut tx, account, effect)
+        change_security(&mut tx, locked.id, effect)
             .await?
             .ok_or(AuthError::SessionRevoked)?;
         let event = AccountEvent {
             caller: caller.clone(),
-            account,
+            account: locked.id,
             change: AccountChange::MethodRemoved(method),
         };
         self.product
             .changed(&mut tx, &event)
             .await
             .map_err(FlowError::Unavailable)?;
+        let content = NoticeContent::MethodRemoved { method };
+        self.save_notice(&mut tx, locked.id, &locked.address, content)
+            .await?;
         tx.commit().await
-    }
-
-    /// Nothing if there is no address, because nothing was removed.
-    pub(super) fn tell_of_removal(
-        &self,
-        account: Uuid,
-        address: Option<String>,
-        method: Method,
-    ) -> Result<(), FlowError> {
-        let Some(address) = address else {
-            return Ok(());
-        };
-        self.send_behind_the_reply(AccountMessage {
-            account: Some(account),
-            address,
-            content: MessageContent::MethodRemoved { method },
-        })
     }
 }
 

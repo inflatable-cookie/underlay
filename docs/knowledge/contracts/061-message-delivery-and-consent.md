@@ -439,7 +439,8 @@ each other for good. Take locks in this order, and skip what a call does not nee
 1. The product's account row, and anything else
    [contract 030](030-auth-and-session-systems.md) locks after it. Nothing here locks those.
    Then [contract 062's locks](062-payment-event-intake.md#locks), if payments are in the
-   same transaction.
+   same transaction. The account flows save their [notice](#account-notices) last for this
+   reason, and it is for one person at one address.
 2. The key lock, shared.
 3. A group's row.
 4. Person locks.
@@ -488,6 +489,10 @@ each other for good. Take locks in this order, and skip what a call does not nee
   transaction and comes last in it. An erasure that meets it waits that long. So does the
   hand-over of any other group. Either answers `busy` if that takes over 5 seconds, and
   nothing is saved, so the product runs it again.
+- **"Address taken".** This one [notice](#account-notices) takes the list lock in place of the
+  person and address locks. Whoever asked is waiting, and must not see that its owner is busy.
+  An erasure finds it, or is seen by it, as with a group's list. While an erasure or a group's
+  list holds that lock, an address change waits, whether the address is taken or not.
 - **Queueing a list** in parts locks only the rows it moves, and skips any that are locked.
   An erasure or a cancel finds an entry whether it is `listed` or `queued`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
@@ -614,7 +619,8 @@ contact cannot be told from one who came back, so a message queued for that addr
 after the start is treated as new. The product may have decided on it from data read
 before the deletion. For a contact's message queued after the start, the product's own `check` is
 therefore the guarantee.
-For a group's list, [the list lock](#locks) does the same for everyone in it at once.
+For a group's list, [the list lock](#locks) does the same for everyone in it at once, and
+for an "address taken" notice too.
 
 ### Receipt
 
@@ -749,13 +755,6 @@ never becomes `queued` and has no job:
 A code with no stream to send on, which no current stream setup gives, is `failed` at once
 with the reason `no_stream`, and is never left `sending` until it ends.
 
-The notices of
-[contract 030](030-auth-and-session-systems.md#the-seam) go this way too, through
-`CodeMailer`: a row with `is_code` set and nothing stored, ending
-ten minutes after it is made, by the database's clock. A notice has no code, but stays in memory like one, and has the
-same checks, outcomes and sweep. After a crash it is gone and nothing sends it again; the
-sweep closes the row.
-
 After a crash the code is gone and the person asks for another. The sweep only closes
 the row: `unknown` if an attempt was left open past its lease, otherwise `failed` once
 `ends_at` has passed. It never sends.
@@ -769,6 +768,33 @@ erasure then find it even when it goes to an address they are changing to. An `e
 `google_confirm` or `contact_confirm` code names nobody, because
 [contract 030](030-auth-and-session-systems.md#flow-one-time-codes) stores no account with
 it. It is found by its address.
+
+#### Account notices
+
+The notices of [contract 030](030-auth-and-session-systems.md#the-seam) are queued, not sent
+from memory. `CodeMailer` calls `queue` in the transaction of the change, so each has the
+retries, stops, restore hold, pause and sweep of other service mail.
+
+- **What is stored.** The template `account_notice`, version `1`. Its inputs are the kind,
+  the methods it names or how many recovery codes are left, and when it happened. There is no
+  code, and nothing about who asked. `SavedNotice::read` turns it back, for the product's
+  `has_template` and `render`. `CodeMailer::new` refuses a product that does not know it.
+- **Whose it is.** The account it is about, so their export and erasure cover it. "Address
+  taken" belongs to the account that has the address, not to the one that asked.
+- **Where it goes.** The address is fixed when it is saved, and is not looked up again.
+- **How long it lasts.** Three days from the change, by the database's clock. That outlasts a
+  paused stream or stopped workers over a weekend, and the owner can still act on it. Later
+  it would only confuse. A provider that is down gets the
+  [usual tries](#send-and-retry), over about 36 minutes.
+- **Once.** Each has a new dedupe key. A change that is tried again was rolled back with its
+  first notice. An `unknown` outcome is not sent again, as with any message.
+- **When it cannot be saved** the change is undone. That includes an address mail cannot go
+  to, which only an account made by older code can have. The product
+  [corrects it](../../guides/190-upgrade-compatibility.md#unreleased-account-notices-are-saved).
+  The one exception is "address taken", which is left out if the owner is being deleted, so
+  that the asker sees no difference.
+- **After a restore** it waits like other service mail, and a release closes what was saved
+  before it.
 
 ### Check
 
@@ -1597,7 +1623,8 @@ Notes:
   also turns withdrawals into stops. Before that, the product adds them with `suppress`,
   naming the erasure.
 - **Step 2 and contract 030.** `CodeMailer`, behind the `accounts` feature, gives its
-  account flows an `AccountMailer` that calls `send_code` for codes and account notices.
+  account flows an `AccountMailer` that calls `send_code` for codes and `queue` for account
+  notices.
 - **Step 2, campaigns.** Until step 4 they keep their own sender but use the shared
   suppression. Their messages have no row here, so the product keeps matching their
   provider events itself and calls `suppress`. A product with choices in an older
@@ -1765,7 +1792,7 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 | An imported choice or stop overriding newer history | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and release times |
 | Renaming or loosening a purpose to restart mail | [The stored purpose list](#purposes-deliverypurpose) |
 | Sending the rest of a cancelled campaign | [The stored group](#campaigns-automations-and-in-app-messages) |
-| Mailing, or keeping, someone who is deleted while a campaign's list is saved | [The list lock](#locks) |
+| Mailing, or keeping, someone who is deleted while a campaign's list, or an "address taken" notice, is saved | [The list lock](#locks) |
 | Deadlock, or a decision made on data read before a stop | [Locks](#locks) |
 | Content that adds recipients or changes stream | [One recipient, and no product headers](#adapters) |
 | A forged event blocking someone's codes | [Genuine events only](#adapters) |

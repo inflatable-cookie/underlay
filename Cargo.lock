@@ -5648,6 +5648,7 @@ dependencies = [
  "underlay-config",
  "underlay-core",
  "underlay-db",
+ "underlay-email",
  "underlay-testing",
  "url",
  "uuid",

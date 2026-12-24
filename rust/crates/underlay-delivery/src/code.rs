@@ -5,7 +5,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use underlay_email::{DeliveryOutcome, EmailAddress, EmailContent, MessageKind};
 use uuid::Uuid;
 
@@ -28,20 +28,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub struct CodeMessage {
     sent: Sent,
-    ends: Ends,
+    ends_at: DateTime<Utc>,
     content: EmailContent,
-}
-
-/// When a code or notice is no longer worth sending.
-#[derive(Clone, Copy)]
-pub(crate) enum Ends {
-    At(DateTime<Utc>),
-    /// This long after it is stored, by the database's clock. Ours may be wrong.
-    #[cfg_attr(
-        not(feature = "accounts"),
-        expect(dead_code, reason = "only account notices end this way")
-    )]
-    In(TimeDelta),
 }
 
 impl CodeMessage {
@@ -56,23 +44,13 @@ impl CodeMessage {
         content: EmailContent,
         ends_at: DateTime<Utc>,
     ) -> Self {
-        Self::ending(purpose, person, address, content, Ends::At(ends_at))
-    }
-
-    pub(crate) fn ending(
-        purpose: impl Into<String>,
-        person: Option<Uuid>,
-        address: EmailAddress,
-        content: EmailContent,
-        ends: Ends,
-    ) -> Self {
         let who = match person {
             Some(person) => Recipient::person(person, Some(address)),
             None => Recipient::contact(address),
         };
         Self {
             sent: Sent::new(purpose, who, Utc::now()),
-            ends,
+            ends_at,
             content,
         }
     }
@@ -111,7 +89,7 @@ impl Delivery {
     /// Nothing was sent. `Busy` means that another change to the same person or
     /// address did not finish in time.
     pub async fn send_code(&self, message: CodeMessage) -> DeliveryResult<CodeOutcome> {
-        let id = once_more!(self.add_code(&message.sent, message.ends))?;
+        let id = once_more!(self.add_code(&message.sent, message.ends_at))?;
         let mut waits = TRY_AGAIN.into_iter();
         loop {
             let again = waits.next();
@@ -145,7 +123,7 @@ impl Delivery {
         }
     }
 
-    async fn add_code(&self, sent: &Sent, ends: Ends) -> DeliveryResult<Uuid> {
+    async fn add_code(&self, sent: &Sent, expires_at: DateTime<Utc>) -> DeliveryResult<Uuid> {
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         let (channel, kind) = (Channel::Email, MessageKind::Service);
@@ -155,15 +133,6 @@ impl Delivery {
                 return Err(DeliveryError::PersonErased);
             }
         }
-        let expires_at = match ends {
-            Ends::At(at) => at,
-            Ends::In(time) => {
-                let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-                    .fetch_one(&mut *tx)
-                    .await?;
-                now + time
-            }
-        };
         let new = NewMessage {
             key: None,
             channel,

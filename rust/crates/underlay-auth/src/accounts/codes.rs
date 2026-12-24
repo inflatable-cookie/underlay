@@ -16,7 +16,9 @@ use underlay_core::{RawUuid, Uuid};
 use super::action_proofs::email_counts;
 use super::limits::Limits;
 use super::live::Enrolled;
-use super::mailer::{AccountMailer, AccountMessage, InHand, MailError, MessageContent, SecretCode};
+use super::mailer::{
+    AccountCode, AccountMailer, AccountNotice, InHand, MailError, NoticeContent, SecretCode,
+};
 use super::product::AccountProduct;
 use super::proofs::{fold_address, EmailedCode};
 use super::refusal::{refused, with_retry, Stop};
@@ -251,7 +253,7 @@ impl<P: AccountProduct> Accounts<P> {
         })
     }
 
-    /// Wait for messages that are being sent behind a reply. Call it at shutdown,
+    /// Wait for codes that are being sent behind a reply. Call it at shutdown,
     /// once no more requests arrive, with a time limit of your own.
     pub async fn finish_sending(&self) {
         if let Some(parts) = &self.codes {
@@ -283,10 +285,10 @@ impl<P: AccountProduct> Accounts<P> {
             return Err(refused("auth.bad_request", "purpose_has_its_own_method"));
         }
         check_target(purpose, target)?;
-        let (message, expires_at) = self
+        let code = self
             .account_code(caller, account, purpose, target, None)
             .await?;
-        self.send_now(message, expires_at).await
+        self.send_now(code).await
     }
 
     /// Send a code to an address the account may change to. It works only for the
@@ -301,7 +303,7 @@ impl<P: AccountProduct> Accounts<P> {
         account: Uuid,
         address: &str,
     ) -> Result<CodeSent, FlowError> {
-        let (message, expires_at) = self
+        let code = self
             .account_code(
                 caller,
                 account,
@@ -310,7 +312,7 @@ impl<P: AccountProduct> Accounts<P> {
                 Some(address),
             )
             .await?;
-        self.send_now(message, expires_at).await
+        self.send_now(code).await
     }
 
     /// Send another `login` code to someone whose password the product's own code
@@ -324,10 +326,10 @@ impl<P: AccountProduct> Accounts<P> {
     ///
     /// As for [`request_code`](Self::request_code), but never `NotSent`.
     pub async fn resend_login_code(&self, caller: &Caller, account: Uuid) -> Result<(), FlowError> {
-        let (message, _) = self
+        let code = self
             .account_code(caller, account, &Purpose::Login, None, None)
             .await?;
-        self.send_behind_the_reply(message)
+        self.send_behind_the_reply(code)
     }
 
     /// Send a reset code because support, or an invitation, asks for it.
@@ -345,10 +347,10 @@ impl<P: AccountProduct> Accounts<P> {
         caller: &Caller,
         account: Uuid,
     ) -> Result<CodeSent, FlowError> {
-        let (message, expires_at) = self
+        let code = self
             .account_code(caller, account, &Purpose::PasswordReset, None, None)
             .await?;
-        self.send_now(message, expires_at).await
+        self.send_now(code).await
     }
 
     /// Count the send, make the code and store it. What is left is to send it.
@@ -359,7 +361,7 @@ impl<P: AccountProduct> Accounts<P> {
         purpose: &Purpose,
         target: Option<&str>,
         new_address: Option<&str>,
-    ) -> Result<(AccountMessage, DateTime<Utc>), FlowError> {
+    ) -> Result<AccountCode, FlowError> {
         let parts = self.parts()?;
         self.count_account_send(account, purpose).await?;
         let (code, hash) = parts.new_code().await.map_err(FlowError::Unavailable)?;
@@ -379,17 +381,14 @@ impl<P: AccountProduct> Accounts<P> {
             purpose = purpose.as_str(),
             "made an emailed code"
         );
-        let message = AccountMessage {
+        Ok(AccountCode {
             account: Some(account),
             address,
-            content: MessageContent::Code {
-                purpose: purpose.clone(),
-                code,
-                expires_at,
-                attempt_id: (*purpose == Purpose::PasswordReset).then_some(id),
-            },
-        };
-        Ok((message, expires_at))
+            purpose: purpose.clone(),
+            code,
+            expires_at,
+            attempt_id: (*purpose == Purpose::PasswordReset).then_some(id),
+        })
     }
 
     /// Count a code for a known account, and commit it.
@@ -481,12 +480,9 @@ impl<P: AccountProduct> Accounts<P> {
         .await
     }
 
-    pub(super) async fn send_now(
-        &self,
-        message: AccountMessage,
-        expires_at: DateTime<Utc>,
-    ) -> Result<CodeSent, FlowError> {
-        let delivery = match self.parts()?.mailer.send(message).await {
+    pub(super) async fn send_now(&self, code: AccountCode) -> Result<CodeSent, FlowError> {
+        let expires_at = code.expires_at;
+        let delivery = match self.parts()?.mailer.send_code(code).await {
             Ok(()) => Delivery::Accepted,
             Err(MailError::Unknown) => Delivery::Unknown,
             Err(MailError::NotSent) => return Err(FlowError::NotSent),
@@ -497,14 +493,32 @@ impl<P: AccountProduct> Accounts<P> {
         })
     }
 
-    pub(super) fn send_behind_the_reply(&self, message: AccountMessage) -> Result<(), FlowError> {
+    pub(super) fn send_behind_the_reply(&self, code: AccountCode) -> Result<(), FlowError> {
         let parts = Arc::clone(self.parts()?);
         let held = parts.in_hand.hold();
         tokio::spawn(async move {
             let _held = held;
-            parts.send_and_log(message).await;
+            parts.send_and_log(code).await;
         });
         Ok(())
+    }
+
+    /// Save a notice with the change it reports. Do it last, just before the commit: the
+    /// mailer's locks come after every row that a flow locks, and hold up the person's mail.
+    pub(super) async fn save_notice(
+        &self,
+        conn: &mut PgConnection,
+        account: Uuid,
+        address: &str,
+        content: NoticeContent,
+    ) -> Result<(), FlowError> {
+        let notice = AccountNotice {
+            account,
+            address: address.to_string(),
+            content,
+        };
+        let saved = self.parts()?.mailer.save_notice(conn, &notice).await;
+        saved.map_err(FlowError::Unavailable)
     }
 
     /// Check a code for `login`, `email_verify` or `email_new_address`.
@@ -640,12 +654,11 @@ pub(super) async fn close_codes(
 }
 
 impl CodeParts {
-    /// For a public flow, where a failed send is nobody's to know but ours, and for a
-    /// notice about something already done.
-    pub(super) async fn send_and_log(&self, message: AccountMessage) {
-        let kind = message.content.kind().to_string();
-        if let Err(error) = self.mailer.send(message).await {
-            tracing::warn!(purpose = kind, %error, "a message was not known to be sent");
+    /// Where a failed send is nobody's to know but ours.
+    pub(super) async fn send_and_log(&self, code: AccountCode) {
+        let purpose = code.purpose.clone();
+        if let Err(error) = self.mailer.send_code(code).await {
+            tracing::warn!(purpose = purpose.as_str(), %error, "a code was not known to be sent");
         }
     }
 }

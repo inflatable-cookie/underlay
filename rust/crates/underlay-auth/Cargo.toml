@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = []
-accounts = ["session", "oauth", "password", "ratelimit-postgres", "totp", "dep:sqlx", "underlay-core/secret", "uuid/v4", "webauthn-danger-state"]
+accounts = ["session", "oauth", "password", "ratelimit-postgres", "totp", "dep:sqlx", "dep:underlay-email", "underlay-core/secret", "uuid/v4", "webauthn-danger-state"]
 axum = ["dep:axum"]
 config = ["dep:underlay-config"]
 hashing = ["dep:argon2", "dep:getrandom"]
@@ -57,6 +57,7 @@ tokio = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 underlay-config = { workspace = true, optional = true }
 underlay-db = { path = "../underlay-db", optional = true }
+underlay-email = { path = "../underlay-email", optional = true }
 url = { workspace = true, optional = true }
 webauthn-rs-proto = { version = "0.6.2", optional = true }
 webauthn-rs = { version = "0.6.2", features = ["conditional-ui"], optional = true }

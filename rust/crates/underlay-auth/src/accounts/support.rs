@@ -4,6 +4,9 @@
 //! reason and audit row commit with it. The product checks first who may do it. None of
 //! them returns a code, password or token, or starts a session.
 //!
+//! Two of them save a message for the person in that transaction, which holds up their
+//! other mail until the commit. Call those last, and see to one person in each transaction.
+//!
 //! [`open_factor_setup`](Accounts::open_factor_setup) and
 //! [`send_reset_code`](Accounts::send_reset_code) are the other two.
 
@@ -14,7 +17,7 @@ use super::address::can_be_an_address;
 use super::address_change::move_account;
 use super::codes::needs_transaction;
 use super::factor_setup::{enrolled_factors, EnrolledFactor};
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::NoticeContent;
 use super::product::AccountProduct;
 use super::proofs::fold_address;
 use super::refusal::{refused, Stop};
@@ -28,12 +31,6 @@ const TWO_FACTOR_RESET: &str = "two_factor_reset";
 const ADDRESS_CHANGED: &str = "address_changed_by_support";
 const ENDED_BY_SUPPORT: &str = "ended_by_support";
 
-/// A message about a change that is not committed yet. Commit, then give it to
-/// [`Accounts::send_notice`]. It holds no code.
-#[derive(Debug)]
-#[must_use = "commit, then give it to `Accounts::send_notice`"]
-pub struct Notice(AccountMessage);
-
 /// What [`Accounts::reset_two_factor`] did.
 #[derive(Debug)]
 pub struct TwoFactorReset {
@@ -42,8 +39,6 @@ pub struct TwoFactorReset {
     /// Passkeys that were found and stay.
     pub left: Vec<EnrolledFactor>,
     pub sessions_ended: Vec<Uuid>,
-    /// `None` if there was nothing to remove.
-    pub notice: Option<Notice>,
 }
 
 /// What [`Accounts::change_email`] did.
@@ -53,8 +48,6 @@ pub struct AddressMoved {
     pub old: String,
     pub new: String,
     pub sessions_ended: Vec<Uuid>,
-    /// For the old address.
-    pub notice: Notice,
 }
 
 /// Lock an account that support works on. One that is suspended can still be put right.
@@ -97,6 +90,7 @@ impl<P: AccountProduct> Accounts<P> {
 
     /// Remove the authenticator with its recovery codes, and every passkey too if
     /// `passkeys` says so. Every session ends, whether or not there was one to remove.
+    /// If there was, a message for the person is saved in this transaction.
     ///
     /// It closes the set-up window. If the person must add a second factor again, call
     /// [`open_factor_setup`](Self::open_factor_setup) after this in the same transaction.
@@ -111,8 +105,6 @@ impl<P: AccountProduct> Accounts<P> {
         account: Uuid,
         passkeys: bool,
     ) -> Result<TwoFactorReset, FlowError> {
-        // Before anything is committed: without a mailer the person would not be told.
-        self.parts()?;
         let locked = lock_for_support(conn, account).await?;
         Ok(self.reset_factors(conn, &locked, passkeys).await?)
     }
@@ -149,24 +141,23 @@ impl<P: AccountProduct> Accounts<P> {
         .execute(&mut *conn)
         .await?;
         let sessions_ended = end_all(conn, account, TWO_FACTOR_RESET).await?;
-        let notice = (!removed.is_empty()).then(|| {
-            let removed = removed.iter().map(|factor| factor.method).collect();
-            Notice(AccountMessage {
-                account: Some(account),
-                address: locked.address.clone(),
-                content: MessageContent::SecondFactorReset { removed },
-            })
-        });
+        if !removed.is_empty() {
+            let content = NoticeContent::SecondFactorReset {
+                removed: removed.iter().map(|factor| factor.method).collect(),
+            };
+            self.save_notice(conn, account, &locked.address, content)
+                .await?;
+        }
         Ok(TwoFactorReset {
             removed,
             left,
             sessions_ended,
-            notice,
         })
     }
 
     /// Move an account to another address. Every session ends, and the address is not
-    /// verified until the person proves it, which removes older passwords and links.
+    /// verified until the person proves it, which removes older passwords and links. A
+    /// message for the old address is saved in this transaction.
     ///
     /// It leaves the second factor on. If the person no longer has it, call
     /// [`reset_two_factor`](Self::reset_two_factor) as well.
@@ -182,7 +173,6 @@ impl<P: AccountProduct> Accounts<P> {
         account: Uuid,
         address: &str,
     ) -> Result<AddressMoved, FlowError> {
-        self.parts()?;
         let new = fold_address(address);
         if !can_be_an_address(&new) {
             return Err(refused("auth.bad_request", "not_an_address"));
@@ -193,15 +183,13 @@ impl<P: AccountProduct> Accounts<P> {
         }
         move_account(conn, &locked, &new, false).await?;
         let sessions_ended = end_all(conn, account, ADDRESS_CHANGED).await?;
+        let content = NoticeContent::AddressChanged;
+        self.save_notice(conn, account, &locked.address, content)
+            .await?;
         Ok(AddressMoved {
+            old: locked.address,
             new,
             sessions_ended,
-            notice: Notice(AccountMessage {
-                account: Some(account),
-                address: locked.address.clone(),
-                content: MessageContent::AddressChanged,
-            }),
-            old: locked.address,
         })
     }
 
@@ -224,16 +212,6 @@ impl<P: AccountProduct> Accounts<P> {
             None => SessionEffect::EndAll { reason },
         };
         Ok(apply(conn, account, effect).await?)
-    }
-
-    /// Send what a support function returned, once its transaction has committed. The reply
-    /// does not wait for it, and a failed one is only logged.
-    ///
-    /// # Errors
-    ///
-    /// [`FlowError::Unavailable`] without [`with_mailer`](Self::with_mailer).
-    pub fn send_notice(&self, notice: Notice) -> Result<(), FlowError> {
-        self.send_behind_the_reply(notice.0)
     }
 }
 

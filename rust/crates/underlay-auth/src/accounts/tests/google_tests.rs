@@ -131,7 +131,7 @@ async fn only_an_address_google_speaks_for_joins_or_creates_without_a_code() {
             // Every join is told, and nothing else is.
             accounts.finish_sending().await;
             let told = usize::from(known);
-            assert_eq!(mail.added(&folded).len(), told, "{case}");
+            assert_eq!(mail.added(&folded).await.len(), told, "{case}");
             let status = accounts.google_status(signed_in.account).await.unwrap();
             assert_eq!(status.unwrap().address.as_deref(), Some(&*folded));
             // From now on the ID is enough, whatever Google says about the address.
@@ -495,7 +495,7 @@ async fn a_second_factor_refuses_joining_and_a_linked_id_then_verifies_nothing()
         }
     }
     accounts.finish_sending().await;
-    assert_eq!(mail.added("p1@acme.example"), []);
+    assert_eq!(mail.added("p1@acme.example").await, []);
 
     // The policy does not allow Google at all, for someone new here too.
     next_hour(&world).await;
@@ -550,12 +550,12 @@ async fn a_verified_address_keeps_its_methods_and_its_link() {
     *world.acme.broken.lock().unwrap() = false;
     assert_eq!(everything_but_time(&world).await, before);
     accounts.finish_sending().await;
-    assert_eq!(mail.len(), 0);
+    assert_eq!(mail.told(ROBIN).await, [] as [&str; 0]);
 
     let joined = done(google.sign_in(&accounts, &person).await);
     assert_eq!((joined.account, joined.first_proof), (robin.id, None));
     accounts.finish_sending().await;
-    assert_eq!(mail.added(ROBIN), [Method::Google]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Google]);
     assert_eq!(world.live(robin.id).await.len(), 2);
     assert!(world.live(robin.id).await.contains(&session));
     assert_eq!(world.version(robin.id).await, 0);
@@ -669,7 +669,7 @@ async fn the_code_after_google_belongs_to_the_browser_and_to_its_google_account(
     let signed_in = confirm(&accounts, back, *attempt, typed).await.unwrap();
     assert_eq!(signed_in.account, robin.id);
     accounts.finish_sending().await;
-    assert_eq!(mail.added(ROBIN), [Method::Google]);
+    assert_eq!(mail.added(ROBIN).await, [Method::Google]);
 
     // The product refuses, or fails. The code stays usable, so the person answers.
     let confirm_new = |answers: Option<Answers>| {
@@ -763,7 +763,7 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
         assert_eq!(code(&sent.enter(&accounts).await), INVALID);
         // Joining an account that the code made is told. Making one is not.
         accounts.finish_sending().await;
-        assert_eq!(mail.added(&address).is_empty(), google_first);
+        assert_eq!(mail.added(&address).await.is_empty(), google_first);
     }
 
     // One Google account in two browsers: with one address, new or known, and with two.
@@ -794,7 +794,7 @@ async fn two_ways_in_at_the_same_moment_make_one_account() {
         let made = i64::from(!known);
         assert_eq!(count(pool, "auth.users").await, users + made, "{n}");
         accounts.finish_sending().await;
-        assert_eq!(mail.added(&first).len(), usize::from(known), "{n}");
+        assert_eq!(mail.added(&first).await.len(), usize::from(known), "{n}");
     }
 
     // Two Google accounts for one address: one joins, and the other hears why not.

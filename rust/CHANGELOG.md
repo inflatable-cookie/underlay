@@ -6,6 +6,20 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Account notices are saved with the change they report (breaking for unreleased
+  `AccountMailer` and `CodeMailer`).** A crash or a provider outage no longer loses one, and
+  a change whose notice cannot be saved does not happen. `AccountMailer` now has `send_code`
+  and `save_notice` in place of `send`, with the types `AccountCode`, `AccountNotice` and
+  `NoticeContent` in place of `AccountMessage` and `MessageContent`. In `underlay-delivery`,
+  `CodeMailer` queues a notice as service mail that lasts three days, your
+  `DeliveryProduct` renders it with the new `SavedNotice`, and `CodeMailer::new` returns a
+  `Result`. `Notice`, `Accounts::send_notice` and the `notice` fields are gone. "Address
+  taken" now belongs to the account that has the address. `change_email_start` no longer
+  waits for the code to be sent or returns `delivery`, because either would show that an
+  address is free. An address that mail cannot go to, such as `ann@localhost`, is refused,
+  and an account that already has one must be corrected first. Codes are still never stored.
+  See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-notices-are-saved).
 - **Underlay keeps a campaign's audience (breaking for unreleased `queue_group`).**
   `Delivery::queue_group` takes a `GroupMessage` and the whole audience once, with no size
   limit, instead of parts of 200. Its own job queues the list. `MessageStatus` gains
@@ -52,7 +66,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   the product's `may_create` and `created`, `with_authenticator` for accounts that need a
   second factor, `verify_email_start` and `verify_email_finish`, `address_proved` and `may_add_method`. The
   first proof of an address removes older methods and sessions. `fold_address` and
-  `address_is_free` are exported, and mailers get a new `MessageContent::AddressVerified`.
+  `address_is_free` are exported, and mailers get the notice `NoticeContent::AddressVerified`.
   The `accounts` feature now includes `totp`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-email-entry).
 - **Password sign-in, step 5 of the shared sign-in flows (additive).** `Accounts` gains
@@ -63,7 +77,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `0005_password_cost_index.sql` adds an index that `check_schema` asks for.
   `AccountProduct` gains
   `security_alert`, which does nothing by default. `SignIn` gains `NeedsFactorSetup`, and
-  mailers get a new `MessageContent::MethodAdded`, which `CodeMailer` sends. An account
+  mailers get the notice `NoticeContent::MethodAdded`. An account
   with no second factor and a closed window now gets `auth.mfa_enrolment_closed` from
   `require_second_factor`, and that code, `auth.email_not_verified` and
   `auth.recent_sign_in_required` have status 403. See the
@@ -74,8 +88,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `raise_by_authenticator`, `raise_by_email_start` and `raise_by_email_finish`; and
   `encrypt_authenticator_secrets` for start-up. `with_authenticator` now refuses secrets
   stored in plain text, whatever its cipher allows. Mailers get
-  `MessageContent::MethodRemoved` and `RecoveryCodeUsed`, which `CodeMailer` sends, and
-  which stop a mailer that matches every kind from compiling until it handles them. See
+  the notices `NoticeContent::MethodRemoved` and `RecoveryCodeUsed`. See
   the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-authenticator).
 - **Passkeys, step 7 of the shared sign-in flows (additive).** `Accounts::with_passkeys`
   adds `passkey_start` and `passkey_finish` to sign in, `add_passkey_start` and
@@ -89,12 +102,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   message kinds).** `Accounts` gains `set_password`, `change_password`, `reset_finish` and
   `prove_by_password`; `with_breached_passwords` behind `password-hibp`;
   `change_email_start` and `change_email_finish`; and for support, in the product's own
-  transaction, `unlock`, `reset_two_factor`, `change_email` and `end_sessions`, with
-  `send_notice` for after the commit. `PasswordSettings` gains the length and strength of a
+  transaction, `unlock`, `reset_two_factor`, `change_email` and `end_sessions`. `PasswordSettings` gains the length and strength of a
   new password and a cap on guesses in a session. Mailers get
-  `MessageContent::PasswordChanged`, `AddressChanged`, `AddressTaken` and
-  `SecondFactorReset`, which `CodeMailer` sends, and which stop a mailer that matches every
-  kind from compiling until it handles them. The `accounts` feature now includes
+  the notices `NoticeContent::PasswordChanged`, `AddressChanged`, `AddressTaken` and
+  `SecondFactorReset`. The `accounts` feature now includes
   `password`. `add_passkey_start`, `prove_by_passkey_start` and `raise_by_passkey_start`
   now fail at once without a mailer. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-security).
@@ -113,11 +124,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 - **A passkey counter that goes back has its own error.** The finish calls of
   `WebAuthnService` now return `PassKeyCounterRegression` for it. They returned
   `PassKeyAuthenticationFailed`.
-- **Notices through `CodeMailer`, and review fixes (additive).** `CodeMailer` sends the
-  address-verified notice as well as codes, through `send_code`, so it has the same
-  stops, restore hold and outcomes; it does not survive a crash. `MessageContent` is no
-  longer `non_exhaustive`, so a mailer that matches every kind stops compiling when one is
-  added instead of dropping it. A guess at an authenticator code is no longer counted when
+- **Review fixes for the account flows (additive).** A guess at an authenticator code is no longer counted when
   the account has gone or its address has moved, and `verify_email_finish` and
   `prove_by_code` check the session before the code. In `underlay-delivery`, a repeated job
   no longer sends a retry before its `not_before`, and a code with no stream to send on
@@ -169,8 +176,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `queue_optional`, `queue_in_app`, `in_app` and `mark_read`. `Check` gains `show`, `quiet` and
   `throttle`, with `QuietHours` and `Throttle`. `EraseKind` gains `InApp` and `Throttles`, which
   `forget_person` and `export_subject` include. A waiting optional message is skipped as
-  `purpose_off` once its purpose is retired or loses its channel. An account notice from
-  `CodeMailer` ends by the database's clock. `jiff` is a new dependency, for time zones. There is no new
+  `purpose_off` once its purpose is retired or loses its channel. `jiff` is a new dependency, for time zones. There is no new
   migration. See the
   [adoption steps](../docs/guides/190-upgrade-compatibility.md#automations-and-in-app-messages).
 - **Campaigns, step 4 of message delivery.** `Delivery` gains `queue_group`,

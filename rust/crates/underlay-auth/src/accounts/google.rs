@@ -22,7 +22,7 @@ use super::codes::{code_refused, CheckedCode};
 use super::email_entry::version_now;
 use super::limits::source;
 use super::live::Enrolled;
-use super::mailer::{AccountMessage, MessageContent, SecretCode};
+use super::mailer::{NoticeContent, SecretCode};
 use super::product::AccountProduct;
 use super::proofs::{fold_address, SignInProofs};
 use super::public_codes::claim_for_address;
@@ -556,8 +556,8 @@ impl<P: AccountProduct> Accounts<P> {
                 first_proof,
             )
             .await?;
+        self.tell_of_link(&mut tx, &locked).await?;
         tx.commit().await?;
-        self.tell_of_link(account, locked.address)?;
         Ok(Some(signed_in))
     }
 
@@ -621,14 +621,16 @@ impl<P: AccountProduct> Accounts<P> {
         })
     }
 
-    pub(super) fn tell_of_link(&self, account: Uuid, address: String) -> Result<(), FlowError> {
-        self.send_behind_the_reply(AccountMessage {
-            account: Some(account),
-            address,
-            content: MessageContent::MethodAdded {
-                method: Method::Google,
-            },
-        })
+    /// It [saves a notice](Self::save_notice), so call it last.
+    pub(super) async fn tell_of_link(
+        &self,
+        conn: &mut PgConnection,
+        locked: &LockedAccount,
+    ) -> Result<(), FlowError> {
+        let method = Method::Google;
+        let content = NoticeContent::MethodAdded { method };
+        self.save_notice(conn, locked.id, &locked.address, content)
+            .await
     }
 }
 

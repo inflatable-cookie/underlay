@@ -620,12 +620,10 @@ back with the code. Release that before the server change. Then:
 
 1. If you send service mail through `underlay-delivery`, turn on its `accounts` feature and
    use `CodeMailer`, with the service purpose for codes and notices and a function that
-   writes the message, whichever `MessageContent` it holds. Match on it without a catch-all
-   arm: `MessageContent` is not `non_exhaustive`, so a new kind of message stops your code
-   compiling instead of being dropped. Your `check` must answer with `message.address` when
+   writes the message for a code. Your `check` must answer with `message.address` when
    it is set, or codes for a new address are refused. Otherwise implement `AccountMailer`
-   with the sender you have. Never store, queue or log the
-   message: it can hold the code. Return `MailError::Unknown` when the provider may have
+   with the sender you have. Never store, queue or log a code. For notices, see
+   [account notices](#unreleased-account-notices-are-saved). In `send_code`, return `MailError::Unknown` when the provider may have
    taken it, such as after a timeout, and `NotSent` only when it did not.
 2. Add `.with_mailer(mailer, secret)` where you build `Accounts`. The secret is 32 random
    bytes or more, the same in every process. Set limits with
@@ -715,13 +713,9 @@ Then, in one release:
    and a `security_version` that is missing or not the one stored when the flow began.
    Offer `verify_email_start` and `verify_email_finish` to
    someone signed in.
-7. Handle `MessageContent::AddressVerified` in your mailer. It has no code, and names
-   every method on the account. `CodeMailer` sends it through the same `send_code` as a
-   code, so it has the same stops, restore hold, pause and outcomes, and your render
-   function writes it. It is not stored, so a crash between the proof and the send loses
-   it, and nothing sends it again. Treat it as a warning that helps, never as the
-   thing that makes the proof safe: the first proof has already removed the older methods
-   and ended the sessions.
+7. Write the notice `NoticeContent::AddressVerified`, which names every method on the
+   account. Treat it as a warning that helps, never as the thing that makes the proof safe:
+   the first proof has already removed the older methods and ended the sessions.
 8. Close every other way to register. Where staff create accounts, store the address with
    `fold_address`, and check it with `address_is_free`. Never call that for a public
    request, because it says who has an account.
@@ -776,7 +770,7 @@ Then, in one release:
    is granting the role. Nothing else opens the window, so without this call they cannot
    get in.
 5. In `changed`, tell whoever granted the role when a `MethodAdded` arrives.
-6. Handle `MessageContent::MethodAdded` in your mailer.
+6. Write the notice `NoticeContent::MethodAdded`.
 7. Use `security_alert` for audit rows and to tell staff. Move any alerting you have from
    the plural tables, and stop running both.
 8. Have your own reset and support unlock clear `failed_login_count` and `lockout_until`.
@@ -838,8 +832,7 @@ Then, in one release:
    tokens. Never log or cache the replies of start and finish.
 4. Remove your own count of guesses, and your own messages about these changes. There is no
    call for new recovery codes: the person turns the authenticator off and on again.
-5. Handle `MessageContent::MethodRemoved` and `RecoveryCodeUsed` in your mailer. Neither has
-   a code. `CodeMailer` passes both to your render function.
+5. Write the notices `NoticeContent::MethodRemoved` and `RecoveryCodeUsed`.
 6. Handle `auth.last_mfa_factor`: the person adds a passkey first, or asks support.
 
 For a support reset of someone's second factor, see
@@ -943,18 +936,94 @@ Then, in one release:
    | End sessions | `end_sessions` |
    | Send a reset code | `send_reset_code`, after the commit |
 
-   `changed` is not called for these: audit what they return. After the commit, pass the
-   `Notice` to `send_notice`. If the person has lost their second factor as well as their
-   mailbox, call both `change_email` and `reset_two_factor`.
-5. Handle `MessageContent::PasswordChanged`, `AddressChanged`, `AddressTaken` and
-   `SecondFactorReset` in your mailer. None has a code. `CodeMailer` passes them to your
-   render function. `AddressTaken` goes to someone who did not ask for anything: say that
+   `changed` is not called for these: audit what they return. `reset_two_factor` and
+   `change_email` save a notice in your transaction, so call them last and see to one
+   person in each. If the person has lost their second factor as well as their
+   mailbox, call `reset_two_factor` and then `change_email`, so that both notices go to the
+   address they had.
+5. Write the notices `NoticeContent::PasswordChanged`, `AddressChanged`, `AddressTaken` and
+   `SecondFactorReset`. `AddressTaken` goes to someone who did not ask for anything: say that
    they already have an account and need do nothing. The person who asked is not told.
 6. Remove your own messages about these changes, and your own count of password guesses in
    a session.
 
 Creating and suspending accounts stay your own code. Call `security_changed` when you
 suspend or reactivate one.
+
+## Unreleased: account notices are saved
+
+Breaking for an app that already uses `AccountMailer` or `CodeMailer` from an unreleased
+build. A notice, such as "your password was changed", is now saved in the transaction of the
+change it reports and sent after the commit, so a crash or a provider outage no longer loses
+it. If it cannot be saved, the change does not happen. Codes work as before, in memory only.
+See [contract 030](../knowledge/contracts/030-auth-and-session-systems.md#the-seam).
+
+With `CodeMailer`:
+
+1. `CodeMailer::new` now returns a `Result`, and its function takes an `AccountCode` only.
+   Move the wording of notices to your `DeliveryProduct`.
+2. In `has_template`, return true when `SavedNotice::read(template)` is `Some`. In `render`,
+   match on its `content` without a catch-all arm, so that a new kind stops your code
+   compiling. Say when it happened, from `at`: the email can arrive up to three days later.
+
+   ```rust
+   if let Some(notice) = SavedNotice::read(template) {
+       return account_notice(notice.at, &notice.content);
+   }
+   ```
+
+3. `check` must answer with `message.address` when it is set, or an address change does not
+   reach the old address.
+4. A worker must run with `register_jobs` and `sweep_task`. Notices now depend on it.
+   Deploy a build that can render them to every worker first, or together with this one. An
+   older worker leaves them for a newer one.
+5. In `changed` of your `DeliveryProduct`, do not update rows that your `AccountProduct`
+   locks. The two could then wait for each other.
+
+With your own `AccountMailer`:
+
+1. Replace `send` with `send_code` and `save_notice`.
+2. In `save_notice`, add a row to a table of your own with the connection you are given, and
+   return an error if that fails. Do not commit, and do not send or call anything else
+   there: the change can still roll back. Store `content` as JSON and keep `address` as it is.
+   `account` says whose it is, for your export and deletion.
+   For `AddressTaken`, wait for no lock on that account or its rows. The person who asked is
+   waiting for the reply, and a delay would tell them that the address has an account.
+3. Send those rows from a job of your own, each once, and give up after a few days.
+
+For everyone:
+
+1. Delete your calls to `send_notice`. `reset_two_factor` and `change_email` no longer return
+   a `notice`: they save it in your transaction. Call them last, for one person in each
+   transaction, at read committed. Reset two-factor before you change the address.
+2. `change_email_start` no longer returns `delivery` or refuses with `NotSent`, because either
+   would show that the address is free. Tell the person to ask again if no code comes.
+3. Remove any other sending of these notices after your own commit, or people get two.
+4. An address that mail cannot go to, such as `ann@localhost`, is now refused with
+   `auth.bad_request`. With `CodeMailer`, an account that already has one can change nothing
+   that sends a notice, and support cannot move it either. Look for them with the check that
+   `CodeMailer` makes, over every account, from a small program or test of your own:
+
+   ```rust
+   let mut accounts =
+       sqlx::query_as::<_, (Uuid, String)>("SELECT id, email FROM auth.users").fetch(&pool);
+   while let Some((id, email)) = accounts.try_next().await? {
+       let address = EmailAddress::new(email).and_then(|address| address.with_ascii_domain());
+       if address.is_err() {
+           println!("{id}");
+       }
+   }
+   ```
+
+   Do not use a pattern in SQL instead. It misses domains that cannot exist, such as one
+   with a part longer than 63 characters before `.com`. Run it before you deploy, and once more
+   when no older build is running, because that one still accepts such an address.
+
+   Correct each one yourself, once you know who it belongs to. In one transaction, set the
+   right `email` in lower case, set `email_verified_at` to `NULL`, and call `security_changed` with
+   `SessionEffect::EndAll`. No notice is sent, because there is nowhere to send it.
+
+Way back: the previous build. Notices still waiting then are not sent, and expire.
 
 ## Unreleased: Google
 

@@ -9,7 +9,7 @@ use underlay_core::{RawUuid, Uuid};
 
 use super::action_proofs::{method_counts, Action};
 use super::live::{passkey_is_second_factor, Enrolled};
-use super::mailer::{AccountMessage, MessageContent};
+use super::mailer::NoticeContent;
 use super::product::AccountProduct;
 use super::proofs::{AuthenticatorProof, PasswordSecond, RaiseProof, SignInProofs};
 use super::raise::Raise;
@@ -471,8 +471,8 @@ impl<P: AccountProduct> Accounts<P> {
     /// stored in `auth.credential`, after checking the first code or the passkey.
     ///
     /// It closes the set-up window, reports the change to
-    /// [`changed`](AccountProduct::changed), raises or starts the session, commits `tx`
-    /// and then sends the person a message. Tell whoever granted the role as well.
+    /// [`changed`](AccountProduct::changed), raises or starts the session, saves a
+    /// message for the person and commits `tx`. Tell whoever granted the role as well.
     ///
     /// # Errors
     ///
@@ -497,8 +497,6 @@ impl<P: AccountProduct> Accounts<P> {
             .adding
             .take()
             .ok_or_else(|| internal("this transaction is not adding a second factor"))?;
-        // Before anything is committed: without a mailer the person would not be told.
-        self.parts()?;
         let account = adding.account;
         let method = adding.factor.method();
         let stored: bool = sqlx::query_scalar(
@@ -572,12 +570,10 @@ impl<P: AccountProduct> Accounts<P> {
                 FactorAdded::SignedIn(self.start(&mut tx, new, false).await?)
             }
         };
+        let content = NoticeContent::MethodAdded { method };
+        self.save_notice(&mut tx, account, &adding.address, content)
+            .await?;
         tx.commit().await?;
-        self.send_behind_the_reply(AccountMessage {
-            account: Some(account),
-            address: adding.address,
-            content: MessageContent::MethodAdded { method },
-        })?;
         Ok(added)
     }
 }

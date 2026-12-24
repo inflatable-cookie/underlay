@@ -140,18 +140,16 @@ impl<P: AccountProduct> Accounts<P> {
             by: kept.by,
         };
         let action = adding(account, session);
-        let address = with_retry!(self.try_link(caller, &action, &started, &shown))?;
-        self.tell_of_link(account, address)
+        with_retry!(self.try_link(caller, &action, &started, &shown))
     }
 
-    /// Where to send the message.
     async fn try_link(
         &self,
         caller: &Caller,
         action: &Action<'_>,
         started: &Started,
         shown: &Shown,
-    ) -> Result<String, Stop> {
+    ) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         let grounds = Grounds::Started(started.by);
         let (locked, _) = self.may_link(&mut tx, action, grounds).await?;
@@ -166,8 +164,8 @@ impl<P: AccountProduct> Accounts<P> {
         }
         let added = AccountChange::MethodAdded(Method::Google);
         self.report(&mut tx, caller, locked.id, added).await?;
-        tx.commit().await?;
-        Ok(locked.address)
+        self.tell_of_link(&mut tx, &locked).await?;
+        tx.commit().await
     }
 
     /// The Google account linked to an account, if there is one.
@@ -216,20 +214,16 @@ impl<P: AccountProduct> Accounts<P> {
         session: Uuid,
         proof: Uuid,
     ) -> Result<(), FlowError> {
-        // Before anything is committed: without a mailer the person would not be told.
-        self.parts()?;
-        let address = with_retry!(self.try_remove_google(caller, account, session, proof))?;
-        self.tell_of_removal(account, Some(address), Method::Google)
+        with_retry!(self.try_remove_google(caller, account, session, proof))
     }
 
-    /// Where to send the message.
     async fn try_remove_google(
         &self,
         caller: &Caller,
         account: Uuid,
         session: Uuid,
         proof: Uuid,
-    ) -> Result<String, Stop> {
+    ) -> Result<(), Stop> {
         let not_connected = || refused("auth.oauth_not_connected", "no_link");
         let mut tx = self.open().await?;
         let locked = self.lock_with_session(&mut tx, account, session).await?;
@@ -257,8 +251,7 @@ impl<P: AccountProduct> Accounts<P> {
             .bind(account.into_inner())
             .execute(&mut *tx)
             .await?;
-        self.removed(tx, caller, account, SessionEffect::Keep, Method::Google)
-            .await?;
-        Ok(locked.address)
+        self.removed(tx, caller, &locked, SessionEffect::Keep, Method::Google)
+            .await
     }
 }

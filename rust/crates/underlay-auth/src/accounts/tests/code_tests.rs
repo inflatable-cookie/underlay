@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use sqlx::PgConnection;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use underlay_core::secret::HmacSecret;
@@ -23,35 +24,57 @@ use super::session_tests::*;
 use super::*;
 use crate::hashing::Argon2Hasher;
 use crate::ratelimit::PostgresBackend;
+use crate::{AuthError, AuthResult};
 
-/// A mail provider that keeps what it was given.
+/// Acme's mail. A code goes straight to a provider, which keeps it. A notice is a row of
+/// `auth.acme_notice`, for a sender that is not here.
 #[derive(Clone)]
 pub(super) struct Mailbox {
-    sent: Arc<Mutex<Vec<AccountMessage>>>,
-    /// What it answers.
+    sent: Arc<Mutex<Vec<AccountCode>>>,
+    pool: sqlx::PgPool,
+    /// What the provider answers.
     pub answer: Arc<Mutex<Result<(), MailError>>>,
     /// It answers only with a permit in hand.
     pub open: Arc<Semaphore>,
+    /// Why no notice can be saved.
+    pub broken: Arc<Mutex<Option<&'static str>>>,
 }
 
 #[async_trait]
 impl AccountMailer for Mailbox {
-    async fn send(&self, message: AccountMessage) -> Result<(), MailError> {
-        self.sent.lock().unwrap().push(message);
+    async fn send_code(&self, code: AccountCode) -> Result<(), MailError> {
+        self.sent.lock().unwrap().push(code);
         drop(self.open.acquire().await.unwrap());
         *self.answer.lock().unwrap()
+    }
+
+    async fn save_notice(&self, conn: &mut PgConnection, notice: &AccountNotice) -> AuthResult<()> {
+        sqlx::query("INSERT INTO auth.acme_notice (account, address, content) VALUES ($1, $2, $3)")
+            .bind(notice.account.into_inner())
+            .bind(&notice.address)
+            .bind(serde_json::to_value(&notice.content).unwrap())
+            .execute(conn)
+            .await
+            .unwrap();
+        match *self.broken.lock().unwrap() {
+            Some(why) => Err(AuthError::Internal(why.into())),
+            None => Ok(()),
+        }
     }
 }
 
 impl Mailbox {
-    pub fn new() -> Self {
+    pub fn new(pool: sqlx::PgPool) -> Self {
         Self {
             sent: Arc::default(),
+            pool,
             answer: Arc::new(Mutex::new(Ok(()))),
             open: Arc::new(Semaphore::new(1)),
+            broken: Arc::default(),
         }
     }
 
+    /// How many codes were sent.
     pub fn len(&self) -> usize {
         self.sent.lock().unwrap().len()
     }
@@ -59,93 +82,81 @@ impl Mailbox {
     /// The last code sent to an address, and the attempt ID in the message.
     pub fn last(&self, address: &str) -> (String, Option<Uuid>) {
         let sent = self.sent.lock().unwrap();
-        let message = sent.iter().rev().find(|m| m.address == address);
-        match &message.expect("nothing was sent there").content {
-            MessageContent::Code {
-                code, attempt_id, ..
-            } => (code.expose().to_string(), *attempt_id),
-            other => panic!("{other:?}"),
-        }
+        let last = sent.iter().rev().find(|code| code.address == address);
+        let last = last.expect("no code was sent there");
+        (last.code.expose().to_string(), last.attempt_id)
     }
 
     /// The last code sent for one purpose, if there is one.
     pub fn code_for(&self, purpose: &Purpose) -> Option<String> {
         let sent = self.sent.lock().unwrap();
-        sent.iter()
-            .rev()
-            .find_map(|message| match &message.content {
-                MessageContent::Code {
-                    purpose: sent_for,
-                    code,
-                    ..
-                } if sent_for == purpose => Some(code.expose().to_string()),
-                _ => None,
-            })
+        let last = sent.iter().rev().find(|code| code.purpose == *purpose)?;
+        Some(last.code.expose().to_string())
     }
 
     pub fn code(&self, address: &str) -> String {
         self.last(address).0
     }
 
-    /// The methods named in the last message to an address, if it was about those.
-    pub fn named(&self, address: &str) -> Option<Vec<Method>> {
+    pub fn all_codes(&self) -> Vec<String> {
         let sent = self.sent.lock().unwrap();
-        let last = sent.iter().rev().find(|m| m.address == address)?;
-        match &last.content {
-            MessageContent::AddressVerified { methods } => Some(methods.clone()),
+        sent.iter()
+            .map(|code| code.code.expose().to_string())
+            .collect()
+    }
+
+    /// Every notice committed for an address, in order.
+    async fn notices(&self, address: &str) -> Vec<NoticeContent> {
+        let rows: Vec<serde_json::Value> = sqlx::query_scalar(
+            "SELECT content FROM auth.acme_notice WHERE address = $1 ORDER BY n",
+        )
+        .bind(address)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
+        let read = |row| serde_json::from_value(row).unwrap();
+        rows.into_iter().map(read).collect()
+    }
+
+    /// The methods named in the last notice to an address, if it was about those.
+    pub async fn named(&self, address: &str) -> Option<Vec<Method>> {
+        match self.notices(address).await.pop()? {
+            NoticeContent::AddressVerified { methods } => Some(methods),
             _ => None,
         }
     }
 
     /// The methods an address was told were added.
-    pub fn added(&self, address: &str) -> Vec<Method> {
-        let sent = self.sent.lock().unwrap();
-        sent.iter()
-            .filter(|message| message.address == address)
-            .filter_map(|message| match &message.content {
-                MessageContent::MethodAdded { method } => Some(*method),
-                _ => None,
-            })
-            .collect()
+    pub async fn added(&self, address: &str) -> Vec<Method> {
+        let notices = self.notices(address).await.into_iter();
+        let added = notices.filter_map(|notice| match notice {
+            NoticeContent::MethodAdded { method } => Some(method),
+            _ => None,
+        });
+        added.collect()
     }
 
     /// What an address was told was removed or used up.
-    pub fn warned(&self, address: &str) -> Vec<String> {
-        let sent = self.sent.lock().unwrap();
-        sent.iter()
-            .filter(|message| message.address == address)
-            .filter_map(|message| match &message.content {
-                MessageContent::MethodRemoved { method } => Some(format!("removed {method:?}")),
-                MessageContent::RecoveryCodeUsed { left } => Some(format!("{left} left")),
-                _ => None,
-            })
-            .collect()
+    pub async fn warned(&self, address: &str) -> Vec<String> {
+        let notices = self.notices(address).await.into_iter();
+        let warned = notices.filter_map(|notice| match notice {
+            NoticeContent::MethodRemoved { method } => Some(format!("removed {method:?}")),
+            NoticeContent::RecoveryCodeUsed { left } => Some(format!("{left} left")),
+            _ => None,
+        });
+        warned.collect()
     }
 
-    /// What an address was told about its account, other than codes.
-    pub fn told(&self, address: &str) -> Vec<String> {
-        let sent = self.sent.lock().unwrap();
-        sent.iter()
-            .filter(|message| message.address == address)
-            .filter(|message| !matches!(message.content, MessageContent::Code { .. }))
-            .map(|message| format!("{:?}", message.content))
-            .collect()
-    }
-
-    pub fn all_codes(&self) -> Vec<String> {
-        let sent = self.sent.lock().unwrap();
-        sent.iter()
-            .filter_map(|message| match &message.content {
-                MessageContent::Code { code, .. } => Some(code.expose().to_string()),
-                _ => None,
-            })
-            .collect()
+    /// What an address was told about its account.
+    pub async fn told(&self, address: &str) -> Vec<String> {
+        let notices = self.notices(address).await;
+        notices.iter().map(|notice| format!("{notice:?}")).collect()
     }
 }
 
 /// The same flows with a mailbox, and a hash cheap enough to run hundreds of times.
 pub(super) fn with_mailbox(accounts: Accounts<Acme>) -> (Accounts<Acme>, Mailbox) {
-    let mailbox = Mailbox::new();
+    let mailbox = Mailbox::new(accounts.pool.clone());
     let limits = Limits {
         secret: HmacSecret::new([7; 32]),
         counters: PostgresBackend::new(accounts.pool.clone()),
@@ -1450,7 +1461,7 @@ async fn a_code_is_never_stored_logged_or_printed() {
     drop(listening);
     let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
     assert!(
-        logged.contains("a message was not known to be sent"),
+        logged.contains("a code was not known to be sent"),
         "{logged}"
     );
     let stored = everything(pool).await;

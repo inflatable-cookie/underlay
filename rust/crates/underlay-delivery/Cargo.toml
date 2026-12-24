@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# `CodeMailer`, which sends the codes of `underlay_auth::accounts`.
+# `CodeMailer`, which sends the codes and queues the notices of `underlay_auth::accounts`.
 accounts = ["dep:underlay-auth"]
 # The route handler for unsubscribe links.
 axum = ["dep:axum"]

@@ -15,7 +15,7 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::MAX_LOOKS;
 use crate::jobs::enqueue;
 use crate::keys::LiveKeys;
-use crate::locks::{enter, lock_addresses, lock_people, Isolation};
+use crate::locks::{enter, lock_addresses, lock_list, lock_people, Isolation};
 use crate::product::Template;
 use crate::purposes::StoredPurposes;
 use crate::restore::is_forgotten;
@@ -133,6 +133,60 @@ impl Delivery {
             .queue_in(conn, key, sent, template, Channel::Email, kind)
             .await;
         entered.leave(conn, result).await
+    }
+
+    /// [`queue`](Self::queue) for someone whose own mail must not hold the caller up, or the
+    /// wait would show the caller that they exist. The key must be a new one.
+    ///
+    /// It takes the list lock in place of theirs, as a group's list does. Everyone shares
+    /// that one, so call this last.
+    #[cfg(feature = "accounts")]
+    pub(crate) async fn queue_unseen(
+        &self,
+        conn: &mut PgConnection,
+        message: &ServiceMessage,
+    ) -> DeliveryResult<()> {
+        let entered = enter(conn, Isolation::ReadCommitted).await?;
+        let result = self.queue_unseen_in(conn, message).await;
+        entered.leave(conn, result).await
+    }
+
+    #[cfg(feature = "accounts")]
+    async fn queue_unseen_in(
+        &self,
+        conn: &mut PgConnection,
+        message: &ServiceMessage,
+    ) -> DeliveryResult<()> {
+        let (sent, template) = (&message.sent, &message.template);
+        let (channel, kind) = (Channel::Email, MessageKind::Service);
+        let canonical = canonical_all(&sent.who.address)?.pop();
+        let keys = self.live_keys(conn).await?;
+        let purposes = StoredPurposes::read(conn).await?;
+        self.purposes
+            .for_new(&purposes, &sent.purpose, channel, Some(kind))?;
+        self.knows(template)?;
+        // An erasure holds it shared: one before this is seen here, and one after sees the row.
+        lock_list(conn).await?;
+        let erasures = erasures_of(conn, &keys, sent, canonical.as_ref()).await?;
+        if !erasures.is_empty() {
+            return Err(DeliveryError::PersonErased);
+        }
+        let new = NewMessage {
+            key: Some(&message.key),
+            channel,
+            kind,
+            sent,
+            expires_at: self
+                .end_of(conn, sent.expires_at, sent.happened_at, kind)
+                .await?,
+            canonical: canonical.as_ref(),
+            template: Some(template),
+            status: MessageStatus::Queued,
+            reason: None,
+            erasure: None,
+        };
+        let id = new.insert(conn, &keys).await?.ok_or(DeliveryError::Busy)?;
+        enqueue(conn, id, kind, None).await
     }
 
     /// `kind` is the one the caller can take. `None` takes whichever the purpose has.

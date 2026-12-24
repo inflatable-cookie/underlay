@@ -51,7 +51,7 @@ mod web;
 mod words;
 
 #[cfg(feature = "accounts")]
-pub use accounts::CodeMailer;
+pub use accounts::{CodeMailer, SavedNotice};
 pub use address::{AddressError, CanonicalAddress};
 pub use choices::OldChoice;
 pub use clicks::{ClickSettings, ClickSettingsError, MessageLinks};
