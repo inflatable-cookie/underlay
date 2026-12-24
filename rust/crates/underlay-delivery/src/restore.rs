@@ -10,12 +10,14 @@ use uuid::Uuid;
 
 use crate::delivery::{Delivery, EXCLUSIVE_PAUSE, EXCLUSIVE_TRIES};
 use crate::error::{DeliveryError, DeliveryResult};
-use crate::locks::{enter, lock_keys_exclusive, Isolation};
+use crate::locks::{enter, lock_keys_exclusive, lock_keys_shared, Isolation};
 use crate::recover::RecoveredStops;
 use crate::send::Stored;
 use crate::words::MessageStatus;
 
 pub(crate) const RESTORED: &str = "restored";
+/// The most messages one release call ends.
+const RELEASE_ROWS: i64 = 200;
 
 /// The restore number mail was last released at, and when.
 async fn released(
@@ -58,9 +60,22 @@ pub(crate) async fn is_forgotten(
     Ok(at.is_some_and(|at| happened_at < at))
 }
 
+/// What one call to [`Delivery::release_after_restore`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[must_use = "mail is still held until `finished` is true"]
+pub struct RestoreRelease {
+    /// How many waiting messages it ended as `unknown`, because they may have been sent
+    /// already.
+    pub closed: u64,
+    /// Whether this kind of mail goes again. If not, commit and call again.
+    pub finished: bool,
+}
+
 impl Delivery {
-    /// Let mail of one kind go again after a restore. Returns how many messages
-    /// were closed as `unknown`, because they may have been sent already.
+    /// Let mail of one kind go again after a restore. Messages that are waiting end as
+    /// `unknown`, at most 200 in each call, so that nobody waits long for this. Commit
+    /// after each call, and repeat it until `finished`. Until then this kind stays held.
     ///
     /// First run the erasures made since the backup, then
     /// [`recover_stops`](Self::recover_stops). For optional mail, show what that did
@@ -73,7 +88,7 @@ impl Delivery {
         conn: &mut PgConnection,
         kind: MessageKind,
         accepted: Option<&RecoveredStops>,
-    ) -> DeliveryResult<u64> {
+    ) -> DeliveryResult<RestoreRelease> {
         if kind == MessageKind::Optional && accepted.is_none() {
             return Err(DeliveryError::LossesNotAccepted);
         }
@@ -86,25 +101,28 @@ impl Delivery {
         &self,
         conn: &mut PgConnection,
         kind: MessageKind,
-    ) -> DeliveryResult<u64> {
-        lock_all_out(conn).await?;
-        if !is_held(conn, kind, self.settings.restore).await? {
-            return Ok(0);
+    ) -> DeliveryResult<RestoreRelease> {
+        // The exclusive lock stops every code and receipt, so only the last few
+        // messages are ended under it.
+        let last = !waits_beyond(conn, kind, RELEASE_ROWS).await?;
+        if last {
+            lock_all_out(conn).await?;
+        } else {
+            lock_keys_shared(conn).await?;
         }
-        sqlx::query(
-            "INSERT INTO delivery.marker (name, value, set_at) VALUES ($1, $2, clock_timestamp())
-             ON CONFLICT (name) DO UPDATE SET value = excluded.value, set_at = excluded.set_at",
-        )
-        .bind(marker(kind))
-        .bind(self.settings.restore.to_string())
-        .execute(&mut *conn)
-        .await?;
+        if !is_held(conn, kind, self.settings.restore).await? {
+            return Ok(RestoreRelease {
+                closed: 0,
+                finished: true,
+            });
+        }
         let waiting: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message
-             WHERE kind = $1 AND status IN ('queued', 'sending')
-             ORDER BY id FOR NO KEY UPDATE",
+             WHERE kind = $1 AND channel = 'email' AND status IN ('queued', 'sending')
+             ORDER BY id LIMIT $2 FOR NO KEY UPDATE",
         )
         .bind(kind.as_str())
+        .bind(RELEASE_ROWS)
         .fetch_all(&mut *conn)
         .await?;
         let mut closed = 0;
@@ -115,8 +133,39 @@ impl Delivery {
                 closed += 1;
             }
         }
-        Ok(closed)
+        // More may have been queued before the lock was ours.
+        let finished = last && !waits_beyond(conn, kind, 0).await?;
+        if finished {
+            sqlx::query(
+                "INSERT INTO delivery.marker (name, value, set_at)
+                 VALUES ($1, $2, clock_timestamp())
+                 ON CONFLICT (name) DO UPDATE
+                 SET value = excluded.value, set_at = excluded.set_at",
+            )
+            .bind(marker(kind))
+            .bind(self.settings.restore.to_string())
+            .execute(&mut *conn)
+            .await?;
+        }
+        Ok(RestoreRelease { closed, finished })
     }
+}
+
+/// Whether more than this many messages of a kind have not ended.
+async fn waits_beyond(
+    conn: &mut PgConnection,
+    kind: MessageKind,
+    count: i64,
+) -> DeliveryResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT FROM delivery.message
+             WHERE kind = $1 AND channel = 'email' AND status IN ('queued', 'sending') OFFSET $2)",
+    )
+    .bind(kind.as_str())
+    .bind(count)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Take the exclusive key lock inside somebody's transaction. Each try is a

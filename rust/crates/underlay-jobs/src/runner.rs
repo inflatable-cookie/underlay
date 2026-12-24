@@ -184,6 +184,8 @@ enum ClaimedHandlerOutcome {
     Executed {
         result: Result<(), JobHandlerError>,
         config: JobConfig,
+        /// Measured here, because the database's clock may differ from ours.
+        took: Duration,
     },
 }
 
@@ -282,6 +284,7 @@ where
         });
 
         let handler_config = handler.config();
+        let started = std::time::Instant::now();
 
         let result = match panic::catch_unwind(AssertUnwindSafe(|| handler.handle(job.clone()))) {
             Err(payload) => Err(JobHandlerError::new(format!(
@@ -315,6 +318,7 @@ where
         ClaimedHandlerOutcome::Executed {
             result,
             config: handler_config,
+            took: started.elapsed(),
         }
     }
 
@@ -332,17 +336,14 @@ where
             ClaimedHandlerOutcome::Executed {
                 result: Ok(()),
                 config: _,
+                took,
             } => match self.store.mark_success(job).await? {
                 JobCompletionOutcome::Succeeded => {
-                    let duration = job
-                        .started_at
-                        .or(job.claimed_at)
-                        .and_then(|started_at| (chrono::Utc::now() - started_at).to_std().ok());
                     self.events.emit(JobEvent::Completed {
                         job_id: job.id,
                         job_type: job.job_type.clone(),
                         attempt: job.attempts,
-                        duration,
+                        duration: Some(took),
                     });
                     info!(
                         job_type = %job.job_type,
@@ -358,7 +359,7 @@ where
                             .record_outcome_resolution(job, &resolution)
                             .await?
                         {
-                            self.emit_fallback_outcome(job, &resolution);
+                            self.emit_fallback_outcome(job, &resolution, Some(took));
                             return Ok(());
                         }
                     }
@@ -373,6 +374,7 @@ where
             ClaimedHandlerOutcome::Executed {
                 result: Err(err),
                 config,
+                ..
             } => {
                 let is_permanent = err.is_permanent;
                 if self.record_failure(job, err, &config, pre_released).await? {
@@ -423,7 +425,7 @@ where
                         .record_outcome_resolution(job, &resolution)
                         .await?
                     {
-                        self.emit_fallback_outcome(job, &resolution);
+                        self.emit_fallback_outcome(job, &resolution, None);
                         return Ok(true);
                     }
                 }
@@ -994,6 +996,10 @@ where
         pre_released: bool,
     ) -> Result<(), JobRunnerShutdownError<S::Error>> {
         let resolution = self.outcome_resolution(job, &handler_outcome);
+        let took = match &handler_outcome {
+            ClaimedHandlerOutcome::Executed { took, .. } => Some(*took),
+            ClaimedHandlerOutcome::Unregistered { .. } => None,
+        };
         enum SettleWait<E> {
             Finished(Result<(), E>),
             PrimaryDeadline(Instant),
@@ -1034,7 +1040,7 @@ where
             .record_outcome_resolution_bounded(job, &resolution, shutdown, timing, signal_at)
             .await
         {
-            self.emit_fallback_outcome(job, &resolution);
+            self.emit_fallback_outcome(job, &resolution, took);
             Ok(())
         } else {
             Err(JobRunnerShutdownError::OutcomeSettlementUnresolved { job_id: job.id })
@@ -1053,13 +1059,13 @@ where
                 max_attempts: 1,
                 retry_delay: Duration::ZERO,
             },
-            ClaimedHandlerOutcome::Executed {
-                result: Ok(()),
-                config: _,
-            } => JobOutcomeResolution::Succeeded,
+            ClaimedHandlerOutcome::Executed { result: Ok(()), .. } => {
+                JobOutcomeResolution::Succeeded
+            }
             ClaimedHandlerOutcome::Executed {
                 result: Err(error),
                 config,
+                ..
             } => {
                 let delay = config.backoff().delay_for_attempt_with_seed(
                     job.attempts.saturating_sub(1) as u32,
@@ -1130,18 +1136,19 @@ where
         }
     }
 
-    fn emit_fallback_outcome(&self, job: &Job, resolution: &JobOutcomeResolution) {
+    fn emit_fallback_outcome(
+        &self,
+        job: &Job,
+        resolution: &JobOutcomeResolution,
+        took: Option<Duration>,
+    ) {
         match resolution {
             JobOutcomeResolution::Succeeded => {
-                let duration = job
-                    .started_at
-                    .or(job.claimed_at)
-                    .and_then(|started_at| (chrono::Utc::now() - started_at).to_std().ok());
                 self.events.emit(JobEvent::Completed {
                     job_id: job.id,
                     job_type: job.job_type.clone(),
                     attempt: job.attempts,
-                    duration,
+                    duration: took,
                 });
                 info!(
                     job_type = %job.job_type,

@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use underlay_email::{EmailAddress, EmailContent, EventKind, MessageKind};
 use uuid::Uuid;
 
+use crate::clicks::MessageLinks;
 use crate::error::DeliveryResult;
 use crate::purposes::PurposeList;
 use crate::words::MessageStatus;
@@ -27,8 +28,14 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     /// The finished content. It may be asked for again, and the same message must
     /// give the same content. Nothing is locked and no transaction is open.
     ///
+    /// Optional mail must show `links.unsubscribe()` in every body, or it is not sent.
+    ///
     /// Never called for a code, whose content comes with it.
-    async fn render(&self, message: &MessageRef) -> DeliveryResult<EmailContent>;
+    async fn render(
+        &self,
+        message: &MessageRef,
+        links: &MessageLinks<'_>,
+    ) -> DeliveryResult<EmailContent>;
 
     /// Is it still wanted, and at what address? Reads only; takes no lock.
     ///

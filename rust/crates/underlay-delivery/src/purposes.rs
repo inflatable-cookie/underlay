@@ -164,14 +164,18 @@ impl PurposeList {
         }
     }
 
-    /// Refuse a purpose that a new service email may not be for.
-    pub(crate) fn for_service_email(
+    /// Refuse a purpose that a new email of this kind may not be for.
+    pub(crate) fn for_email(
         &self,
         stored: &StoredPurposes,
         key: &str,
+        kind: MessageKind,
     ) -> DeliveryResult<()> {
-        if self.kind(stored, key)? != MessageKind::Service {
-            return Err(DeliveryError::NotService { key: key.into() });
+        if self.kind(stored, key)? != kind {
+            return Err(match kind {
+                MessageKind::Service => DeliveryError::NotService { key: key.into() },
+                MessageKind::Optional => DeliveryError::NotOptional { key: key.into() },
+            });
         }
         let own = self.get(key).map(|own| &own.shape);
         let row = stored.get(key).map(|row| &row.shape);

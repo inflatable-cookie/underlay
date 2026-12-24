@@ -141,7 +141,7 @@ impl fmt::Debug for Subject {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum EraseKind {
-    /// Messages, their attempts and provider events.
+    /// Messages, their attempts, provider events and clicks.
     Messages,
     /// Stops. A live one stays as a hash, or we would mail someone who said stop.
     Stops,
@@ -927,6 +927,13 @@ async fn clear_messages(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec
     .bind(&messages)
     .execute(&mut *conn)
     .await?;
+    // Counting a click locks its message, so none can be added after this.
+    let mut clicks: Vec<Uuid> =
+        sqlx::query_scalar("DELETE FROM delivery.click WHERE message_id = ANY($1) RETURNING id")
+            .bind(&messages)
+            .fetch_all(&mut *conn)
+            .await?;
+    clicks.sort_unstable();
     let mut attempts: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE delivery.attempt
          SET address = NULL, address_hash = NULL, address_key_id = NULL, content_hash = NULL,
@@ -946,17 +953,20 @@ async fn clear_messages(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<Vec
     .fetch_all(conn)
     .await?;
     events.sort_unstable();
-    Ok([
+    let cleared = [
         ("message", messages),
         ("attempt", attempts),
         ("provider_event", events),
-    ]
-    .into_iter()
-    .map(|(table, cleared)| TableReceipt {
+    ];
+    let cleared = cleared.into_iter().map(|(table, cleared)| TableReceipt {
         cleared,
         ..TableReceipt::of(table)
-    })
-    .collect())
+    });
+    let deleted = TableReceipt {
+        deleted: clicks,
+        ..TableReceipt::of("click")
+    };
+    Ok(cleared.chain([deleted]).collect())
 }
 
 async fn clear_stops(conn: &mut PgConnection, id: Uuid) -> DeliveryResult<TableReceipt> {

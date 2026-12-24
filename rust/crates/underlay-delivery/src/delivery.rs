@@ -12,6 +12,7 @@ use underlay_jobs::ShutdownReceiver;
 use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
+use crate::clicks::{ClickSettings, ClickSettingsError};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::keys::{
     any_stored, check_keys, make_current, store_first_keys, HashKeys, KeyCheckError, LiveKeys,
@@ -31,7 +32,7 @@ pub(crate) const EXCLUSIVE_TRIES: u32 = 20;
 pub(crate) const EXCLUSIVE_PAUSE: Duration = Duration::from_millis(250);
 
 /// The most people one transaction may lock.
-const MAX_RECIPIENTS: usize = 200;
+pub(crate) const MAX_RECIPIENTS: usize = 200;
 
 /// Run a call that has its own transaction once more if Postgres stopped it to
 /// break a deadlock.
@@ -45,7 +46,7 @@ macro_rules! once_more {
 }
 pub(crate) use once_more;
 
-/// Sending, stops, consent, unsubscribe links, provider events, erasure and export. Cheap to clone.
+/// Sending, groups, stops, consent, links, provider events, erasure and export. Cheap to clone.
 ///
 /// A call that takes `conn` works inside the product's transaction, which must
 /// be read committed ([`export_subject`](Self::export_subject) needs repeatable
@@ -71,6 +72,8 @@ pub struct SendSettings {
     pub restore: RestoreNumber,
     /// Needed only for optional mail.
     pub unsubscribe: Option<UnsubscribeSettings>,
+    /// Needed only if a template counts clicks.
+    pub clicks: Option<ClickSettings>,
     /// Once signalled, no new attempt starts.
     pub shutdown: ShutdownReceiver,
     /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
@@ -135,6 +138,9 @@ impl Delivery {
     ) -> Result<Self, StartError> {
         if let Some(links) = &settings.unsubscribe {
             links.check(&keys)?;
+        }
+        if let Some(clicks) = &settings.clicks {
+            clicks.check(&keys, settings.unsubscribe.as_ref())?;
         }
         let purposes = product.purposes();
         let mut conn = pool.acquire().await.map_err(DeliveryError::from)?;
@@ -296,6 +302,8 @@ pub enum StartError {
     Purposes(#[from] PurposeListError),
     #[error(transparent)]
     Unsubscribe(#[from] UnsubscribeSettingsError),
+    #[error(transparent)]
+    Clicks(#[from] ClickSettingsError),
     #[error(transparent)]
     Delivery(DeliveryError),
 }

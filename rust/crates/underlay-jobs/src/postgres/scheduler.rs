@@ -61,10 +61,9 @@ impl Scheduler {
     #[instrument(skip(self))]
     pub async fn tick(&self) -> Result<()> {
         let tasks = self.task_repo.enabled_task_keys().await?;
-        let now = Utc::now();
 
         for (task_id, name) in tasks {
-            if let Err(error) = self.check_task(task_id, now).await {
+            if let Err(error) = self.check_task(task_id).await {
                 error!(
                     task_name = %name,
                     error = %error,
@@ -76,7 +75,7 @@ impl Scheduler {
         Ok(())
     }
 
-    async fn check_task(&self, task_id: uuid::Uuid, now: DateTime<Utc>) -> Result<()> {
+    async fn check_task(&self, task_id: uuid::Uuid) -> Result<()> {
         let mut tx = self.task_repo.begin().await?;
         let Some(task) = ScheduledTaskRepository::lock_enabled_task(&mut tx, task_id).await? else {
             return Ok(());
@@ -95,6 +94,10 @@ impl Scheduler {
             }
         };
 
+        // The clock that `last_scheduled_at` comes from.
+        let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
         let should_schedule = match task.last_scheduled_at {
             None => true,
             Some(last_scheduled_at) => schedule
