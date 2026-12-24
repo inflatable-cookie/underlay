@@ -164,27 +164,33 @@ impl PurposeList {
         }
     }
 
-    /// Refuse a purpose that a new email of this kind may not be for.
-    pub(crate) fn for_email(
+    /// The kind of a new message for this purpose. Refuses one that a new message on this
+    /// channel may not be for, or that is not of the kind asked for.
+    pub(crate) fn for_new(
         &self,
         stored: &StoredPurposes,
         key: &str,
-        kind: MessageKind,
-    ) -> DeliveryResult<()> {
-        if self.kind(stored, key)? != kind {
-            return Err(match kind {
-                MessageKind::Service => DeliveryError::NotService { key: key.into() },
-                MessageKind::Optional => DeliveryError::NotOptional { key: key.into() },
-            });
+        channel: Channel,
+        wanted: Option<MessageKind>,
+    ) -> DeliveryResult<MessageKind> {
+        let kind = self.kind(stored, key)?;
+        match wanted.filter(|wanted| *wanted != kind) {
+            None => {}
+            Some(MessageKind::Service) => {
+                return Err(DeliveryError::NotService { key: key.into() })
+            }
+            Some(MessageKind::Optional) => {
+                return Err(DeliveryError::NotOptional { key: key.into() })
+            }
         }
         let own = self.get(key).map(|own| &own.shape);
         let row = stored.get(key).map(|row| &row.shape);
         let usable = own
             .into_iter()
             .chain(row)
-            .all(|shape| !shape.retired && shape.channels.contains(Channel::Email.as_str()));
+            .all(|shape| !shape.retired && shape.channels.contains(channel.as_str()));
         if usable {
-            Ok(())
+            Ok(kind)
         } else {
             Err(DeliveryError::PurposeUnknown { key: key.into() })
         }
@@ -280,6 +286,14 @@ impl StoredPurposes {
             row = newer;
         }
         row
+    }
+
+    /// Whether the product still uses a purpose on this channel, under the name it has now.
+    pub(crate) fn is_on(&self, key: &str, channel: Channel) -> bool {
+        self.get(key).is_some_and(|row| {
+            let shape = &self.newest(row).shape;
+            !shape.retired && shape.channels.contains(channel.as_str())
+        })
     }
 
     /// Whether the stored purpose can be turned off. `None` if there is none.

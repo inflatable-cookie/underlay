@@ -1,5 +1,5 @@
-//! Mail that is sent once and never after a stop: queueing, campaigns, codes,
-//! provider events, consent, unsubscribe and click links, erasure and export.
+//! Mail that is sent once and never after a stop: queueing, campaigns, automations,
+//! in-app messages, codes, provider events, consent, unsubscribe and click links, erasure and export.
 //!
 //! Applications copy [`DELIVERY_TABLES_SQL`] into their own migrations and call
 //! [`Delivery::start`] before any worker runs. It checks the schema, the three
@@ -7,10 +7,12 @@
 //!
 //! [`Delivery::queue`] adds a service email to the caller's own transaction, and
 //! [`Delivery::send_code`] sends a code from memory. [`Delivery::queue_group`] queues a
-//! campaign, part by part, and [`Delivery::cancel_group`] stops it. Other optional mail
-//! is still the product's to send. It asks [`Delivery::check_stops`] first, then
-//! [`Delivery::unsubscribe_link`]. What people agree to and turn off goes through
-//! [`Delivery::record_consent`] and [`Delivery::unsubscribe`].
+//! campaign, part by part, and [`Delivery::cancel_group`] stops it.
+//! [`Delivery::queue_optional`] queues one optional email, for an automation, and
+//! [`Delivery::queue_in_app`] a message to show in the app. The product's
+//! [`check`](DeliveryProduct::check) can give either [`QuietHours`] and a [`Throttle`].
+//! What people agree to and turn off goes through [`Delivery::record_consent`] and
+//! [`Delivery::unsubscribe`].
 //!
 //! The provider adapters and the mail account guard are in `underlay-email`. See
 //! [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md).
@@ -28,8 +30,10 @@ mod error;
 mod events;
 mod export;
 mod groups;
+mod in_app;
 mod jobs;
 mod keys;
+mod limits;
 mod links;
 mod locks;
 mod product;
@@ -48,6 +52,7 @@ mod words;
 pub use accounts::CodeMailer;
 pub use address::{AddressError, CanonicalAddress};
 pub use choices::OldChoice;
+pub use chrono_tz::Tz;
 pub use clicks::{ClickSettings, ClickSettingsError, MessageLinks};
 pub use code::{CodeMessage, CodeOutcome};
 pub use consent::{AgreedBy, ConsentChange, ConsentEntry, WithdrawnBy, Wording, WordingRef};
@@ -57,7 +62,9 @@ pub use error::{DatabaseError, DeliveryError, DeliveryResult};
 pub use events::EventResult;
 pub use export::{ExportedRow, FoundBy, SubjectExport};
 pub use groups::{GroupCounts, GroupQueued, OptionalMessage};
+pub use in_app::{InAppMessage, ShownInApp};
 pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProblem, KeyedHash};
+pub use limits::{QuietHours, Throttle};
 pub use links::{UnsubscribeLink, UnsubscribeSettings, UnsubscribeSettingsError, Unsubscribed};
 pub use product::{Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageRef, Template};
 pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};

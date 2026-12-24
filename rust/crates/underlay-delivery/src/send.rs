@@ -19,12 +19,13 @@ use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::{message_kind, MAX_LOOKS};
 use crate::groups::GROUP_CANCELLED;
 use crate::jobs::enqueue;
+use crate::limits::{settle_claims, take, Claimant};
 use crate::links::Named;
 use crate::locks::{enter, lock_addresses, lock_people, Isolation};
 use crate::product::{DeliveryAlert, MessageChange, MessageRef, Template};
 use crate::purposes::StoredPurposes;
 use crate::restore::is_held;
-use crate::words::MessageStatus;
+use crate::words::{Channel, MessageStatus};
 
 /// The most attempts for one message. `not_ready` uses none.
 const MAX_ATTEMPTS: i64 = 4;
@@ -45,11 +46,14 @@ const WRITE_AGAIN: [Duration; 3] = [
 ];
 
 pub(crate) const ERASED: &str = "erased";
+const QUIET_HOURS: &str = "quiet_hours";
+const THROTTLED: &str = "throttled";
 
 /// A message as stored.
 #[derive(FromRow)]
 pub(crate) struct Stored {
     pub(crate) id: Uuid,
+    in_app: bool,
     kind: String,
     purpose: String,
     is_code: bool,
@@ -64,6 +68,8 @@ pub(crate) struct Stored {
     group_cancelled: bool,
     created_at: DateTime<Utc>,
     forgotten: bool,
+    /// The database's clock when this was read.
+    now: DateTime<Utc>,
     /// Seconds until it expires.
     pub(crate) left: f64,
     /// Whether `not_before` is still ahead.
@@ -76,14 +82,15 @@ impl Stored {
         id: Uuid,
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT id, kind, purpose, is_code, template_key, template_version, inputs, person_id,
+            "SELECT id, channel = 'in_app' AS in_app, kind, purpose, is_code, template_key, template_version, inputs, person_id,
                     address, status, erasure_id, group_id, created_at,
                     EXISTS (SELECT FROM delivery.message_group g
                         WHERE g.id = group_id AND g.cancelled_at IS NOT NULL) AS group_cancelled,
                     forgotten_at IS NOT NULL AS forgotten,
+                    clock_timestamp() AS now,
                     extract(epoch FROM expires_at - clock_timestamp())::float8 AS left,
                     coalesce(not_before > clock_timestamp(), FALSE) AS not_yet
-             FROM delivery.message WHERE id = $1 AND channel = 'email'",
+             FROM delivery.message WHERE id = $1 AND channel IN ('email', 'in_app')",
         )
         .bind(id)
         .fetch_optional(conn)
@@ -122,16 +129,31 @@ impl Stored {
         self.status == waiting.as_str()
     }
 
-    fn fixed(&self) -> DeliveryResult<Option<EmailAddress>> {
+    fn channel(&self) -> Channel {
+        if self.in_app {
+            Channel::InApp
+        } else {
+            Channel::Email
+        }
+    }
+
+    /// Who its throttle counts for. `fixed` is its own address.
+    pub(crate) fn claimant<'a>(&self, fixed: &'a [CanonicalAddress]) -> Option<Claimant<'a>> {
+        let contact = fixed.first().map(Claimant::Contact);
+        self.person_id.map(Claimant::Person).or(contact)
+    }
+
+    pub(crate) fn fixed(&self) -> DeliveryResult<Option<EmailAddress>> {
         let address = self.address.as_ref().map(EmailAddress::new);
         Ok(address.transpose().map_err(|_| crate::AddressError)?)
     }
 
-    fn message_ref(&self) -> DeliveryResult<MessageRef> {
+    pub(crate) fn message_ref(&self) -> DeliveryResult<MessageRef> {
         let template = self.template_key.clone().zip(self.template_version.clone());
         Ok(MessageRef {
             id: self.id,
             purpose: self.purpose.clone(),
+            channel: self.channel(),
             person_id: self.person_id,
             address: self.fixed()?,
             template: template.map(|(key, version)| Template {
@@ -198,7 +220,7 @@ macro_rules! until_steady {
 
 impl Delivery {
     /// Send a queued message, if it still waits and every check passes. `None` if no
-    /// attempt was made.
+    /// attempt was made, as for one that is only shown in the app.
     pub(crate) async fn send_queued(&self, id: Uuid) -> DeliveryResult<Option<DeliveryOutcome>> {
         if self.settings.shutdown.is_signaled() {
             return Ok(None);
@@ -210,13 +232,7 @@ impl Delivery {
         else {
             return Ok(None);
         };
-        let links = MessageLinks {
-            message: id,
-            queued_at: message.created_at,
-            unsubscribe: self.unsubscribe_url(&message)?,
-            clicks: self.settings.clicks.as_ref(),
-        };
-        let message = message.message_ref()?;
+        let (stored, message) = (&message, message.message_ref()?);
         if !message
             .template
             .as_ref()
@@ -224,6 +240,16 @@ impl Delivery {
         {
             return Ok(None);
         }
+        if stored.in_app {
+            self.begin_attempt(id, None).await?;
+            return Ok(None);
+        }
+        let links = MessageLinks {
+            message: id,
+            queued_at: stored.created_at,
+            unsubscribe: self.unsubscribe_url(stored)?,
+            clicks: self.settings.clicks.as_ref(),
+        };
         let content = self.product.render(&message, &links).await?;
         self.attempt(id, &content, Next::Retry).await
     }
@@ -249,7 +275,7 @@ impl Delivery {
         content: &EmailContent,
         next: Next,
     ) -> DeliveryResult<Option<DeliveryOutcome>> {
-        let Some(attempt) = self.begin_attempt(id, content).await? else {
+        let Some(attempt) = self.begin_attempt(id, Some(content)).await? else {
             return Ok(None);
         };
         let answer = self.call(&attempt).await;
@@ -266,10 +292,12 @@ impl Delivery {
         Ok(Some(answer.outcome))
     }
 
+    /// Check a message and start its attempt. One for the app has no content or attempt,
+    /// and is shown instead.
     async fn begin_attempt(
         &self,
         id: Uuid,
-        content: &EmailContent,
+        content: Option<&EmailContent>,
     ) -> DeliveryResult<Option<Attempt>> {
         until_steady!(self.try_begin(id, content))
     }
@@ -277,7 +305,7 @@ impl Delivery {
     async fn try_begin(
         &self,
         id: Uuid,
-        content: &EmailContent,
+        content: Option<&EmailContent>,
     ) -> DeliveryResult<Looked<Option<Attempt>>> {
         let since = Clock(Instant::now(), SystemTime::now());
         let mut tx = begin(&self.pool).await?;
@@ -293,19 +321,22 @@ impl Delivery {
         if seen.person_id.is_none() {
             lock_addresses(conn, &fixed).await?;
         }
-        let answer = self.product.check(conn, &seen.message_ref()?).await?.0;
-        let to = match answer {
+        let check = self.product.check(conn, &seen.message_ref()?).await?;
+        let to = match check.to {
             Err(reason) => Err(reason),
-            Ok(to) => match CanonicalAddress::new(&to) {
+            Ok(_) if seen.in_app => Ok(None),
+            Ok(None) => Err("no_address"),
+            Ok(Some(to)) => match CanonicalAddress::new(&to) {
                 Err(_) => Err("address_unusable"),
                 // It was made for one address, and may go nowhere else.
                 Ok(canonical) if fixed.first().is_some_and(|fixed| *fixed != canonical) => {
                     Err("address_changed")
                 }
-                Ok(canonical) => Ok((to, canonical)),
+                Ok(canonical) => Ok(Some((to, canonical))),
             },
         };
-        lock_addresses(conn, to.as_ref().ok().map(|(_, canonical)| canonical)).await?;
+        let found = to.as_ref().ok().and_then(Option::as_ref);
+        lock_addresses(conn, found.map(|(_, canonical)| canonical)).await?;
         // Before the time left is read, so that no delay after that adds to it.
         let read_at = since.elapsed();
         // A cancel can hold a whole group for a while. Waiting for it here would keep a
@@ -342,6 +373,7 @@ impl Delivery {
             return Ok(Looked::Done(None));
         }
 
+        let optional = kind == MessageKind::Optional;
         let ended = if message.erasure_id.is_some() {
             Some((MessageStatus::Cancelled, Some(ERASED)))
         } else if message.group_cancelled {
@@ -352,6 +384,8 @@ impl Delivery {
             Some((MessageStatus::Skipped, Some(reason)))
         } else if purpose? != kind {
             Some((MessageStatus::Skipped, Some("purpose_changed")))
+        } else if optional && !purposes.is_on(&message.purpose, message.channel()) {
+            Some((MessageStatus::Skipped, Some("purpose_off")))
         } else {
             None
         };
@@ -368,13 +402,40 @@ impl Delivery {
             }
         };
         let person = message.person_id;
-        let refused = self
-            .refused(conn, &keys, &purposes, person, &to.1, &message.purpose)
-            .await?;
+        let refused = match (&to, person) {
+            (Some((_, canonical)), _) => {
+                self.refused(conn, &keys, &purposes, person, canonical, &message.purpose)
+                    .await?
+            }
+            (None, Some(person)) => {
+                self.refused_in_app(conn, &purposes, person, &message.purpose)
+                    .await?
+            }
+            (None, None) => Some("no_person"),
+        };
         if refused.is_some() {
             let status = MessageStatus::Skipped;
             return self.no_attempt(tx, &message, status, refused, doubt).await;
         }
+        let quiet = check.quiet.filter(|_| optional);
+        if let Some(end) = quiet.and_then(|hours| hours.end_after(message.now)) {
+            return self.wait_until(tx, &message, end, doubt).await;
+        }
+        // The last check of all, so that nothing is reserved for a message that does not go.
+        // Leaving without a commit gives it back.
+        let throttle = check.throttle.as_ref().filter(|_| optional);
+        let throttle = throttle.zip(message.claimant(&fixed));
+        let (Some(to), Some(content)) = (to, content) else {
+            if let Some((throttle, who)) = throttle {
+                if !take(conn, &keys, who, throttle, id).await? {
+                    let (status, reason) = (MessageStatus::Skipped, Some(THROTTLED));
+                    return self.no_attempt(tx, &message, status, reason, doubt).await;
+                }
+            }
+            self.end(conn, &message, MessageStatus::Sent, None).await?;
+            tx.commit().await?;
+            return Ok(Looked::Done(None));
+        };
         let unsubscribe = self.unsubscribe_url(&message)?;
         let email = match unsubscribe.clone() {
             None => OutgoingEmail::service(id, to.0.clone(), content.clone()),
@@ -406,6 +467,12 @@ impl Delivery {
             }
             return Ok(Looked::Done(None));
         };
+        if let Some((throttle, who)) = throttle {
+            if !take(conn, &keys, who, throttle, id).await? {
+                let (status, reason) = (MessageStatus::Skipped, Some(THROTTLED));
+                return self.no_attempt(tx, &message, status, reason, doubt).await;
+            }
+        }
         if !passes_pause(conn, provider, &stream).await? {
             if message.is_code {
                 self.end(conn, &message, MessageStatus::Failed, Some("paused"))
@@ -487,6 +554,35 @@ impl Delivery {
             status
         };
         self.end(&mut tx, message, status, reason).await?;
+        tx.commit().await?;
+        Ok(Looked::Done(None))
+    }
+
+    /// It is quiet where they are. Try again when it ends, unless that is too late.
+    async fn wait_until(
+        &self,
+        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        message: &Stored,
+        end: DateTime<Utc>,
+        doubt: bool,
+    ) -> DeliveryResult<Looked<Option<Attempt>>> {
+        if (end - message.now).as_seconds_f64() >= message.left {
+            let (status, reason) = (MessageStatus::Expired, Some(QUIET_HOURS));
+            return self.no_attempt(tx, message, status, reason, doubt).await;
+        }
+        sqlx::query(
+            "UPDATE delivery.message
+             SET not_before = $2, reason = $3, status_at = clock_timestamp() WHERE id = $1",
+        )
+        .bind(message.id)
+        .bind(end)
+        .bind(QUIET_HOURS)
+        .execute(&mut *tx)
+        .await?;
+        // The sweep wakes a group.
+        if message.group_id.is_none() {
+            enqueue(&mut tx, message.id, message_kind(&message.kind), Some(end)).await?;
+        }
         tx.commit().await?;
         Ok(Looked::Done(None))
     }
@@ -757,7 +853,7 @@ impl Delivery {
                 if !matches!(outcome, DeliveryOutcome::NotReady { .. })
                     && message.group_id.is_none()
                 {
-                    enqueue(conn, message.id, at).await?;
+                    enqueue(conn, message.id, kind, at).await?;
                 }
                 return Ok(());
             }
@@ -821,6 +917,7 @@ impl Delivery {
         reason: Option<&str>,
     ) -> DeliveryResult<()> {
         set_status(conn, message.id, status, reason).await?;
+        settle_claims(conn, &[message.id]).await?;
         let erased = message.erasure_id.is_some();
         let change = MessageChange {
             message_id: message.id,

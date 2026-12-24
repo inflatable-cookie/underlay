@@ -14,7 +14,7 @@ Underlay is a reusable foundation that provides:
 | `underlay-db` | SQLx helpers (optional) |
 | `underlay-jobs` | Background jobs with opt-in domain events and PostgreSQL outbox processing |
 | `underlay-email` | Email with SMTP, SES and Postmark adapters, delivery outcomes and the mail account guard |
-| `underlay-delivery` | Service mail, campaigns, stops, consent, unsubscribe and click links, provider events, erasure and export for messages, with their tables |
+| `underlay-delivery` | Service mail, campaigns, automations, in-app messages, stops, consent, unsubscribe and click links, provider events, erasure and export for messages, with their tables |
 | `underlay-payments` | Checks and stores payment provider events, keeps payments, refunds, disputes and, if you turn them on, subscriptions right, and tells your app what changed |
 | `underlay-privacy` | Lists which tables and columns hold personal data, checks the list against the database, and deletes old records unless a legal hold keeps them |
 | `underlay-storage` | Opt-in blob adapters, media types and media processing |

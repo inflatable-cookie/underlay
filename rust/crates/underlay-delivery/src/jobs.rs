@@ -24,6 +24,7 @@ use crate::events::message_kind;
 use crate::groups::wake_group;
 use crate::restore::is_held;
 use crate::send::{is_paused, Answer, Next};
+use crate::words::Channel;
 
 const SEND: &str = "delivery.send";
 const GROUP: &str = "delivery.group";
@@ -31,17 +32,24 @@ const SWEEP: &str = "delivery.sweep";
 
 /// The most rows of each sort that one sweep handles.
 const SWEEP_ROWS: i64 = 500;
-/// Below everything that keeps the usual priority.
+/// Below everything that keeps the usual priority, and a group below that.
+const OPTIONAL_PRIORITY: i32 = -5;
 const GROUP_PRIORITY: i32 = -10;
 
-/// Write a job for a message. It holds nothing but the ID.
+/// Write a job for a message. It holds nothing but the ID. An optional one lets every
+/// service message go first.
 pub(crate) async fn enqueue(
     conn: &mut PgConnection,
     message: Uuid,
+    kind: MessageKind,
     at: Option<DateTime<Utc>>,
 ) -> DeliveryResult<()> {
+    let config = match kind {
+        MessageKind::Service => JobConfig::default(),
+        MessageKind::Optional => JobConfig::default().with_priority(OPTIONAL_PRIORITY),
+    };
     let payload = json!({ "message_id": message });
-    JobRepository::enqueue_in_tx(conn, SEND, &payload, &JobConfig::default(), at).await?;
+    JobRepository::enqueue_in_tx(conn, SEND, &payload, &config, at).await?;
     Ok(())
 }
 
@@ -213,7 +221,11 @@ impl Delivery {
             }
         }
         self.close_late().await?;
-        self.enqueue_lost().await?;
+        for kind in [MessageKind::Service, MessageKind::Optional] {
+            for channel in [Channel::Email, Channel::InApp] {
+                self.enqueue_lost(kind, channel).await?;
+            }
+        }
         self.wake_groups().await?;
         self.delete_kept_consent().await
     }
@@ -241,17 +253,19 @@ impl Delivery {
         Ok(())
     }
 
-    async fn enqueue_lost(&self) -> DeliveryResult<()> {
-        let kind = MessageKind::Service;
+    /// Messages in a group have a job together, and are not looked for here.
+    async fn enqueue_lost(&self, kind: MessageKind, channel: Channel) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
         let Some(paused) = self.may_send(&mut tx, kind).await? else {
             return Ok(());
         };
+        // No provider can hold up what is only shown in the app.
+        let paused = paused && channel == Channel::Email;
         // In no order, so that messages nobody can send do not keep out the rest. A
         // paused stream gets one at a time.
         let lost: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message m
-             WHERE status = 'queued' AND kind = $1
+             WHERE status = 'queued' AND kind = $1 AND channel = $5 AND group_id IS NULL
                  AND coalesce(not_before, created_at + interval '1 minute') <= clock_timestamp()
                  AND NOT EXISTS (
                      SELECT FROM platform.job j
@@ -259,6 +273,8 @@ impl Delivery {
                          AND j.payload ->> 'message_id' = m.id::text)
                  AND NOT ($4 AND EXISTS (
                      SELECT FROM platform.job j
+                     JOIN delivery.message o ON o.id::text = j.payload ->> 'message_id'
+                         AND o.kind = $1 AND o.channel = $5
                      WHERE j.job_type = $2 AND (j.status IN ('claimed', 'running')
                          OR (j.status = 'pending' AND coalesce(j.scheduled_for <= clock_timestamp(), true)))))
              ORDER BY random() LIMIT $3",
@@ -267,10 +283,11 @@ impl Delivery {
         .bind(SEND)
         .bind(if paused { 1 } else { SWEEP_ROWS })
         .bind(paused)
+        .bind(channel.as_str())
         .fetch_all(&mut *tx)
         .await?;
         for id in lost {
-            enqueue(&mut tx, id, None).await?;
+            enqueue(&mut tx, id, kind, None).await?;
         }
         tx.commit().await?;
         Ok(())

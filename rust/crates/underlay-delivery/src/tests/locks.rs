@@ -9,19 +9,21 @@ use uuid::Uuid;
 
 use super::choices::{choice, import};
 use super::consent::{agree, agreeing, withdraw, FORGET_CONSENT};
-use super::product::{address, bench, committed, event, purposes, started, Acme, Bench, ANN, BO};
+use super::product::{
+    address, app_bench, bench, committed, event, purposes, started, Acme, Bench, ANN, BO,
+};
 use super::send::receipt;
 use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
     Channel, CodeMessage, Decision, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
-    HashKey, HashKeys, KeyUse, OptionalMessage, Purpose, PurposeList, PurposeRule, PurposeShape,
-    Recipient, StartError, Stop, StopCheck, StopOwner, Subject, Template,
+    HashKey, HashKeys, InAppMessage, KeyUse, OptionalMessage, Purpose, PurposeList, PurposeRule,
+    PurposeShape, Recipient, StartError, Stop, StopCheck, StopOwner, Subject, Template, Throttle,
 };
 
 const INBOX: &str = "inbox@example.com";
 
-fn next_key() -> HashKey {
+pub(super) fn next_key() -> HashKey {
     HashKey::new("address-2", KeyUse::Address, vec![b'z'; 32]).unwrap()
 }
 
@@ -216,7 +218,7 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
-const CALLS: usize = 17;
+const CALLS: usize = 20;
 
 /// The link in an email Ann got. The same email always has the same one.
 static ANNS_LINK: OnceLock<String> = OnceLock::new();
@@ -310,6 +312,33 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             let group = Uuid::from_u128(round as u128 % 2 + 1);
             committed!(bench, |conn| delivery.cancel_group(conn, group)).map(drop)
         }
+        17 => {
+            let template = Template::new("receipt", "1", serde_json::json!({}));
+            let who = Recipient::person(ANN, Some(address(INBOX)));
+            let offer = OptionalMessage::new("offers", who, chrono::Utc::now(), template);
+            match committed!(bench, |conn| delivery.queue_optional(conn, &key, &offer)) {
+                Ok(queued) => delivery.send_queued(queued.id).await.map(drop),
+                Err(DeliveryError::PersonErased) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        18 => {
+            let template = Template::new("receipt", "1", serde_json::json!({}));
+            let now = chrono::Utc::now();
+            let offer = InAppMessage::new(&key, "offers", ANN, now, template);
+            match committed!(bench, |conn| delivery.queue_in_app(conn, &offer)) {
+                Ok(queued) => delivery.send_queued(queued.id).await.map(drop),
+                Err(DeliveryError::PersonErased) => Ok(()),
+                Err(error) => Err(error),
+            }
+        }
+        19 => {
+            let mut conn = bench.pool().acquire().await?;
+            for shown in delivery.in_app(&mut conn, ANN).await? {
+                committed!(bench, |conn| delivery.mark_read(conn, ANN, shown.id))?;
+            }
+            Ok(())
+        }
         _ => unreachable!(),
     }
 }
@@ -317,13 +346,16 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_pair_of_calls_can_meet() {
-    let bench = bench().await;
+    let bench = app_bench().await;
+    // Everything optional counts towards one limit.
+    bench.acme.limit(Throttle::once_ever("any"));
     for first in 0..CALLS {
         for second in first..CALLS {
             bench.run(FORGET_CONSENT).await;
             bench
                 .run(
                     "DELETE FROM delivery.provider_event; DELETE FROM delivery.suppression;
+                      DELETE FROM delivery.throttle_claim;
                       DELETE FROM delivery.message; DELETE FROM delivery.message_group;
                       DELETE FROM delivery.erasure_kind;
                       DELETE FROM delivery.erasure_address; DELETE FROM delivery.erasure",
@@ -360,6 +392,8 @@ async fn every_pair_of_calls_can_meet() {
                 StopCheck::Stopped,
                 "{first} and {second} lost a stop"
             );
+            let live = "delivery.throttle_claim WHERE state <> 'released' AND erasure_id IS NULL";
+            assert!(bench.count(live).await <= 1, "{first} and {second}");
             // A no of hers has its stop, or came with a complaint that has one.
             let alone = "delivery.consent_record c WHERE c.erasure_id IS NULL
                 AND c.decision = 'withdrawn' AND NOT EXISTS (

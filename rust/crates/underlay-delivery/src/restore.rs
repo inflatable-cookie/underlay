@@ -8,8 +8,9 @@ use underlay_db::RestoreNumber;
 use underlay_email::MessageKind;
 use uuid::Uuid;
 
-use crate::delivery::{Delivery, EXCLUSIVE_PAUSE, EXCLUSIVE_TRIES};
+use crate::delivery::{canonical_all, Delivery, EXCLUSIVE_PAUSE, EXCLUSIVE_TRIES};
 use crate::error::{DeliveryError, DeliveryResult};
+use crate::limits::reserve;
 use crate::locks::{enter, lock_keys_exclusive, lock_keys_shared, Isolation};
 use crate::recover::RecoveredStops;
 use crate::send::Stored;
@@ -118,16 +119,29 @@ impl Delivery {
         }
         let waiting: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message
-             WHERE kind = $1 AND channel = 'email' AND status IN ('queued', 'sending')
+             WHERE kind = $1 AND status IN ('queued', 'sending')
              ORDER BY id LIMIT $2 FOR NO KEY UPDATE",
         )
         .bind(kind.as_str())
         .bind(RELEASE_ROWS)
         .fetch_all(&mut *conn)
         .await?;
+        let keys = self.live_keys(conn).await?;
         let mut closed = 0;
         for id in waiting {
             if let Some(message) = Stored::read(conn, id).await? {
+                // It may have been sent since the backup, so it takes up its throttle.
+                // Nothing of this kind is sent meanwhile, and an erasure waits for this
+                // message, so the person's lock is not needed.
+                if kind == MessageKind::Optional && message.erasure_id.is_none() {
+                    let check = self.product.check(conn, &message.message_ref()?).await?;
+                    if let Some(throttle) = &check.throttle {
+                        let fixed = canonical_all(&message.fixed()?)?;
+                        if let Some(who) = message.claimant(&fixed) {
+                            reserve(conn, &keys, who, throttle, id).await?;
+                        }
+                    }
+                }
                 self.end(conn, &message, MessageStatus::Unknown, Some(RESTORED))
                     .await?;
                 closed += 1;
@@ -160,7 +174,7 @@ async fn waits_beyond(
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT FROM delivery.message
-             WHERE kind = $1 AND channel = 'email' AND status IN ('queued', 'sending') OFFSET $2)",
+             WHERE kind = $1 AND status IN ('queued', 'sending') OFFSET $2)",
     )
     .bind(kind.as_str())
     .bind(count)

@@ -8,7 +8,7 @@
 //! crates does not need the other.
 
 use async_trait::async_trait;
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta};
 use underlay_auth::accounts::{AccountMailer, AccountMessage, MailError, MessageContent};
 use underlay_email::{EmailAddress, EmailContent};
 
@@ -44,17 +44,22 @@ where
     fn prepare(&self, message: &AccountMessage) -> DeliveryResult<CodeMessage> {
         // No catch-all: a new kind of message must be decided here, not dropped.
         let ends_at = match &message.content {
-            MessageContent::Code { expires_at, .. } => *expires_at,
+            MessageContent::Code { expires_at, .. } => Some(*expires_at),
             MessageContent::AddressVerified { .. }
             | MessageContent::MethodAdded { .. }
             | MessageContent::MethodRemoved { .. }
-            | MessageContent::RecoveryCodeUsed { .. } => Utc::now() + NOTICE_LASTS,
+            | MessageContent::RecoveryCodeUsed { .. } => None,
         };
         let to = EmailAddress::new(&message.address).map_err(|_| crate::AddressError)?;
         let account = message.account.map(underlay_core::Uuid::into_inner);
         let content = (self.render)(message)?;
         let purpose = self.purpose.as_str();
-        Ok(CodeMessage::new(purpose, account, to, content, ends_at))
+        // A notice's end is set by the database's clock, which it is compared with.
+        let code = |ends_at| CodeMessage::new(purpose, account, to, content, ends_at);
+        Ok(match ends_at {
+            Some(ends_at) => code(ends_at),
+            None => code(DateTime::UNIX_EPOCH).lasting(NOTICE_LASTS),
+        })
     }
 }
 

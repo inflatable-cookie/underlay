@@ -1,7 +1,7 @@
 # Contract: Message Delivery and Consent
 
-Status: decided 2026-12-22. Steps 1 to 4 of the [build steps](#build-steps) are built:
-service mail, consent, unsubscribing and campaigns.
+Status: decided 2026-12-22. Steps 1 to 5 of the [build steps](#build-steps) are built:
+service mail, consent, unsubscribing, campaigns, automations and in-app messages.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -152,7 +152,7 @@ stored stop.
 | `rule` | `TEXT` | Yes | `needs_consent` or `allowed_until_stopped`. `CHECK`: null exactly when `service` |
 | `channels` | `TEXT[]` | No | Channels it covers. `CHECK`: not empty, and no nulls |
 | `replaces` | `TEXT` | Yes | Foreign key to `key`, unique. The purpose this one renames |
-| `created_at`, `retired_at` | time | No; yes | A retired purpose cannot be queued |
+| `created_at`, `retired_at` | time | No; yes | A retired purpose cannot be queued. [What waits](#check) is not sent if it is optional |
 
 The product's list has a version number, which goes up with every change. The highest
 one seen is kept in [`delivery.marker`](#markers-deliverymarker). At start-up:
@@ -405,7 +405,9 @@ proof of consent, reading or identity. There is no open tracking.
 | `reserved_at`, `ends_at` | time | No; yes | Null `ends_at` means once ever |
 | `erasure_id` | `UUID` | Yes | |
 
-Indexes: `(person_id, throttle_key)`; `(address_key_id, address_hash, throttle_key)`.
+Indexes: `(person_id, throttle_key)`; `(address_key_id, address_hash, throttle_key)`. A
+`released` claim stops nothing. [Quiet hours and throttles](#quiet-hours-and-throttles) has
+the rules.
 
 ### Erasure: `delivery.erasure`, `erasure_address` and `erasure_kind`
 
@@ -521,8 +523,9 @@ owners, so [contract
 063](063-privacy-requests-retention-and-audit.md#rows-that-name-nobody) says who may
 give a time. The time runs from its start until just before its end, and is compared with
 `created_at`, `received_at` for an event or `decided_at` for consent. The start marks the rows it matched, and only
-[late news](#while-a-kind-is-held) is looked up by address again.
-Attempts, clicks, matched events and stops a message caused follow their message, unless
+[late news](#while-a-kind-is-held) is looked up by address again. A throttle claim is compared
+by `reserved_at`.
+Attempts, clicks, matched events, throttle claims and stops a message caused follow their message, unless
 the stop names someone else. A row that names someone else
 is never touched, even at the same address. A row already in another erasure stays with
 that one.
@@ -720,7 +723,7 @@ with the reason `no_stream`, and is never left `sending` until it ends.
 The address-verified, method-added, method-removed and recovery-code-used notices of
 [contract 030](030-auth-and-session-systems.md#the-seam) go this way too, through
 `CodeMailer`: a row with `is_code` set and nothing stored, ending
-ten minutes after it is made. A notice has no code, but stays in memory like one, and has the
+ten minutes after it is made, by the database's clock. A notice has no code, but stays in memory like one, and has the
 same checks, outcomes and sweep. After a crash it is gone and nothing sends it again; the
 sweep closes the row.
 
@@ -756,10 +759,10 @@ transaction:
 | 2 | Still `queued`, or a code this process holds; no open attempt | Stop. Someone else has it |
 | 3 | Not part of an [erasure](#while-a-kind-is-held); group not cancelled | `cancelled` |
 | 4 | Not past `expires_at` | `expired` |
-| 5 | The product's answer, and the purpose still has the message's kind | `skipped`, with the reason |
-| 6 | Suppression for this address, kind and purpose, except one [passed over](#coming-back) | `skipped: suppressed` |
+| 5 | The product's answer, and the purpose still has the message's kind. Optional only: the purpose, under its newest name, is not retired and still names the channel | `skipped`, with the reason. `purpose_off` for the last |
+| 6 | Suppression for this address, kind and purpose, except one [passed over](#coming-back). In the app, [the person's own stops](#campaigns-automations-and-in-app-messages) | `skipped: suppressed` |
 | 7 | Optional only: consent | `skipped: no_consent` or `unsubscribed` |
-| 8 | Optional only: quiet hours, in the recipient's time zone | Stays `queued` with a later `not_before`. `expired` if that is too late |
+| 8 | Optional only: [quiet hours](#quiet-hours-and-throttles), in the recipient's time zone | Stays `queued` with a later `not_before`. `expired` if that is too late |
 | 9 | Optional only: throttle. A claim held by this same message passes | `skipped: throttled`, or the throttle is reserved |
 
 A `queued` message whose `not_before` is still ahead is left as it is once checks 3 to 5
@@ -768,7 +771,7 @@ Whatever set `not_before` has queued a job for then, and the sweep finds it if t
 lost.
 
 If all pass, the attempt and unsubscribe token are written, the message becomes
-`sending`, and the transaction commits.
+`sending`, and the transaction commits. An in-app message becomes `sent` instead.
 
 A consent, stop or erasure change takes the same locks. It lands before the check and
 stops the message, or after it, when that one message may already be on its way.
@@ -984,15 +987,51 @@ a number of people. It falls when someone is deleted.
   queued in parts stops too. A message already `sending` may arrive, but is not retried.
   One with an earlier `unknown` attempt ends `unknown`. During a restore hold nothing is
   cancelled yet: the group is marked, and the release ends its messages as `unknown`.
-- **Automations.** The product decides that something happened. Its key is made from
-  the automation, event and person. Quiet hours delay a message; they do not lose
-  it unless it expires.
-- **Throttles.** "Once ever" and "once per period" are reserved at the check. An
-  unknown outcome keeps the reservation, so the person is not messaged twice.
+- **Automations.** The product decides that something happened and calls `queue_optional`
+  with a key made from the automation, event and person. All messages share one set of keys,
+  so an email and an in-app message about one event need two. Each has its own job, which
+  runs after every service message and before a campaign.
 - **In-app.** No provider, address or attempt, so address stops do not apply. An optional
   one still needs the person's consent answer for its purpose. The message is visible when
   its check commits, its text is rendered when read, and marking it read twice does
-  nothing.
+  nothing. It is not part of a group. `until` ends the wait to be shown, not the showing.
+- **The person's own stops** count in the app at whichever address they were made, because
+  they said no themselves. One for a single purpose ends when they agree to it again. One
+  that covers everything optional stays until it is lifted. A bounce, a complaint about
+  other mail or somebody else's stop does not count.
+- **Reading.** `in_app` lists one person's newest 100, and `mark_read` changes only their own.
+  Neither shows a message in an erasure. The product passes the person who is signed in.
+
+### Quiet hours and throttles
+
+The product gives both with its answer to `check`, so they are always the current ones.
+Service messages and codes take no notice of either.
+
+**Quiet hours** are two times of day in the recipient's time zone.
+
+- They are worked out from the database's clock. A zone that is missing or that nobody knows
+  is replaced by the product's own, which it must name.
+- A message waits until they end and is then checked again from the start. Someone who
+  has moved, or said no, in the meantime is treated as they are then.
+- If the end is a time that the clocks skip, they end when the clocks jump. If it comes
+  twice, they end the first time.
+- A message that would expire first ends at once as `expired`, or `unknown` if an earlier try
+  may have arrived. The reason is `quiet_hours`. It loses no throttle.
+
+**A throttle** is a key and a time, or no time for "once ever". Each person has their own,
+and so does each contact.
+
+- It is reserved in the last step before the attempt is written, or the message shown. Any
+  other message with that key is then skipped, even while the first waits to retry.
+- **It becomes `used`** once the message was accepted or shown, also when an event says so
+  later. **It is released** when the message certainly was not sent, which includes one that
+  the provider's own list held back. **It stays `reserved`** when we cannot tell.
+- The time counts from the last attempt.
+- If the product changes the time, the longer of the old and the new one counts. So "once
+  ever" stays once ever, and asking for it now also counts what was sent under a shorter
+  time.
+- Claims have no clean-up of their own. They outlive their message, and go only with their
+  person. A claim in an erasure stops nothing, so a contact who comes back is new.
 
 ## Restoring a Backup
 
@@ -1023,7 +1062,8 @@ ends every message of that kind in `queued` or `sending` as `unknown` with reaso
 hold, so keep it short. One call ends at most 200, and the product commits and calls again
 until it says `finished`. Only a call that finds no more than that takes the exclusive [key lock](#locks), so that
 no `queue` is half-way through, and sets the marker. Until then that kind stays held. So a
-large campaign's release does not keep codes waiting. From then on `queue` refuses anything of that kind that happened before the marker's `set_at`
+large campaign's release does not keep codes waiting. Each optional message it ends also takes up its
+[throttle](#quiet-hours-and-throttles), for which it asks `check`. From then on `queue` refuses anything of that kind that happened before the marker's `set_at`
 with `expired`, so replayed events cannot send again either. At restore number 0 nothing
 has been restored, so there is no such limit. Staff can send a new message with a new key.
 
@@ -1039,6 +1079,9 @@ has been restored, so there is no such limit. Staff can send a new message with 
   and staff blocks and lifts
 - Complaints and bounces the provider does not list
 - Which messages were sent, and which provider events were seen
+- Throttles used since the backup by messages that are not in it. A replayed event is still
+  refused, but a new event for the same "once ever" could send again. A product that cannot
+  accept that turns the automation off, or skips in `check` whoever may have had it
 
 For an `allowed_until_stopped` purpose, a lost withdrawal means mailing someone who said
 stop. Releasing optional mail accepts that, so it asks for confirmation that names what
@@ -1083,8 +1126,8 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     async fn render(&self, message: &MessageRef, links: &MessageLinks<'_>)
         -> DeliveryResult<EmailContent>;
 
-    /// Is it still wanted, and at what address? Reads only; takes no lock.
-    /// Step 5 adds limits.
+    /// Is it still wanted, at what address, and with what limits? Reads only; takes no
+    /// lock. A release after a restore asks it too, for the throttle.
     async fn check(&self, conn: &mut PgConnection, message: &MessageRef)
         -> DeliveryResult<Check>;
 
@@ -1096,8 +1139,13 @@ pub trait DeliveryProduct: Send + Sync + 'static {
     fn alert(&self, alert: &DeliveryAlert);
 }
 
-/// `send(address)` or `skip(reason)`.
+/// `send(address)`, `show()` in the app, or `skip(reason)`. Then `.quiet(hours)` and
+/// `.throttle(throttle)`, for optional messages.
 pub struct Check { /* .. */ }
+/// `new(from, until, theirs: Option<&str>, home: Tz)`
+pub struct QuietHours { /* .. */ }
+/// `once_ever(key)` or `once_per(key, time)`
+pub struct Throttle { /* .. */ }
 
 /// Passed to `Delivery::start`.
 pub struct SendSettings { /* restore: RestoreNumber,
@@ -1111,6 +1159,8 @@ pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
 pub struct ServiceMessage { /* service purpose, person or fixed address,
     dedupe key, happened_at, ... */ }
 pub struct OptionalMessage { /* the same without a key, for an optional purpose */ }
+/// Its purpose says whether it is service or optional.
+pub struct InAppMessage { /* key, purpose, person, happened_at, template */ }
 
 /// Finished content in memory. Cannot be serialized or printed.
 pub struct CodeMessage { /* service purpose, person if known, address, content,
@@ -1125,9 +1175,17 @@ impl Delivery {
         who: &[Recipient]) -> DeliveryResult<()>;
     pub async fn queue(&self, conn: &mut PgConnection, message: ServiceMessage)
         -> DeliveryResult<Queued>;
-    /// For automations. Built with step 5.
+    /// For automations.
     pub async fn queue_optional(&self, conn: &mut PgConnection, key: &str,
         message: &OptionalMessage) -> DeliveryResult<Queued>;
+    pub async fn queue_in_app(&self, conn: &mut PgConnection,
+        message: &InAppMessage) -> DeliveryResult<Queued>;
+    /// This person's newest 100. The product renders them.
+    pub async fn in_app(&self, conn: &mut PgConnection, person: Uuid)
+        -> DeliveryResult<Vec<ShownInApp>>;
+    /// `false` if they have no such message.
+    pub async fn mark_read(&self, conn: &mut PgConnection, person: Uuid,
+        message: Uuid) -> DeliveryResult<bool>;
     /// `GroupQueued` says how many were queued, repeated, erased and unusable.
     pub async fn queue_group(&self, conn: &mut PgConnection, group: Uuid,
         messages: &[OptionalMessage]) -> DeliveryResult<GroupQueued>;
@@ -1407,14 +1465,14 @@ events with their addresses replaced to exercise sending, stops and recovery.
 | 2b. Service mail (built) | `queue`, `send_code`, attempts, retry, recovery sweep, SMTP duplicate refusal, restore hold | Codes, receipts, account notices, provider events, and its restore steps | Its service-mail outbox, sending helpers and event handling |
 | 3. Consent and unsubscribe (built) | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns (built) | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
-| 5. Automations and in-app | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
+| 5. Automations and in-app (built) | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
 | 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | Retention and erasure schedules | Any redundant housekeeping jobs |
 
 Notes:
 
 - **Steps 2 to 5, deletion and export.** A record kind never ships without its erasure
-  and export. `forget_person` covers the kinds built so far; until the last one lands,
-  the product still deletes and exports the rest itself. From step 3, starting an erasure
+  and export. From step 5 `forget_person` covers every kind; before that, the product
+  deleted and exported the rest itself. From step 3, starting an erasure
   also turns withdrawals into stops. Before that, the product adds them with `suppress`,
   naming the erasure.
 - **Step 2 and contract 030.** `CodeMailer`, behind the `accounts` feature, gives its
@@ -1434,7 +1492,8 @@ Notes:
   sends itself until step 5. Audiences, approval, templates, rendering and admin screens stay in the
   product.
 - **Step 5.** Turning a purpose off now covers its in-app messages too, so the product
-  checks each purpose's channels first. Throttle claims keep “once ever” true. Event
+  checks each purpose's channels first. A build from before this step knows no limits, so
+  none may run while automations are queued. Throttle claims keep “once ever” true. Event
   matching and automation settings stay in the product, with its checks behind `check`.
 - **Step 6** needs [Review B](#security-and-privacy-review) closed.
 - The product with the fewest kinds of message adopts each step first.
