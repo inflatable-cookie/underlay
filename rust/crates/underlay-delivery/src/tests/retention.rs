@@ -262,9 +262,10 @@ async fn concurrent_batches_skip_locked_rows_and_restart_after_a_killed_backend(
     let pool = bench.pool();
     let cutoff = Utc::now() - TimeDelta::days(30);
     let mut ids = Vec::new();
-    for _ in 0..3 {
+    // The middle row is newest. The last row will have a locked child.
+    for age in [3, 1, 2] {
         let id = bench.message(Some(ANN), TO, NEWS, "sent").await;
-        message_time(pool, id, cutoff - TimeDelta::days(1)).await;
+        message_time(pool, id, cutoff - TimeDelta::days(age)).await;
         ids.push(id);
     }
     let mut lock = pool.begin().await.unwrap();
@@ -285,6 +286,13 @@ async fn concurrent_batches_skip_locked_rows_and_restart_after_a_killed_backend(
         rule.remove(&mut killed, cutoff, &nobody, 1).await.unwrap(),
         1
     );
+    let newest_went: bool =
+        sqlx::query_scalar("SELECT NOT EXISTS (SELECT FROM delivery.message WHERE id = $1)")
+            .bind(ids[1])
+            .fetch_one(&mut *killed)
+            .await
+            .unwrap();
+    assert!(newest_went, "the newest unlocked row goes first");
     let (a, b) = tokio::join!(
         remove(pool, "delivery.messages", cutoff, nobody.clone()),
         remove(pool, "delivery.messages", cutoff, nobody.clone()),

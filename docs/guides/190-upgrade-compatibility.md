@@ -90,8 +90,9 @@ before the new build. It works with clicks already stored.
    schedule rules, and use the returned messages part in the privacy register.
    Remove any delivery classes from `deleted_elsewhere`. Pass the started `Privacy`
    as Delivery's `delete_guard`.
-2. Register the privacy jobs and run `Privacy::schedule_task()` daily. Review and
-   confirm the dry runs before the first real deletion. Keep the existing
+2. Register the privacy jobs and schedule `Privacy::watch_task()` and
+   `Privacy::schedule_task()`. Review and confirm the dry runs before the first
+   real deletion. Keep the existing
    delivery sweep for sending recovery and finished erasures. Turn off app jobs
    that purge the same messages, links or consent before confirming the dry runs.
 3. After promoting an address key, run `rehash_addresses` and record the remaining

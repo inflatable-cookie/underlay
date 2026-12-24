@@ -55,6 +55,7 @@ struct Rule {
     table: &'static str,
     rows: &'static str,
     join_for_lock: &'static str,
+    date: &'static str,
 }
 
 const EMAIL: Rule = Rule {
@@ -73,6 +74,7 @@ const EMAIL: Rule = Rule {
                AND (r.erasure_id IS NULL OR r.forgotten_at IS NOT NULL) AS due
            FROM delivery.message r WHERE r.channel = 'email'",
     join_for_lock: "",
+    date: "r.status_at",
 };
 const IN_APP: Rule = Rule {
     table: "message",
@@ -83,6 +85,7 @@ const IN_APP: Rule = Rule {
                AND r.erasure_id IS NULL AS due
            FROM delivery.message r WHERE r.channel = 'in_app'",
     join_for_lock: "",
+    date: "r.status_at",
 };
 const EVENT: Rule = Rule {
     table: "provider_event",
@@ -91,6 +94,7 @@ const EVENT: Rule = Rule {
                    WHERE k.erasure_id = r.erasure_id AND k.kind = 'messages')) AS due
            FROM delivery.provider_event r WHERE r.message_id IS NULL",
     join_for_lock: "",
+    date: "r.received_at",
 };
 const CLICK: Rule = Rule {
     table: "click",
@@ -99,6 +103,7 @@ const CLICK: Rule = Rule {
            FROM delivery.click r JOIN delivery.message m ON m.id = r.message_id
            WHERE m.channel = 'email'",
     join_for_lock: "JOIN delivery.message m ON m.id = r.message_id",
+    date: "coalesce(r.expires_at, m.created_at + interval '8760 hours')",
 };
 const TOKEN: Rule = Rule {
     table: "unsubscribe_token",
@@ -107,6 +112,7 @@ const TOKEN: Rule = Rule {
                    WHERE k.erasure_id = r.erasure_id AND k.kind = 'tokens')) AS due
            FROM delivery.unsubscribe_token r LEFT JOIN delivery.message m ON m.id = r.message_id",
     join_for_lock: "",
+    date: "r.expires_at",
 };
 const CONSENT: Rule = Rule {
     table: "consent_record",
@@ -114,6 +120,7 @@ const CONSENT: Rule = Rule {
                (r.forgotten_at IS NOT NULL AND r.keep_until < $1) AS due
            FROM delivery.consent_record r",
     join_for_lock: "",
+    date: "r.keep_until",
 };
 
 const HELD: &str = "($3 OR coalesce(person_id = ANY($4), cardinality($4) > 0))";
@@ -202,8 +209,8 @@ impl RemoveOld for Retention {
                      SELECT id FROM ({}) AS rows
                      WHERE $1::timestamptz IS NOT NULL AND $2::timestamptz IS NOT NULL
                        AND due AND NOT {HELD}
-                 ) ORDER BY r.id LIMIT $5 FOR UPDATE SKIP LOCKED",
-                rule.table, rule.join_for_lock, rule.rows
+                 ) ORDER BY {} DESC, r.id LIMIT $5 FOR UPDATE SKIP LOCKED",
+                rule.table, rule.join_for_lock, rule.rows, rule.date
             );
             let mut ids: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(lock))
                 .bind(cutoff)
