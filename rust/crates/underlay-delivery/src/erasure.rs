@@ -440,31 +440,81 @@ impl Delivery {
         Ok(receipt(at, false, tables))
     }
 
-    /// Delete what was kept as evidence, once its time is over. Those rows name nobody,
-    /// so anyone's hold on consent keeps them, and a later sweep tries again.
-    pub(crate) async fn delete_kept_consent(&self) -> DeliveryResult<()> {
+    /// Leave the receipt, including the start time that old stops still use.
+    pub(crate) async fn compact_erasures(&self) -> DeliveryResult<()> {
+        let history_days = i32::try_from(self.settings.history_days).unwrap_or(i32::MAX);
+        let mut tx = begin(&self.pool).await?;
+        let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
         let due: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM delivery.consent_record
-             WHERE forgotten_at IS NOT NULL AND keep_until <= now())",
+            "SELECT EXISTS (SELECT FROM delivery.erasure WHERE subject_cleared_at IS NULL
+                AND started_at < now() - make_interval(days => $1)
+                AND EXISTS (SELECT FROM delivery.erasure_kind k WHERE k.erasure_id = erasure.id))",
         )
-        .fetch_one(&self.pool)
+        .bind(history_days)
+        .fetch_one(&mut *tx)
         .await?;
         if !due {
             return Ok(());
         }
-        let mut tx = begin(&self.pool).await?;
-        let guard = self.settings.delete_guard.as_deref();
-        match ask_before_delete(guard, &mut tx, CONSENT, None).await {
+        match ask_before_delete(
+            self.settings.delete_guard.as_deref(),
+            &mut tx,
+            "delivery.erasures",
+            None,
+        )
+        .await
+        {
             Err(DeleteRefused::Held) => return Ok(()),
             asked => asked?,
         }
-        change_consent(&mut tx, "clean_up").await?;
-        sqlx::query(
-            "DELETE FROM delivery.consent_record
-             WHERE forgotten_at IS NOT NULL AND keep_until <= now()",
+        self.live_keys(&mut tx).await?;
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT e.id FROM delivery.erasure e
+             WHERE e.subject_cleared_at IS NULL
+               AND (SELECT count(*) FROM delivery.erasure_kind k WHERE k.erasure_id = e.id
+                    AND k.kind = ANY($2)) = cardinality($2)
+               AND (SELECT max(k.cleared_at) FROM delivery.erasure_kind k WHERE k.erasure_id = e.id)
+                   < now() - make_interval(days => $1)
+               AND NOT EXISTS (SELECT FROM delivery.message m WHERE m.erasure_id = e.id)
+               AND NOT EXISTS (SELECT FROM delivery.provider_event v WHERE v.erasure_id = e.id
+                   AND v.received_at >= now() - make_interval(days => $1))
+               AND NOT EXISTS (
+                   SELECT FROM delivery.erasure_address a
+                   JOIN delivery.message m ON m.person_id IS NULL AND m.address IS NOT NULL
+                       AND m.created_at <= e.started_at
+                       AND m.erasure_id IS NULL AND m.status IN ('listed', 'queued', 'sending')
+                       AND ((m.address_key_id, m.address_hash) = (a.address_key_id, a.address_hash)
+                           OR m.address_key_id <> a.address_key_id)
+                   WHERE a.erasure_id = e.id
+               )
+             ORDER BY e.started_at, e.id LIMIT 100 FOR UPDATE OF e SKIP LOCKED",
         )
-        .execute(&mut *tx)
+        .bind(history_days)
+        .bind(
+            ErasureKind::ALL
+                .iter()
+                .map(|kind| kind.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut *tx)
         .await?;
+        // A late event may have committed while this batch was taking its locks.
+        let cleared: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE delivery.erasure e SET person_id = NULL, subject_cleared_at = clock_timestamp()
+             WHERE id = ANY($1)
+                 AND NOT EXISTS (SELECT FROM delivery.message m WHERE m.erasure_id = e.id)
+                 AND NOT EXISTS (SELECT FROM delivery.provider_event v WHERE v.erasure_id = e.id
+                     AND v.received_at >= now() - make_interval(days => $2))
+             RETURNING id",
+        )
+        .bind(&ids)
+        .bind(history_days)
+        .fetch_all(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM delivery.erasure_address WHERE erasure_id = ANY($1)")
+            .bind(&cleared)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -859,7 +909,10 @@ async fn consent_addresses(
 
 /// Say what the next statements may change in consent records. The trigger refuses
 /// anything else. Empty means nothing.
-async fn change_consent(conn: &mut PgConnection, doing: &'static str) -> DeliveryResult<()> {
+pub(crate) async fn change_consent(
+    conn: &mut PgConnection,
+    doing: &'static str,
+) -> DeliveryResult<()> {
     sqlx::query("SELECT set_config('delivery.consent_change', $1, TRUE)")
         .bind(doing)
         .execute(conn)

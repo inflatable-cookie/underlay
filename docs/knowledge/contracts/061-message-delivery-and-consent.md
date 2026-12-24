@@ -125,9 +125,13 @@ the same way.
   under different keys. A build put back later needs the new key in its settings too.
 - **Removing a key** deletes its row, under the exclusive key lock. The foreign keys
   refuse while anything names it. Keep its secret for as long as a backup could name it.
-- **Rehashing.** A job rehashes rows that still hold an address, one address at a time
-  under its lock. If that makes two live stops the same, it keeps the older one, with
-  the later `stopped_at`, and marks the other `merged`. Built in step 6.
+- **Rehashing.** After promotion, run `Delivery::rehash_addresses`. It moves rows
+  that still hold an address, one canonical address at a time under its lock. If two
+  movable live stops become the same, it keeps the oldest by creation time and ID,
+  carries forward the latest `stopped_at`, and marks the others `merged`. If a live
+  stop under the current key has no address and occupies that slot, the old stop
+  stays under its key. A run reports how many rows still reference each old key,
+  including zero. Interrupting the run leaves completed addresses moved.
 
 **What a change of key does not do.** Rows without an address cannot be rehashed. Their
 key stays, and someone who has stolen it can test guessed addresses against them for as
@@ -397,7 +401,8 @@ Grows by: a wider choice, such as "stop everything", is a new `purpose` value.
 ### Clicks and throttles
 
 `delivery.click`: `id UUID` (primary key), `message_id UUID` (foreign key, `ON DELETE CASCADE`), `link
-TEXT`, `first_at` and `last_at` times, `count INTEGER`. All not null. Unique:
+TEXT`, `first_at` and `last_at` times, `count INTEGER`. All not null. The nullable
+`expires_at` records the latest signed expiry seen for the link. Unique:
 `(message_id, link)`. `link` is where the click leads. Clicks are noisy because scanners follow links. They are never
 proof of consent, reading or identity. There is no open tracking.
 
@@ -425,9 +430,24 @@ the rules.
 | `erasure_address` | `erasure_id UUID`, hash pair (not null). Primary key: all three. One row per address given |
 | `erasure_kind` | `erasure_id UUID`, `kind TEXT`, `cleared_at` time. All not null. Primary key: the first two |
 
-The person and hashes stay until every kind is cleared and the message history time
-has passed since the last one. Then `subject_cleared_at` is set, and only the ID, kinds
-and times stay. A repeat of that ID returns empty lists without comparing the person.
+The existing delivery sweep checks for complete erasures. It clears `person_id`,
+deletes the `erasure_address` rows and sets `subject_cleared_at` in one transaction
+after every kind was cleared and more than the app's message history period has
+passed since the last clearance. It waits while any message still joins to the
+erasure, or an event joined to it arrived within the history period. It also
+waits for any unmarked contact message that could still join because it was
+listed, queued or sending at an address given to the erasure before it started.
+A waiting message under a different address key counts as a possible match
+until it can be ruled out or finishes.
+
+A repeated start with that ID then returns the original receipt time and empty
+lists without comparing the person or addresses. The erasure ID, kinds and
+times stay. Stops and still-valid unsubscribe tokens keep their erasure ID,
+so late withdrawals still add only a stop and a returning person's fresh proof
+is still compared with the original erasure time. Restoring uses the identities
+and addresses in the outside deletion log and repeats the same IDs, including
+when the backup predates the receipt. The deletion log has its own
+[backup horizon](063-privacy-requests-retention-and-audit.md#restoring-a-backup).
 
 Grows by: a new kind is text.
 
@@ -887,6 +907,35 @@ do no harm.
 
 **The product does nothing more** than run the scheduler and a worker. If it makes its own schedule
 for `delivery.sweep`, that must allow overlap. Its own recovery of stalled jobs does no harm.
+
+### Clean-up
+
+Use [the privacy timed deletion schedule](063-privacy-requests-retention-and-audit.md#timed-deletion)
+with the delivery retention rules. The app chooses the history in whole days,
+with a minimum of 30 and no default. The schedule asks about holds before
+locking and removing rows in each batch. Locked rows can wait for another run.
+
+- Finished email and in-app messages are eligible once their last status change
+  is older than the cutoff. Listed, queued, sending and unknown messages stay.
+  An open attempt, a recently finished attempt or a recently received matching
+  provider event keeps the whole email. The history window is measured from the
+  most recent of those dates and the message status date, so matching by either
+  ID is available throughout it. Unmatched events are kept from their receipt
+  time for the same period. A complaint arriving after the message is gone
+  follows the unmatched-event rule below.
+- A reserved throttle claim pins its message until the claim is settled.
+  Finished messages go with their attempts and matching events. The message
+  reference on a stop, unsubscribe token or throttle claim is cleared by the
+  foreign key. Their own identity and expiry are independent of that reference.
+- An unsubscribe token goes after its `expires_at`, and still works at any
+  time before that date after the parent message goes. Click records go after
+  their latest signed expiry. For records made before it was stored, use 365
+  days from queueing, the longest a link could have lived. A live click record
+  keeps its message, so counting and its hold keep working. A signed click link
+  can still redirect after the message is gone.
+- Forgotten consent evidence goes after `keep_until`. Consent still used for
+  an answer has no timed expiry. Marked records stay until their erasure kind
+  clears them, with the same hold protection as other records in the class.
 
 ### Provider event
 
@@ -1587,7 +1636,7 @@ events with their addresses replaced to exercise sending, stops and recovery.
 | 3. Consent and unsubscribe (built) | Wording, consent record, tokens, headers, handlers. Erasure and export for `Consent` and `Tokens` | Sign-up and preference choices, unsubscribe, support view | Its token making, consent writes and opt-out writes |
 | 4. Campaigns (built) | Groups, cancel, counts, clicks. Clicks join `Messages` in erasure and export | Campaigns and newsletters | Its campaign sender and per-recipient claims |
 | 5. Automations and in-app (built) | Quiet hours, throttles, in-app messages. Erasure and export for `InApp` and `Throttles` | Automations and in-app messages, if it has them | Its throttles, leases, in-app delivery and the last of its outbox |
-| 6. Clean up | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | Retention and erasure schedules | Any redundant housekeeping jobs |
+| 6. Clean up (built) | Jobs that [rehash](#keys-deliveryhash_key), delete old messages and expired tokens, and clear the person from a finished erasure. Removes `send` from the adapter trait. Breaking, so the closing release is a minor one | Retention and erasure schedules | Any redundant housekeeping jobs |
 
 Notes:
 
@@ -1616,7 +1665,9 @@ Notes:
   checks each purpose's channels first. A build from before this step knows no limits, so
   none may run while automations are queued. Throttle claims keep “once ever” true. Event
   matching and automation settings stay in the product, with its checks behind `check`.
-- **Step 6** needed [Review B](#review-b-done) closed. It is.
+- **Step 6.** Set and schedule [clean-up](#clean-up) and use `deliver` for direct
+  sends. The [upgrade guide](../../guides/190-upgrade-compatibility.md#messaging-clean-up)
+  lists the app changes.
 - The product with the fewest kinds of message adopts each step first.
 
 Steps 2 and 4 carry the most risk: codes let people in, and a campaign mistake
@@ -1837,7 +1888,6 @@ finding is open.
 - `queue_group` given one person twice, first with an address that cannot be used, counts them as
   unusable. They get nothing.
 - A code that an event settles between two tries reports `NotSent`, though it may have arrived.
-- An erasure keeps the deleted person's ID until step 6 clears it.
 
 **Left to the product:** who may release a stop, run an export or start a campaign, with an audit
 row for each; whether each purpose is service or optional, its rule and its channels; and the words

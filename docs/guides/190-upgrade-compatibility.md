@@ -38,9 +38,9 @@ work on Nightfire 1.0.
 
 Start with an empty database. Copy
 [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
-[`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql)
-and
-[`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql)
+[`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql),
+[`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql) and
+[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original `0001`
 was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -79,6 +79,38 @@ let open attempts finish.
 
 Check with `effigy rust:test:db -- -p underlay-delivery`.
 [Contract 061](../knowledge/contracts/061-message-delivery-and-consent.md)
+
+### Messaging clean-up
+
+Breaking in the next minor release. Apply migration 0004 (`DELIVERY_RETENTION_SQL`)
+before the new build. It works with clicks already stored.
+
+1. Choose `SendSettings::history_days`. Set 30 or more and use the same value in
+   `underlay_privacy::parts::messages(Period::Days(history_days))` and
+   `underlay_delivery::retention_rules(history_days)`. Add the part to the privacy
+   register and extend `PrivacySettings::own_code` with those rules. Remove the
+   delivery classes from `deleted_elsewhere` if they were there. Pass the
+   started `Privacy` as Delivery's `delete_guard`.
+2. Register the privacy jobs and run `Privacy::schedule_task()` daily. Review and
+   confirm the dry runs before the first real deletion. Keep the existing
+   delivery sweep for sending recovery and finished erasures. Turn off app jobs
+   that purge the same messages, links or consent before confirming the dry runs.
+3. After promoting an address key, run `rehash_addresses` and record the remaining
+   counts by key. Call `remove_key` when a non-current key has zero references.
+   Keep its secret for any backup that still needs it.
+4. Move direct sends from `EmailAdapter::send`, `EmailManager::send` and
+   `EmailManager::send_email` to `MailStream::deliver` or
+   `EmailAdapter::deliver` with an explicit sender. Build one `OutgoingEmail` per
+   recipient, using `service` or `optional`, and keep the message ID stable
+   across any retry permitted by the contract. Optional mail needs an unsubscribe
+   link. Implement `deliver` on any custom sender, and handle the five
+   `DeliveryOutcome` variants where you used `SendResult`. For queued mail and
+   account codes, use Delivery's queue and code paths.
+
+Check the app's database, hold, unsubscribe and provider tests after the
+migration. In Underlay, run
+`effigy rust:test:db -- -p underlay-delivery -p underlay-privacy`.
+[Contract 061](../knowledge/contracts/061-message-delivery-and-consent.md#clean-up)
 
 ### Consent and unsubscribe
 

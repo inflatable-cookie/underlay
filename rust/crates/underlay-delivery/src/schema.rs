@@ -16,6 +16,9 @@ pub const DELIVERY_LIST_SQL: &str = include_str!("../migrations/0002_allow_unusa
 /// it too.
 pub const DELIVERY_LIFT_SQL: &str = include_str!("../migrations/0003_record_lifted_stops.sql");
 
+/// Migration 0004: record signed click expiry for retention. Copy it too.
+pub const DELIVERY_RETENTION_SQL: &str = include_str!("../migrations/0004_record_click_expiry.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 const EXPECTED: &str = include_str!("schema.txt");

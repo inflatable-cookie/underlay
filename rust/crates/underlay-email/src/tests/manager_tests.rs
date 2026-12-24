@@ -2,21 +2,6 @@ use super::*;
 use crate::adapter::NoopAdapter;
 
 #[tokio::test]
-async fn test_email_manager_send() {
-    let adapter = Arc::new(NoopAdapter::new());
-    let from = EmailAddress::new("noreply@example.com").unwrap();
-    let manager = EmailManager::new(adapter, from);
-
-    let to = EmailAddress::new("user@example.com").unwrap();
-    let result = manager
-        .send_email(to, "Test Subject", "Hello, World!", None)
-        .await
-        .unwrap();
-
-    assert!(result.success);
-}
-
-#[tokio::test]
 async fn test_email_manager_builder() {
     let adapter = Arc::new(NoopAdapter::new());
     let from = EmailAddress::with_name("noreply@example.com", "My App").unwrap();

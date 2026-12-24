@@ -30,7 +30,7 @@ use crate::events::{
     clean_provider_id, recipient, ProviderStop, ProviderStopReason, ProviderStops,
 };
 use crate::manager::SesConfig;
-use crate::types::{Email, EmailAddress, SendResult};
+use crate::types::{Email, EmailAddress};
 
 /// AWS SES email adapter.
 pub struct SesAdapter {
@@ -161,49 +161,6 @@ impl SesAdapter {
 
 #[async_trait]
 impl EmailAdapter for SesAdapter {
-    async fn send(&self, email: &Email) -> EmailResult<SendResult> {
-        let content = Self::build_content(email)?;
-        let destination = Self::build_destination(email);
-
-        let mut request = self
-            .client
-            .send_email()
-            .from_email_address(email.from.formatted())
-            .destination(destination)
-            .content(content);
-
-        // Add reply-to if present
-        if let Some(reply_to) = &email.reply_to {
-            request = request.reply_to_addresses(reply_to.formatted());
-        }
-
-        // Add configuration set if configured
-        if let Some(config_set) = &self.configuration_set {
-            request = request.configuration_set_name(config_set);
-        }
-
-        match request.send().await {
-            Ok(output) => {
-                let message_id = output.message_id;
-                Ok(SendResult::success(email.id, message_id))
-            }
-            Err(e) => {
-                let error_msg = e.to_string();
-
-                Err(match e.code() {
-                    Some("MessageRejected") => EmailError::Rejected(error_msg),
-                    Some("Throttling" | "ThrottlingException" | "TooManyRequestsException") => {
-                        EmailError::RateLimited(error_msg)
-                    }
-                    Some("AccessDenied" | "AccessDeniedException" | "InvalidClientTokenId") => {
-                        EmailError::AuthenticationFailed(error_msg)
-                    }
-                    _ => EmailError::TransportError(error_msg),
-                })
-            }
-        }
-    }
-
     fn name(&self) -> &'static str {
         "ses"
     }

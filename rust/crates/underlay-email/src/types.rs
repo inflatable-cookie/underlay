@@ -384,45 +384,6 @@ impl EmailBuilder {
     }
 }
 
-/// Result of sending an email.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SendResult {
-    /// The email ID.
-    pub email_id: Uuid,
-    /// Whether the send was successful.
-    pub success: bool,
-    /// Message ID from the email provider (if available).
-    pub message_id: Option<String>,
-    /// Error message if the send failed.
-    pub error: Option<String>,
-    /// When the email was sent (or attempted).
-    pub sent_at: DateTime<Utc>,
-}
-
-impl SendResult {
-    /// Create a successful send result.
-    pub fn success(email_id: Uuid, message_id: Option<String>) -> Self {
-        Self {
-            email_id,
-            success: true,
-            message_id,
-            error: None,
-            sent_at: Utc::now(),
-        }
-    }
-
-    /// Create a failed send result.
-    pub fn failure(email_id: Uuid, error: impl Into<String>) -> Self {
-        Self {
-            email_id,
-            success: false,
-            message_id: None,
-            error: Some(error.into()),
-            sent_at: Utc::now(),
-        }
-    }
-}
-
 #[cfg(test)]
 #[path = "tests/types_tests.rs"]
 mod tests;

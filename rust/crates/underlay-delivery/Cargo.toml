@@ -28,11 +28,14 @@ underlay-auth = { path = "../underlay-auth", features = ["accounts"], optional =
 underlay-core = { workspace = true, features = ["secret"] }
 underlay-db = { path = "../underlay-db" }
 underlay-email = { path = "../underlay-email" }
+underlay-privacy = { path = "../underlay-privacy" }
 underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
 http-body-util = "0.1"
+tempfile = { workspace = true }
+underlay-storage = { path = "../underlay-storage", features = ["local"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tower = { workspace = true, features = ["util"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }

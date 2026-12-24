@@ -43,7 +43,7 @@ pub use streams::{
     AccountCheck, MailAlert, MailProblem, MailSetupError, MailStream, MailStreams, StartedMail,
     UnknownAccountCheck,
 };
-pub use types::{Email, EmailAddress, EmailBuilder, SendResult};
+pub use types::{Email, EmailAddress, EmailBuilder};
 
 #[cfg(feature = "smtp")]
 pub use adapters::SmtpAdapter;

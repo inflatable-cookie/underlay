@@ -2,7 +2,7 @@
 //! in-app messages, codes, provider events, consent, unsubscribe and click links, erasure and export.
 //!
 //! Applications copy [`DELIVERY_TABLES_SQL`], [`DELIVERY_LIST_SQL`] and
-//! [`DELIVERY_LIFT_SQL`] into their own
+//! [`DELIVERY_LIFT_SQL`] and [`DELIVERY_RETENTION_SQL`] into their own
 //! migrations and call [`Delivery::start`] before any worker runs. It checks the schema, the three
 //! secrets behind every stored hash ([`HashKeys`]) and the product's purposes.
 //!
@@ -42,7 +42,9 @@ mod product;
 mod purposes;
 mod queue;
 mod recover;
+mod rehash;
 mod restore;
+mod retention;
 mod schema;
 mod send;
 mod stops;
@@ -73,8 +75,10 @@ pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
 pub use recover::{RecoveredStops, UnreadStops};
 pub use restore::RestoreRelease;
+pub use retention::retention_rules;
 pub use schema::{
-    check_schema, SchemaCheckError, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_TABLES_SQL,
+    check_schema, SchemaCheckError, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL,
+    DELIVERY_TABLES_SQL,
 };
 pub use stops::{AddressProof, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner};
 pub use underlay_db::RestoreNumber;

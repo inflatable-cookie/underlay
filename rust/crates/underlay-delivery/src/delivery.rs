@@ -70,6 +70,8 @@ pub struct Delivery {
 pub struct SendSettings {
     /// Raised by whoever restores a database, before any process starts on it.
     pub restore: RestoreNumber,
+    /// Days to keep finished message history, at least 30. Use this in the privacy register too.
+    pub history_days: u32,
     /// Needed only for optional mail.
     pub unsubscribe: Option<UnsubscribeSettings>,
     /// Needed only if a template counts clicks.
@@ -136,6 +138,9 @@ impl Delivery {
         product: Arc<dyn DeliveryProduct>,
         settings: SendSettings,
     ) -> Result<Self, StartError> {
+        if settings.history_days < 30 {
+            return Err(StartError::ShortHistory);
+        }
         if let Some(links) = &settings.unsubscribe {
             links.check(&keys)?;
         }
@@ -294,6 +299,8 @@ async fn try_exclusive(pool: &PgPool) -> DeliveryResult<Transaction<'static, Pos
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum StartError {
+    #[error("delivery history must be at least 30 days")]
+    ShortHistory,
     #[error(transparent)]
     Schema(#[from] SchemaCheckError),
     #[error(transparent)]

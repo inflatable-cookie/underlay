@@ -61,7 +61,7 @@ fn test_build_message_multipart() {
 }
 
 #[tokio::test]
-async fn smtp_timeout_bounds_send_and_health_check_when_server_stalls_after_connect() {
+async fn smtp_timeout_bounds_health_check_when_server_stalls_after_connect() {
     use tokio::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -80,22 +80,6 @@ async fn smtp_timeout_bounds_send_and_health_check_when_server_stalls_after_conn
         .with_tls_mode(TlsMode::None)
         .with_timeout(Duration::from_millis(100));
     let adapter = SmtpAdapter::new(&config).unwrap();
-
-    let email = Email::builder()
-        .from(EmailAddress::new("sender@example.com").unwrap())
-        .to(EmailAddress::new("recipient@example.com").unwrap())
-        .subject("Timeout Test")
-        .text_body("Body")
-        .build()
-        .unwrap();
-
-    let send_result = tokio::time::timeout(Duration::from_secs(2), adapter.send(&email))
-        .await
-        .expect("send must not hang past configured timeout");
-    assert!(
-        matches!(send_result, Err(EmailError::ConnectionFailed(ref msg)) if msg.contains("timed out")),
-        "expected ConnectionFailed timeout error, got {send_result:?}"
-    );
 
     let health_result = tokio::time::timeout(Duration::from_secs(2), adapter.health_check())
         .await

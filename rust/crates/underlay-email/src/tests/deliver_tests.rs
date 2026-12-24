@@ -1,33 +1,29 @@
 use super::*;
 use crate::tests_support::{content, optional_mail, service_mail, RECIPIENT, SECRET_CODE};
-use crate::{Email, EmailAdapter, EmailResult, SendResult};
+use crate::EmailAdapter;
 
-/// An adapter from before `deliver` existed.
-struct SendOnly;
+/// An adapter without delivery support.
+struct NoDelivery;
 
 #[async_trait::async_trait]
-impl EmailAdapter for SendOnly {
-    async fn send(&self, _email: &Email) -> EmailResult<SendResult> {
-        panic!("deliver must never wrap send");
-    }
-
+impl EmailAdapter for NoDelivery {
     fn name(&self) -> &'static str {
-        "send-only"
+        "no-delivery"
     }
 }
 
 #[tokio::test]
 async fn an_adapter_without_its_own_deliver_makes_no_call() {
     let from = EmailAddress::new("sender@example.com").unwrap();
-    let outcome = SendOnly.deliver(&from, &service_mail()).await;
+    let outcome = NoDelivery.deliver(&from, &service_mail()).await;
     assert_eq!(
         outcome,
         DeliveryOutcome::NotReady {
             reason: OutcomeReason::NotSupported
         }
     );
-    assert_eq!(SendOnly.account().await, MailAccount::Unknown);
-    assert_eq!(SendOnly.supports(), AdapterSupport::default());
+    assert_eq!(NoDelivery.account().await, MailAccount::Unknown);
+    assert_eq!(NoDelivery.supports(), AdapterSupport::default());
 }
 
 #[test]

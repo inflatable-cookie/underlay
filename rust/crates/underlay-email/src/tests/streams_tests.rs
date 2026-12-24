@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::tests_support::{optional_mail, service_mail};
-use crate::{Email, EmailResult, NoopAdapter, SendResult};
+use crate::NoopAdapter;
 
 struct Fake {
     stream: Option<&'static str>,
@@ -24,10 +24,6 @@ impl Fake {
 
 #[async_trait::async_trait]
 impl EmailAdapter for Fake {
-    async fn send(&self, _email: &Email) -> EmailResult<SendResult> {
-        unreachable!("streams only deliver")
-    }
-
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -57,10 +53,6 @@ struct Stuck;
 
 #[async_trait::async_trait]
 impl EmailAdapter for Stuck {
-    async fn send(&self, _email: &Email) -> EmailResult<SendResult> {
-        unreachable!("streams only deliver")
-    }
-
     fn name(&self) -> &'static str {
         "stuck"
     }

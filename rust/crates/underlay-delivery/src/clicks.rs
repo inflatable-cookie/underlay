@@ -112,7 +112,7 @@ impl ClickSettings {
     }
 
     /// The message and target in a token of ours.
-    pub(crate) fn read(&self, token: &str) -> DeliveryResult<(Uuid, String)> {
+    pub(crate) fn read(&self, token: &str) -> DeliveryResult<(Uuid, String, DateTime<Utc>)> {
         let bytes = unhex(token).ok_or(DeliveryError::TokenUnknown)?;
         let (tag, signed) = bytes
             .split_first_chunk::<32>()
@@ -127,11 +127,13 @@ impl ClickSettings {
         let Some((message, (ends, target))) = parts.filter(|_| ours) else {
             return Err(DeliveryError::TokenUnknown);
         };
-        if i64::from_be_bytes(*ends) <= Utc::now().timestamp() {
+        let ends = DateTime::from_timestamp(i64::from_be_bytes(*ends), 0)
+            .ok_or(DeliveryError::TokenUnknown)?;
+        if ends <= Utc::now() {
             return Err(DeliveryError::TokenExpired);
         }
         let target = String::from_utf8(target.to_vec()).map_err(|_| DeliveryError::TokenUnknown)?;
-        Ok((Uuid::from_bytes(*message), target))
+        Ok((Uuid::from_bytes(*message), target, ends))
     }
 }
 
@@ -206,8 +208,8 @@ impl Delivery {
     ///
     /// `TokenUnknown` or `TokenExpired`. Send them nowhere.
     pub async fn click(&self, token: &str) -> DeliveryResult<String> {
-        let (message, target) = self.click_settings()?.read(token)?;
-        match tokio::time::timeout(COUNT_TIME, self.count(message, &target)).await {
+        let (message, target, ends) = self.click_settings()?.read(token)?;
+        match tokio::time::timeout(COUNT_TIME, self.count(message, &target, ends)).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(message_id = %message, %error, "a click was not counted")
@@ -231,7 +233,7 @@ impl Delivery {
         settings.ok_or(DeliveryError::NoClickSettings)
     }
 
-    async fn count(&self, message: Uuid, link: &str) -> DeliveryResult<()> {
+    async fn count(&self, message: Uuid, link: &str, ends: DateTime<Utc>) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
         // Postgres must stop too, or the connection stays busy.
         sqlx::query("SELECT set_config('statement_timeout', $1, TRUE)")
@@ -240,18 +242,22 @@ impl Delivery {
             .await?;
         // The lock lets an erasure go first or last, never in between.
         sqlx::query(
-            "INSERT INTO delivery.click AS c (id, message_id, link, first_at, last_at, count)
-             SELECT $1, m.id, $3, clock_timestamp(), clock_timestamp(), 1
+            "INSERT INTO delivery.click AS c (id, message_id, link, first_at, last_at, count, expires_at)
+             SELECT $1, m.id, $3, clock_timestamp(), clock_timestamp(), 1, $4
              FROM delivery.message m
              WHERE m.id = $2 AND m.erasure_id IS NULL AND m.forgotten_at IS NULL
+                 AND $4 > clock_timestamp()
              FOR NO KEY UPDATE
              ON CONFLICT (message_id, link) DO UPDATE
              SET last_at = greatest(c.last_at, excluded.last_at),
-                 count = least(c.count, 2147483646) + 1",
+                 count = least(c.count, 2147483646) + 1,
+                 expires_at = CASE WHEN c.expires_at IS NOT NULL
+                     THEN greatest(c.expires_at, excluded.expires_at) END",
         )
         .bind(Uuid::now_v7())
         .bind(message)
         .bind(link)
+        .bind(ends)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

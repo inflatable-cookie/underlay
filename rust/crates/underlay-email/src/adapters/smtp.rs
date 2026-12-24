@@ -17,7 +17,7 @@ use lettre::transport::smtp::client::{AsyncSmtpConnection, Tls, TlsParameters};
 use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
 use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
 use lettre::transport::smtp::Error as SmtpError;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use lettre::{AsyncSmtpTransport, Message, Tokio1Executor};
 
 use crate::adapter::EmailAdapter;
 use crate::deliver::{
@@ -26,7 +26,7 @@ use crate::deliver::{
 };
 use crate::error::{EmailError, EmailResult};
 use crate::manager::{SmtpConfig, TlsMode};
-use crate::types::{Email, EmailAddress, SendResult};
+use crate::types::{Email, EmailAddress};
 
 /// SMTP email adapter using the lettre library.
 pub struct SmtpAdapter {
@@ -192,23 +192,6 @@ impl SmtpAdapter {
 
 #[async_trait]
 impl EmailAdapter for SmtpAdapter {
-    async fn send(&self, email: &Email) -> EmailResult<SendResult> {
-        let message = Self::build_message(email, false)?;
-
-        match tokio::time::timeout(self.timeout, self.transport.send(message)).await {
-            Ok(Ok(response)) => {
-                // response.message() returns an iterator of response lines
-                let message_id = response.message().next().map(|s| s.to_string());
-                Ok(SendResult::success(email.id, message_id))
-            }
-            Ok(Err(e)) => Err(classify_send_error(&e)),
-            Err(_) => Err(EmailError::ConnectionFailed(format!(
-                "SMTP send timed out after {:?}",
-                self.timeout
-            ))),
-        }
-    }
-
     fn name(&self) -> &'static str {
         "smtp"
     }
@@ -488,31 +471,6 @@ fn outcome_at(step: Step, error: &SmtpError) -> DeliveryOutcome {
         DeliveryOutcome::not_ready(Why::Settings)
     } else {
         DeliveryOutcome::try_later(Why::ConnectFailed)
-    }
-}
-
-fn classify_send_error(error: &SmtpError) -> EmailError {
-    let message = error.to_string();
-    match error.status().map(u16::from) {
-        // RFC 4954 authentication replies. 530 can also require STARTTLS,
-        // so leave it among SMTP rejections without access to the command.
-        Some(432 | 534 | 535 | 538) => EmailError::AuthenticationFailed(message),
-        Some(421) => EmailError::ConnectionFailed(message),
-        _ if error.is_transient() || error.is_permanent() => EmailError::Rejected(message),
-        _ if error.is_timeout() || error.is_tls() || error.is_transport_shutdown() => {
-            EmailError::ConnectionFailed(message)
-        }
-        _ => {
-            // Lettre exposes connection and socket errors through their sources.
-            let mut source = error.source();
-            while let Some(cause) = source {
-                if cause.is::<io::Error>() {
-                    return EmailError::ConnectionFailed(message);
-                }
-                source = cause.source();
-            }
-            EmailError::TransportError(message)
-        }
     }
 }
 
