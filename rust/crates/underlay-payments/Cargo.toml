@@ -36,12 +36,15 @@ utoipa = { workspace = true, optional = true, features = ["chrono", "uuid"] }
 
 [dev-dependencies]
 http-body-util = { version = "0.1", features = ["channel"] }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 underlay-delivery = { path = "../underlay-delivery" }
 underlay-email = { path = "../underlay-email" }
+underlay-privacy = { path = "../underlay-privacy" }
+underlay-storage = { path = "../underlay-storage", features = ["local"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

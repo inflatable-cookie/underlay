@@ -14,6 +14,9 @@ use crate::view::{PaymentId, PaymentView};
 use crate::view::{SubscriptionId, SubscriptionView};
 use crate::{locks, Payments};
 
+/// The class of contract 063 that every payment row is in, events included.
+pub(crate) const LINK: &str = "payment.link";
+
 /// A new random ID for one deletion. Keep it nowhere beside the person, and use
 /// it for nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -64,7 +67,7 @@ impl Payments {
     ) -> PaymentResult<ErasureReceipt> {
         let wait = locks::enter(conn).await?;
         let guard = self.inner.delete_guard.as_deref();
-        let result = match ask_before_delete(guard, conn, "payment.link", Some(person)).await {
+        let result = match ask_before_delete(guard, conn, LINK, Some(person)).await {
             Ok(()) => self.forget(conn, id, person).await,
             Err(refused) => Err(refused.into()),
         };
