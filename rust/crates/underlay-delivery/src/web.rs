@@ -102,7 +102,9 @@ impl IntoResponse for DeliveryError {
         match self {
             Self::NotOneClick => StatusCode::BAD_REQUEST,
             Self::TokenUnknown => StatusCode::NOT_FOUND,
-            Self::TokenExpired => StatusCode::GONE,
+            // What it was for cannot be turned off any more. A mail provider must not try
+            // again, and must not be told that it worked.
+            Self::TokenExpired | Self::NotOptional { .. } => StatusCode::GONE,
             Self::WordingOutOfDate => StatusCode::CONFLICT,
             // Nothing was changed, and trying again may help.
             _ => StatusCode::SERVICE_UNAVAILABLE,

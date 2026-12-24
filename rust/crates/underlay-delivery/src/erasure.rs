@@ -2,7 +2,7 @@
 //!
 //! See [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#deleting-a-person).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use chrono::{DateTime, Utc};
@@ -17,7 +17,7 @@ use crate::consent::newest_first;
 use crate::delivery::{begin, canonical_all, Delivery};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::message_kind;
-use crate::keys::LiveKeys;
+use crate::keys::{LiveKeys, Lookup};
 use crate::locks::{enter, lock_addresses, lock_list_shared, lock_people, Isolation};
 use crate::product::MessageChange;
 use crate::purposes::StoredPurposes;
@@ -434,7 +434,7 @@ impl Delivery {
                 }
             }
         }
-        let tokens = mark_tokens(conn, id, subject.person, &given).await?;
+        let tokens = mark_tokens(conn, id, subject.person, &messages.marked, &given).await?;
         let throttles = mark_throttles(conn, id, subject.person, &messages.marked, &given).await?;
         let tables = vec![messages, events, stops, consent, tokens, throttles];
         Ok(receipt(at, false, tables))
@@ -649,6 +649,104 @@ async fn started_before(
     }
 }
 
+/// The messages among these that wait to be sent to a contact whose address was given to an
+/// erasure since they were saved, each with the latest one. With no time, that erasure
+/// marked no row.
+///
+/// Compared under every key, because either hash may be older than a new one.
+pub(crate) async fn erased_contacts(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    ids: &[Uuid],
+) -> DeliveryResult<Vec<(Uuid, Uuid)>> {
+    let contacts: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, address FROM delivery.message m
+         WHERE id = ANY($1) AND status IN ('listed', 'queued', 'sending')
+             AND person_id IS NULL AND address IS NOT NULL AND erasure_id IS NULL
+             AND EXISTS (SELECT FROM delivery.erasure e WHERE e.started_at >= m.created_at)",
+    )
+    .bind(ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let (mut entries, mut every) = (Vec::new(), Lookup::default());
+    for (id, address) in contacts {
+        let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
+        let lookup = keys.address_lookup([&CanonicalAddress::new(&address)?]);
+        entries.extend(lookup.keys.iter().map(|_| id));
+        every.keys.extend(lookup.keys);
+        every.hashes.extend(lookup.hashes);
+    }
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_as(
+        "SELECT DISTINCT ON (m.id) m.id, e.id
+         FROM unnest($1::uuid[], $2::text[], $3::bytea[]) AS g (id, key, hash)
+         JOIN delivery.message m ON m.id = g.id
+         JOIN delivery.erasure_address a ON a.address_key_id = g.key AND a.address_hash = g.hash
+         JOIN delivery.erasure e ON e.id = a.erasure_id AND e.started_at >= m.created_at
+         ORDER BY m.id, e.started_at DESC, e.id",
+    )
+    .bind(&entries)
+    .bind(&every.keys)
+    .bind(&every.hashes)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Let those messages join their erasure, as if its start had matched them, before they end.
+/// Nobody is then told the address again. Needs the locks of the rows. Whether any joined.
+pub(crate) async fn join_erased(
+    conn: &mut PgConnection,
+    keys: &LiveKeys<'_>,
+    ids: &[Uuid],
+) -> DeliveryResult<bool> {
+    let mut joining = BTreeMap::<Uuid, Vec<Uuid>>::new();
+    for (message, erasure) in erased_contacts(conn, keys, ids).await? {
+        joining.entry(erasure).or_default().push(message);
+    }
+    for (&id, messages) in &joining {
+        // A kind that is being cleared now would miss these rows, and not be seen here. An
+        // erasure is locked before its messages, so this may not wait for it.
+        let free: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM delivery.erasure WHERE id = $1 FOR SHARE SKIP LOCKED",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if free.is_none() {
+            return Err(DeliveryError::Busy);
+        }
+        sqlx::query("UPDATE delivery.message SET erasure_id = $1 WHERE id = ANY($2)")
+            .bind(id)
+            .bind(messages)
+            .execute(&mut *conn)
+            .await?;
+        // None of them has caused a stop: an event that adds one ends its message.
+        let given = Given::default();
+        mark_events(conn, id, messages, &given).await?;
+        mark_tokens(conn, id, None, messages, &given).await?;
+        mark_throttles(conn, id, None, messages, &given).await?;
+        // A kind that is not cleared yet may be held, and clears these with the rest.
+        let cleared: Vec<String> =
+            sqlx::query_scalar("SELECT kind FROM delivery.erasure_kind WHERE erasure_id = $1")
+                .bind(id)
+                .fetch_all(&mut *conn)
+                .await?;
+        let is_cleared = |kind: ErasureKind| cleared.iter().any(|word| word == kind.as_str());
+        if is_cleared(ErasureKind::Messages) {
+            clear_messages(conn, id).await?;
+        }
+        if is_cleared(ErasureKind::Tokens) {
+            clear_tokens(conn, id).await?;
+        }
+        if is_cleared(ErasureKind::Throttles) {
+            clear_throttles(conn, id).await?;
+        }
+    }
+    Ok(!joining.is_empty())
+}
+
 /// Events follow their message. One with no message is found by its hash and time.
 async fn mark_events(
     conn: &mut PgConnection,
@@ -783,7 +881,7 @@ async fn mark_consent(
         Uuid,
         Option<Uuid>,
         Option<String>,
-        String,
+        Option<String>,
         String,
         DateTime<Utc>,
     );
@@ -812,6 +910,10 @@ async fn mark_consent(
     let mut turned_off = Vec::new();
     for (row, owner, address, purpose, decision, decided_at) in rows {
         marked.push(row);
+        // They lifted a stop on everything, which answers for no purpose.
+        let Some(purpose) = purpose else {
+            continue;
+        };
         let canonical = match address {
             Some(address) => {
                 let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
@@ -844,23 +946,28 @@ async fn mark_consent(
     Ok((receipt, turned_off))
 }
 
+/// A token made for one of their messages follows it. Any other that names nobody is found
+/// by its hash and time.
 async fn mark_tokens(
     conn: &mut PgConnection,
     id: Uuid,
     person: Option<Uuid>,
+    messages: &[Uuid],
     given: &Given,
 ) -> DeliveryResult<TableReceipt> {
     let mut marked: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE delivery.unsubscribe_token t SET erasure_id = $1
-         WHERE erasure_id IS NULL AND (person_id = $2 OR (person_id IS NULL AND EXISTS (
-             SELECT FROM unnest($3::text[], $4::bytea[], $5::timestamptz[],
-                 $6::timestamptz[]) AS g (key, hash, since, until)
-             WHERE g.key = t.address_key_id AND g.hash = t.address_hash
-                 AND t.created_at >= g.since AND t.created_at < g.until)))
+         WHERE erasure_id IS NULL AND (person_id = $2 OR (person_id IS NULL AND (
+             message_id = ANY($3) OR EXISTS (
+                 SELECT FROM unnest($4::text[], $5::bytea[], $6::timestamptz[],
+                     $7::timestamptz[]) AS g (key, hash, since, until)
+                 WHERE g.key = t.address_key_id AND g.hash = t.address_hash
+                     AND t.created_at >= g.since AND t.created_at < g.until))))
          RETURNING id",
     )
     .bind(id)
     .bind(person)
+    .bind(messages)
     .bind(&given.keys)
     .bind(&given.hashes)
     .bind(&given.from)

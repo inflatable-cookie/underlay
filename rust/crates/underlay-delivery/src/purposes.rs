@@ -111,12 +111,29 @@ impl Purpose {
 pub struct PurposeList {
     version: u32,
     purposes: Vec<Purpose>,
+    lift_wording: Option<String>,
 }
 
 impl PurposeList {
     /// `version` starts at 1.
     pub fn new(version: u32, purposes: Vec<Purpose>) -> Self {
-        Self { version, purposes }
+        Self {
+            version,
+            purposes,
+            lift_wording: None,
+        }
+    }
+
+    /// The key of the words people are shown when they are asked whether to allow optional
+    /// mail again, after they turned everything off. Nobody can lift that stop without
+    /// one. It is not stored, so changing it needs no new version of the list.
+    pub fn lifting_with(mut self, wording: impl Into<String>) -> Self {
+        self.lift_wording = Some(wording.into());
+        self
+    }
+
+    pub(crate) fn lift_wording(&self) -> Option<&str> {
+        self.lift_wording.as_deref()
     }
 
     fn get(&self, key: &str) -> Option<&Purpose> {

@@ -1,0 +1,270 @@
+//! A contact deleted by an address given with no time: that marks no row, and still nothing
+//! that waits for them is sent. On real Postgres.
+
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use serde_json::json;
+use tokio::sync::Notify;
+use underlay_email::DeliveryOutcome;
+use uuid::Uuid;
+
+use super::groups::{cancel, queue as queue_list, sweep};
+use super::lists::{forget_erasures, open_bench, ERASURE, READER};
+use super::product::{accepted, address, committed, Act, Bench};
+use super::send::{code, everything, refused, try_later, unknown};
+use crate::{
+    CodeOutcome, DeliveryError, EraseKind, OptionalMessage, Recipient, ServiceMessage, Subject,
+    SubjectAddress, Template, Throttle,
+};
+
+const OTHER: &str = "other@example.com";
+
+fn template() -> Template {
+    Template::new("receipt", "1", json!({ "order": "A-1" }))
+}
+
+fn offer(to: &str) -> OptionalMessage {
+    let who = Recipient::contact(address(to));
+    OptionalMessage::new("offers", who, Utc::now(), template())
+}
+
+async fn queue_offer(bench: &Bench, to: &str) -> Uuid {
+    let queued = committed!(bench, |conn| bench.delivery.queue_optional(
+        conn,
+        to,
+        &offer(to)
+    ));
+    queued.unwrap().id
+}
+
+fn subject() -> Subject {
+    Subject::contact(SubjectAddress::new(address(READER)))
+}
+
+async fn forget(bench: &Bench) {
+    let _ = committed!(bench, |conn| bench.delivery.forget_person(
+        conn,
+        ERASURE,
+        &subject(),
+        None
+    ))
+    .unwrap();
+}
+
+/// How often the provider was called for this address.
+fn calls(bench: &Bench, to: &str) -> usize {
+    let calls = bench.provider.calls.lock().unwrap();
+    calls.iter().filter(|(_, called, _)| called == to).count()
+}
+
+async fn ended(bench: &Bench, id: Uuid) -> (String, Option<String>) {
+    sqlx::query_as("SELECT status, reason FROM delivery.message WHERE id = $1")
+        .bind(id)
+        .fetch_one(bench.pool())
+        .await
+        .unwrap()
+}
+
+fn is(status: &str, reason: &str) -> (String, Option<String>) {
+    (status.into(), Some(reason.into()))
+}
+
+/// No table and no callback names them.
+async fn nothing_names_them(bench: &Bench, case: &str) {
+    assert!(!everything(bench).await.contains(READER), "{case}");
+    let tokens = "delivery.unsubscribe_token WHERE address = 'reader0@example.com'";
+    assert_eq!(bench.count(tokens).await, 0, "{case}");
+    let hashed = "delivery.attempt a JOIN delivery.message m ON m.id = a.message_id
+        WHERE m.erasure_id IS NOT NULL
+            AND (a.address_hash IS NOT NULL OR a.content_hash IS NOT NULL)";
+    assert_eq!(bench.count(hashed).await, 0, "{case}");
+    let told = bench.acme.changes.lock().unwrap().clone();
+    let named = |to: &str| {
+        told.iter()
+            .filter(|change| {
+                change
+                    .address
+                    .as_ref()
+                    .is_some_and(|given| given.email == to)
+            })
+            .count()
+    };
+    assert_eq!(named(READER), 0, "{case}");
+}
+
+async fn fresh(bench: &Bench) {
+    forget_erasures(bench).await;
+    bench.run("DELETE FROM delivery.throttle_claim").await;
+    bench.acme.changes.lock().unwrap().clear();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_deleted_contact_is_not_sent_what_was_queued() {
+    let bench = open_bench().await;
+    for case in ["offer", "receipt", "campaign", "expired", "cancelled"] {
+        fresh(&bench).await;
+        let listed = case == "campaign" || case == "cancelled";
+        if listed {
+            let list = [READER, OTHER].map(|to| Recipient::contact(address(to)));
+            assert_eq!(queue_list(&bench, &list).await.queued, 2);
+            // As the first part of the list leaves them.
+            bench
+                .run("UPDATE delivery.message SET status = 'queued'")
+                .await;
+        } else {
+            for to in [READER, OTHER] {
+                if case == "receipt" {
+                    let who = Recipient::contact(address(to));
+                    let receipt = ServiceMessage::new(to, "sign_in", who, Utc::now(), template());
+                    committed!(bench, |conn| bench.delivery.queue(conn, &receipt)).unwrap();
+                } else {
+                    queue_offer(&bench, to).await;
+                }
+            }
+        }
+        forget(&bench).await;
+        match case {
+            "expired" => {
+                bench.run("DELETE FROM platform.job").await;
+                bench
+                    .run("UPDATE delivery.message SET expires_at = now()")
+                    .await;
+                bench.delivery.sweep().await.unwrap();
+            }
+            "cancelled" => assert_eq!(cancel(&bench).await, 2),
+            _ => bench.work().await,
+        }
+        let sent = usize::from(!["expired", "cancelled"].contains(&case));
+        assert_eq!(
+            (calls(&bench, READER), calls(&bench, OTHER)),
+            (0, sent),
+            "{case}"
+        );
+        let theirs = "delivery.message WHERE status = 'cancelled' AND erasure_id IS NOT NULL
+            AND forgotten_at IS NOT NULL AND inputs IS NULL";
+        assert_eq!(bench.count(theirs).await, 1, "{case}");
+        nothing_names_them(&bench, case).await;
+    }
+
+    // Whoever has the address now can still be written to.
+    fresh(&bench).await;
+    forget(&bench).await;
+    let back = queue_offer(&bench, READER).await;
+    bench.work().await;
+    assert_eq!(ended(&bench, back).await, ("sent".into(), None));
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_deleted_contact_is_not_tried_again() {
+    let bench = open_bench().await;
+    let doubt = &bench.provider.refuses_duplicates;
+    bench.acme.limit(Throttle::once_ever("welcome"));
+    for (first, status) in [(try_later(), "cancelled"), (unknown(), "unknown")] {
+        // Between two tries.
+        fresh(&bench).await;
+        doubt.store(true, Ordering::Relaxed);
+        bench.provider.will([first.clone()]);
+        let id = queue_offer(&bench, READER).await;
+        bench.work().await;
+        assert_eq!(ended(&bench, id).await.0, "queued");
+        forget(&bench).await;
+        sweep(&bench).await;
+        assert_eq!(ended(&bench, id).await, is(status, "erased"));
+        assert_eq!(calls(&bench, READER), 1, "{status}");
+        nothing_names_them(&bench, status).await;
+        assert_eq!(bench.count("delivery.throttle_claim").await, 0, "{status}");
+    }
+
+    // During a call. What the provider took has gone, and stays as it is.
+    for (answer, status) in [
+        (try_later(), "cancelled"),
+        (unknown(), "unknown"),
+        (refused(), "failed"),
+        (accepted("pm-1"), "sent"),
+    ] {
+        fresh(&bench).await;
+        let gone = matches!(answer, DeliveryOutcome::Accepted { .. });
+        let gate = Arc::new(Notify::new());
+        let act = Act::Hold(gate.clone(), answer);
+        bench.provider.script.lock().unwrap().push_back(act);
+        let id = queue_offer(&bench, READER).await;
+        let during = async {
+            while calls(&bench, READER) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            forget(&bench).await;
+            gate.notify_one();
+        };
+        tokio::join!(bench.work(), during);
+        assert_eq!(ended(&bench, id).await.0, status);
+        sweep(&bench).await;
+        assert_eq!(ended(&bench, id).await.0, status);
+        assert_eq!(calls(&bench, READER), 1, "{status}");
+        if !gone {
+            nothing_names_them(&bench, status).await;
+        }
+    }
+
+    // A code between two tries, and one that gets no other.
+    for answers in [vec![try_later()], vec![try_later(); 3]] {
+        fresh(&bench).await;
+        let last = answers.len();
+        bench.provider.will(answers);
+        let sending = bench.delivery.send_code(code(None, READER));
+        let during = async {
+            while calls(&bench, READER) < last {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            forget(&bench).await;
+        };
+        let (outcome, ()) = tokio::join!(sending, during);
+        assert_eq!(outcome.unwrap(), CodeOutcome::NotSent);
+        assert_eq!(calls(&bench, READER), last);
+        bench.provider.script.lock().unwrap().clear();
+    }
+    bench.done().await;
+}
+
+/// What waits joins the erasure like any other row, so a kind that is held stays.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn what_joins_an_erasure_late_is_cleared_with_its_kind() {
+    let bench = open_bench().await;
+    bench.provider.will([try_later()]);
+    let id = queue_offer(&bench, READER).await;
+    bench.work().await;
+    let start = committed!(bench, |conn| bench.delivery.start_erasure(
+        conn,
+        ERASURE,
+        &subject()
+    ));
+    let _ = start.unwrap();
+
+    // A clear that is running now would miss it, so it has to wait.
+    let mut tx = bench.pool().begin().await.unwrap();
+    sqlx::query("SELECT FROM delivery.erasure FOR NO KEY UPDATE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let busy = bench.delivery.close(id, Some("test")).await;
+    assert!(matches!(busy, Err(DeliveryError::Busy)), "{busy:?}");
+    tx.rollback().await.unwrap();
+
+    sweep(&bench).await;
+    assert_eq!(ended(&bench, id).await, is("cancelled", "erased"));
+    assert_eq!(calls(&bench, READER), 1);
+    let kept = "delivery.message WHERE erasure_id IS NOT NULL
+        AND forgotten_at IS NULL AND address IS NOT NULL";
+    assert_eq!(bench.count(kept).await, 1);
+    for kind in [EraseKind::Messages, EraseKind::Tokens] {
+        let _ = committed!(bench, |conn| bench.delivery.erase(conn, ERASURE, kind)).unwrap();
+    }
+    nothing_names_them(&bench, "held").await;
+    bench.done().await;
+}

@@ -425,6 +425,39 @@ mod route {
             let reply = send(method, &token, FORM, yes.clone()).await.unwrap();
             assert_eq!(reply.status(), StatusCode::GONE);
         }
+
+        // It became service mail. That is a plain answer to a person, and to a mail provider
+        // one that says neither "try again" nor "done".
+        bench
+            .run(
+                "UPDATE delivery.unsubscribe_token SET expires_at = now() + interval '1 day';
+                 UPDATE delivery.purpose SET kind = 'service', rule = NULL
+                 WHERE key = 'newsletter'",
+            )
+            .await;
+        let before = stored(&bench).await;
+        for erased in [false, true] {
+            if erased {
+                bench
+                    .run(
+                        "INSERT INTO delivery.erasure (id, person_id, started_at)
+                         SELECT id, person_id, now() FROM delivery.unsubscribe_token;
+                         UPDATE delivery.unsubscribe_token SET erasure_id = id",
+                    )
+                    .await;
+            }
+            for method in ["GET", "POST"] {
+                let reply = send(method, &token, FORM, yes.clone()).await.unwrap();
+                assert_eq!(reply.status(), StatusCode::GONE);
+            }
+            let read = bench.delivery.read_unsubscribe_link(&token).await;
+            let used = bench.delivery.unsubscribe(&token).await;
+            for answer in [read, used] {
+                assert_eq!(answer.unwrap_err().code(), "delivery.not_optional");
+            }
+        }
+        let after = stored(&bench).await;
+        assert_eq!(after[..2], before[..2], "nothing was turned off");
         bench.done().await;
     }
 }

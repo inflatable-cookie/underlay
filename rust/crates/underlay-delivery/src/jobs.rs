@@ -30,6 +30,12 @@ const SEND: &str = "delivery.send";
 const GROUP: &str = "delivery.group";
 const SWEEP: &str = "delivery.sweep";
 
+/// The longest one job may run, in seconds. A killed job starts again after twice as long,
+/// so a slow worker is not taken for a dead one. If it is, the row locks still keep a
+/// message from going twice.
+const TIMEOUT: u32 = 150;
+const STALLED_AFTER: i64 = 2 * TIMEOUT as i64;
+
 /// The most rows of each sort that one sweep handles.
 const SWEEP_ROWS: i64 = 500;
 /// Below everything that keeps the usual priority, and a group below that.
@@ -70,8 +76,8 @@ pub(crate) async fn enqueue_group(
     Ok(())
 }
 
-/// Whether a job other than `this` will go on with the group. None waits or runs for
-/// as long as the limits here, so an older one was lost.
+/// Whether a job other than `this` will go on with the group. None waits for a minute, or
+/// runs for as long as a stalled one, so an older one was lost.
 pub(crate) async fn is_group_live(
     conn: &mut PgConnection,
     group: Uuid,
@@ -85,13 +91,14 @@ pub(crate) async fn is_group_live(
                  AND CASE status
                      WHEN 'pending' THEN coalesce(
                          scheduled_for <= clock_timestamp() + interval '1 minute', TRUE)
-                     WHEN 'claimed' THEN claimed_at > clock_timestamp() - interval '5 minutes'
-                     WHEN 'running' THEN claimed_at > clock_timestamp() - interval '5 minutes'
+                     WHEN 'claimed' THEN claimed_at > clock_timestamp() - make_interval(secs => $4)
+                     WHEN 'running' THEN claimed_at > clock_timestamp() - make_interval(secs => $4)
                      ELSE FALSE END)",
     )
     .bind(GROUP)
     .bind(group)
     .bind(this)
+    .bind(STALLED_AFTER as f64)
     .fetch_one(conn)
     .await?)
 }
@@ -108,12 +115,22 @@ pub(crate) async fn send_is_due(pool: &PgPool) -> DeliveryResult<bool> {
     .await?)
 }
 
+/// The runner reads the time limit from the handler. Our own sweep makes a new job for what
+/// is left, so the queue never tries one again.
+fn limited() -> JobConfig {
+    JobConfig::default().with_timeout(TIMEOUT)
+}
+
 struct Send(Delivery);
 
 #[async_trait]
 impl JobHandler for Send {
     fn job_type(&self) -> &'static str {
         SEND
+    }
+
+    fn config(&self) -> JobConfig {
+        limited()
     }
 
     async fn handle(&self, job: Job) -> Result<(), JobHandlerError> {
@@ -135,6 +152,10 @@ impl JobHandler for Group {
         GROUP
     }
 
+    fn config(&self) -> JobConfig {
+        limited()
+    }
+
     async fn handle(&self, job: Job) -> Result<(), JobHandlerError> {
         let id = job.payload["group_id"].as_str().map(Uuid::parse_str);
         let Some(Ok(id)) = id else {
@@ -151,6 +172,10 @@ struct Sweep(Delivery);
 impl JobHandler for Sweep {
     fn job_type(&self) -> &'static str {
         SWEEP
+    }
+
+    fn config(&self) -> JobConfig {
+        limited()
     }
 
     async fn handle(&self, _: Job) -> Result<(), JobHandlerError> {
@@ -182,20 +207,24 @@ impl Delivery {
     }
 
     /// Register this with the scheduler. Without it a message whose job was lost is
-    /// never sent, and a crashed attempt is never closed.
+    /// never sent, and a crashed attempt is never closed. It also gives back the jobs of
+    /// killed workers, its own included, so it may overlap one that was killed.
     pub fn sweep_task() -> ScheduledTaskDefinition {
         ScheduledTaskDefinition {
             name: SWEEP,
             job_type: SWEEP,
             schedule: "0 * * * * *",
             payload: json!({}),
-            config: JobConfig::default(),
+            config: limited().allow_overlap(),
         }
     }
 
     /// Close what a crash left open, and make a job for each queued message that
     /// has none. Sends nothing itself.
     pub(crate) async fn sweep(&self) -> DeliveryResult<()> {
+        // First, so that what a killed worker had is queued again below. An error here must
+        // not keep back the rest.
+        let recovered = self.recover_stalled().await;
         let open: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
             "SELECT a.id, a.message_id, m.kind
              FROM delivery.attempt a JOIN delivery.message m ON m.id = a.message_id
@@ -227,7 +256,23 @@ impl Delivery {
             }
         }
         self.wake_groups().await?;
-        self.delete_kept_consent().await
+        self.delete_kept_consent().await?;
+        recovered
+    }
+
+    /// Close each job whose worker was killed. Nothing else does, unless the product
+    /// recovers every kind of job itself. That is harmless too.
+    async fn recover_stalled(&self) -> DeliveryResult<()> {
+        let jobs = JobRepository::new(self.pool.clone());
+        let mut result = Ok(());
+        for job in jobs.find_stalled(STALLED_AFTER).await? {
+            if [SEND, GROUP, SWEEP].contains(&job.job_type.as_str()) {
+                // It looks again, so a job that has a new worker keeps it.
+                let reset = jobs.reset_if_stalled(job.id, STALLED_AFTER).await;
+                result = result.and(reset.map_err(DeliveryError::from));
+            }
+        }
+        result
     }
 
     /// A code whose process is gone, a message nobody took over, and one that no

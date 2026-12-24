@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::address::CanonicalAddress;
 use crate::delivery::{begin, Delivery, Recipient};
+use crate::erasure::{erased_contacts, join_erased};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::jobs::{caught, enqueue_group, is_group_live, send_is_due};
 use crate::keys::Lookup;
@@ -24,7 +25,6 @@ use crate::purposes::StoredPurposes;
 use crate::queue::{Queued, Sent};
 use crate::restore::is_held;
 use crate::send::{is_paused, Stored, ERASED};
-use crate::stops::Erasures;
 use crate::words::{Channel, KeyUse, MessageStatus};
 
 pub(crate) const GROUP_CANCELLED: &str = "group_cancelled";
@@ -276,13 +276,14 @@ impl Delivery {
     /// what address, is checked again just before each message goes.
     ///
     /// Make it the only call here in its transaction, and commit soon after it. Until then a
-    /// deletion of anyone waits. Nobody's code does.
+    /// deletion of anyone waits, and so does handing over any other group. Nobody's code does.
     ///
     /// # Errors
     ///
     /// Nothing was saved. `GroupCancelled`: it was cancelled first. `Expired`: the
     /// campaign started over 30 days ago or before a restore, or its end has passed.
-    /// `Busy`: a deletion took too long, so hand it over again.
+    /// `Busy`: a deletion or another group's list took over 5 seconds to commit, so hand it
+    /// over again.
     pub async fn queue_group(
         &self,
         conn: &mut PgConnection,
@@ -430,7 +431,7 @@ impl Delivery {
 
     async fn cancel_group_in(&self, conn: &mut PgConnection, group: Uuid) -> DeliveryResult<u64> {
         // It keeps a restore release out.
-        self.live_keys(conn).await?;
+        let keys = self.live_keys(conn).await?;
         lock_group(conn, group).await?;
         sqlx::query(
             "UPDATE delivery.message_group SET cancelled_at = clock_timestamp()
@@ -445,13 +446,14 @@ impl Delivery {
         }
         // Also those being sent: one that goes back to `queued` while we wait for it
         // would otherwise be missed.
-        sqlx::query(
-            "SELECT FROM delivery.message WHERE group_id = $1 AND status IN ('listed', 'queued', 'sending')
+        let waiting: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM delivery.message WHERE group_id = $1 AND status IN ('listed', 'queued', 'sending')
              ORDER BY id FOR NO KEY UPDATE",
         )
         .bind(group)
-        .execute(&mut *conn)
+        .fetch_all(&mut *conn)
         .await?;
+        join_erased(conn, &keys, &waiting).await?;
         let cancelled: Vec<Cancelled> = sqlx::query_as(
             "WITH waiting AS (
                  SELECT m.id, EXISTS (
@@ -585,9 +587,8 @@ impl Delivery {
         // In no order, so that entries that cannot be ended do not keep out the rest. No
         // person's lock is needed: a deletion or a cancel waits for these rows, and ends
         // them whichever of the two states they are in.
-        let part: Vec<(Uuid, Option<String>, DateTime<Utc>, bool)> = sqlx::query_as(
-            "SELECT id, CASE WHEN person_id IS NULL THEN address END, created_at,
-                 expires_at <= clock_timestamp()
+        let part: Vec<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id, expires_at <= clock_timestamp()
              FROM delivery.message
              WHERE id = ANY(ARRAY(
                  SELECT id FROM delivery.message
@@ -599,24 +600,18 @@ impl Delivery {
         .bind(PART_ROWS)
         .fetch_all(&mut *conn)
         .await?;
+        // Nobody is queued after asking to be deleted.
+        let ids: Vec<_> = part.iter().map(|(id, _)| *id).collect();
+        let gone = erased_contacts(conn, &keys, &ids).await?;
         let (mut go, mut over) = (Vec::new(), Vec::new());
-        for (id, contact, saved_at, expired) in part {
-            if expired {
+        for (id, expired) in part {
+            if gone.iter().any(|(entry, _)| *entry == id) {
+                over.push((id, MessageStatus::Cancelled, Some(ERASED)));
+            } else if expired {
                 over.push((id, MessageStatus::Expired, None));
-                continue;
+            } else {
+                go.push(id);
             }
-            // An erasure given the address with no time marks no row, but nobody is queued
-            // after asking to be deleted.
-            if let Some(address) = contact {
-                let address = EmailAddress::new(address).map_err(|_| crate::AddressError)?;
-                let lookup = keys.address_lookup([&CanonicalAddress::new(&address)?]);
-                let given = Erasures::given(conn, &lookup).await?;
-                if !given.since(saved_at).is_empty() {
-                    over.push((id, MessageStatus::Cancelled, Some(ERASED)));
-                    continue;
-                }
-            }
-            go.push(id);
         }
         sqlx::query(
             "UPDATE delivery.message SET status = 'queued', status_at = clock_timestamp()
@@ -648,7 +643,7 @@ impl Delivery {
     ) -> DeliveryResult<()> {
         let mut tx = begin(&self.pool).await?;
         let _entered = enter(&mut tx, Isolation::ReadCommitted).await?;
-        self.live_keys(&mut tx).await?;
+        let keys = self.live_keys(&mut tx).await?;
         if is_held(&mut tx, MessageKind::Optional, self.settings.restore).await? {
             return Ok(());
         }
@@ -662,6 +657,7 @@ impl Delivery {
         if own.is_none() {
             return Ok(());
         }
+        join_erased(&mut tx, &keys, &[id]).await?;
         if let Some(entry) = Stored::read(&mut tx, id).await? {
             self.end(&mut tx, &entry, status, reason).await?;
         }

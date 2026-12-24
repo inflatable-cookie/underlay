@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::choices::{choice, import};
 use super::consent::{agree, agreeing, withdraw, FORGET_CONSENT};
+use super::lift::{lift, lifting};
 use super::product::{
     address, app_bench, bench, committed, event, purposes, started, Acme, Bench, ANN, BO,
 };
@@ -19,7 +20,7 @@ use crate::{
     Channel, CodeMessage, Decision, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
     GroupMessage, HashKey, HashKeys, InAppMessage, KeyUse, OptionalMessage, Purpose, PurposeList,
     PurposeRule, PurposeShape, Recipient, StartError, Stop, StopCheck, StopOwner, Subject,
-    Template, Throttle,
+    SuppressionSource, Template, Throttle,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -219,7 +220,7 @@ async fn a_call_refuses_the_wrong_transaction_and_restores_its_limit() {
     bench.done().await;
 }
 
-const CALLS: usize = 20;
+const CALLS: usize = 22;
 
 /// The link in an email Ann got. The same email always has the same one.
 static ANNS_LINK: OnceLock<String> = OnceLock::new();
@@ -344,6 +345,19 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
                 committed!(bench, |conn| delivery.mark_read(conn, ANN, shown.id))?;
             }
             Ok(())
+        }
+        20 => match lift(bench, &lifting(Some(ANN), INBOX, None)).await {
+            Err(DeliveryError::PersonErased) => Ok(()),
+            result => result.map(drop),
+        },
+        21 => {
+            let source = SuppressionSource::Preferences;
+            let owner = StopOwner::Person(ANN);
+            suppress(
+                bench,
+                Stop::unsubscribed_from_all(address(INBOX), owner, source),
+            )
+            .await
         }
         _ => unreachable!(),
     }

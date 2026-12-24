@@ -17,11 +17,11 @@ use crate::{
     Purpose, PurposeList, PurposeRule, PurposeShape, Recipient, Subject, SubjectAddress, Template,
 };
 
-const READER: &str = "reader0@example.com";
-const ERASURE: Uuid = Uuid::from_u128(0xe1);
+pub(super) const READER: &str = "reader0@example.com";
+pub(super) const ERASURE: Uuid = Uuid::from_u128(0xe1);
 
 /// Nobody has to agree first, so that a list can be long.
-async fn open_bench() -> Bench {
+pub(super) async fn open_bench() -> Bench {
     let open = PurposeShape::optional(PurposeRule::AllowedUntilStopped, &[Channel::Email]);
     let mut acme = Acme::new();
     acme.list = PurposeList::new(
@@ -161,7 +161,7 @@ fn subjects() -> [(Recipient, Subject, bool); 3] {
     ]
 }
 
-async fn forget_erasures(bench: &Bench) {
+pub(super) async fn forget_erasures(bench: &Bench) {
     clear(bench).await;
     bench
         .run(
@@ -215,6 +215,18 @@ async fn a_deletion_finds_everyone_on_a_list_however_they_meet() {
         let all = counts(&bench).await;
         assert_eq!(all.because(MessageStatus::Cancelled, "erased"), 1);
         assert_eq!(all.total(), 2);
+        // Whichever it was, their address is gone, and nobody is told it again.
+        assert_eq!(bench.count(named).await, 0, "timed: {timed}");
+        let out = left_out(&bench, None).await;
+        assert!(out[0].person_id.is_none() && out[0].address.is_none());
+        let told = bench.acme.changes.lock().unwrap().split_off(0);
+        let ended = |change: &crate::MessageChange| change.status == Some(MessageStatus::Cancelled);
+        let ended = told.iter().find(|change| ended(change));
+        assert!(
+            ended.is_none_or(|change| change.address.is_none()),
+            "{timed}"
+        );
+        assert!(timed || ended.is_some(), "the product is told");
 
         // The deletion is done and not committed when the list comes.
         forget_erasures(&bench).await;
@@ -290,6 +302,97 @@ async fn a_deletion_finds_everyone_on_a_list_however_they_meet() {
         bench.work().await;
         assert_eq!(called(&bench), ["bo@example.com"], "{part_first}");
         assert_eq!(bench.count(theirs).await, 1);
+    }
+    bench.done().await;
+}
+
+/// They share the list lock until each commits, whoever is on them.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn two_groups_handed_over_at_once_take_turns_or_answer_busy() {
+    let bench = open_bench().await;
+    let (message, who) = (news(), readers(2));
+    let next = Uuid::from_u128(0x91);
+    let hand_over = || queue_by(&bench, &bench.delivery, next, &message, &who[..1]);
+    let mut tx = bench.pool().begin().await.unwrap();
+    let first = bench
+        .delivery
+        .queue_group(&mut tx, GROUP, &message, &who[1..]);
+    assert_eq!(first.await.unwrap().queued, 1);
+    let refused = hand_over().await;
+    assert!(matches!(refused, Err(DeliveryError::Busy)));
+    assert_eq!(bench.count("delivery.message").await, 0, "nothing is saved");
+    let commit = async {
+        until_waiting(&bench).await;
+        tx.commit().await.unwrap();
+    };
+    let (second, ()) = tokio::join!(hand_over(), commit);
+    assert_eq!(second.unwrap().queued, 1);
+    bench.work().await;
+    assert_eq!(bench.provider.sent(), 2);
+    bench.done().await;
+}
+
+/// An address given with no time marks no row, so whatever ends the entry must clear it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_deleted_contacts_address_is_not_kept_however_their_entry_ends() {
+    let bench = open_bench().await;
+    let subject = Subject::contact(SubjectAddress::new(address(READER)));
+    let list = [READER, "other@example.com"].map(|to| Recipient::contact(address(to)));
+    for ending in ["queued", "expired", "cancelled", "restored"] {
+        forget_erasures(&bench).await;
+        bench.acme.changes.lock().unwrap().clear();
+        queue(&bench, &list).await;
+        let _ = committed!(bench, |conn| bench
+            .delivery
+            .forget_person(conn, ERASURE, &subject, None))
+        .unwrap();
+        match ending {
+            "expired" => {
+                bench
+                    .run("UPDATE delivery.message SET expires_at = now()")
+                    .await;
+                bench.work().await;
+            }
+            "cancelled" => assert_eq!(cancel(&bench).await, 2),
+            "restored" => {
+                let restored = bench.process(1).await;
+                let found = restored.recover_stops(Utc::now()).await.unwrap();
+                let release = committed!(bench, |conn| restored.release_after_restore(
+                    conn,
+                    MessageKind::Optional,
+                    Some(&found)
+                ));
+                assert_eq!(release.unwrap().closed, 2);
+            }
+            _ => bench.work().await,
+        }
+        let theirs = "delivery.message WHERE address = 'reader0@example.com'";
+        assert_eq!(bench.count(theirs).await, 0, "{ending}");
+        let cleared = "delivery.message WHERE erasure_id IS NOT NULL
+            AND forgotten_at IS NOT NULL AND inputs IS NULL";
+        assert_eq!(bench.count(cleared).await, 1, "{ending}");
+        let told = bench.acme.changes.lock().unwrap().clone();
+        assert_eq!(told.len(), 2, "{ending}");
+        let named = |to: &str| {
+            let is_to = |given: &underlay_email::EmailAddress| given.email == to;
+            told.iter()
+                .filter(|change| change.address.as_ref().is_some_and(is_to))
+                .count()
+        };
+        assert_eq!(
+            (named(READER), named("other@example.com")),
+            (0, 1),
+            "{ending}"
+        );
+        let out = left_out(&bench, None).await;
+        let is_theirs = |one: &crate::LeftOut| {
+            one.address
+                .as_ref()
+                .is_some_and(|given| given.email == READER)
+        };
+        assert!(!out.iter().any(is_theirs), "{ending}");
     }
     bench.done().await;
 }
