@@ -647,7 +647,7 @@ impl Delivery {
             reason.as_str(),
         )
         .await?;
-        released.optional = self.optional_mail(conn, &keys, None, &canonical).await?;
+        released.optional = self.optional_mail_at(conn, &keys, None, &canonical).await?;
         Ok(released)
     }
 }

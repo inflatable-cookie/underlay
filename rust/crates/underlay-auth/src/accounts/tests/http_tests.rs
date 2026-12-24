@@ -13,6 +13,7 @@ use axum::{Extension, Router};
 use serde::Serialize;
 use serde_json::{json, Value};
 use underlay_core::Uuid;
+use underlay_http::AuthCookieConfig;
 
 use super::code_tests::*;
 use super::email_entry_tests::*;
@@ -592,15 +593,22 @@ async fn google_and_its_cookie() {
     let robin = gmail("g-1", ROBIN);
 
     let start = browser.send("POST", "/google", None).await;
-    let cookie = start.cookie("google_sign_in").unwrap().to_string();
-    let attributes = "; HttpOnly; SameSite=Lax; Path=/v1/auth; Max-Age=1800; Secure";
-    assert!(cookie.ends_with(attributes), "{cookie}");
-    let value = browser.cookie("google_sign_in").unwrap().to_string();
+    let value = browser.cookie("__Host-google_sign_in").unwrap().to_string();
+    let cookie = start.cookie("__Host-google_sign_in").unwrap().to_string();
+    assert_eq!(
+        cookie,
+        format!(
+            "__Host-google_sign_in={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=1800; Secure"
+        )
+    );
     assert!(!start.text.contains(&value), "script would see it");
     let start = start.ok();
     // A second tab gets the same one, so both work.
     let tab = browser.post("/google", json!({})).await.ok();
-    assert_eq!(browser.cookie("google_sign_in"), Some(value.as_str()));
+    assert_eq!(
+        browser.cookie("__Host-google_sign_in"),
+        Some(value.as_str())
+    );
     let back = agree(&google, &start, &value, &robin);
     let mut thief = Client::browser(router.clone());
     let no = thief.post("/google/finish", back).await;
@@ -655,6 +663,106 @@ async fn google_and_its_cookie() {
         )
         .await;
     assert_eq!(no.status, 400);
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn google_cookie_modes_shared_and_planted() {
+    let world = World::new().await;
+    let (accounts, _, google, router) = shop(&world).await;
+    let robin = gmail("g-1", ROBIN);
+
+    // Over plain HTTP the plain name stays, on the refresh cookie's path.
+    let plain = from(
+        every().with_state(web_with(&accounts, AuthCookieConfig::local_dev())),
+        HERE,
+    );
+    let mut local = Client::browser(plain);
+    let start = local.send("POST", "/google", None).await;
+    let value = local.cookie("google_sign_in").unwrap().to_string();
+    let cookie = start.cookie("google_sign_in").unwrap().to_string();
+    assert_eq!(
+        cookie,
+        format!("google_sign_in={value}; HttpOnly; SameSite=Lax; Path=/v1/auth; Max-Age=1800")
+    );
+    assert!(local.cookie("__Host-google_sign_in").is_none());
+    let start = start.ok();
+    let back = agree(&google, &start, &value, &robin);
+    let done = local.post("/google/finish", back).await;
+    assert!(done.cookie("refresh_token").is_some());
+    assert_eq!(done.ok()["auth_outcome"], "signup");
+
+    // On a shared device the `__Host-` cookie has no `Max-Age`.
+    let shared = router.clone().layer(Extension(DeviceKind::Shared));
+    let mut tablet = Client::browser(shared);
+    let start = tablet.send("POST", "/google", None).await;
+    let value = tablet.cookie("__Host-google_sign_in").unwrap().to_string();
+    let cookie = start.cookie("__Host-google_sign_in").unwrap().to_string();
+    assert_eq!(
+        cookie,
+        format!("__Host-google_sign_in={value}; HttpOnly; SameSite=Lax; Path=/; Secure")
+    );
+
+    // A plain cookie planted by another subdomain does not finish a sign-in when
+    // cookies are secure, and the browser that started still can.
+    let mut victim = Client::browser(router.clone());
+    let start = victim.post("/google", json!({})).await.ok();
+    let real = victim.cookie("__Host-google_sign_in").unwrap().to_string();
+    let pat = gmail("g-4", "pat@acme.example");
+    let back = agree(&google, &start, &real, &pat);
+    let mut thief = Client::browser(router.clone());
+    thief
+        .cookies
+        .push(("google_sign_in".to_string(), real.clone()));
+    let no = thief.post("/google/finish", back).await;
+    assert_eq!(no.told(), (400, "auth.challenge_invalid"));
+    assert!(no.cookie("refresh_token").is_none());
+    assert!(no.set_cookies().is_empty());
+    let back = agree(&google, &start, &real, &pat);
+    let done = victim.post("/google/finish", back).await;
+    assert!(done.cookie("refresh_token").is_some());
+    assert_eq!(done.ok()["auth_outcome"], "signup");
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn sign_out_keeps_cookies_when_storage_fails() {
+    let world = World::new().await;
+    let (accounts, mail, _, router) = shop(&world).await;
+    let mut browser = signed_in(&accounts, &mail, &router, ROBIN).await;
+    browser.get("/csrf").await.ok();
+    assert!(browser.cookie("refresh_token").is_some());
+
+    let fail = "CREATE FUNCTION auth.fail() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'no'; END $$";
+    exec(world.pool(), fail.into()).await;
+    exec(
+        world.pool(),
+        "CREATE TRIGGER fail_sign_out BEFORE UPDATE ON auth.session \
+         FOR EACH ROW EXECUTE FUNCTION auth.fail()"
+            .into(),
+    )
+    .await;
+    let no = browser.post("/logout", json!({})).await;
+    assert_eq!(no.told(), (500, "auth.internal"));
+    assert!(no.set_cookies().is_empty());
+    assert!(
+        browser.cookie("refresh_token").is_some(),
+        "the cookies stay, so the person can try again"
+    );
+    assert!(browser.cookie("csrf_token").is_some());
+
+    exec(
+        world.pool(),
+        "DROP TRIGGER fail_sign_out ON auth.session".into(),
+    )
+    .await;
+    exec(world.pool(), "DROP FUNCTION auth.fail()".into()).await;
+    let out = browser.post("/logout", json!({})).await;
+    assert_eq!(out.told(), (204, "ok"));
+    assert!(browser.cookies.is_empty());
     world.done().await;
 }
 
@@ -1099,7 +1207,7 @@ const STATUSES: &[(u16, &[&str])] = &[
     ),
     (412, &["resource.precondition_failed"]),
     (428, &["resource.precondition_required"]),
-    (500, &["auth.internal"]),
+    (500, &["auth.internal", "auth.email_send_failed"]),
     (
         400,
         &[

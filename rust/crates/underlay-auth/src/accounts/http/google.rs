@@ -3,7 +3,7 @@
 use axum::http::{header, HeaderMap, HeaderValue};
 use axum::response::Response;
 
-use super::super::{FlowError, GoogleCallback, GoogleStart};
+use super::super::{DeviceKind, FlowError, GoogleCallback, GoogleStart};
 use super::request::Reply;
 use super::*;
 use crate::AuthError;
@@ -11,9 +11,38 @@ use crate::AuthError;
 /// 15 minutes for Google and 15 for an emailed code.
 const COOKIE_SECONDS: u32 = 30 * 60;
 
+/// A leading `__Host-` or `__Secure-`, if there is one. A browser accepts those only
+/// with `Secure`, so a prefix that starts with one keeps neither in the plain name.
+fn without_cookie_prefix(rest: &str) -> Option<&str> {
+    for known in ["__Host-", "__Secure-"] {
+        if rest
+            .get(..known.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(known))
+        {
+            return Some(&rest[known.len()..]);
+        }
+    }
+    None
+}
+
+/// The Google cookie's name. When cookies are secure it is a `__Host-` name, which
+/// another subdomain cannot set. A prefix that starts with `__Host-` or `__Secure-`
+/// is not doubled.
+fn google_cookie_name_for(prefix: &str, secure: bool) -> String {
+    let mut rest = prefix;
+    while let Some(stripped) = without_cookie_prefix(rest) {
+        rest = stripped;
+    }
+    if secure {
+        format!("__Host-{rest}google_sign_in")
+    } else {
+        format!("{rest}google_sign_in")
+    }
+}
+
 impl<P: SignedInFields> Call<P> {
     fn google_cookie_name(&self) -> String {
-        format!("{}google_sign_in", self.cookies().cookie_prefix())
+        google_cookie_name_for(self.cookies().cookie_prefix(), self.cookies().secure())
     }
 
     /// The value from the cookie, or in body mode from the body. A page that sends one in
@@ -34,13 +63,24 @@ impl<P: SignedInFields> Call<P> {
         let value = start.cookie.expose();
         let mut cookies = HeaderMap::new();
         if !self.in_body {
+            let secure = self.cookies().secure();
+            // `__Host-` needs `Secure` and `Path=/`. No `Domain` on purpose, even when
+            // configured: only the API host sets and reads this cookie, and `__Host-`
+            // forbids a `Domain`. Insecure cookies keep the refresh cookie's path.
             // `Lax` whatever the app chose, or it would not come back from Google.
+            let path = if secure {
+                "/"
+            } else {
+                self.cookies().refresh_token_path()
+            };
             let mut cookie = format!(
-                "{}={value}; HttpOnly; SameSite=Lax; Path={}; Max-Age={COOKIE_SECONDS}",
+                "{}={value}; HttpOnly; SameSite=Lax; Path={path}",
                 self.google_cookie_name(),
-                self.cookies().refresh_token_path(),
             );
-            if self.cookies().secure() {
+            if self.caller.device != DeviceKind::Shared {
+                cookie.push_str(&format!("; Max-Age={COOKIE_SECONDS}"));
+            }
+            if secure {
                 cookie.push_str("; Secure");
             }
             let cookie = HeaderValue::from_str(&cookie).map_err(|_| {
@@ -158,4 +198,33 @@ pub async fn google_remove<P: SignedInFields>(
         )
         .await;
     call.done(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::google_cookie_name_for;
+
+    #[test]
+    fn google_cookie_name_by_mode_and_prefix() {
+        for (prefix, secure, expected) in [
+            ("", true, "__Host-google_sign_in"),
+            ("", false, "google_sign_in"),
+            ("acme_", true, "__Host-acme_google_sign_in"),
+            ("acme_", false, "acme_google_sign_in"),
+            ("__Host-acme_", true, "__Host-acme_google_sign_in"),
+            ("__Host-acme_", false, "acme_google_sign_in"),
+            ("__Secure-acme_", true, "__Host-acme_google_sign_in"),
+            ("__Secure-acme_", false, "acme_google_sign_in"),
+            ("__host-acme_", true, "__Host-acme_google_sign_in"),
+            ("__Host-__Secure-acme_", true, "__Host-acme_google_sign_in"),
+            ("__Host-", true, "__Host-google_sign_in"),
+            ("__Host-", false, "google_sign_in"),
+        ] {
+            assert_eq!(
+                google_cookie_name_for(prefix, secure),
+                expected,
+                "{prefix:?} secure={secure}"
+            );
+        }
+    }
 }
