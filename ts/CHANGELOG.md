@@ -4,6 +4,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+- A refresh after revocation detects a replacement session, and password refusals do not start the resend timer.
+
 ### Added
 
 - **Shared browser code for accounts.** `client/accounts` has a typed call for each shared

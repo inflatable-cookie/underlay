@@ -162,6 +162,33 @@ describe("client/accounts", () => {
 		expect(onChange).toHaveBeenCalledTimes(2);
 	});
 
+	it("tells the app once when refresh replaces a revoked session", async () => {
+		let refreshes = 0;
+		const { client } = server({
+			"/auth/in": { data: { status: "signed_in", ...signedIn("old") } },
+			"/auth/csrf": csrf,
+			"/auth/refresh": () =>
+				++refreshes === 1
+					? { status: 401, code: "auth.session_revoked" }
+					: {
+							data: {
+								...signedIn("new"),
+								session_id: "session-2",
+								user: { id: "pat", email: "pat@acme.example", email_verified: true },
+							},
+						},
+		});
+		const onChange = vi.fn();
+		const accounts = client({ onChange });
+		await accounts.passwordSignIn(PASSWORD);
+		expect((await accounts.session.refresh()).status).toBe("revoked");
+		expect((await accounts.session.refresh()).status).toBe("replaced");
+		expect(onChange).toHaveBeenCalledTimes(3);
+		expect(onChange).toHaveBeenLastCalledWith(
+			expect.objectContaining({ user: expect.objectContaining({ id: "pat" }) }),
+		);
+	});
+
 	it("raises the same session, and finishes even if the person left", async () => {
 		const left = new AbortController();
 		const { client } = server({

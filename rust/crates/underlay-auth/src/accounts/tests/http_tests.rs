@@ -196,6 +196,7 @@ async fn body_mode_is_not_for_pages() {
         ("sec-fetch-site", "same-origin"),
         ("sec-fetch-site", "none"),
         ("cookie", "theme=dark; refresh_token=anything"),
+        ("cookie", "theme=dark; refresh_token="),
     ] {
         native.headers.push((name, value.to_string()));
         for path in [

@@ -101,7 +101,22 @@ impl<P: AccountProduct> Call<P> {
         let from_browser = SENT_BY_BROWSERS
             .iter()
             .any(|name| self.headers.contains_key(*name));
-        if from_browser || self.refresh_cookie().is_some() {
+        let refresh_name = self.cookies().refresh_token_name();
+        let has_refresh_cookie =
+            self.headers
+                .get_all(axum::http::header::COOKIE)
+                .iter()
+                .any(|header| {
+                    header.to_str().ok().is_some_and(|value| {
+                        value.split(';').any(|cookie| {
+                            cookie
+                                .trim()
+                                .split_once('=')
+                                .is_some_and(|(name, _)| name == refresh_name)
+                        })
+                    })
+                });
+        if from_browser || has_refresh_cookie {
             Err(refused("auth.bad_request", "body_mode_from_a_browser"))
         } else {
             Ok(())
