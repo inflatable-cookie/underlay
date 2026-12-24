@@ -191,6 +191,10 @@ mod http_tests;
 #[path = "tests/http_app_tests.rs"]
 mod http_app_tests;
 
+#[cfg(all(test, feature = "state-postgres", feature = "accounts-http"))]
+#[path = "tests/browser_server.rs"]
+mod browser_server;
+
 #[cfg(all(test, feature = "accounts-http", feature = "openapi"))]
 #[path = "tests/http_openapi_tests.rs"]
 mod http_openapi_tests;

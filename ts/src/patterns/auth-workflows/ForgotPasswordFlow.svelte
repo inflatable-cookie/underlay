@@ -20,22 +20,19 @@
    * ```
    */
 
-  import { onDestroy } from "svelte";
   import { Button, Callout, Field, FormActions, TextInput } from "@inflatable-cookie/poodle-svelte";
   import type { PasswordRequirementsPolicy } from "@inflatable-cookie/poodle-svelte";
   import { resolveRedirectTo } from "../../client/route-protection";
+  import type { PasswordReset } from "../../runtime/accounts/in-session";
+  import { CallbackPasswordReset, type ResetCallbacks } from "./callback-flows";
 
   import { default as PasswordResetStep } from "./PasswordResetStep.svelte";
   import { default as SuccessStep } from "./SuccessStep.svelte";
   import { default as TwoFactorStep } from "./TwoFactorStep.svelte";
 
-  interface Props {
-    /** Called to request a password reset code */
-    onRequestCode: (email: string) => Promise<void>;
-    /** Called to verify the reset code, returns reset token */
-    onVerifyCode: (email: string, code: string) => Promise<{ resetToken: string }>;
-    /** Called to complete the password reset */
-    onResetPassword: (resetToken: string, newPassword: string) => Promise<void>;
+  interface Props extends ResetCallbacks {
+    /** The shared reset flow. With it the page needs none of the three callbacks. */
+    flow?: PasswordReset;
     /** Function to fetch password requirements */
     fetchRequirements: () => Promise<PasswordRequirementsPolicy>;
     /** URL to navigate to after success (login page) */
@@ -49,6 +46,7 @@
   }
 
   let {
+    flow,
     onRequestCode,
     onVerifyCode,
     onResetPassword,
@@ -59,136 +57,47 @@
     class: className = "",
   }: Props = $props();
 
-  type Step = "email" | "verify" | "reset" | "success";
+  const callbacks = new CallbackPasswordReset(() => ({
+    onRequestCode,
+    onVerifyCode,
+    onResetPassword,
+  }));
+  const reset = $derived(flow ?? callbacks);
+  const at = $derived(reset.state);
 
-  let step = $state<Step>("email");
   let email = $state("");
   let code = $state("");
-  let resetToken = $state("");
-  let error = $state<string | null>(null);
-  let loading = $state(false);
+  let missing = $state<string | null>(null);
+  const loading = $derived(reset.busy);
+  const error = $derived(
+    missing ?? (reset.refusal ? reset.refusal.message || "Something went wrong. Try again." : null),
+  );
   const uid = $props.id();
   const emailFieldId = `${uid}-email`;
   const safeLoginHref = $derived(resolveRedirectTo(loginHref, "/login"));
 
-  let disposed = false;
-
-  onDestroy(() => {
-    disposed = true;
-  });
-
-  /**
-   * Decide whether a request failure is a real outage the user must be told
-   * about, rather than an expected response that must stay indistinguishable
-   * from a successful send (account enumeration).
-   *
-   * `UnderlayHttpError` reports network failures as `status: 0`; anything
-   * without a numeric status is an unexpected failure and is treated as an
-   * outage rather than as a successful send.
-   */
-  function isTransportFailure(e: unknown): boolean {
-    const status = (e as { status?: unknown } | null)?.status;
-    if (typeof status !== "number") return true;
-    return status === 0 || status === 429 || status >= 500;
-  }
-
-  // Step 1: Request password reset code
-  async function handleRequestCode(event: SubmitEvent) {
+  function handleRequestCode(event: SubmitEvent) {
     event.preventDefault();
     if (loading) return;
-    error = null;
-    loading = true;
-
-    try {
-      const requestedEmail = email.trim();
-      if (!requestedEmail) {
-        error = "Email is required";
-        return;
-      }
-
-      await onRequestCode(requestedEmail);
-      if (disposed) return;
-      step = "verify";
-    } catch (e) {
-      if (disposed) return;
-      if (isTransportFailure(e)) {
-        // Real outage: say so instead of pretending the code was sent.
-        // The message is fixed text so it cannot leak whether the address exists.
-        error = "We couldn't send a reset code right now. Check your connection and try again.";
-        return;
-      }
-      // Expected 4xx (including 404 for unknown accounts): advance to the
-      // verify step so the flow never reveals whether the email exists.
-      step = "verify";
-    } finally {
-      if (!disposed) loading = false;
-    }
+    const requestedEmail = email.trim();
+    missing = requestedEmail ? null : "Email is required";
+    if (requestedEmail) void reset.sendCode(requestedEmail);
   }
 
-  // Step 2: Verify the code
-  async function handleVerifyCode(inputCode: string) {
-    if (loading) return;
-    error = null;
-    loading = true;
-
-    try {
-      const result = await onVerifyCode(email.trim(), inputCode);
-      if (disposed) return;
-      resetToken = result.resetToken;
-      step = "reset";
-    } catch (e) {
-      if (disposed) return;
-      error = e instanceof Error ? e.message : "Invalid or expired code";
-    } finally {
-      if (!disposed) loading = false;
-    }
-  }
-
-  // Step 3: Set new password
-  async function handleResetPassword(newPassword: string) {
-    if (loading) return;
-    error = null;
-    loading = true;
-
-    try {
-      await onResetPassword(resetToken, newPassword);
-      if (disposed) return;
-      step = "success";
-    } catch (e) {
-      if (disposed) return;
-      error = e instanceof Error ? e.message : "Failed to reset password";
-    } finally {
-      if (!disposed) loading = false;
-    }
-  }
-
-  // Request a new code
   async function handleResendCode() {
     if (loading) return;
-    error = null;
-    loading = true;
-
-    try {
-      await onRequestCode(email.trim());
-      if (disposed) return;
-      code = "";
-    } catch (e) {
-      // Silently handle - don't reveal if email exists
-    } finally {
-      if (!disposed) loading = false;
-    }
+    await reset.resendCode();
+    if (!reset.refusal) code = "";
   }
 
-  // Go back to email step
   function handleBackToEmail() {
-    error = null;
-    step = "email";
+    reset.leave();
     code = "";
   }
 </script>
 
 <div class={`underlay-forgot-password-flow ${className}`.trim()}>
-  {#if step === "email"}
+  {#if at.step === "start"}
     <form onsubmit={handleRequestCode} class="underlay-forgot-password-flow__form">
       <p class="underlay-forgot-password-flow__hint">{emailHint}</p>
 
@@ -218,28 +127,28 @@
       </FormActions>
     </form>
 
-  {:else if step === "verify"}
+  {:else if at.step === "code"}
     <TwoFactorStep
       hasTotpSetup={false}
-      {email}
+      email={at.email}
       bind:code
       {loading}
       {error}
-      onVerify={handleVerifyCode}
-      onResendEmailCode={handleResendCode}
+      onVerify={(typed) => reset.finishCode(typed)}
+      onResendEmailCode={at.email && reset.resendIn === 0 ? handleResendCode : undefined}
       onBack={handleBackToEmail}
       backLabel="Change email"
     />
 
-  {:else if step === "reset"}
+  {:else if at.step === "password"}
     <PasswordResetStep
       {loading}
       {error}
       {fetchRequirements}
-      onSubmit={handleResetPassword}
+      onSubmit={(password) => reset.setPassword(password)}
     />
 
-  {:else if step === "success"}
+  {:else if at.step === "done"}
     <SuccessStep
       title="Password reset successfully"
       message={successMessage}

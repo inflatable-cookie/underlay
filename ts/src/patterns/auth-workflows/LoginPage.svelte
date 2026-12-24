@@ -7,14 +7,10 @@
    * 2FA flows and optional post-login setup prompts.
   */
 
-  import { onDestroy, untrack } from "svelte";
+  import { untrack } from "svelte";
   import { resolveRedirectTo } from "../../client/route-protection";
-  import type { LoginMethod, LoginPageProps, LoginStep } from "./login-page.types";
-  import {
-    getPostTwoFactorOutcome,
-    resolveEmailFallbackOutcome,
-    resolvePasswordLoginOutcome
-  } from "./login-page-state";
+  import type { LoginMethod, LoginPageProps } from "./login-page.types";
+  import { CallbackSignIn } from "./callback-flows";
 
   import { default as LoginGoogleTab } from "./LoginGoogleTab.svelte";
   import { default as LoginMethodTabs } from "./LoginMethodTabs.svelte";
@@ -25,6 +21,7 @@
   import { default as TwoFactorStep } from "./TwoFactorStep.svelte";
 
   let {
+    flow,
     methods = ["password"],
     onPasswordLogin,
     onTwoFactorVerify,
@@ -44,7 +41,16 @@
     class: className = ""
   }: LoginPageProps = $props();
 
-  let step = $state<LoginStep>("credentials");
+  const callbacks = new CallbackSignIn(() => ({
+    onPasswordLogin,
+    onTwoFactorVerify,
+    onRequestEmailCode,
+    onResendEmailCode,
+    onPasskeyLogin,
+    onGoogleLogin
+  }));
+  const signIn = $derived(flow ?? callbacks);
+
   let activeMethod = $state<LoginMethod>(untrack(() => methods[0] ?? "password"));
 
   $effect(() => {
@@ -57,182 +63,71 @@
   let password = $state("");
   let passkeyEmail = $state("");
   let code = $state("");
-
-  let loginStateId = $state<string | undefined>(undefined);
-  let isEmailVerification = $state(false);
+  let missing = $state<string | null>(null);
   let hadTotpConfigured = $state(false);
-  let usedEmailFallback = $state(false);
-  let twoFactorEmail = $state<string | undefined>(undefined);
-
-  let error = $state<string | null>(null);
-  let loading = $state(false);
-  let passkeyLoading = $state(false);
-  let passkeyError = $state<string | null>(null);
+  let setupPrompt = $state(false);
 
   const showTabs = $derived(methods.length > 1);
+  const loading = $derived(signIn.busy);
+  const second = $derived(signIn.state.step === "second_factor" ? signIn.state : null);
+  const error = $derived(
+    missing ??
+      (signIn.refusal ? signIn.refusal.message || (second ? "Verification failed" : "Login failed") : null)
+  );
+  const google = $derived(flow ? () => flow.google() : onGoogleLogin);
+  const requestEmailCode = $derived(flow ? second?.choices.includes("email_totp") : onRequestEmailCode);
+  const resendEmailCode = $derived(flow ? flow.resendIn === 0 : onResendEmailCode);
 
-  let disposed = false;
-  onDestroy(() => {
-    disposed = true;
-  });
+  function completeIfDone() {
+    if (signIn.state.step === "done") onComplete?.();
+  }
 
   async function handlePasswordLogin(event: SubmitEvent) {
     event.preventDefault();
-    if (loading || passkeyLoading || disposed) return;
-    error = null;
-    loading = true;
-
-    try {
-      if (!email.trim() || password.length === 0) {
-        error = "Email and password are required";
-        return;
-      }
-
-      const result = await onPasswordLogin?.(email.trim(), password);
-      if (disposed) return;
-      const outcome = resolvePasswordLoginOutcome(result, email);
-
-      if (outcome.kind === "2fa") {
-        loginStateId = outcome.loginStateId;
-        isEmailVerification = outcome.isEmailVerification;
-        hadTotpConfigured = outcome.hadTotpConfigured;
-        usedEmailFallback = outcome.usedEmailFallback;
-        twoFactorEmail = outcome.twoFactorEmail;
-        step = "2fa";
-      } else if (outcome.kind === "complete") {
-        onComplete?.();
-      }
-    } catch (e) {
-      if (disposed) return;
-      error = e instanceof Error ? e.message : "Login failed";
-    } finally {
-      if (!disposed) {
-        loading = false;
-      }
+    if (loading) return;
+    missing = null;
+    if (!email.trim() || password.length === 0) {
+      missing = "Email and password are required";
+      return;
     }
+    await signIn.password(email.trim(), password);
+    hadTotpConfigured = second?.choices.includes("totp") ?? false;
+    completeIfDone();
   }
 
   async function handleTwoFactorVerify(inputCode: string) {
-    if (loading || disposed) return;
-    error = null;
-    loading = true;
-
-    try {
-      if (!loginStateId) {
-        error = "Invalid login state";
-        return;
-      }
-
-      await onTwoFactorVerify?.(loginStateId, inputCode);
-      if (disposed) return;
-      const outcome = getPostTwoFactorOutcome(showSetupPrompt, isEmailVerification, usedEmailFallback);
-
-      if (outcome === "setup-prompt") {
-        step = "setup-prompt";
-      } else {
-        onComplete?.();
-      }
-    } catch (e) {
-      if (disposed) return;
-      error = e instanceof Error ? e.message : "Verification failed";
-    } finally {
-      if (!disposed) {
-        loading = false;
-      }
+    const byEmail = !second?.choices.includes("totp");
+    if (loading) return;
+    await signIn.secondFactor(inputCode);
+    if (signIn.state.step === "done" && showSetupPrompt && byEmail) {
+      setupPrompt = true;
+    } else {
+      completeIfDone();
     }
   }
 
   async function handlePasskeyLogin() {
-    if (loading || passkeyLoading || disposed) return;
-    passkeyError = null;
-    passkeyLoading = true;
-
-    try {
-      const emailValue = passkeyEmail.trim() || undefined;
-      await onPasskeyLogin?.(emailValue);
-      if (disposed) return;
-      onComplete?.();
-    } catch (e) {
-      if (disposed) return;
-      passkeyError = e instanceof Error ? e.message : "Passkey login failed";
-    } finally {
-      if (!disposed) {
-        passkeyLoading = false;
-      }
-    }
+    if (loading) return;
+    missing = null;
+    await signIn.passkey(passkeyEmail.trim() || undefined);
+    completeIfDone();
   }
 
   async function handleGoogleLogin() {
-    if (loading || passkeyLoading || disposed) return;
-    error = null;
-    loading = true;
-
-    try {
-      await onGoogleLogin?.();
-      if (disposed) return;
-      onComplete?.();
-    } catch (e) {
-      if (disposed) return;
-      error = e instanceof Error ? e.message : "Google login failed";
-    } finally {
-      if (!disposed) {
-        loading = false;
-      }
-    }
+    if (loading) return;
+    missing = null;
+    await signIn.google();
+    completeIfDone();
   }
 
   function handleBackToCredentials() {
-    step = "credentials";
-    loginStateId = undefined;
-    isEmailVerification = false;
-    hadTotpConfigured = false;
-    usedEmailFallback = false;
-    twoFactorEmail = undefined;
+    signIn.leave();
     code = "";
-    error = null;
   }
 
-  async function handleRequestEmailCode(): Promise<boolean> {
-    if (loading || disposed || !loginStateId || !onRequestEmailCode) return false;
-
-    error = null;
-    loading = true;
-
-    try {
-      const result = await onRequestEmailCode(loginStateId);
-      if (disposed) return false;
-      const outcome = resolveEmailFallbackOutcome(result);
-      loginStateId = outcome.loginStateId;
-      twoFactorEmail = outcome.twoFactorEmail;
-      isEmailVerification = outcome.isEmailVerification;
-      usedEmailFallback = outcome.usedEmailFallback;
-      return true;
-    } catch (e) {
-      if (disposed) return false;
-      error = e instanceof Error ? e.message : "Failed to send verification code";
-      return false;
-    } finally {
-      if (!disposed) {
-        loading = false;
-      }
-    }
-  }
-
-  async function handleResendEmailCode() {
-    if (loading || disposed || !loginStateId || !onResendEmailCode) return;
-
-    error = null;
-    loading = true;
-
-    try {
-      await onResendEmailCode(loginStateId);
-    } catch {
-      // Silently fail - don't reveal if email exists
-    } finally {
-      if (!disposed) {
-        loading = false;
-      }
-    }
+  async function handleEmailCode(): Promise<boolean> {
+    await signIn.secondFactorByEmail();
+    return second !== null && signIn.refusal === null;
   }
 
   function handleSetupNow() {
@@ -245,27 +140,25 @@
 
   function handleSkipSetup() {
     onSkipSetup?.();
-    if (!disposed) {
-      onComplete?.();
-    }
+    onComplete?.();
   }
 </script>
 
 <div class={`underlay-login-page ${className}`.trim()}>
-  {#if step === "2fa"}
+  {#if second}
     <TwoFactorStep
-      hasTotpSetup={hadTotpConfigured && !usedEmailFallback}
-      email={twoFactorEmail}
+      hasTotpSetup={second.choices.includes("totp")}
+      email={(flow ? undefined : callbacks.sentTo) ?? email}
       bind:code
       {loading}
       {error}
       onVerify={handleTwoFactorVerify}
-      onRequestEmailCode={onRequestEmailCode ? handleRequestEmailCode : undefined}
-      onResendEmailCode={onResendEmailCode ? handleResendEmailCode : undefined}
+      onRequestEmailCode={requestEmailCode ? handleEmailCode : undefined}
+      onResendEmailCode={resendEmailCode ? handleEmailCode : undefined}
       onBack={handleBackToCredentials}
     />
 
-  {:else if step === "setup-prompt"}
+  {:else if setupPrompt}
     <LoginSetupPrompt
       {hadTotpConfigured}
       onSetupNow={handleSetupNow}
@@ -277,11 +170,11 @@
       <LoginMethodTabs
         {methods}
         {activeMethod}
-        {onGoogleLogin}
+        onGoogleLogin={google}
         onSelect={(method) => {
           activeMethod = method;
-          error = null;
-          passkeyError = null;
+          missing = null;
+          if (!loading) signIn.leave();
         }}
       />
     {/if}
@@ -300,8 +193,8 @@
         {showPasskeyEmailField}
         {passkeyHint}
         bind:passkeyEmail
-        {passkeyLoading}
-        passkeyError={passkeyError}
+        passkeyLoading={loading}
+        passkeyError={error}
         onPasskeyLogin={handlePasskeyLogin}
       />
     {:else if activeMethod === "google" && methods.includes("google")}
@@ -309,7 +202,7 @@
         {googleHint}
         {loading}
         {error}
-        {onGoogleLogin}
+        onGoogleLogin={google}
         onGoogleClick={handleGoogleLogin}
       />
     {/if}

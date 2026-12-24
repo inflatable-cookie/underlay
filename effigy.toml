@@ -79,6 +79,9 @@ check = { visibility = "public", group = "checks", description = "Check Svelte a
 "test:unit" = { visibility = "public", group = "tests", description = "Run unit tests", run = "cd {repo} && bun x vitest run {args}" }
 "test:ui" = { visibility = "public", group = "tests", description = "Open the unit test UI", run = "cd {repo} && bun x vitest --ui {args}" }
 "test:components" = { visibility = "public", group = "tests", description = "Run component tests", run = "cd {repo} && bun x vitest run -c vitest.component.config.ts {args}" }
+# Starts the shared account handlers on a throwaway Postgres, as `rust:test:db` does, and signs
+# in with a headless Chromium. Install that once with `bun x playwright-core install chromium-headless-shell`.
+"test:browser" = { visibility = "public", group = "tests", description = "Run the account flows in a real browser against the real handlers", platform = "local", run = "cd {repo} && bun x vitest run -c vitest.browser.config.ts {args}" }
 
 "qa:docs:links" = { visibility = "internal", run = "cd {repo} && effigy docs check links README.md CHANGELOG.md rust/CHANGELOG.md ts/CHANGELOG.md AGENTS.md rust/AGENTS.md docs/README.md docs/knowledge/*.md docs/knowledge/architecture/*.md docs/knowledge/contracts/*.md docs/guides/README.md docs/guides/*.md docs/usage/**/*.md docs/patterns/*.md" }
 "qa:docs:agent-defaults" = { visibility = "public", group = "documentation", description = "Check agent documentation defaults", run = "cd {repo} && effigy docs check forbidden AGENTS.md README.md package.json docs/README.md docs/guides/README.md --forbid '--repo .'" }
