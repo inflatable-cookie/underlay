@@ -20,6 +20,7 @@ mod refusals;
 mod restore;
 mod send;
 mod stops;
+mod together;
 mod words;
 
 use underlay_email::EmailAddress;

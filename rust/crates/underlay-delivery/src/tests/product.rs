@@ -57,6 +57,8 @@ pub(super) struct Acme {
     /// The limits on every message.
     pub(super) quiet: Mutex<Option<QuietHours>>,
     pub(super) throttle: Mutex<Option<Throttle>>,
+    /// Where the product says that everyone's mail goes now.
+    pub(super) moves_to: Mutex<Option<&'static str>>,
     /// How long the product takes to answer.
     pub(super) slow: Mutex<Duration>,
     /// What every message says.
@@ -75,6 +77,7 @@ impl Acme {
             no_template: AtomicBool::new(false),
             quiet: Mutex::default(),
             throttle: Mutex::default(),
+            moves_to: Mutex::default(),
             slow: Mutex::default(),
             says: Mutex::new("Thank you".into()),
             changes: Mutex::default(),
@@ -154,6 +157,10 @@ impl DeliveryProduct for Acme {
                 let content = EmailContent::new("News", says).map_err(DeliveryError::product)?;
                 return Ok(content.with_html("<p>News</p>"));
             }
+            if is_for("no_text_link") {
+                let content = EmailContent::new("News", "News").map_err(DeliveryError::product)?;
+                return Ok(content.with_html(says));
+            }
         }
         EmailContent::new("Receipt", says).map_err(DeliveryError::product)
     }
@@ -193,6 +200,9 @@ impl Acme {
         }
         if message.channel == Channel::InApp {
             return Ok(Check::show());
+        }
+        if let Some(to) = *self.moves_to.lock().unwrap() {
+            return Ok(Check::send(address(to)));
         }
         if let Some(address) = &message.address {
             return Ok(Check::send(address.clone()));
