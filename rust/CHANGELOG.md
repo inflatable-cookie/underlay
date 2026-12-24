@@ -25,6 +25,10 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Optional-mail preference read (additive).** `Delivery::optional_mail` lets a signed-in
+  preference page show whether the person stopped all optional mail themselves. It does not
+  wait behind sends and may return an answer that is a moment old; `lift_own_stop` checks again.
+  A contact gets `NotStopped`, so a public form cannot learn whether an address is stopped.
 - **Shared web handlers for the account flows.** The `accounts-http` feature of
   `underlay-auth` has an Axum handler for each flow, with fixed request and reply types. Apps
   mount the ones they want at their own paths, add their own fields to the signed-in reply

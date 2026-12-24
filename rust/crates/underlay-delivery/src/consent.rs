@@ -556,7 +556,7 @@ impl Delivery {
         // go to anybody.
         if who.person.is_some() {
             released.optional = self
-                .optional_mail(conn, &keys, who.person, &canonical)
+                .optional_mail_at(conn, &keys, who.person, &canonical)
                 .await?;
         }
         Ok(released)
@@ -653,7 +653,7 @@ impl Delivery {
         if !repeated {
             answer.insert(conn, keys, Uuid::now_v7()).await?;
         }
-        released.optional = self.optional_mail(conn, keys, person, canonical).await?;
+        released.optional = self.optional_mail_at(conn, keys, person, canonical).await?;
         Ok(released)
     }
 

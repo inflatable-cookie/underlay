@@ -148,13 +148,18 @@ consent keep date to `forget_person`. Pass `None` to delete consent with the per
    Without one it stays and still allows mail, but what was already waiting for them is cancelled. The export's `others` flag shows staff that
    such rows exist.
 9. A stop on everything (`Stop::unsubscribed_from_all`) follows the person to any address, and
-   only they can lift it. Name the words with `PurposeList::lifting_with` and publish them. When
-   `record_consent` returns `OptionalMail::StoppedByThem` in `optional`, show
-   `current_lift_wording` and a button, and call `lift_own_stop` when they press it. Call it only
-   for whoever is signed in, or for a contact with a fresh proof, and never for support. It starts
-   nothing: ask again for each purpose, because an older yes no longer counts.
-   `OptionalMail::Stopped` means that something else stops their mail, which support can look at.
-   Show neither on a public form: only to somebody who is signed in or has proved the address. In `ConsentEntry`, `purpose` is now `None` for a lift.
+   only they can lift it. Name the words with `PurposeList::lifting_with` and publish them. On a
+   signed-in person's preference page, call `optional_mail` when the page opens. If it returns
+   `OptionalMail::StoppedByThem`, show `current_lift_wording` and a button, and call
+   `lift_own_stop` when they press it. The read does not take person or address locks, so it does
+   not wait behind a send; its answer may be out of date, and the lift checks again. An
+   address-only contact gets `NotStopped`, so the read cannot reveal whether a public address is
+   stopped.
+   Call `lift_own_stop` only for whoever is signed in, or for a contact with a fresh proof, and
+   never for support. It starts nothing: ask again for each purpose, because an older yes no
+   longer counts. `OptionalMail::Stopped` means that something else stops their mail, which
+   support can look at. Show stop details only to somebody who is signed in or has proved the
+   address. In `ConsentEntry`, `purpose` is now `None` for a lift.
 
 **Choices from an older system.** Call `import_choice` for each, newest first for each person,
 with its own date and a key that never changes. Use a different key for each purpose. Leave out what is not known. A withdrawal

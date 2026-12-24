@@ -1075,6 +1075,14 @@ second, no record means yes and `withdrawn` means no.
 
 `lift_own_stop` is how somebody who turned everything optional off allows it again.
 
+`optional_mail` is for a signed-in person's preference page. For a person, it returns
+`StoppedByThem` for their own stop on everything at any address, `Stopped` for a different
+live stop at their current address, or `NotStopped`. A contact gets `NotStopped` because the
+read takes no proof and must not disclose that an address is stopped. It runs at
+read-committed isolation without person or address locks, so it does not wait behind a send and
+may be out of date. `lift_own_stop` checks again before changing anything. An erased person gets
+`PersonErased`.
+
 - **What it lifts:** all of that person's own `unsubscribed` stops on `optional`, in one go,
   whichever address they were made at. For a contact, the one made at the address they have
   proved, by a link, a preference page or a provider's event.
@@ -1394,6 +1402,9 @@ impl Delivery {
         wording: &Wording) -> DeliveryResult<()>;
     pub async fn current_wording(&self, conn: &mut PgConnection, purpose: &str,
         locale: &str) -> DeliveryResult<Option<Wording>>;
+    /// For a preference page. A contact gets `NotStopped` without proof. Does not lock.
+    pub async fn optional_mail(&self, conn: &mut PgConnection, who: &Recipient)
+        -> DeliveryResult<OptionalMail>;
     /// `ConsentChange` carries an optional `AddressProof`. Returns the stops lifted, and
     /// whether all optional mail is still stopped, by them or by something else.
     pub async fn record_consent(&self, conn: &mut PgConnection,

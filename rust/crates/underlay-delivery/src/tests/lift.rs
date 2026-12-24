@@ -265,6 +265,70 @@ async fn nobody_else_can_lift_it_and_the_words_must_be_current() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn a_preference_page_can_read_optional_mail_without_waiting_or_leaking_a_stop() {
+    let bench = bench().await;
+    let who = Recipient::person(ANN, Some(address(NEW)));
+    let mut sending = bench.pool().begin().await.unwrap();
+    bench
+        .delivery
+        .lock_recipients(&mut sending, std::slice::from_ref(&who))
+        .await
+        .unwrap();
+    let initial = tokio::time::timeout(Duration::from_secs(4), async {
+        committed!(bench, |conn| bench.delivery.optional_mail(conn, &who))
+    })
+    .await
+    .expect("the read waited behind a send")
+    .unwrap();
+    assert_eq!(initial, OptionalMail::NotStopped);
+    sending.rollback().await.unwrap();
+
+    // This stop was made at her earlier address, but follows her to the one she uses now.
+    suppress(&bench, anns(OLD)).await.unwrap();
+    let read = committed!(bench, |conn| bench.delivery.optional_mail(conn, &who)).unwrap();
+    assert_eq!(read, OptionalMail::StoppedByThem);
+
+    // A contact has no proof in this read, so neither their own stop nor another stop is
+    // disclosed by address.
+    let contact = Recipient::contact(address(OLD));
+    let private = committed!(bench, |conn| bench.delivery.optional_mail(conn, &contact)).unwrap();
+    assert_eq!(private, OptionalMail::NotStopped);
+
+    let lifted = lift(&bench, &lifting(Some(ANN), NEW, None)).await.unwrap();
+    assert_eq!(lifted.stops.len(), 1);
+    let read = committed!(bench, |conn| bench.delivery.optional_mail(conn, &who)).unwrap();
+    assert_eq!(read, lifted.optional);
+    assert_eq!(read, OptionalMail::NotStopped);
+
+    suppress(&bench, Stop::complaint(address(NEW)))
+        .await
+        .unwrap();
+    let blocked = committed!(bench, |conn| bench.delivery.optional_mail(conn, &who)).unwrap();
+    assert_eq!(blocked, OptionalMail::Stopped);
+    let contact = Recipient::contact(address(NEW));
+    let private = committed!(bench, |conn| bench.delivery.optional_mail(conn, &contact)).unwrap();
+    assert_eq!(private, OptionalMail::NotStopped);
+
+    let still_blocked = lift(&bench, &lifting(Some(ANN), NEW, None)).await.unwrap();
+    assert!(still_blocked.stops.is_empty());
+    let read = committed!(bench, |conn| bench.delivery.optional_mail(conn, &who)).unwrap();
+    assert_eq!(read, still_blocked.optional);
+    assert_eq!(read, OptionalMail::Stopped);
+
+    let subject = Subject::person(ANN);
+    let _ = committed!(bench, |conn| bench.delivery.start_erasure(
+        conn,
+        Uuid::from_u128(9),
+        &subject
+    ))
+    .unwrap();
+    let erased = committed!(bench, |conn| bench.delivery.optional_mail(conn, &who));
+    assert!(matches!(erased, Err(DeliveryError::PersonErased)));
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn a_lift_starts_nothing_until_there_is_a_newer_yes() {
     let bench = bench().await;
     let tips = with_tips(&bench).await;
