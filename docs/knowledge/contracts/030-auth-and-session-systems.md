@@ -1420,6 +1420,11 @@ or `code sent` → `signed in`, or `refused`, `expired`.
 - **What is kept:** Google's account ID, and the address if Google marks it verified, to
   show the person. The address is encrypted. The ID and the name wait with the challenge
   while a code is out, and only that code's row says where it went. No Google token is kept.
+- **What a database dump shows:** two addresses, for every sign-in flow and not only this
+  one. They are the account's own, in `auth.users.email`, and where a code went, in
+  `auth.email_code.email`. Both stay readable, because accounts and live codes are found by
+  them, and hiding them for Google alone would protect nobody. Any other address,
+  token, code or state from Google is encrypted, hashed or not stored.
 
 **When Google speaks for an address.** Only if Google marks it verified, and either it
 ends in `@gmail.com` or Google also returns a hosted domain (`hd`). Google
