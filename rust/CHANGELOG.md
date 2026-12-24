@@ -89,6 +89,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `password`. `add_passkey_start`, `prove_by_passkey_start` and `raise_by_passkey_start`
   now fail at once without a mailer. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-account-security).
+- **Google, step 9 of the shared sign-in flows (additive, apart from one new field).**
+  `Accounts::with_google` adds `google_start`, `google_finish` and `google_confirm` to sign
+  in, join and create accounts; `add_google_start`, `add_google_finish`, `google_status` and
+  `remove_google` for a link. The linked Google address is stored encrypted. The `accounts` feature now includes `oauth`. `GoogleUserInfo`
+  gains `hd`, which stops code that builds one from compiling until it sets it, and its
+  `Debug` no longer prints what it holds. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-google).
+- **Support actions and the set-up window now move `auth.users.updated_at`.** So do
+  `security_changed` and everything that calls it. Counting wrong passwords does not.
+- **The logged reason for a stale sign-in changed.** `auth.recent_sign_in_required` now has
+  the `reason` `sign_in_not_fresh`, not `add_method`. Change any log search or rename table
+  that matches on it. The code and status are the same.
 - **A passkey counter that goes back has its own error.** The finish calls of
   `WebAuthnService` now return `PassKeyCounterRegression` for it. They returned
   `PassKeyAuthenticationFailed`.

@@ -1,5 +1,6 @@
 //! Signing in with an emailed code, with or without an account.
 
+use sqlx::PgConnection;
 use underlay_core::Uuid;
 
 use super::address::account_holding;
@@ -9,11 +10,12 @@ use super::product::AccountProduct;
 use super::proofs::{AuthenticatorProof, EmailedCode, SignInProofs};
 use super::public_codes::claim_for_address;
 use super::refusal::{refused, with_retry, Stop};
-use super::service::{Accounts, LockedAccount};
+use super::service::{AccountTx, Accounts, LockedAccount};
 use super::start::NewSession;
 use super::types::{
     AuthOutcome, Caller, FlowError, Method, PendingCode, ProvedIdentity, Purpose, SignedIn,
 };
+use crate::AuthError;
 
 fn refuse(reason: &'static str) -> FlowError {
     code_refused(&Purpose::Entry, reason)
@@ -198,13 +200,44 @@ impl<P: AccountProduct> Accounts<P> {
             method: Method::EmailCode,
             display_name: None,
         };
+        let Some((mut tx, account)) = self.insert_account(&who, answers).await? else {
+            return Ok(None);
+        };
+        claim_for_address(&mut tx, checked).await?;
+        let security_version = self.tell_created(&mut tx, account, &who, answers).await?;
+        let signed_in = self
+            .start(
+                &mut tx,
+                NewSession {
+                    caller: caller.clone(),
+                    account,
+                    security_version: Some(security_version),
+                    proofs: entry_proofs(checked, None),
+                    second_factor_requested: false,
+                    auth_outcome: AuthOutcome::Signup,
+                },
+                true,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(Some(signed_in))
+    }
+
+    /// Ask the product, and add an account with this address, verified. `None` if the
+    /// address has one after all. The rest of the transaction claims the proof and calls
+    /// [`tell_created`](Self::tell_created).
+    pub(super) async fn insert_account(
+        &self,
+        who: &ProvedIdentity,
+        answers: Option<&P::SignUp>,
+    ) -> Result<Option<(AccountTx, Uuid)>, Stop> {
         let mut tx = self.open().await?;
-        if let Err(refusal) = self.product.may_create(&mut tx, &who, answers).await {
+        if let Err(refusal) = self.product.may_create(&mut tx, who, answers).await {
             drop(tx);
             // The product may have refused because another request has just used up an
             // invitation to create this account.
             let mut conn = self.pool.acquire().await?;
-            return match account_holding(&mut conn, &checked.address).await? {
+            return match account_holding(&mut conn, &who.email).await? {
                 Some(_) => Ok(None),
                 None => Err(FlowError::Product(refusal).into()),
             };
@@ -220,38 +253,33 @@ impl<P: AccountProduct> Accounts<P> {
             "#,
         )
         .bind(account.into_inner())
-        .bind(&checked.address)
+        .bind(&who.email)
         .execute(&mut *tx)
         .await?;
-        if made.rows_affected() == 0 {
-            return Ok(None);
-        }
-        claim_for_address(&mut tx, checked).await?;
+        Ok((made.rows_affected() == 1).then_some((tx, account)))
+    }
+
+    /// Let the product fill the account in. Returns its version, which giving it roles may
+    /// have raised.
+    pub(super) async fn tell_created(
+        &self,
+        conn: &mut PgConnection,
+        account: Uuid,
+        who: &ProvedIdentity,
+        answers: Option<&P::SignUp>,
+    ) -> Result<i32, Stop> {
         self.product
-            .created(&mut tx, account, &who, answers)
+            .created(conn, account, who, answers)
             .await
             .map_err(FlowError::Unavailable)?;
-        // Giving the account its roles may have raised its version.
-        let security_version = LockedAccount::lock(&mut tx, account)
-            .await?
-            .map(|locked| locked.security_version);
-        let signed_in = self
-            .start(
-                &mut tx,
-                NewSession {
-                    caller: caller.clone(),
-                    account,
-                    security_version,
-                    proofs: entry_proofs(checked, None),
-                    second_factor_requested: false,
-                    auth_outcome: AuthOutcome::Signup,
-                },
-                true,
-            )
-            .await?;
-        tx.commit().await?;
-        Ok(Some(signed_in))
+        version_now(conn, account).await
     }
+}
+
+/// The version of an account this transaction has locked or added.
+pub(super) async fn version_now(conn: &mut PgConnection, account: Uuid) -> Result<i32, Stop> {
+    let locked = LockedAccount::lock(conn, account).await?;
+    Ok(locked.ok_or(AuthError::UserNotFound)?.security_version)
 }
 
 fn entry_proofs(checked: &CheckedCode, second: Option<AuthenticatorProof>) -> SignInProofs {

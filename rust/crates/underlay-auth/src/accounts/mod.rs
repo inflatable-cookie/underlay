@@ -1,6 +1,6 @@
 //! Whole sign-in and account flows, built in steps.
 //!
-//! These are steps 1 to 8 of the build steps in
+//! These are steps 1 to 9 of the build steps in
 //! `docs/knowledge/contracts/030-auth-and-session-systems.md`: the stored
 //! shapes (migrations `0004` to `0006`), [`check_schema`] for start-up, [`security_changed`],
 //! sessions, emailed codes with the action proofs they earn, email entry, password
@@ -10,8 +10,9 @@
 //! With a key it sets up, checks and turns off authenticators, and with a
 //! [`WebAuthnService`](crate::webauthn::WebAuthnService) it adds, checks and removes
 //! passkeys. It sets, changes and resets passwords, moves an account to another address,
-//! and has the functions for support staff. Google follows. Until it does, the product
-//! checks it and states it as [`SignInProofs`].
+//! and has the functions for support staff. With a
+//! [`GoogleOAuthService`](crate::oauth::GoogleOAuthService) it signs people in with Google,
+//! and adds, shows and removes the link.
 
 mod action_proofs;
 mod address;
@@ -23,6 +24,8 @@ mod codes;
 mod email_entry;
 mod ending;
 mod factor_setup;
+mod google;
+mod google_link;
 mod limits;
 mod live;
 mod mailer;
@@ -54,6 +57,8 @@ pub use authenticator_setup::{AuthenticatorOn, AuthenticatorSetup};
 pub use codes::{claim_code, CheckedCode, CodeSent, Delivery};
 pub use ending::{settle_ended_sessions, EndedSession, SessionSummary};
 pub use factor_setup::{EnrolledFactor, FactorAdded, FactorSetupOpened, NewFactor};
+pub use google::{GoogleCallback, GoogleStart};
+pub use google_link::GoogleLink;
 pub use mailer::{AccountMailer, AccountMessage, MailError, MessageContent, SecretCode};
 pub use passkey_setup::{PasskeyAdded, PasskeyCreation};
 pub use passkeys::PasskeyChallenge;
@@ -140,6 +145,18 @@ mod security_race_tests;
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/factor_setup_tests.rs"]
 mod factor_setup_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/google_script.rs"]
+mod google_script;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/google_tests.rs"]
+mod google_tests;
+
+#[cfg(all(test, feature = "state-postgres"))]
+#[path = "tests/google_link_tests.rs"]
+mod google_link_tests;
 
 #[cfg(all(test, feature = "state-postgres"))]
 #[path = "tests/removed_tests.rs"]

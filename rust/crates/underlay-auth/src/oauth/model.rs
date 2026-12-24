@@ -52,16 +52,28 @@ pub struct OAuthLoginResult {
     pub userinfo: GoogleUserInfo,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct GoogleUserInfo {
     pub sub: String,
     pub email: Option<String>,
     pub email_verified: Option<bool>,
+    /// The Workspace or Cloud organization's domain, if Google hosts the address there.
+    #[serde(default)]
+    pub hd: Option<String>,
     pub name: Option<String>,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
     pub picture: Option<String>,
     pub locale: Option<String>,
+}
+
+impl std::fmt::Debug for GoogleUserInfo {
+    /// Everything else says who someone is.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleUserInfo")
+            .field("email_verified", &self.email_verified)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for TokenSet {
@@ -219,6 +231,7 @@ mod debug_redaction_tests {
                 sub: "sub-123".to_string(),
                 email: None,
                 email_verified: None,
+                hd: None,
                 name: None,
                 given_name: None,
                 family_name: None,

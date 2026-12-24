@@ -37,7 +37,7 @@ pub struct ActionProof {
     pub expires_at: DateTime<Utc>,
 }
 
-/// A proof the product's own code checked, until Underlay checks each kind itself.
+/// A proof checked by a product that has not moved to Underlay's own calls yet.
 /// An emailed code is not one: use [`Accounts::prove_by_code`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatedProof {

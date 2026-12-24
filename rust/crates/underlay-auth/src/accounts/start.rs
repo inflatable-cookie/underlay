@@ -52,7 +52,7 @@ impl<P: AccountProduct> Accounts<P> {
     /// and that they satisfy the policy of the roles stored now. Over the policy's
     /// limit, the oldest live session ends with `session_cap_exceeded`.
     ///
-    /// Until build step 9 it trusts `new.proofs`. State only what was checked.
+    /// It trusts `new.proofs`. State only what was checked.
     ///
     /// # Errors
     ///

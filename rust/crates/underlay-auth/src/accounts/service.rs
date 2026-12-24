@@ -9,6 +9,7 @@ use underlay_core::{RawUuid, Uuid};
 use super::authenticator::AuthenticatorParts;
 use super::codes::CodeParts;
 use super::factor_setup::Adding;
+use super::google::GoogleParts;
 use super::live::StoredSession;
 use super::policy::policy_for_roles;
 use super::product::AccountProduct;
@@ -35,6 +36,8 @@ pub struct Accounts<P> {
     pub(super) authenticator: Option<Arc<AuthenticatorParts>>,
     /// Set by [`with_passkeys`](Self::with_passkeys).
     pub(super) passkeys: Option<Arc<WebAuthnService>>,
+    /// Set by [`with_google`](Self::with_google).
+    pub(super) google: Option<Arc<GoogleParts>>,
     /// Set by [`with_breached_passwords`](Self::with_breached_passwords).
     #[cfg(feature = "password-hibp")]
     pub(super) breached: Option<Arc<dyn HibpRangeClient>>,
@@ -50,6 +53,7 @@ impl<P> Clone for Accounts<P> {
             codes: self.codes.clone(),
             authenticator: self.authenticator.clone(),
             passkeys: self.passkeys.clone(),
+            google: self.google.clone(),
             #[cfg(feature = "password-hibp")]
             breached: self.breached.clone(),
         }
@@ -178,6 +182,7 @@ impl<P: AccountProduct> Accounts<P> {
             codes: None,
             authenticator: None,
             passkeys: None,
+            google: None,
             #[cfg(feature = "password-hibp")]
             breached: None,
         })

@@ -5,17 +5,25 @@
 //! effigy rust:test:db -- -p underlay-auth accounts::address_change_tests::
 //! ```
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use chrono::{DateTime, Utc};
+use underlay_core::secret::HmacSecret;
 use underlay_core::Uuid;
 
 use super::code_tests::*;
+use super::codes::CodeParts;
 use super::email_entry_tests::*;
+use super::limits::Limits;
 use super::password_change_tests::*;
 use super::password_tests::*;
 use super::postgres_tests::{count, exec};
 use super::session_race_tests::waiting;
 use super::session_tests::*;
 use super::*;
+use crate::hashing::Argon2Hasher;
+use crate::ratelimit::PostgresBackend;
 
 const ROBIN: &str = "robin@acme.example";
 const TO: &str = "new@acme.example";
@@ -516,6 +524,72 @@ async fn only_a_correct_code_tells_that_an_address_is_taken() {
     let started = start(&world, &accounts, robin.id, session, "sam@acme.example").await;
     let typed = mail.code("sam@acme.example");
     finish(started.challenge_id, typed).await.unwrap();
+    world.done().await;
+}
+
+/// A mail provider that takes a while to accept a message.
+struct SlowMail;
+
+#[async_trait::async_trait]
+impl AccountMailer for SlowMail {
+    async fn send(&self, _: AccountMessage) -> Result<(), MailError> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(())
+    }
+}
+
+/// Skipping the hash or the wait for the message, for one of the two, would show: each
+/// takes far longer than everything else here.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_taken_address_takes_as_long_as_a_free_one() {
+    let world = World::new().await;
+    let limits = Limits {
+        secret: HmacSecret::new([7; 32]),
+        counters: PostgresBackend::new(world.pool().clone()),
+    };
+    let slow = Argon2Hasher::with_params(8_192, 2, 1);
+    let parts = CodeParts::new(Arc::new(SlowMail), limits, slow).unwrap();
+    let accounts = Accounts {
+        codes: Some(Arc::new(parts)),
+        ..world.accounts.clone()
+    };
+    let robin = member(&world, "robin", &["learner"]).await;
+    member(&world, "sam", &["learner"]).await;
+    let session = world.sign_in(&robin).await.session;
+    let to_move = action(robin.id, session, MOVE);
+
+    // The quickest start and wrong code of each, by turns.
+    let mut quickest = [[Duration::MAX; 2]; 2];
+    for _ in 0..4 {
+        for (to, quickest) in ["sam@acme.example", TO].iter().zip(&mut quickest) {
+            next_hour(&world).await;
+            let proof = accounts.prove_by_password(me(), &to_move, PASSWORD).await;
+            let seen = updated_at(&world, robin.id).await;
+            let proof = proof.unwrap().id;
+            let clock = Instant::now();
+            let started = accounts
+                .change_email_start(me(), robin.id, session, proof, seen, to)
+                .await
+                .unwrap();
+            quickest[0] = clock.elapsed().min(quickest[0]);
+            for _ in 0..3 {
+                let id = started.challenge_id;
+                let clock = Instant::now();
+                let guess = accounts
+                    .change_email_finish(me(), robin.id, session, id, "not it")
+                    .await;
+                quickest[1] = clock.elapsed().min(quickest[1]);
+                assert_eq!(code(&guess), INVALID);
+            }
+        }
+    }
+    let [taken, free] = quickest;
+    println!("start and wrong code: taken {taken:?}, free {free:?}");
+    for (taken, free) in taken.into_iter().zip(free) {
+        let apart = taken.abs_diff(free);
+        assert!(apart * 3 < taken.min(free), "{taken:?} {free:?}");
+    }
     world.done().await;
 }
 
