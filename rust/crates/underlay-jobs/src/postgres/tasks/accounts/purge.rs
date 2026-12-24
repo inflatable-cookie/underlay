@@ -1,10 +1,18 @@
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use sqlx::PgPool;
 use tracing::{info, instrument};
+use underlay_db::{ask_before_delete, DeleteGuard, DeleteRefused};
 
 use crate::{Job, JobConfig, JobHandler, JobHandlerError};
 
+type Guard = Option<Arc<dyn DeleteGuard>>;
+
 const BATCH: i64 = 1000;
+
+/// The class of contract 063 that sessions and attempts are in.
+const RECORDS: &str = "auth.records";
 
 /// Run `sql` until it finds less than a full batch. `$1` is the batch size and
 /// `$2` the days to keep. Each run is its own transaction.
@@ -13,15 +21,39 @@ async fn purge(
     sql: &'static str,
     retention_days: i32,
 ) -> Result<u64, JobHandlerError> {
+    purge_asking(pool, sql, retention_days, None).await
+}
+
+/// [`purge`] for rows a hold can cover. It asks about everyone, so one person's hold
+/// pauses the whole job. Contract 063's schedule skips only the held rows.
+async fn purge_asking(
+    pool: &PgPool,
+    sql: &'static str,
+    retention_days: i32,
+    ask: Option<&Guard>,
+) -> Result<u64, JobHandlerError> {
+    let failed = |e: sqlx::Error| JobHandlerError::new(format!("Database error: {e}"));
     let mut deleted = 0;
     loop {
+        let mut tx = pool.begin().await.map_err(failed)?;
+        if let Some(guard) = ask {
+            match ask_before_delete(guard.as_deref(), &mut tx, RECORDS, None).await {
+                Ok(()) => {}
+                Err(DeleteRefused::Held) => {
+                    info!("A hold covers these rows, so none were deleted");
+                    return Ok(deleted);
+                }
+                Err(refused) => return Err(JobHandlerError::new(refused.to_string())),
+            }
+        }
         let batch = sqlx::query(sql)
             .bind(BATCH)
             .bind(retention_days)
-            .execute(pool)
+            .execute(&mut *tx)
             .await
-            .map_err(|e| JobHandlerError::new(format!("Database error: {e}")))?
+            .map_err(failed)?
             .rows_affected();
+        tx.commit().await.map_err(failed)?;
         deleted += batch;
         if batch < BATCH.unsigned_abs() {
             return Ok(deleted);
@@ -39,6 +71,7 @@ async fn purge(
 pub struct PurgeSessionsJob {
     pool: PgPool,
     retention_days: i32,
+    guard: Guard,
 }
 
 impl PurgeSessionsJob {
@@ -46,12 +79,20 @@ impl PurgeSessionsJob {
         Self {
             pool,
             retention_days: 0,
+            guard: None,
         }
     }
 
     /// Keep them this many days after the refresh token expires. Default 0.
     pub fn with_retention_days(mut self, days: i32) -> Self {
         self.retention_days = days.max(0);
+        self
+    }
+
+    /// The app's `underlay_privacy::Privacy`, which says if a hold keeps these rows.
+    /// Without it the job works only until `Privacy::start` has run in this database.
+    pub fn with_delete_guard(mut self, guard: Arc<dyn DeleteGuard>) -> Self {
+        self.guard = Some(guard);
         self
     }
 }
@@ -68,7 +109,7 @@ impl JobHandler for PurgeSessionsJob {
 
     #[instrument(skip(self, _job), fields(job_type = "purge_account_sessions"))]
     async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
-        let deleted = purge(
+        let deleted = purge_asking(
             &self.pool,
             r#"
             WITH old AS (
@@ -79,6 +120,7 @@ impl JobHandler for PurgeSessionsJob {
             DELETE FROM auth.session AS s USING old WHERE s.id = old.id
             "#,
             self.retention_days,
+            Some(&self.guard),
         )
         .await?;
         info!(deleted, "Purged expired sessions");
@@ -283,6 +325,7 @@ impl JobHandler for PurgeRateLimitCountersJob {
 pub struct PurgeLoginAttemptsJob {
     pool: PgPool,
     retention_days: i32,
+    guard: Guard,
 }
 
 impl PurgeLoginAttemptsJob {
@@ -290,11 +333,19 @@ impl PurgeLoginAttemptsJob {
         Self {
             pool,
             retention_days: 30,
+            guard: None,
         }
     }
 
     pub fn with_retention_days(mut self, days: i32) -> Self {
         self.retention_days = days.max(1);
+        self
+    }
+
+    /// The app's `underlay_privacy::Privacy`, which says if a hold keeps these rows.
+    /// Without it the job works only until `Privacy::start` has run in this database.
+    pub fn with_delete_guard(mut self, guard: Arc<dyn DeleteGuard>) -> Self {
+        self.guard = Some(guard);
         self
     }
 }
@@ -311,7 +362,7 @@ impl JobHandler for PurgeLoginAttemptsJob {
 
     #[instrument(skip(self, _job), fields(job_type = "purge_account_login_attempts", retention_days = self.retention_days))]
     async fn handle(&self, _job: Job) -> Result<(), JobHandlerError> {
-        let deleted = purge(
+        let deleted = purge_asking(
             &self.pool,
             r#"
             WITH old AS (
@@ -322,6 +373,7 @@ impl JobHandler for PurgeLoginAttemptsJob {
             DELETE FROM auth.login_attempt AS l USING old WHERE l.id = old.id
             "#,
             self.retention_days,
+            Some(&self.guard),
         )
         .await?;
         info!(deleted, "Purged old login attempts");

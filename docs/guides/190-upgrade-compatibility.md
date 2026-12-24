@@ -286,6 +286,69 @@ closed. Nothing deletes, holds or exports yet, so keep your own clean-up and del
 To rename, split or move a class later, give its old name with `Register::renamed` before any
 row is copied. Way back: the previous build, leaving the empty tables.
 
+## Adopting holds and timed deletion, step 2
+
+Additive once step 1 is adopted, and not yet in a release. No app deletes a real person until
+step 4 of [contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+
+**Compile changes, even if you do not adopt it:** `SendSettings` and `PaymentSettings` have a
+`delete_guard`. `None` keeps today's behaviour until the app first calls `Privacy::start`.
+Using `underlay_auth::accounts::check_schema` also needs auth migration `0006` first, and so
+does proving an address for the first time, which now sets older methods aside. **If you do not
+use `Privacy`,** delete `auth.removed_credential` rows over a day old in a daily job of your own.
+
+**If you already adopted step 1,** `Privacy::start` now takes the pool, the register, settings
+and an alert sink. It needs both migrations and the outside log, so do steps 1 to 3 before you
+take this version.
+
+1. Copy
+   [`0002_add_door_times.sql`](../../rust/crates/underlay-privacy/migrations/0002_add_door_times.sql)
+   and
+   [`0006_create_removed_credential.sql`](../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql).
+   If you added a column to `auth.credential`, add it to `auth.removed_credential` and to your
+   register too.
+2. Make a private bucket for the outside log, with different access from the database and its
+   backups, and a secret of at least 32 random bytes. The app needs to list, read, create and
+   delete there. A bucket that keeps versions needs a rule that expires old ones.
+   Each environment needs its own secret and its own bucket, or one shuts the other's door.
+3. Give `Privacy::start` the pool and `PrivacySettings`. The restore number is the one messages
+   and payments use. If that number is already above 0, the door starts shut: run `restore`
+   once. Every store a `File` column names must be in `stores`. List every class your own jobs still delete in `deleted_elsewhere`.
+4. Pass the `Privacy` as the guard to `SendSettings`, `PaymentSettings`, `PurgeSessionsJob` and
+   `PurgeLoginAttemptsJob`. Once `Privacy::start` has run, those without it are refused.
+5. **Call `may_delete` in every other delete of a class that says it can be held,** in the same
+   transaction and before it locks its own rows. That includes staff screens, soft-delete
+   purges, old deletion code, and Underlay's jobs for the older sign-in tables and
+   captured emails, which take no guard. If one delete of a class does
+   not ask yet, set that class to `CanHold::No` in your register, Underlay's classes included.
+6. Call `move_to_removed` wherever your own code removes a sign-in method or changes its
+   secret. `remove_authenticator` and the first proof of an address do it for you.
+7. Call `name_file` before saving a row that names a stored file, and `drop_file` when such a
+   row or name goes. Index each such column, because the job looks in all of them before it
+   deletes a file. Never use a storage key twice. An upload commits its row before it sends
+   the file.
+8. Call `register_jobs`, and schedule `Privacy::watch_task()` and `Privacy::schedule_task()`.
+   Run the schedule once straight away, or it may alert that it has not run. Put the `door`,
+   which needs the `axum` feature, in front of ordinary routes, and merge in unsubscribes, provider events,
+   health checks and your restore command outside it. Workers check `is_open` before other jobs.
+9. Move one class at a time: take it off `deleted_elsewhere`. Its first run only counts.
+   Compare the count with what the old job deletes, turn the old job off, then call
+   `confirm_run`.
+10. **Place no hold until every machine runs the new build.** The old one does not ask.
+
+**Watch for:**
+
+- One person's hold on sign-in records pauses the two old purge jobs for everyone. The schedule
+  skips only the held rows, so move that class early.
+- A small class with a short period often has more than 10% due, and waits for someone.
+- `forget_person` in messages is refused whole while a hold keeps any kind. If it clears by
+  address, anyone's hold on that kind stops it.
+- A machine that was off for over 6 hours starts with the door shut. Call `not_restored`.
+- After a real restore, raise the number, start, and call `restore`. Practise it once.
+
+**Way back:** the previous build, with the old jobs on. Only do it while no hold is live, unless
+those jobs call `may_delete`.
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames
@@ -572,8 +635,8 @@ Then, in one release:
    and let the next point encrypt them.
 2. At start-up, before you serve anyone, call `encrypt_authenticator_secrets` and stop if
    it fails. It encrypts secrets stored as Base32, with or without `plain:` in front, and
-   checks that the key opens the rest. It also deletes authenticators that were never
-   finished. Run it again after an interruption. Print its error with `{:?}`: that names
+   checks that the key opens the rest. It also moves authenticators that were never
+   finished to `auth.removed_credential`. Run it again after an interruption. Print its error with `{:?}`: that names
    the row, never the secret. Backups made before this still hold the plain text.
 3. Replace your own code:
 

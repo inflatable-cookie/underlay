@@ -13,6 +13,7 @@ use super::product::AccountProduct;
 use super::proofs::fold_address;
 use super::public_codes::account_at;
 use super::refusal::{refused, with_retry, Stop};
+use super::removed::{move_locked, RemovedBecause};
 use super::security::{change_security, SecurityChange, SessionEffect};
 use super::service::{refuse_status, Accounts, LockedAccount};
 use super::types::{
@@ -411,15 +412,14 @@ pub(super) async fn set_verified(
     let account = locked.id.into_inner();
     let mut removed = Vec::new();
     if let Older::Goes { except } = older {
-        // An unfinished method goes too, and is not worth a mention. Contract 063's
-        // step 2 moves these rows to `auth.removed_credential` instead.
-        let rows: Vec<(String, bool)> = sqlx::query_as(
+        // An unfinished method goes too, and is not worth a mention.
+        let rows: Vec<(RawUuid, String, bool)> = sqlx::query_as(
             r#"
-            DELETE FROM auth.credential
+            SELECT id, type, verified FROM auth.credential
             WHERE user_id = $1 AND type IN ('password', 'totp', 'passkey', 'oauth_google')
               AND NOT (verified AND (type = 'totp' OR (type = 'passkey' AND $2)))
               AND NOT (type = 'oauth_google' AND id IS NOT DISTINCT FROM $3)
-            RETURNING type, verified
+            ORDER BY id FOR UPDATE
             "#,
         )
         .bind(account)
@@ -427,10 +427,13 @@ pub(super) async fn set_verified(
         .bind(except.map(Uuid::into_inner))
         .fetch_all(&mut *conn)
         .await?;
+        for (id, ..) in &rows {
+            move_locked(conn, (*id).into(), RemovedBecause::Removed).await?;
+        }
         removed = rows
             .into_iter()
-            .filter(|(_, verified)| *verified)
-            .filter_map(|(kind, _)| kind.parse().ok())
+            .filter(|(.., verified)| *verified)
+            .filter_map(|(_, kind, _)| kind.parse().ok())
             .collect();
     }
     sqlx::query(

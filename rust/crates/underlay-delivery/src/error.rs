@@ -3,6 +3,7 @@
 use std::fmt;
 
 use thiserror::Error;
+use underlay_db::DeleteRefused;
 use underlay_jobs::postgres::RepoError;
 use uuid::Uuid;
 
@@ -83,6 +84,9 @@ pub enum DeliveryError {
     ErasureDiffers,
     #[error("the person already has erasure {first}")]
     ErasureExists { first: Uuid },
+    /// A hold keeps these rows, or nobody can say whether one does.
+    #[error(transparent)]
+    NotNow(DeleteRefused),
     #[error("too many people in one transaction")]
     TooManyRecipients,
     /// The product's own code failed inside the transaction.
@@ -126,6 +130,7 @@ impl DeliveryError {
             Self::ErasureNotStarted => "delivery.erasure_not_started",
             Self::ErasureDiffers => "delivery.erasure_differs",
             Self::ErasureExists { .. } => "delivery.erasure_exists",
+            Self::NotNow(refused) => refused.code(),
             Self::TooManyRecipients => "delivery.too_many_recipients",
             Self::Product(_) => "delivery.product_failed",
             Self::Database(_) => "delivery.database_failed",
@@ -148,6 +153,16 @@ impl From<KeyCheckError> for DeliveryError {
         match error {
             KeyCheckError::Database(error) => error.into(),
             KeyCheckError::Keys(_) => Self::Keys(error),
+        }
+    }
+}
+
+impl From<DeleteRefused> for DeliveryError {
+    fn from(refused: DeleteRefused) -> Self {
+        match refused {
+            DeleteRefused::Busy => Self::Busy,
+            DeleteRefused::Database(error) => error.into(),
+            refused => Self::NotNow(refused),
         }
     }
 }

@@ -1,13 +1,18 @@
 //! Erasure, receipts and export, on real Postgres.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use async_trait::async_trait;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{json, Value};
+use sqlx::PgConnection;
+use underlay_db::{DeleteGuard, DeleteRefused};
 use uuid::Uuid;
 
 use super::database::insert;
-use super::product::{address, bench, committed, event, Bench, ANN, BO};
+use super::held;
+use super::product::{address, bench, committed, event, settings, started_with, Bench, ANN, BO};
 use super::stops::suppress;
 use crate::export::EXPORTED;
 use crate::{
@@ -673,5 +678,66 @@ async fn an_export_says_support_and_not_who() {
     let found = export(&bench, &Subject::person(ANN)).await;
     assert_eq!(found.rows[0].id(), BO);
     assert_eq!(found.rows[0].values["released_by"], "support");
+    bench.done().await;
+}
+
+/// Says that these people are held. Rows that name nobody are kept with them.
+#[derive(Debug)]
+pub(super) struct Holds(pub(super) &'static str, pub(super) Vec<Uuid>);
+
+#[async_trait]
+impl DeleteGuard for Holds {
+    async fn may_delete(
+        &self,
+        _: &mut PgConnection,
+        class: &str,
+        person: Option<Uuid>,
+    ) -> Result<(), DeleteRefused> {
+        if class == self.0 && person.is_none_or(|person| self.1.contains(&person)) {
+            return Err(DeleteRefused::Held);
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hold_stops_only_the_kind_it_is_on_and_changes_nothing() {
+    let mut bench = bench().await;
+    let _ = filled(&bench).await;
+    let id = Uuid::from_u128(1);
+    let _ = start(&bench, 1, &ann()).await.unwrap();
+    let keep_for_a_day = EraseKind::Consent {
+        keep_until: Some(Utc::now() + TimeDelta::days(1)),
+    };
+    // Ann's own, then Bo's, who may own a row found by the address they share.
+    for who in [ANN, BO] {
+        for (class, kind) in [
+            ("delivery.stops", EraseKind::Stops),
+            ("delivery.messages", EraseKind::Messages),
+            ("delivery.consent", EraseKind::Consent { keep_until: None }),
+            ("delivery.consent", keep_for_a_day),
+            ("delivery.tokens", EraseKind::Tokens),
+        ] {
+            let mut settings = settings(0);
+            settings.delete_guard = Some(Arc::new(Holds(class, vec![who])));
+            let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
+            let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
+            bench.delivery = started.unwrap();
+            let before = (bench.rows("message").await, bench.rows("suppression").await);
+            let refused = erase(&bench, 1, kind).await.unwrap_err();
+            assert_eq!(refused.code(), "privacy.held");
+            let whole = committed!(bench, |conn| bench.delivery.forget_person(
+                conn,
+                id,
+                &ann(),
+                None
+            ));
+            assert_eq!(whole.unwrap_err().code(), "privacy.held");
+            let after = (bench.rows("message").await, bench.rows("suppression").await);
+            assert_eq!(before, after);
+        }
+    }
+    let _ = erase(&bench, 1, EraseKind::Stops).await.unwrap();
     bench.done().await;
 }

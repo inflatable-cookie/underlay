@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use thiserror::Error;
-use underlay_db::RestoreNumber;
+use underlay_db::{DeleteGuard, RestoreNumber};
 use underlay_email::{EmailAddress, MailStreams};
 use underlay_jobs::ShutdownReceiver;
 use uuid::Uuid;
@@ -73,6 +73,9 @@ pub struct SendSettings {
     pub unsubscribe: Option<UnsubscribeSettings>,
     /// Once signalled, no new attempt starts.
     pub shutdown: ShutdownReceiver,
+    /// The app's `underlay_privacy::Privacy`. Clearing a person asks it first.
+    /// `None` works only until `Privacy::start` has run in this database.
+    pub delete_guard: Option<Arc<dyn DeleteGuard>>,
 }
 
 impl fmt::Debug for Delivery {

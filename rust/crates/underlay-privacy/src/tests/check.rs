@@ -177,6 +177,21 @@ async fn every_rule_left_out_is_named() {
     for register in &column {
         bench.expect(A, register, &[("acme.a.id", Undecided)]).await;
     }
+    // It goes with a row it does not point at.
+    let mut lost = a();
+    lost.name = "lost";
+    lost.limit = Limit::WithRow("a");
+    lost.tables[0] = owned("acme.lost");
+    let with_lost = format!("{A} CREATE TABLE acme.lost (id UUID, person_id UUID);");
+    let never = [("acme.lost", Undecided)];
+    bench
+        .expect(&with_lost, &register(vec![a(), lost]), &never)
+        .await;
+    let hidden = class(|c| {
+        let file = Kind::File { store: "files" };
+        c.tables[0].columns[0].kind = Kind::Json(vec![("photo", file)]);
+    });
+    bench.expect(A, &hidden, &[("acme.a.id", FileInJson)]).await;
     let nobody = class(|c| c.tables[0].leads_to = LeadsTo::Nobody);
     bench.expect(A, &nobody, &[("acme.a", LeadsToNobody)]).await;
     for kind in [Kind::Secret, Kind::OthersText] {
@@ -327,6 +342,10 @@ async fn an_order_that_loops_or_names_nothing_is_named() {
         c[0].after = vec!["b", "c"];
         c[1].after = vec!["c"];
         c[1].limit = Limit::WithRow("a");
+        c[1].tables[0].leads_to = LeadsTo::Row {
+            key: "person_id",
+            table: "acme.a",
+        };
     });
     bench.expect(&sql, &fine, &[]).await;
     let itself = three(|c| c[0].after = vec!["a"]);
@@ -343,7 +362,9 @@ async fn an_order_that_loops_or_names_nothing_is_named() {
         c[1].limit = Limit::WithRow("a");
         c[2].limit = Limit::WithRow("a");
     });
-    bench.expect(&sql, &never, &loops[..2]).await;
+    // And the third points at nothing in the class it goes with.
+    let with_third = [loops[0], ("acme.c", Undecided), loops[1]];
+    bench.expect(&sql, &never, &with_third).await;
 
     let unknown = three(|c| {
         c[0].after = vec!["x"];
@@ -459,6 +480,20 @@ async fn two_owners_of_a_table_column_or_name_are_named() {
     let mut expected = wrong_place.to_vec();
     expected.push(("acme.a.theme", Undecided));
     bench.expect(sql, &joined, &expected).await;
+    // If the row goes by time, a hold on our column is only seen if its class asks.
+    let by_time = |hold| {
+        let mut owner = kept.clone();
+        owner.limit = Limit::After(Period::Days(9));
+        owner.tables[0].counts_from = Some("id");
+        owner.hold = hold;
+        let mut held = ours(mark.clone());
+        held.hold = CanHold::Yes;
+        parts(vec![("owner", vec![owner]), ("acme", vec![held])])
+    };
+    let not_shared = [("acme.a", KeyHoldNotShared)];
+    let never_asks = by_time(CanHold::No { why: "a test" });
+    bench.expect(sql, &never_asks, &not_shared).await;
+    bench.expect(sql, &by_time(CanHold::Yes), &[]).await;
     // A kept row stays too, so a column of ours cannot go with it.
     let mut by_law = base();
     by_law.on_delete = OnDelete::Keep { reason: "law" };
@@ -804,6 +839,22 @@ async fn rows_that_go_by_time_alone_may_wait_for_each_other_and_nothing_more() {
         class.tables[0].leads_to = LeadsTo::Person("id");
     });
     bench.expect(&sql(""), &names_someone, &blocks).await;
+
+    // One other table that names people is enough: their deletion would wait.
+    let both = format!(
+        "{} CREATE TABLE acme.note (id UUID, person_id UUID, at DATE);",
+        sql("")
+    );
+    let mixed = |note: Table| {
+        let mut class = run(Kind::Plain, |_| {});
+        let note = note.columns("at", Kind::Plain).counts_from("at");
+        class.parts[0].classes[0].tables.push(note);
+        class
+    };
+    let blames = mixed(owned("acme.note"));
+    bench.expect(&both, &blames, &blocks).await;
+    let nobody = Table::new("acme.note", LeadsTo::Nobody).columns("id person_id", Kind::Plain);
+    bench.expect(&both, &mixed(nobody), &[]).await;
     bench.done().await;
 }
 

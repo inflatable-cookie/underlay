@@ -7,8 +7,7 @@ use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
-use super::database;
-use crate::PRIVACY_TABLES_SQL;
+use super::{database, PRIVACY_SQL};
 
 const REQUEST: Uuid = Uuid::from_u128(0xa1);
 const PERSON: Uuid = Uuid::from_u128(0xb1);
@@ -621,7 +620,7 @@ fn refused() -> Vec<(&'static str, Value, &'static str)> {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_rule_refuses_the_row_it_exists_for_and_allows_every_real_state() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
     for (table, row) in allowed() {
@@ -680,7 +679,7 @@ async fn every_rule_refuses_the_row_it_exists_for_and_allows_every_real_state() 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_column_that_must_be_set_refuses_a_null() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
     let required = [
@@ -694,7 +693,7 @@ async fn every_column_that_must_be_set_refuses_a_null() {
         ),
         ("export_file", file(), "id request_id storage_key created_at"),
         ("file_removal", removal(), "store storage_key attempts created_at"),
-        ("restore_mark", json!({}), "only_row number created_at"),
+        ("restore_mark", json!({}), "only_row number created_at timed_since"),
     ];
     for (table, row, columns) in required {
         let real: BTreeSet<String> = sqlx::query_scalar(
@@ -726,7 +725,7 @@ async fn every_column_that_must_be_set_refuses_a_null() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_request_takes_its_steps_and_files_but_not_while_a_file_waits() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     seed(&mut conn).await;
     let error = sqlx::query("DELETE FROM privacy.request")

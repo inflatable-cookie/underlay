@@ -8,6 +8,7 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgConnection;
+use underlay_db::{ask_before_delete, DeleteRefused};
 use underlay_email::EmailAddress;
 use uuid::Uuid;
 
@@ -26,6 +27,9 @@ use crate::words::{
 };
 
 const ERASED: &str = "erased";
+
+/// The class of consent records.
+const CONSENT: &str = "delivery.consent";
 
 /// A person, their addresses or both. It cannot be printed.
 #[derive(Clone)]
@@ -154,6 +158,16 @@ pub enum EraseKind {
 }
 
 impl EraseKind {
+    /// The class a hold is on.
+    fn class(self) -> &'static str {
+        match self {
+            Self::Messages => "delivery.messages",
+            Self::Stops => "delivery.stops",
+            Self::Consent { .. } => CONSENT,
+            Self::Tokens => "delivery.tokens",
+        }
+    }
+
     fn stored(self) -> ErasureKind {
         match self {
             Self::Messages => ErasureKind::Messages,
@@ -263,7 +277,9 @@ impl Delivery {
         entered.leave(conn, result).await
     }
 
-    /// Clear one kind. Kinds can go in any order, years apart.
+    /// Clear one kind. Kinds can go in any order, years apart. Refused while a hold
+    /// keeps any of it. If the subject has an address, that is anyone's hold on the kind,
+    /// because a row that names nobody might be theirs.
     pub async fn erase(
         &self,
         conn: &mut PgConnection,
@@ -276,7 +292,8 @@ impl Delivery {
     }
 
     /// [`start_erasure`](Self::start_erasure), then [`erase`](Self::erase) for
-    /// every kind built so far. The product still deletes the rest itself.
+    /// every kind built so far. The product still deletes the rest itself. Refused
+    /// whole while a hold keeps any of it: then call the two yourself.
     /// `keep_consent_until` is normally `None`: see [`EraseKind::Consent`].
     pub async fn forget_person(
         &self,
@@ -295,6 +312,9 @@ impl Delivery {
         ];
         let entered = enter(conn, Isolation::ReadCommitted).await?;
         let result = async {
+            let by_address = !subject.addresses.is_empty();
+            self.ask_first(conn, &kinds, subject.person, by_address)
+                .await?;
             let mut receipts = vec![self.start_erasure_in(conn, id, subject).await?];
             for kind in kinds {
                 receipts.push(self.erase_in(conn, id, kind).await?);
@@ -303,6 +323,25 @@ impl Delivery {
         }
         .await;
         entered.leave(conn, result).await
+    }
+
+    /// Comes before every other lock. A row found by its address names nobody, so
+    /// anyone's hold keeps it.
+    async fn ask_first(
+        &self,
+        conn: &mut PgConnection,
+        kinds: &[EraseKind],
+        person: Option<Uuid>,
+        by_address: bool,
+    ) -> DeliveryResult<()> {
+        let guard = self.settings.delete_guard.as_deref();
+        for kind in kinds {
+            ask_before_delete(guard, conn, kind.class(), person).await?;
+            if by_address && person.is_some() {
+                ask_before_delete(guard, conn, kind.class(), None).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn start_erasure_in(
@@ -389,9 +428,24 @@ impl Delivery {
         Ok(receipt(at, false, tables))
     }
 
-    /// Delete what was kept as evidence, once its time is over.
+    /// Delete what was kept as evidence, once its time is over. Those rows name nobody,
+    /// so anyone's hold on consent keeps them, and a later sweep tries again.
     pub(crate) async fn delete_kept_consent(&self) -> DeliveryResult<()> {
+        let due: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM delivery.consent_record
+             WHERE forgotten_at IS NOT NULL AND keep_until <= now())",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        if !due {
+            return Ok(());
+        }
         let mut tx = begin(&self.pool).await?;
+        let guard = self.settings.delete_guard.as_deref();
+        match ask_before_delete(guard, &mut tx, CONSENT, None).await {
+            Err(DeleteRefused::Held) => return Ok(()),
+            asked => asked?,
+        }
         change_consent(&mut tx, "clean_up").await?;
         sqlx::query(
             "DELETE FROM delivery.consent_record
@@ -470,13 +524,16 @@ impl Delivery {
         id: Uuid,
         kind: EraseKind,
     ) -> DeliveryResult<ErasureReceipt> {
+        let (person, by_address): (Option<Uuid>, bool) = sqlx::query_as(
+            "SELECT person_id, EXISTS (SELECT FROM delivery.erasure_address WHERE erasure_id = $1)
+             FROM delivery.erasure WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(DeliveryError::ErasureNotStarted)?;
+        self.ask_first(conn, &[kind], person, by_address).await?;
         self.live_keys(conn).await?;
-        let person: Option<Uuid> =
-            sqlx::query_scalar("SELECT person_id FROM delivery.erasure WHERE id = $1")
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .ok_or(DeliveryError::ErasureNotStarted)?;
         lock_people(conn, person).await?;
         sqlx::query("SELECT FROM delivery.erasure WHERE id = $1 FOR NO KEY UPDATE")
             .bind(id)

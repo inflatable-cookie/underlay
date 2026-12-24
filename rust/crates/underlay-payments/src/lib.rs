@@ -59,6 +59,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use sqlx::{PgConnection, PgPool};
 use underlay_db::audit::AuditTable;
+use underlay_db::DeleteGuard;
 use uuid::Uuid;
 
 pub use alerts::{AlertSink, PaymentAlert, PaymentProblem};
@@ -112,6 +113,7 @@ struct Inner {
     product: Arc<dyn PaymentProduct>,
     restore_number: RestoreNumber,
     audit: AuditTable,
+    delete_guard: Option<Arc<dyn DeleteGuard>>,
     alerts: Arc<dyn AlertSink>,
     /// When this process started, by the database's clock.
     started: DateTime<Utc>,

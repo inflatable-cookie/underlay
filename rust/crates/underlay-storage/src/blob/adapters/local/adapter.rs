@@ -337,6 +337,42 @@ impl BlobAdapter for LocalAdapter {
             .await
     }
 
+    async fn list_keys(&self, prefix: &str) -> BlobResult<Vec<String>> {
+        let folder = prefix.rsplit_once('/').map(|(folder, _)| folder);
+        let start = match folder {
+            Some(folder) => self.path_for_key(folder)?,
+            None => self.canonical_base.clone(),
+        };
+        let mut keys = Vec::new();
+        let mut folders = vec![(folder.map(str::to_owned), start)];
+        while let Some((under, path)) = folders.pop() {
+            let mut entries = match fs::read_dir(&path).await {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            while let Some(entry) = entries.next_entry().await? {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let key = match &under {
+                    Some(under) => format!("{under}/{name}"),
+                    None => name.clone(),
+                };
+                // A symlink is neither, so nothing outside the base is listed.
+                let kind = entry.file_type().await?;
+                if kind.is_dir() {
+                    folders.push((Some(key), entry.path()));
+                } else if kind.is_file() {
+                    // A leftover of a crashed write too: its name is a valid key, so to
+                    // skip it could hide a real file.
+                    keys.push(key);
+                }
+            }
+        }
+        keys.retain(|key| key.starts_with(prefix));
+        keys.sort_unstable();
+        Ok(keys)
+    }
+
     fn name(&self) -> &'static str {
         "local"
     }

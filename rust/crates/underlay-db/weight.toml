@@ -1,6 +1,7 @@
 # Allowed direct third-party normal dependencies.
 [features]
 no-default-features = [
+  "async-trait",
   "base64",
   "chrono",
   "serde",
@@ -13,6 +14,7 @@ no-default-features = [
   "uuid",
 ]
 config = [
+  "async-trait",
   "base64",
   "chrono",
   "serde",
@@ -25,6 +27,7 @@ config = [
   "uuid",
 ]
 default = [
+  "async-trait",
   "base64",
   "chrono",
   "serde",
@@ -37,6 +40,7 @@ default = [
   "uuid",
 ]
 audit = [
+  "async-trait",
   "base64",
   "chrono",
   "serde",
@@ -49,6 +53,7 @@ audit = [
   "uuid",
 ]
 security-alerts = [
+  "async-trait",
   "base64",
   "chrono",
   "serde",

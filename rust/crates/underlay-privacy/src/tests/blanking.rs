@@ -53,13 +53,36 @@ const ROWS: &str = "
     INSERT INTO privacy.step (request_id, class, outside_ids) VALUES (ID, 'a', '[]');
     INSERT INTO privacy.hold (id, class, tables, scope, person_id, reason, case_ref, review_on,
         placed_by, placed_at, ended_by, ended_at, end_reason)
-    VALUES (ID, 'a', '{}', 'person', ID, 'x', '42', now(), ID, now(), ID, now(), 'x');";
+    VALUES (ID, 'a', '{}', 'person', ID, 'x', '42', now(), ID, now(), ID, now(), 'x'),
+        -- It named nobody, so there is nothing to clear.
+        (gen_random_uuid(), 'a', '{}', 'class', NULL, 'x', NULL, now(), ID, now(), ID, now(), 'x');
+
+    -- Each condition leaves these out.
+    INSERT INTO delivery.message (id, dedupe_hash, dedupe_key_id, channel, kind, purpose, inputs,
+        person_id, expires_at, status, status_at)
+    VALUES (gen_random_uuid(), 'i', 'k', 'in_app', 'service', 'p', '{}', ID, now(), 'sent', now());
+    INSERT INTO delivery.suppression (id, address, address_hash, address_key_id, scope, reason,
+        source, person_id, stopped_at, released_at, release_reason)
+    VALUES (gen_random_uuid(), 'a@example.com', 'h', 'k', 'all', 'unsubscribed', 'link', ID, now(),
+        now(), 'asked');
+    INSERT INTO privacy.hold (class, tables, scope, person_id, reason, case_ref, review_on,
+        placed_by, placed_at)
+    VALUES ('a', '{}', 'person', ID, 'x', '42', now(), ID, now()),
+        ('a', '{}', 'class', NULL, 'x', '42', now(), ID, now());";
+
+/// Rows that a condition leaves out.
+const LEFT_OUT: [(&str, i64); 3] = [
+    ("delivery.message", 1),
+    ("delivery.suppression", 1),
+    ("privacy.hold", 2),
+];
 
 /// What the part's own code sets, where that is not a null.
 fn own_code(table: &str, column: &str) -> &'static str {
     match (table, column) {
         ("auth.users", "email") => "'deleted-a1@deleted.invalid'",
         ("payment.payment" | "payment.subscription", "erasure_id") => ID,
+        ("privacy.hold", "person_cleared_at") => "CASE scope WHEN 'person' THEN now() END",
         (_, "forgotten_at" | "subject_cleared_at" | "person_cleared_at") => "now()",
         _ => "NULL",
     }
@@ -105,19 +128,33 @@ async fn every_row_underlay_blanks_can_be_blanked_as_registered() {
         if entry.on_delete() != Some(OnDelete::Blank) || marked.is_empty() {
             continue;
         }
-        let rows = format!(
-            "SELECT to_jsonb(t) FROM {table} t WHERE {}",
-            entry.table.condition.unwrap_or("TRUE")
+        // Both rows of an entry are blanked at once, and only its own.
+        let sql = format!(
+            "WITH before AS MATERIALIZED (SELECT ctid AS place, to_jsonb(t) AS row FROM {table} t),
+                 blanked AS (UPDATE {table} t SET {} FROM before
+                     WHERE before.place = t.ctid AND ({condition})
+                     RETURNING before.row AS before, to_jsonb(t) AS after)
+             SELECT before, after FROM blanked",
+            set.join(", "),
+            condition = entry.table.condition.unwrap_or("TRUE"),
         );
-        let read = || sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(rows.clone()));
-        let before = read().fetch_one(db.pool()).await.expect(table);
-        run(db.pool(), &format!("UPDATE {table} SET {}", set.join(", "))).await;
-        let after = read().fetch_one(db.pool()).await.expect(table);
-        let changed: BTreeSet<_> = before
-            .as_object()
-            .unwrap()
-            .iter()
-            .filter(|(name, value)| after[name.as_str()] != **value)
+        let rows: Vec<(Value, Value)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_all(db.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{table}: {error}"));
+        let all: i64 =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
+                .fetch_one(db.pool())
+                .await
+                .unwrap();
+        let left_out = LEFT_OUT.iter().find(|(name, _)| *name == table);
+        let left_out = left_out.map_or(0, |(_, rows)| *rows);
+        assert_eq!(rows.len() as i64, all - left_out, "{table}");
+        let changed: BTreeSet<_> = { rows.iter() }
+            .flat_map(|(before, after)| {
+                let columns = before.as_object().unwrap().iter();
+                columns.filter(|(name, value)| after[name.as_str()] != **value)
+            })
             .map(|(name, _)| name.clone())
             .collect();
         assert_eq!(changed, marked, "{table}: fill every marked column above");

@@ -433,6 +433,9 @@ macro_rules! impl_restore_single {
 /// The generated function deletes the row where `id` matches and `deleted_at IS NOT NULL`.
 /// This ensures only already-soft-deleted rows can be purged. Crate paths are hygienic.
 ///
+/// It asks no hold. If one can be on the row, use the `_in_tx` function, and call
+/// [`DeleteGuard::may_delete`](crate::DeleteGuard::may_delete) first.
+///
 /// # Example
 ///
 /// ```ignore

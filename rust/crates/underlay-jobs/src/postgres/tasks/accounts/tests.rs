@@ -12,6 +12,7 @@ use serde_json::json;
 use sqlx::migrate::{Migration, MigrationType, Migrator};
 use sqlx::{AssertSqlSafe, PgConnection, PgPool, SqlSafeStr};
 use underlay_core::{RawUuid, Uuid};
+use underlay_db::{DeleteGuard, DeleteRefused};
 use underlay_testing::{TestDatabase, TestDbServer};
 
 use super::*;
@@ -171,6 +172,72 @@ async fn purge_jobs_delete_only_what_is_over() {
     ] {
         assert_eq!(ids(pool, sql).await, left, "{sql}");
     }
+    db.cleanup().await.unwrap();
+}
+
+/// Answers this for `auth.records`.
+#[derive(Debug)]
+struct Says(fn() -> Result<(), DeleteRefused>);
+
+#[async_trait]
+impl DeleteGuard for Says {
+    async fn may_delete(
+        &self,
+        _: &mut PgConnection,
+        class: &str,
+        person: Option<RawUuid>,
+    ) -> Result<(), DeleteRefused> {
+        assert_eq!((class, person), ("auth.records", None));
+        (self.0)()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn sessions_and_attempts_stay_while_a_hold_covers_them() {
+    let db = database().await;
+    let pool = db.pool();
+    exec(
+        pool,
+        "INSERT INTO auth.users (id, email) VALUES (gen_random_uuid(), 'robin@acme.example');
+         INSERT INTO auth.session (id, user_id, roles, is_active, access_token_fingerprint,
+             refresh_token_fingerprint, refresh_token_id, refresh_token_version,
+             access_token_expires_at, refresh_token_expires_at)
+         SELECT id, id, '[]', FALSE, 'a', 'r', id, 1, now(), now() - interval '1 day'
+         FROM auth.users;
+         INSERT INTO auth.login_attempt (attempted_at) VALUES (now() - interval '31 days');",
+    )
+    .await;
+    let run = async |guard: Option<fn() -> Result<(), DeleteRefused>>| {
+        let mut sessions = PurgeSessionsJob::new(pool.clone());
+        let mut attempts = PurgeLoginAttemptsJob::new(pool.clone());
+        if let Some(says) = guard {
+            sessions = sessions.with_delete_guard(Arc::new(Says(says)));
+            attempts = attempts.with_delete_guard(Arc::new(Says(says)));
+        }
+        let results = [handle(&sessions).await, handle(&attempts).await];
+        let left =
+            "SELECT id::text FROM auth.session UNION ALL SELECT id::text FROM auth.login_attempt";
+        (
+            results.iter().all(Result::is_ok),
+            ids(pool, left).await.len(),
+        )
+    };
+    // A hold is no fault. Not knowing is.
+    assert_eq!(run(Some(|| Err(DeleteRefused::Held))).await, (true, 2));
+    assert_eq!(
+        run(Some(|| Err(DeleteRefused::LogUnread))).await,
+        (false, 2)
+    );
+    // Holds are in use, and nobody passed the guard.
+    exec(
+        pool,
+        "CREATE SCHEMA privacy; CREATE TABLE privacy.restore_mark (seen_at TIMESTAMPTZ);
+         INSERT INTO privacy.restore_mark VALUES (now());",
+    )
+    .await;
+    assert_eq!(run(None).await, (false, 2));
+    assert_eq!(run(Some(|| Ok(()))).await, (true, 0));
     db.cleanup().await.unwrap();
 }
 

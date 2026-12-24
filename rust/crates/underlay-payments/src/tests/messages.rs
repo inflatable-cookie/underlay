@@ -78,6 +78,7 @@ impl Post {
             restore: RestoreNumber::default(),
             unsubscribe: None,
             shutdown: ShutdownController::new().receiver(),
+            delete_guard: None,
         };
         let delivery = Delivery::start(pool.clone(), keys, mail.streams, Arc::new(Mail), settings);
         Self(delivery.await.unwrap())

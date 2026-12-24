@@ -241,6 +241,7 @@ pub(super) fn settings(restore: i32) -> SendSettings {
         restore: RestoreNumber::new(restore).unwrap(),
         unsubscribe: Some(UnsubscribeSettings::new(vec![b'u'; 32], LINK).unwrap()),
         shutdown: ShutdownController::new().receiver(),
+        delete_guard: None,
     }
 }
 

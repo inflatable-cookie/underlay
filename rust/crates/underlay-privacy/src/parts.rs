@@ -3,17 +3,15 @@
 //! Add the ones whose tables you have. A migration in this repository that adds
 //! a table or column without adding it here fails `the_register_matches_every_migration`.
 //!
-//! A product may change a period or a reason on what these return. No class can
-//! be held yet, because no delete of one asks first until step 2 of contract 063.
+//! A product may change a period or a reason on what these return. A class that can
+//! be held needs every delete of it to ask first, the product's own included. If one
+//! of yours does not, set that class to [`CanHold::No`] until it does.
 
 use crate::class::{
     CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnDelete, Period, Table, Tables,
 };
 use Kind::{MayLose, OthersText, OwnText, Person, Personal, Plain, Secret};
 
-const NOT_YET: CanHold = CanHold::No {
-    why: "Its deletes do not ask about holds until step 2.",
-};
 const MINUTES: CanHold = CanHold::No {
     why: "It ends within minutes, and using one deletes it.",
 };
@@ -79,7 +77,7 @@ pub fn sign_in(records: Period) -> Tables {
                 on_delete: OnDelete::Delete,
                 limit: Limit::After(records),
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("auth.records")
             },
             Class {
@@ -89,7 +87,9 @@ pub fn sign_in(records: Period) -> Tables {
                         .columns("type created_at last_used_at", Plain.exported())
                         .columns("user_id", Person)
                         .columns("display_name", OwnText.exported())
-                        .columns("secret_encrypted metadata", Secret),
+                        .columns("secret_encrypted metadata", Secret)
+                        // Kept while the account has it.
+                        .untimed(),
                     Table::new(
                         "auth.totp_credential",
                         LeadsTo::Row {
@@ -99,11 +99,21 @@ pub fn sign_in(records: Period) -> Tables {
                     )
                     .columns("credential_id last_counter", Plain)
                     .columns("backup_code_hashes", Secret),
+                    // Evidence. Nothing here can sign in.
+                    Table::new("auth.removed_credential", user)
+                        .columns("id credential_id verified last_counter", Plain)
+                        .columns("type added_at last_used_at", Plain.exported())
+                        .columns("removed_at reason", Plain.exported())
+                        .columns("user_id", Person)
+                        .columns("display_name", OwnText.exported())
+                        .columns("secret_encrypted metadata", Secret)
+                        .columns("backup_code_hashes", Secret)
+                        .counts_from("removed_at"),
                 ],
                 on_delete: OnDelete::Delete,
-                limit: Limit::WithRow("auth.account"),
+                limit: Limit::After(Period::Days(1)),
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("auth.methods")
             },
             Class {
@@ -184,7 +194,7 @@ pub fn sign_in(records: Period) -> Tables {
                           nothing points at it.",
                 },
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("auth.account")
             },
         ],
@@ -207,7 +217,7 @@ pub fn profile() -> Tables {
             on_delete: OnDelete::Delete,
             limit: Limit::WithRow("auth.account"),
             export: Export::Marked,
-            hold: NOT_YET,
+            hold: CanHold::Yes,
             ..Class::unsorted("account.profile")
         }],
         ..Tables::default()
@@ -334,7 +344,7 @@ pub fn messages(history: Period) -> Tables {
                 on_delete: OnDelete::Blank,
                 limit: Limit::After(history),
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("delivery.messages")
             },
             Class {
@@ -348,7 +358,7 @@ pub fn messages(history: Period) -> Tables {
                 on_delete: OnDelete::Delete,
                 limit: Limit::After(history),
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("delivery.in_app")
             },
             Class {
@@ -363,7 +373,7 @@ pub fn messages(history: Period) -> Tables {
                           as mail is sent.",
                 },
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("delivery.stops")
             },
             Class {
@@ -386,7 +396,7 @@ pub fn messages(history: Period) -> Tables {
                     why: "It shows what was agreed to, for as long as we rely on it.",
                 },
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("delivery.consent")
             },
             Class {
@@ -407,7 +417,7 @@ pub fn messages(history: Period) -> Tables {
                 export: Export::LeftOut {
                     why: "They are the secret links in old emails.",
                 },
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("delivery.tokens")
             },
             Class {
@@ -429,7 +439,7 @@ pub fn messages(history: Period) -> Tables {
                     why: "Some messages may be sent only once ever, so their claim has no end.",
                 },
                 export: Export::Marked,
-                hold: NOT_YET,
+                hold: CanHold::Yes,
                 ..Class::unsorted("delivery.throttles")
             },
             Class {
@@ -536,7 +546,7 @@ pub fn payments() -> Tables {
                       until Q-012 is settled.",
             },
             export: Export::Marked,
-            hold: NOT_YET,
+            hold: CanHold::Yes,
             ..Class::unsorted("payment.link")
         }],
         plain: vec![
@@ -607,6 +617,20 @@ fn technical(name: &'static str, kept: Period, tables: Vec<Table>) -> Class {
     }
 }
 
+fn job() -> Table {
+    Table::new("platform.job", LeadsTo::Nobody)
+        .columns(
+            "id job_type status attempts max_attempts scheduled_for",
+            Plain,
+        )
+        .columns(
+            "priority claimed_at claimed_by started_at finished_at",
+            Plain,
+        )
+        .columns("heartbeat_at created_at updated_at", Plain)
+        .columns("payload progress last_error error_history", OthersText)
+}
+
 /// The job tables, kept for days.
 pub fn jobs(kept: Period) -> Tables {
     let table = |name| Table::new(name, LeadsTo::Nobody);
@@ -616,18 +640,10 @@ pub fn jobs(kept: Period) -> Tables {
             "platform.jobs",
             kept,
             vec![
-                table("platform.job")
-                    .columns(
-                        "id job_type status attempts max_attempts scheduled_for",
-                        Plain,
-                    )
-                    .columns(
-                        "priority claimed_at claimed_by started_at finished_at",
-                        Plain,
-                    )
-                    .columns("heartbeat_at created_at updated_at", Plain)
-                    .columns("payload progress last_error error_history", OthersText)
+                job()
+                    .condition("finished_at IS NOT NULL")
                     .counts_from("finished_at"),
+                job().condition("finished_at IS NULL").untimed(),
                 table("platform.job_history")
                     .columns("id job_type status attempts started_at finished_at", Plain)
                     .columns("duration_ms created_at", Plain)
@@ -653,7 +669,8 @@ pub fn jobs(kept: Period) -> Tables {
                         Plain,
                     )
                     .columns("error", OthersText)
-                    .counts_from("recorded_at"),
+                    // It waits to be put on its job, which deletes it.
+                    .untimed(),
                 table("platform.job_claim_recovery")
                     .columns(
                         "job_id ordinary_used fence_timeout_ms claim_fence_until",
@@ -664,7 +681,7 @@ pub fn jobs(kept: Period) -> Tables {
                     .counts_from("updated_at"),
                 table("platform.job_shutdown_marker")
                     .columns("job_id attempts claimed_by claimed_at marked_at", Plain)
-                    .counts_from("marked_at"),
+                    .untimed(),
             ],
         )],
         plain: vec![table("platform.scheduled_task")
@@ -680,19 +697,26 @@ pub fn jobs(kept: Period) -> Tables {
 
 /// The event outbox, kept for days.
 pub fn events(kept: Period) -> Tables {
+    let event = || {
+        Table::new("platform.domain_events", LeadsTo::Nobody)
+            .columns("id event_type occurred_at processed_at", Plain)
+            .columns("payload", OthersText)
+    };
     Tables {
         part: "events",
         classes: vec![technical(
             "platform.events",
             kept,
             vec![
-                Table::new("platform.domain_events", LeadsTo::Nobody)
-                    .columns("id event_type occurred_at processed_at", Plain)
-                    .columns("payload", OthersText)
+                event()
+                    .condition("processed_at IS NOT NULL")
                     .counts_from("occurred_at"),
+                // One still to be handled is work, whatever its age.
+                event().condition("processed_at IS NULL").untimed(),
                 Table::new("platform.domain_event_completion", LeadsTo::Nobody)
                     .columns("event_id completed_at", Plain)
-                    .counts_from("completed_at"),
+                    // It waits to be put on its event, which deletes it.
+                    .untimed(),
             ],
         )],
         ..Tables::default()
@@ -846,11 +870,12 @@ pub fn privacy(proof: Period) -> Tables {
             },
         ],
         plain: vec![Table::new("privacy.restore_mark", LeadsTo::Nobody)
-            .columns("only_row number ready_at seen_at created_at", Plain)],
+            .columns("only_row number ready_at seen_at created_at", Plain)
+            .columns("shut_at log_read_at timed_since", Plain)],
         ..Tables::default()
     }
 }
 
-const EXPORT_FILE: Kind = Kind::File {
-    store: "privacy-exports",
-};
+/// Step 3 builds exports, so until then nothing needs this store.
+pub(crate) const EXPORTS: &str = "privacy-exports";
+const EXPORT_FILE: Kind = Kind::File { store: EXPORTS };

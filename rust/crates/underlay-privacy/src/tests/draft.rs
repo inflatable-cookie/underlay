@@ -1,7 +1,7 @@
 //! The draft compiles, lists everything and decides nothing.
 
-use super::{database, decided, findings, owned, register};
-use crate::{draft, OnDelete, Problem, Register, Tables, PRIVACY_TABLES_SQL};
+use super::{database, decided, findings, owned, register, PRIVACY_SQL};
+use crate::{draft, OnDelete, Problem, Register, Tables};
 
 const ACME: &str = "CREATE SCHEMA acme;
     CREATE TABLE acme.known (id UUID, person_id UUID, extra TEXT);
@@ -60,7 +60,7 @@ async fn a_draft_lists_what_is_missing_and_fails_until_someone_decides() {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_draft_leaves_out_what_is_registered() {
-    let db = database(&[PRIVACY_TABLES_SQL]).await;
+    let db = database(&[PRIVACY_SQL]).await;
     let mut conn = db.pool().acquire().await.unwrap();
     let register = Register::new(vec![crate::parts::privacy(crate::Period::Days(1))]);
     let empty = "Tables {\n    part: \"product\",\n    classes: vec![\n    ],\n    ..Tables::default()\n}\n";

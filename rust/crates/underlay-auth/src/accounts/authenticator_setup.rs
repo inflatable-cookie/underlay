@@ -16,6 +16,7 @@ use super::live::{passkey_is_second_factor, Enrolled};
 use super::mailer::{AccountMessage, MessageContent, SecretCode};
 use super::product::AccountProduct;
 use super::refusal::{refused, with_retry, Stop};
+use super::removed::move_authenticator;
 use super::second_step::{invalid, Kept, NewChallenge, Owner, Waiting};
 use super::security::{change_security, SessionEffect};
 use super::service::{AccountTx, Accounts};
@@ -284,12 +285,7 @@ impl<P: AccountProduct> Accounts<P> {
 
         let credential = Uuid::new_v7();
         // One that older code left unfinished is not on, and holds the only place.
-        sqlx::query(
-            "DELETE FROM auth.credential WHERE user_id = $1 AND type = 'totp' AND NOT verified",
-        )
-        .bind(account.into_inner())
-        .execute(&mut *tx)
-        .await?;
+        move_authenticator(&mut tx, account, true).await?;
         sqlx::query(
             "INSERT INTO auth.credential \
                  (id, user_id, type, secret_encrypted, metadata, verified, last_used_at) \
@@ -381,12 +377,7 @@ impl<P: AccountProduct> Accounts<P> {
         if !may_be_without(&policy, &enrolled) {
             return Err(refused("auth.last_mfa_factor", "policy_needs_second_factor").into());
         }
-        // Its row in `auth.totp_credential` goes with it. Contract 063's step 2 moves both
-        // to `auth.removed_credential` instead.
-        sqlx::query("DELETE FROM auth.credential WHERE user_id = $1 AND type = 'totp'")
-            .bind(account.into_inner())
-            .execute(&mut *tx)
-            .await?;
+        move_authenticator(&mut tx, account, false).await?;
         let asks = policy.second_factor != SecondFactor::WhenEnrolled;
         let stays = !asks || enrolled.has_second_factor(&policy);
         let effect = SessionEffect::Lower {

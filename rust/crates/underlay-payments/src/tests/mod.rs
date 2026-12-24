@@ -98,6 +98,7 @@ fn settings(accounts: Vec<AccountSettings>) -> PaymentSettings {
         product: Arc::new(shop::Hook::default()),
         restore_number: RestoreNumber::default(),
         audit: AuditTable::parse("product.audit_log").unwrap(),
+        delete_guard: None,
     }
 }
 

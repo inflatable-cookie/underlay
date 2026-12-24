@@ -12,7 +12,8 @@ use super::mailer::{AccountMessage, MessageContent};
 use super::product::AccountProduct;
 use super::proofs::AuthenticatorProof;
 use super::refusal::{refused, Stop};
-use super::service::{Accounts, LockedAccount};
+use super::removed::move_authenticator;
+use super::service::{lock_rows, Accounts, LockedAccount};
 use super::types::{Caller, FlowError};
 use crate::totp::{TotpError, TotpService};
 use crate::{AuthError, SecretCipher};
@@ -79,8 +80,8 @@ impl<P: AccountProduct> Accounts<P> {
     /// row at a time, so after an interruption run it again. Once nothing is left it only
     /// checks the key.
     ///
-    /// It takes Base32 text, with or without `plain:` before it. It also deletes
-    /// authenticators that were never finished.
+    /// It takes Base32 text, with or without `plain:` before it. It also moves
+    /// authenticators that were never finished to `auth.removed_credential`.
     ///
     /// # Errors
     ///
@@ -90,10 +91,23 @@ impl<P: AccountProduct> Accounts<P> {
     /// row in `auth.credential`, never what is in it.
     pub async fn encrypt_authenticator_secrets(&self) -> Result<u64, FlowError> {
         let parts = self.authenticator().map_err(FlowError::Unavailable)?;
-        sqlx::query("DELETE FROM auth.credential WHERE type = 'totp' AND NOT verified")
-            .execute(&self.pool)
-            .await
-            .map_err(Stop::from)?;
+        let unfinished: Vec<RawUuid> = sqlx::query_scalar(
+            "SELECT user_id FROM auth.credential WHERE type = 'totp' AND NOT verified",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(Stop::from)?;
+        for account in unfinished {
+            let mut tx = self.pool.begin().await.map_err(Stop::from)?;
+            lock_rows(&mut tx, &[account.into()])
+                .await
+                .map_err(Stop::from)?;
+            // It may have been finished since.
+            move_authenticator(&mut tx, account.into(), true)
+                .await
+                .map_err(Stop::from)?;
+            tx.commit().await.map_err(Stop::from)?;
+        }
         let mut plain = Vec::new();
         let mut after = None;
         loop {

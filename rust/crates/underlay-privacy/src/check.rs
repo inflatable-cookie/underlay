@@ -8,6 +8,7 @@ use sqlx::PgConnection;
 use crate::catalog::{Catalog, ForeignKey};
 use crate::class::{CanHold, Class, Column, Export, Kind, LeadsTo, Limit, OnBlank, OnDelete};
 use crate::register::{leads_to_person, Entry, Register};
+use crate::rows::hangs_on;
 
 /// One thing to put right. It names a table, column or class, never a row or
 /// what a row holds.
@@ -44,6 +45,7 @@ pub enum Problem {
     KeyOutOfOrder,
     KeyToOtherPerson,
     KeyHoldNotShared,
+    FileInJson,
 }
 
 impl Problem {
@@ -73,6 +75,7 @@ impl Problem {
                 "is a key to a row that may be another person's, so one could block the other"
             }
             Self::KeyHoldNotShared => "is a key from a class that can be held to one that cannot",
+            Self::FileInJson => "has a storage key inside JSON: give it a column of its own",
         }
     }
 }
@@ -110,6 +113,8 @@ impl Register {
         check_owners(self, &entries, &mut found);
         for entry in &entries {
             check_entry(&entries, entry, &mut found);
+            let never = self.points_at_nothing(&entries, entry, &catalog);
+            found.add_if(never, Problem::Undecided, entry.table.name);
             check_blank(entry, &catalog, &mut found);
         }
         for key in &catalog.foreign_keys {
@@ -119,7 +124,7 @@ impl Register {
     }
 
     /// Must `earlier` be cleared before `later`, directly or through others?
-    fn is_before(&self, earlier: &str, later: &str) -> bool {
+    pub(crate) fn is_before(&self, earlier: &str, later: &str) -> bool {
         let mut seen = BTreeSet::new();
         let mut next = vec![later];
         while let Some(class) = next.pop().and_then(|name| self.class(name)) {
@@ -175,6 +180,34 @@ impl Register {
         false
     }
 
+    /// Should its rows go with another's, and does no key say which? They would stay for
+    /// ever.
+    fn points_at_nothing(
+        &self,
+        entries: &[Entry<'_>],
+        entry: &Entry<'_>,
+        catalog: &Catalog,
+    ) -> bool {
+        let table = entry.table;
+        let known = |class: &Class| {
+            matches!(class.limit, Limit::WithRow(name) if self.class(name).is_some())
+                && !self.never_goes(class)
+        };
+        let is_there = catalog.tables.iter().any(|found| found.name == table.name);
+        if !entry.class.is_some_and(known) || !table.owns_rows || !is_there {
+            return false;
+        }
+        let leads = matches!(table.leads_to, LeadsTo::Row { key, table }
+            if hangs_on(entries, &catalog.foreign_keys, entry, &[key], table));
+        let mut keys = catalog.foreign_keys.iter();
+        let by_key = keys.any(|key| {
+            let columns: Vec<_> = key.columns.iter().map(String::as_str).collect();
+            key.table_name == table.name
+                && hangs_on(entries, &catalog.foreign_keys, entry, &columns, &key.target)
+        });
+        !leads && !by_key
+    }
+
     /// The table of foreign keys in contract 063.
     fn check_key(&self, entries: &[Entry<'_>], key: &ForeignKey, found: &mut Findings) {
         let at = format!("{}.{}", key.table_name, key.columns.join("+"));
@@ -208,9 +241,11 @@ impl Register {
             }
 
             let stays_inside = same_class && targets.iter().any(|(_, b)| b.name == a.name);
-            // Nobody's deletion waits for such a row, and no hold can be on it.
+            // Nobody's deletion waits for such a class, and no hold can be on it. One
+            // table that names people is enough for a deletion to wait.
             let by_time_only = matches!((a.limit, a.hold), (Limit::After(_), CanHold::No { .. }))
-                && !leads_to_person(entries, from.table);
+                && { entries.iter().filter(|e| e.is_class(a.name)) }
+                    .all(|e| !leads_to_person(entries, e.table));
             for (to, b) in targets {
                 let own = b.name == a.name;
                 let target_goes = to.on_delete() == Some(OnDelete::Delete);
@@ -417,6 +452,14 @@ fn check_owners(register: &Register, entries: &[Entry<'_>], found: &mut Findings
                 .iter()
                 .any(|o| o.on_delete() == Some(OnDelete::Delete));
             found.add_if(!kept || !row_stays, Problem::WrongPlace, table);
+            // A row that goes by time takes these columns along, so it must ask too.
+            let can_hold = |class: Option<&Class>| class.is_some_and(|c| c.hold == CanHold::Yes);
+            let goes = |owner: &Entry<'_>| {
+                { owner.class }.is_some_and(|class| !matches!(class.limit, Limit::None { .. }))
+            };
+            let never_asks = { owners.iter() }.any(|o| goes(o) && !can_hold(o.class));
+            let unshared = can_hold(one.class) && never_asks;
+            found.add_if(unshared, Problem::KeyHoldNotShared, table);
         }
     }
     for joined in register.parts.iter().flat_map(|part| &part.joined) {
@@ -443,6 +486,13 @@ fn is_unsorted(kind: &Kind) -> bool {
     }
 }
 
+/// The job that deletes files could not see that a row still names one.
+fn hides_file(kind: &Kind) -> bool {
+    let Kind::Json(keys) = kind else { return false };
+    keys.iter()
+        .any(|(_, kind)| matches!(kind, Kind::File { .. }) || hides_file(kind))
+}
+
 /// Each decision about a table and its columns is made, and they agree.
 fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
     let table = entry.table;
@@ -456,6 +506,7 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
         found.add_if(nobody, Problem::LeadsToNobody, table.name);
         // Without its own date, a row must go with another row of its class.
         let dated = table.counts_from.is_some()
+            || table.untimed
             || matches!(table.leads_to, LeadsTo::Row { table, .. }
                 if entries.iter().any(|e| e.table.name == table && e.is_class(class.name)));
         let undated = matches!(class.limit, Limit::After(_)) && !dated;
@@ -465,6 +516,7 @@ fn check_entry(entries: &[Entry<'_>], entry: &Entry<'_>, found: &mut Findings) {
     for (_, column) in &entry.columns {
         let at = format!("{}.{}", table.name, column.name);
         found.add_if(is_unsorted(&column.kind), Problem::Undecided, &at);
+        found.add_if(hides_file(&column.kind), Problem::FileInJson, &at);
         let private = matches!(column.kind, Kind::OthersText | Kind::Secret);
         found.add_if(private && column.exported, Problem::NeverExported, &at);
         let plain = column.kind == Kind::Plain;

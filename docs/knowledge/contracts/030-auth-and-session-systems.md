@@ -51,6 +51,7 @@ Primary:
 - [`rust/crates/underlay-auth/src/accounts/authenticator_setup.rs`](../../../rust/crates/underlay-auth/src/accounts/authenticator_setup.rs), turning an authenticator on and off
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/migrations/0005_password_cost_index.sql`](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
+- [`rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql`](../../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
 - [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
@@ -1838,7 +1839,7 @@ the next sign-in.
 
 #### Removed methods: `auth.removed_credential`
 
-New, and added with step 2 of [contract 063](063-privacy-requests-retention-and-audit.md).
+Built with step 2 of [contract 063](063-privacy-requests-retention-and-audit.md).
 It keeps a removed method as evidence for long enough to place a legal hold, and for as
 long as one lasts.
 
@@ -1860,7 +1861,8 @@ long as one lasts.
   same passkey or Google account can be added to another account at once.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
-  changing a password, new recovery codes, a two-factor reset and closing the account.
+  the first proof of an address, changing a password, new recovery codes, a two-factor reset and closing the account.
+  The first proof and turning off an authenticator are built. For the rest, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working
@@ -2674,8 +2676,6 @@ Notes:
   account, then refuses a session that is no longer live and an address that is not
   verified. Checking the session only before the lock lets a request that was waiting
   add a method just after the owner's first proof.
-- **Steps 4 and 6, removed methods.** A first proof, and turning off an authenticator,
-  delete them until step 2 of contract 063 brings `auth.removed_credential`.
 - **Step 4, other registration routes.** Everything that calls one, including tests
   and scripts, moves first in a change of its own. A product may have closed the
   route before this step; either order works.

@@ -308,6 +308,34 @@ impl BlobAdapter for S3Adapter {
             .await
     }
 
+    async fn list_keys(&self, prefix: &str) -> BlobResult<Vec<String>> {
+        let mut keys = Vec::new();
+        let mut token = None;
+        loop {
+            let page = self
+                .client
+                .list_objects_v2()
+                .bucket(self.config.bucket())
+                .prefix(prefix)
+                .set_continuation_token(token)
+                .send()
+                .await
+                .map_err(|e| Self::redacted_transport_error(&e, prefix, "list_objects_v2"))?;
+            let found = page.contents().iter();
+            keys.extend(found.filter_map(|object| object.key().map(str::to_owned)));
+            if page.is_truncated() != Some(true) {
+                keys.sort_unstable();
+                return Ok(keys);
+            }
+            token = page.next_continuation_token().map(str::to_owned);
+            if token.is_none() {
+                return Err(BlobError::TransportError(
+                    "the list stopped before its end".to_string(),
+                ));
+            }
+        }
+    }
+
     fn name(&self) -> &'static str {
         "s3"
     }

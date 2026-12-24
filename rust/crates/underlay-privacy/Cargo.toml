@@ -7,8 +7,10 @@ license.workspace = true
 
 [features]
 default = []
+# The door in front of a router, for a database that was restored.
+axum = ["dep:axum"]
 # The `underlay-privacy-draft` command.
-cli = ["dep:tokio"]
+cli = ["tokio/macros", "tokio/rt"]
 
 [[bin]]
 name = "underlay-privacy-draft"
@@ -16,17 +18,27 @@ path = "src/bin/draft.rs"
 required-features = ["cli"]
 
 [dependencies]
+aes-gcm = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true, optional = true }
+chrono = { workspace = true }
+rand = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 sqlx = { workspace = true }
 thiserror = { workspace = true }
-underlay-db = { path = "../underlay-db" }
-
-tokio = { workspace = true, optional = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+underlay-db = { path = "../underlay-db", features = ["audit"] }
+underlay-jobs = { path = "../underlay-jobs" }
+underlay-storage = { path = "../underlay-storage", features = ["blob"] }
+uuid = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
+tower = { workspace = true, features = ["util"] }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
-uuid = { workspace = true }
 
 [lints]
 workspace = true

@@ -390,3 +390,31 @@ async fn s3_adapter_round_trip_put_head_get_delete() {
     let head_after_delete = adapter.head(&key).await;
     assert!(matches!(head_after_delete, Err(BlobError::NotFound(_))));
 }
+
+#[tokio::test]
+async fn listing_reads_every_page_and_fails_rather_than_stop_short() {
+    let page = |uri: &str, status: u16, body: &str| {
+        ReplayEvent::new(
+            http::Request::builder()
+                .uri(uri)
+                .body(SdkBody::empty())
+                .unwrap(),
+            http::Response::builder()
+                .status(status)
+                .body(SdkBody::from(body))
+                .unwrap(),
+        )
+    };
+    let first = "https://fixture-bucket.s3.us-east-1.amazonaws.com/?list-type=2&prefix=log%2F";
+    let next = "https://fixture-bucket.s3.us-east-1.amazonaws.com/?list-type=2&prefix=log%2F&continuation-token=more";
+    let one = "<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>more</NextContinuationToken><Contents><Key>log/b</Key></Contents></ListBucketResult>";
+    let two = "<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>log/a</Key></Contents></ListBucketResult>";
+
+    let (adapter, replay) =
+        s3_adapter_with_replay(vec![page(first, 200, one), page(next, 200, two)]);
+    assert_eq!(adapter.list_keys("log/").await.unwrap(), ["log/a", "log/b"]);
+    replay.assert_requests_match(&[]);
+
+    let (adapter, _) = s3_adapter_with_replay(vec![page(first, 200, one), page(next, 403, "")]);
+    adapter.list_keys("log/").await.unwrap_err();
+}

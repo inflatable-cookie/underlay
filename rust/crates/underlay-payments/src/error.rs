@@ -5,6 +5,7 @@ use std::fmt;
 
 use thiserror::Error;
 use underlay_db::audit::AuditError;
+use underlay_db::DeleteRefused;
 
 use crate::settings::AccountName;
 
@@ -68,6 +69,9 @@ pub enum PaymentError {
     Ended,
     #[error("payments.person_erased: this person was deleted")]
     PersonErased,
+    /// A hold keeps these rows, or nobody can say whether one does.
+    #[error(transparent)]
+    NotNow(DeleteRefused),
     #[error("payments.look_first: something may already exist at Stripe. Call find_asked")]
     LookFirst,
     #[error("payments.ask_expired: it is too late to use this payment's keys")]
@@ -127,6 +131,7 @@ impl PaymentError {
             Self::Unknown => "payments.unknown",
             Self::Ended => "payments.ended",
             Self::PersonErased => "payments.person_erased",
+            Self::NotNow(refused) => refused.code(),
             Self::LookFirst => "payments.look_first",
             Self::AskExpired => "payments.ask_expired",
             Self::ObjectWrongAccount => "payments.wrong_account",
@@ -161,6 +166,16 @@ impl From<sqlx::Error> for PaymentError {
             // A lock we waited too long for, and a deadlock Postgres broke.
             Some("55P03" | "40P01") => Self::Busy,
             _ => Self::Database(error),
+        }
+    }
+}
+
+impl From<DeleteRefused> for PaymentError {
+    fn from(refused: DeleteRefused) -> Self {
+        match refused {
+            DeleteRefused::Busy => Self::Busy,
+            DeleteRefused::Database(error) => error.into(),
+            refused => Self::NotNow(refused),
         }
     }
 }

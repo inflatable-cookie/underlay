@@ -153,6 +153,8 @@ async fn only_the_session_that_started_a_set_up_finishes_it() {
     };
     assert_eq!(code(&raise(app.shows(0)).await), WRONG);
     assert_eq!(code(&raise(app.shows(1)).await), "ok");
+    let kept = format!("auth.removed_credential WHERE credential_id = '{left}' AND NOT verified");
+    assert_eq!(count(pool, &kept).await, 1);
     world.done().await;
 }
 
@@ -502,6 +504,13 @@ async fn turning_it_off_leaves_nobody_as_if_they_still_had_it() {
         }
         // Again changes nothing, whatever the proof.
         assert_eq!(code(&off().await), "ok");
+        // Kept whole as evidence, and only once.
+        let moved = format!(
+            "auth.removed_credential WHERE user_id = '{}' AND verified AND reason = 'removed' \
+             AND backup_code_hashes IS NOT NULL",
+            who.id
+        );
+        assert_eq!(count(pool, &moved).await, 1, "{case}");
         assert_eq!(world.version(who.id).await, version + 1, "{case}");
         assert_eq!(mail.warned(&address).len(), 1, "{case}");
         let gone = accounts.raise_by_authenticator(me(), who.id, here, &typed);
@@ -951,6 +960,8 @@ async fn stored_secrets_are_encrypted_once_and_only_with_the_right_key() {
         accounts.encrypt_authenticator_secrets()
     );
     assert_eq!(a.unwrap() + b.unwrap(), 2);
+    let moved = format!("auth.removed_credential WHERE user_id = '{unfinished}' AND NOT verified");
+    assert_eq!(count(pool, &moved).await, 1, "kept as evidence, once");
     let after = stored().await;
     assert_eq!(after.len(), 4);
     assert!(after.iter().all(|text| text.starts_with("enc:v1:")));

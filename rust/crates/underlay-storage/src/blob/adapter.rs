@@ -152,6 +152,18 @@ pub trait BlobAdapter: Send + Sync {
         )))
     }
 
+    /// Every object key that starts with `prefix`, in order, however many there
+    /// are. An error means nothing is known, never that the list is short.
+    ///
+    /// The default implementation refuses with [`BlobError::Unsupported`].
+    async fn list_keys(&self, prefix: &str) -> BlobResult<Vec<String>> {
+        let _ = prefix;
+        Err(BlobError::Unsupported(format!(
+            "{} adapter does not implement listing",
+            self.name()
+        )))
+    }
+
     /// Check if an object exists.
     async fn exists(&self, key: &str) -> BlobResult<bool> {
         match self.head(key).await {
