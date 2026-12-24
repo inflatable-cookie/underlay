@@ -160,9 +160,10 @@ impl Delivery {
                 key: Some(key),
                 channel,
                 kind,
-                group: None,
                 sent,
-                expires_at: self.end_of(conn, sent, kind).await?,
+                expires_at: self
+                    .end_of(conn, sent.expires_at, sent.happened_at, kind)
+                    .await?,
                 canonical: canonical.as_ref(),
                 template: Some(template),
                 status: MessageStatus::Queued,
@@ -213,22 +214,20 @@ impl Delivery {
     pub(crate) async fn end_of(
         &self,
         conn: &mut PgConnection,
-        sent: &Sent,
+        asked: Option<DateTime<Utc>>,
+        happened_at: DateTime<Utc>,
         kind: MessageKind,
     ) -> DeliveryResult<DateTime<Utc>> {
         let now: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *conn)
             .await?;
         let end = match kind {
-            MessageKind::Service => sent.expires_at.unwrap_or(now + SERVICE_END),
-            MessageKind::Optional => sent
-                .expires_at
+            MessageKind::Service => asked.unwrap_or(now + SERVICE_END),
+            MessageKind::Optional => asked
                 .unwrap_or(now + OPTIONAL_END)
                 .min(now + OPTIONAL_LONGEST),
         };
-        if end <= now
-            || sent.happened_at < now - OLDEST
-            || is_forgotten(conn, kind, sent.happened_at).await?
+        if end <= now || happened_at < now - OLDEST || is_forgotten(conn, kind, happened_at).await?
         {
             return Err(DeliveryError::Expired);
         }
@@ -279,7 +278,6 @@ pub(crate) struct NewMessage<'a> {
     pub(crate) key: Option<&'a str>,
     pub(crate) channel: Channel,
     pub(crate) kind: MessageKind,
-    pub(crate) group: Option<Uuid>,
     pub(crate) sent: &'a Sent,
     pub(crate) expires_at: DateTime<Utc>,
     pub(crate) canonical: Option<&'a CanonicalAddress>,
@@ -304,10 +302,9 @@ impl NewMessage<'_> {
             "INSERT INTO delivery.message
                  (id, dedupe_hash, dedupe_key_id, channel, kind, purpose, template_key,
                   template_version, inputs, is_code, person_id, address, address_hash,
-                  address_key_id, expires_at, status, reason, status_at, erasure_id,
-                  group_id)
-             VALUES ($1, $2, $3, $18, $17, $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
-                 $12, $13, $14, clock_timestamp(), $15, $16)
+                  address_key_id, expires_at, status, reason, status_at, erasure_id)
+             VALUES ($1, $2, $3, $17, $16, $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
+                 $12, $13, $14, clock_timestamp(), $15)
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(Uuid::now_v7())
@@ -325,7 +322,6 @@ impl NewMessage<'_> {
         .bind(self.status.as_str())
         .bind(self.reason)
         .bind(self.erasure)
-        .bind(self.group)
         .bind(self.kind.as_str())
         .bind(self.channel.as_str())
         .fetch_optional(conn)

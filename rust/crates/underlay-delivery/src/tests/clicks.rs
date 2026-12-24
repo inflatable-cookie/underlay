@@ -12,8 +12,8 @@ use super::send::clear;
 use super::{held, product};
 use crate::clicks::MessageLinks;
 use crate::{
-    ClickSettings, ClickSettingsError, Delivery, DeliveryResult, OptionalMessage, Recipient,
-    Subject, Template,
+    ClickSettings, ClickSettingsError, Delivery, DeliveryResult, GroupMessage, Recipient, Subject,
+    Template,
 };
 
 const NEWS: &str = "newsletter";
@@ -30,11 +30,13 @@ async fn sent(bench: &Bench) -> [(Uuid, String); 2] {
     for (person, to) in [(ANN, "ann@example.com"), (BO, "bo@example.com")] {
         super::consent::agreed(bench, Some(person), to, NEWS, None).await;
     }
-    let part = [ANN, BO].map(|person| {
-        let template = Template::new("receipt", "1", serde_json::json!({}));
-        OptionalMessage::new(NEWS, Recipient::person(person, None), Utc::now(), template)
-    });
-    committed!(bench, |conn| bench.delivery.queue_group(conn, GROUP, &part)).unwrap();
+    let who = [ANN, BO].map(|person| Recipient::person(person, None));
+    let template = Template::new("receipt", "1", serde_json::json!({}));
+    let news = GroupMessage::new(NEWS, Utc::now(), template);
+    committed!(bench, |conn| bench
+        .delivery
+        .queue_group(conn, GROUP, &news, &who))
+    .unwrap();
     bench.work().await;
     let calls = bench.provider.calls.lock().unwrap().clone();
     ["ann@example.com", "bo@example.com"].map(|to| {

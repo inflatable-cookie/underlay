@@ -12,6 +12,7 @@ mod groups;
 mod in_app;
 mod keys;
 mod links;
+mod lists;
 mod locks;
 mod product;
 mod refusals;

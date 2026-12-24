@@ -375,6 +375,16 @@ async fn every_check_and_unique_index_refuses_the_row_it_exists_for() {
         ),
         (
             "message",
+            message(json!({ "person_id": null, "status": "skipped", "reason": null })),
+            "message_for_somebody",
+        ),
+        (
+            "message",
+            message(json!({ "person_id": null, "reason": "address_unusable" })),
+            "message_for_somebody",
+        ),
+        (
+            "message",
             forgotten(json!({ "erasure_id": null })),
             "message_forgotten_whole",
         ),

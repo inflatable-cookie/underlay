@@ -119,7 +119,7 @@ impl Delivery {
         }
         let waiting: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM delivery.message
-             WHERE kind = $1 AND status IN ('queued', 'sending')
+             WHERE kind = $1 AND status IN ('listed', 'queued', 'sending')
              ORDER BY id LIMIT $2 FOR NO KEY UPDATE",
         )
         .bind(kind.as_str())
@@ -174,7 +174,7 @@ async fn waits_beyond(
     Ok(sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT FROM delivery.message
-             WHERE kind = $1 AND status IN ('queued', 'sending') OFFSET $2)",
+             WHERE kind = $1 AND status IN ('listed', 'queued', 'sending') OFFSET $2)",
     )
     .bind(kind.as_str())
     .bind(count)

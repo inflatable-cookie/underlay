@@ -88,7 +88,8 @@ In the tables below:
   foreign key has one too, so clean-up can follow it.
 
 The tables, checks and triggers are in
-[the migration](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql).
+[0001](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql) and
+[0002](../../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql).
 `check_schema` compares a database with them at start-up and names what is missing. It
 allows extras, so an older build runs against a newer schema.
 
@@ -184,7 +185,7 @@ the purpose list version, the [restore release](#restoring-a-backup) of each kin
 
 `id UUID` (primary key, chosen by the product), `created_at` time (now), `cancelled_at`
 time (null). Whichever of `queue_group` and `cancel_group` comes first creates it. It is
-kept as long as message history.
+kept as long as message history. Its messages are [its list](#a-groups-list).
 
 ### Message: `delivery.message`
 
@@ -215,11 +216,12 @@ Unique: `(dedupe_key_id, dedupe_hash)`. Other indexes: `(not_before)` where `que
 | --- | --- |
 | `is_code` needs `service`, `email`, no `inputs`, and a status other than `queued` | The queue picking up a code it cannot send |
 | The dedupe pair is null exactly when `is_code` | A message that could be sent twice |
-| Not forgotten: `person_id` or `address`. In-app: `person_id` and no `address` | A message for nobody |
+| Not forgotten: `person_id` or `address`, unless `skipped` as `address_unusable`. In-app: `person_id` and no `address` | A message for nobody |
 | Forgotten: an `erasure_id`, and no `person_id`, `address` or `inputs` | A half-cleared row |
 
 | Status | Meaning |
 | --- | --- |
+| `listed` | On [a group's list](#a-groups-list), and not queued yet. Nothing sends it |
 | `queued` | Waiting, including for a retry or the end of quiet hours |
 | `sending` | An attempt is open, or a code message is between tries |
 | `sent` | The provider accepted it, or an in-app message is visible |
@@ -436,9 +438,10 @@ each other for good. Take locks in this order, and skip what a call does not nee
 3. A group's row.
 4. Person locks.
 5. Address locks.
-6. The erasure row.
-7. Message rows, by ID.
-8. Rows that belong to those.
+6. The list lock.
+7. The erasure row.
+8. Message rows, by ID.
+9. Rows that belong to those.
 
 - Key, person and address locks are transaction-level advisory locks. Several of one sort
   are taken in order of lock number.
@@ -471,10 +474,14 @@ each other for good. Take locks in this order, and skip what a call does not nee
   every match under every key.
 - **Several people or addresses in one transaction.** The product calls `lock_recipients`
   with all of them before the first other call. It takes the key lock and every person and address lock.
-- **Groups.** `queue_group` takes at most 200 messages, which keeps its locks few and short.
-  It waits for the group's row before it takes any person, so a part that waits holds up no
-  code. So it is the first call here in its transaction, once, and not after
-  `lock_recipients`.
+- **Groups.** `queue_group` takes no person or address lock, however long its list is, so it
+  holds up no code. It locks the group's row, adds the list, and only then takes **the list
+  lock**. `start_erasure` takes that lock too, shared, before it looks for rows. So an erasure
+  either finds the new rows, or has committed before `queue_group` looks for erasures. The
+  lock is held until the product commits, so `queue_group` is the only call here in its
+  transaction and comes last in it. An erasure that meets it waits that long.
+- **Queueing a list** in parts locks only the rows it moves, and skips any that are locked.
+  An erasure or a cancel finds an entry whether it is `listed` or `queued`.
 - **Product code inside our transaction.** `check` may read but not lock. `changed` may
   add rows, and update only rows the product never locks before calling Underlay.
 - **Waiting is limited** to 5 seconds. A queued message then stays queued and is tried
@@ -492,7 +499,7 @@ privacy design relies on this section.
 their addresses. In one transaction it:
 
 - marks all of their rows with the erasure ID, so later calls need only that ID
-- cancels messages in `queued`; a code between tries stops at its next check
+- cancels messages in `listed` or `queued`; a code between tries stops at its next check
 - adds an `unsubscribed` stop, by hash and owned by the erasure, for every purpose whose
   current answer is `withdrawn`, unless the person's own stop is already there. It covers
   each address given and the one on the consent row. An address known only from a consent
@@ -591,6 +598,7 @@ start sees the message and cancels it, or `queue` sees the erasure and refuses. 
 contact cannot be told from one who came back, so a message queued for that address
 after the start is treated as new. The product may have decided on it from data read
 before the deletion. For a contact, the product's own `check` is therefore the guarantee.
+For a group's list, [the list lock](#locks) does the same for everyone in it at once.
 
 ### Receipt
 
@@ -678,7 +686,8 @@ recipient.
 
 The product calls `queue` in its own transaction. The message and one job are
 written together through `JobRepository::enqueue_in_tx`. The job holds only the
-message ID. A group has one lower-priority job. It works through due messages for 5
+message ID. A group has one lower-priority job. It first [queues a part of the
+list](#a-groups-list), then works through due messages for 5
 seconds, stops early if a single message's job is waiting, and then queues its successor.
 A large campaign therefore cannot hold up a receipt. Codes use no job at all.
 
@@ -686,8 +695,8 @@ A group's job also stops when the provider names a wait or a rate limit, or when
 answers in a row are `try_later` or `unknown`. One or two may be a single mailbox. An
 `unknown` is final, so without this a provider in trouble would use up the whole group. Its successor waits
 as long as the provider asked, or 30 seconds, and never more than a minute. If nothing it tried
-could be sent, it queues no successor. The sweep makes a job for any group that has a due
-message and no job, so a lost one costs about a minute. If its worker died in the middle, it
+could be sent, and nothing was queued, it queues no successor. The sweep makes a job for any group
+that has a due or `listed` message and no job, so a lost one costs about a minute. If its worker died in the middle, it
 costs up to six, because only then is it known not to be running.
 
 **Whose clock.** Everything that is due, expires or is compared with a stop uses the
@@ -697,7 +706,7 @@ own clock, because they work without the database.
 | | |
 | --- | --- |
 | States | None → `queued` |
-| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group leaves out an erased person, or an address no mail can go to, and counts them. A part is otherwise queued whole or not at all. The same dedupe key returns the first message and queues nothing |
+| Refusals | `purpose_unknown`, `template_unknown`, `expired`, `person_erased`, `group_cancelled`. A group's list leaves out an erased person, or an address no mail can go to, and counts them. It is otherwise saved whole or not at all. The same dedupe key returns the first message and queues nothing |
 | Crash | Before commit nothing exists. After commit the job runs. A minute-by-minute sweep makes a new job for any queued message without one, and ends any past `expires_at`. Code messages are never `queued`, so it never picks one up |
 
 **Old events.** `queue` takes the time the thing happened. More than 30 days ago is
@@ -982,13 +991,12 @@ a number of people. It falls when someone is deleted.
 
 ### Campaigns, automations and in-app messages
 
-- **Campaigns.** The product freezes its audience and queues one message per person, in
-  parts of at most 200. Underlay makes the key from the group and the person, or the
-  address of someone with no account, so nobody gets two in one group. A crash part-way is
-  safe to repeat. Someone listed both ways, or two people at one address, get one each.
+- **Campaigns.** The product hands over the whole audience once, in the transaction for its
+  own change, and [Underlay keeps the list](#a-groups-list). Underlay makes the key from the
+  group and the person, or the address of someone with no account, so nobody gets two in one
+  group. Someone listed both ways, or two people at one address, get one each.
 - **Cancelling a group** sets `cancelled_at` under the group's row lock, then cancels
-  its messages in `queued`. `queue_group` takes the same lock and refuses, so a campaign being
-  queued in parts stops too. A message already `sending` may arrive, but is not retried.
+  its messages in `listed` and `queued`. `queue_group` takes the same lock and refuses. A message already `sending` may arrive, but is not retried.
   One with an earlier `unknown` attempt ends `unknown`. During a restore hold nothing is
   cancelled yet: the group is marked, and the release ends its messages as `unknown`.
 - **Automations.** The product decides that something happened and calls `queue_optional`
@@ -1005,6 +1013,38 @@ a number of people. It falls when someone is deleted.
   other mail or somebody else's stop does not count.
 - **Reading.** `in_app` lists one person's newest 100, and `mark_read` changes only their own.
   Neither shows a message in an erasure. The product passes the person who is signed in.
+
+#### A group's list
+
+**The choice.** The list is rows in `delivery.message` with the status `listed`, not a table
+of its own. An entry holds what a message holds: a person or an address, a purpose, a template
+and an end. A table would need its own erasure, export, holds, retention, restore release and
+counts, and each is a place to forget someone. As messages, the rows have all of these
+already, and an entry is queued by changing one word. They are not `queued` at once, because
+each job sorts all that is queued in its group, and because an entry can still be refused for
+a deletion before it is queued.
+
+- **Handing over.** `queue_group` takes the purpose, the time the campaign started, the
+  template, an end, and everyone. It checks these once and writes one row for each person,
+  so after the commit the product keeps nothing. There is no limit on how many.
+- **A group has one list.** The first that commits stays. Handing over again adds nobody and
+  counts everyone as `repeated`, so it is safe after a lost reply. An empty list is none.
+- **Queueing.** The group's job queues at most 200 at a time, and only while fewer than 100
+  are due. Each part is one transaction, so a worker killed at any point leaves the rest
+  `listed`, and the sweep makes a new job. Each group has its own job, so one that fails
+  holds up no other.
+- **Ending without being queued.** An entry past `expires_at` becomes `expired`. A
+  contact's becomes `cancelled`, reason `erased`, if an erasure was given the address since
+  the list was saved, even with no time.
+- **Left out from the start.** An erased person's row is stored already cleared, in their
+  erasure. An unusable address is `skipped`, reason `address_unusable`, and is not stored,
+  because no deletion could find an address that has no hash. For a contact, the row then
+  names nobody.
+- **Counts.** Everyone handed over has one row, and `group_counts` gives them by status and
+  by reason. `group_left_out` lists who will not get it and who may not have: `skipped`,
+  `cancelled`, `expired`, `failed` and `unknown`. It names nobody who is in an erasure.
+- **During a restore hold** nothing is queued or ended, even if the group is cancelled or
+  past its end. [The release](#restoring-a-backup) ends every entry as `unknown`.
 
 ### Quiet hours and throttles
 
@@ -1062,7 +1102,7 @@ still accepted.
 3. Look at what [cannot be recovered](#what-is-lost) and decide.
 
 **Releasing** is per kind, so codes can start before newsletters. `release_after_restore`
-ends every message of that kind in `queued` or `sending` as `unknown` with reason
+ends every message of that kind in `listed`, `queued` or `sending` as `unknown` with reason
 `restored`, because it may have gone out already. That includes messages queued during the
 hold, so keep it short. One call ends at most 200, and the product commits and calls again
 until it says `finished`. Only a call that finds no more than that takes the exclusive [key lock](#locks), so that
@@ -1164,6 +1204,8 @@ pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
 pub struct ServiceMessage { /* service purpose, person or fixed address,
     dedupe key, happened_at, ... */ }
 pub struct OptionalMessage { /* the same without a key, for an optional purpose */ }
+/// What everyone in a group gets.
+pub struct GroupMessage { /* optional purpose, started_at, template, end */ }
 /// Its purpose says whether it is service or optional.
 pub struct InAppMessage { /* key, purpose, person, happened_at, template */ }
 
@@ -1191,13 +1233,17 @@ impl Delivery {
     /// `false` if they have no such message.
     pub async fn mark_read(&self, conn: &mut PgConnection, person: Uuid,
         message: Uuid) -> DeliveryResult<bool>;
-    /// `GroupQueued` says how many were queued, repeated, erased and unusable.
+    /// The whole audience, once. `GroupQueued` says how many were saved, repeated,
+    /// erased and unusable.
     pub async fn queue_group(&self, conn: &mut PgConnection, group: Uuid,
-        messages: &[OptionalMessage]) -> DeliveryResult<GroupQueued>;
+        message: &GroupMessage, who: &[Recipient]) -> DeliveryResult<GroupQueued>;
     pub async fn cancel_group(&self, conn: &mut PgConnection, group: Uuid)
         -> DeliveryResult<u64>;
     pub async fn group_counts(&self, conn: &mut PgConnection, group: Uuid)
         -> DeliveryResult<GroupCounts>;
+    /// Who was left out or is in doubt, 200 at a time.
+    pub async fn group_left_out(&self, conn: &mut PgConnection, group: Uuid,
+        after: Option<Uuid>) -> DeliveryResult<Vec<LeftOut>>;
     /// Where a click link leads. `click` also counts it.
     pub async fn click(&self, token: &str) -> DeliveryResult<String>;
     pub fn read_click_link(&self, token: &str) -> DeliveryResult<String>;
@@ -1589,8 +1635,15 @@ New tests, in Underlay, on real Postgres with a scripted provider:
   at that address stays stopped; replies are identical
 - a historical choice imported after a newer live one changes nothing, importing twice adds nothing,
   and a clock set back does not reorder choices
-- a group cancelled between two parts of its queueing, and during a call that ends in
-  `try_later`
+- a group cancelled between two parts of its queueing, against a part, and during a call
+  that ends in `try_later`
+- a worker killed after a list is saved and between two parts: everyone gets one
+- a list being saved against an erasure, in both orders, for an account and a contact, and a
+  part against an erasure
+- a code to someone on a list of 20,000 while it is being saved
+- a restore from before, during and after the queueing of a list, with its group cancelled or
+  expired before the release
+- a group whose entries cannot be ended, beside one that sends
 - a queued event older than 30 days, and one with a time in the future
 - every pair of calls in [Locks](#locks), run against each other in both orders for one
   person, two people at one address and a contact: no deadlock reaches a code, nothing sends
@@ -1629,6 +1682,7 @@ New tests, in Underlay, on real Postgres with a scripted provider:
 | An imported choice or stop overriding newer history | [The current answer](#consent-deliveryconsent_wording-and-deliveryconsent_record), import keys and release times |
 | Renaming or loosening a purpose to restart mail | [The stored purpose list](#purposes-deliverypurpose) |
 | Sending the rest of a cancelled campaign | [The stored group](#campaigns-automations-and-in-app-messages) |
+| Mailing, or keeping, someone who is deleted while a campaign's list is saved | [The list lock](#locks) |
 | Deadlock, or a decision made on data read before a stop | [Locks](#locks) |
 | Content that adds recipients or changes stream | [One recipient, and no product headers](#adapters) |
 | A forged event blocking someone's codes | [Genuine events only](#adapters) |

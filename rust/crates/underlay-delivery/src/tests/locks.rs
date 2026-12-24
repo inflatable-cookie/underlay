@@ -17,8 +17,9 @@ use super::stops::{off, suppress};
 use super::{held, settings};
 use crate::{
     Channel, CodeMessage, Decision, Delivery, DeliveryAlert, DeliveryError, EventKind, EventResult,
-    HashKey, HashKeys, InAppMessage, KeyUse, OptionalMessage, Purpose, PurposeList, PurposeRule,
-    PurposeShape, Recipient, StartError, Stop, StopCheck, StopOwner, Subject, Template, Throttle,
+    GroupMessage, HashKey, HashKeys, InAppMessage, KeyUse, OptionalMessage, Purpose, PurposeList,
+    PurposeRule, PurposeShape, Recipient, StartError, Stop, StopCheck, StopOwner, Subject,
+    Template, Throttle,
 };
 
 const INBOX: &str = "inbox@example.com";
@@ -301,8 +302,13 @@ async fn call(bench: &Bench, which: usize, round: usize) -> Result<(), DeliveryE
             let group = Uuid::from_u128(round as u128 % 2 + 1);
             let template = Template::new("receipt", "1", serde_json::json!({}));
             let who = Recipient::person(ANN, Some(address(INBOX)));
-            let part = OptionalMessage::new("offers", who, chrono::Utc::now(), template);
-            match committed!(bench, |conn| delivery.queue_group(conn, group, &[part])) {
+            let offer = GroupMessage::new("offers", chrono::Utc::now(), template);
+            match committed!(bench, |conn| delivery.queue_group(
+                conn,
+                group,
+                &offer,
+                &[who]
+            )) {
                 Ok(_) => delivery.send_group(group, Uuid::now_v7()).await,
                 Err(DeliveryError::GroupCancelled) => Ok(()),
                 Err(error) => Err(error),

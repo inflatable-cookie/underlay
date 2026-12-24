@@ -29,6 +29,8 @@ stored_words! {
 
     /// Where a message has got to.
     MessageStatus {
+        /// Saved for a group, and not queued yet.
+        Listed => "listed",
         Queued => "queued",
         Sending => "sending",
         Sent => "sent",
