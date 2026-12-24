@@ -14,7 +14,7 @@ use underlay_auth::accounts::{
 use underlay_auth::jwt::{JwtConfig, JwtService};
 use underlay_auth::AuthResult;
 use underlay_core::Uuid;
-use underlay_email::{DeliveryOutcome, EmailContent, OutcomeReason};
+use underlay_email::{DeliveryOutcome, EmailAddress, EmailContent, OutcomeReason};
 
 use super::held;
 use super::locks::{call, ready_for_calls, CALLS, INBOX};
@@ -400,14 +400,40 @@ async fn a_stop_keeps_a_notice_back_and_a_notice_that_cannot_be_saved_undoes_the
     assert_eq!(bench.provider.sent(), 0);
     assert_eq!(changes(&bench).await, 1);
 
-    // No mail can go to these.
-    for to in ["nobody", "ann@localhost", "ann@acme..example"] {
+    // No mail can go to these. The check that guide 190 gives, to find accounts that have
+    // one, finds each of them. The long ones look like any other address.
+    let usable = |to: &str| EmailAddress::new(to).and_then(|to| to.with_ascii_domain());
+    let label = format!("ann@{}.com", "a".repeat(64));
+    let domain = format!("ann@{}com", "acme.".repeat(51));
+    let refused = [
+        "nobody",
+        "ann@localhost",
+        "ann@acme..example",
+        "ann@acme.example.",
+        "ann@xn--a.example",
+        &label,
+        &domain,
+    ];
+    for to in refused {
+        assert!(usable(to).is_err(), "{to}");
         let error = change(&bench, &mailer, ANN, to, content.clone()).await;
         let error = format!("{:?}", error.unwrap_err());
         assert!(error.contains("delivery.address"), "{error}");
         assert!(!error.contains(to), "{error}");
     }
     assert_eq!(changes(&bench).await, 1);
+    // It finds no account that is fine, such as one stored with outer spaces.
+    for to in [" ann@acme.example ", "ann@b\u{fc}cher.example"] {
+        assert!(usable(to).is_ok(), "{to}");
+        let mut tx = bench.pool().begin().await.unwrap();
+        let notice = AccountNotice {
+            account: ANN.into(),
+            address: to.into(),
+            content: content.clone(),
+        };
+        mailer.save_notice(&mut tx, &notice).await.unwrap();
+        tx.rollback().await.unwrap();
+    }
     // Nor can support move an account that has one, or give it one.
     bench
         .run("UPDATE auth.users SET email = 'ann@localhost' WHERE email LIKE 'ann@%'")

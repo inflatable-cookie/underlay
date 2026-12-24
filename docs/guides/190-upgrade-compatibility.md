@@ -1001,12 +1001,23 @@ For everyone:
 3. Remove any other sending of these notices after your own commit, or people get two.
 4. An address that mail cannot go to, such as `ann@localhost`, is now refused with
    `auth.bad_request`. With `CodeMailer`, an account that already has one can change nothing
-   that sends a notice, and support cannot move it either. Look for them before you deploy:
+   that sends a notice, and support cannot move it either. Look for them with the check that
+   `CodeMailer` makes, over every account, from a small program or test of your own:
 
-   ```sql
-   SELECT id FROM auth.users
-   WHERE btrim(email) !~ '^[^@[:space:]]+@[^@.[:space:]]+([.][^@.[:space:]]+)+$';
+   ```rust
+   let mut accounts =
+       sqlx::query_as::<_, (Uuid, String)>("SELECT id, email FROM auth.users").fetch(&pool);
+   while let Some((id, email)) = accounts.try_next().await? {
+       let address = EmailAddress::new(email).and_then(|address| address.with_ascii_domain());
+       if address.is_err() {
+           println!("{id}");
+       }
+   }
    ```
+
+   Do not use a pattern in SQL instead. It misses domains that cannot exist, such as one
+   with a part longer than 63 characters before `.com`. Run it before you deploy, and once more
+   when no older build is running, because that one still accepts such an address.
 
    Correct each one yourself, once you know who it belongs to. In one transaction, set the
    right `email` in lower case, set `email_verified_at` to `NULL`, and call `security_changed` with

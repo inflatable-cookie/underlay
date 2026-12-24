@@ -282,6 +282,7 @@ async fn a_code_creates_one_account_and_then_signs_in_to_it() {
         "robin@localhost",
         "robin@acme..example",
         "robin@acme.example.",
+        &format!("robin@{}.com", "a".repeat(64)),
         "robin@acme.example\n",
         "ro bin@acme.example",
         "robin@mail.example,sam@acme.example",
