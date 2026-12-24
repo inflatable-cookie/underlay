@@ -152,7 +152,7 @@ impl WebAuthnService {
             .map_err(|err| {
                 tracing::warn!(error = ?err, "webauthn finish attested passkey authentication failed");
                 match err {
-                    WebauthnError::CredentialCounterUpdateFailure => {
+                    WebauthnError::CredentialPossibleCompromise => {
                         WebAuthnError::CounterRegression.into()
                     }
                     _ => WebAuthnError::AuthenticationFailed.into(),

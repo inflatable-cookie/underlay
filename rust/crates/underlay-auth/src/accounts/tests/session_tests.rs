@@ -107,6 +107,17 @@ impl AccountProduct for Acme {
                 email_entry: false,
                 ..open_policy()
             },
+            // Passkeys were allowed once.
+            "keyless" => SignInPolicy {
+                second_factor: SecondFactor::ForAreas,
+                passkey: false,
+                ..open_policy()
+            },
+            "no entry" => SignInPolicy {
+                email_entry: false,
+                google: false,
+                ..open_policy()
+            },
             "nothing" => SignInPolicy {
                 password: false,
                 passkey: false,

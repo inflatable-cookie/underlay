@@ -17,6 +17,7 @@ accounts = [
   "async-trait",
   "base32",
   "base64",
+  "base64urlsafedata",
   "chrono",
   "dashmap",
   "ed25519-dalek",
@@ -34,7 +35,10 @@ accounts = [
   "thiserror",
   "tokio",
   "tracing",
+  "url",
   "uuid",
+  "webauthn-rs",
+  "webauthn-rs-proto",
 ]
 axum = [
   "aes-gcm",

@@ -61,6 +61,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `MessageContent::MethodRemoved` and `RecoveryCodeUsed`, which `CodeMailer` sends, and
   which stop a mailer that matches every kind from compiling until it handles them. See
   the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-authenticator).
+- **Passkeys, step 7 of the shared sign-in flows (additive).** `Accounts::with_passkeys`
+  adds `passkey_start` and `passkey_finish` to sign in, `add_passkey_start` and
+  `add_passkey_finish` in a session, the same two `_at_sign_in`, `prove_by_passkey_*`,
+  `raise_by_passkey_*`, `rename_passkey` and `remove_passkey`. An address without passkeys
+  gets a stable made-up one. `AccountSettings` gains `with_discoverable_passkeys_required`,
+  and the `accounts` feature now includes `webauthn-danger-state`. Turning an authenticator
+  off no longer leaves a session raised because of a passkey the policy does not allow. See
+  the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-passkeys).
+- **A passkey counter that goes back has its own error.** The finish calls of
+  `WebAuthnService` now return `PassKeyCounterRegression` for it. They returned
+  `PassKeyAuthenticationFailed`.
 - **Notices through `CodeMailer`, and review fixes (additive).** `CodeMailer` sends the
   address-verified notice as well as codes, through `send_code`, so it has the same
   stops, restore hold and outcomes; it does not survive a crash. `MessageContent` is no

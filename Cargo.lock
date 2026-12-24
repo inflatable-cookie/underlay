@@ -5612,6 +5612,7 @@ dependencies = [
  "hmac",
  "jsonwebtoken",
  "oauth2",
+ "p256",
  "qrcode",
  "rand 0.10.4",
  "reqwest 0.13.5",

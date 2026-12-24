@@ -580,7 +580,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 6 are built.
+Status: decided 2026-12-22. Steps 1 to 7 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -1111,16 +1111,30 @@ States of a passkey: `none` → `challenge sent` → `added` → `removed`. Stat
 challenge: `open` → `claimed` or `expired`. A failed check uses it up.
 
 - **Add.** Start needs a verified address and a fresh sign-in or action proof.
-  The challenge lives 15 minutes and is tied to the account and session.
+  The challenge lives 15 minutes and is tied to the account and session. A proof is
+  spent at the start. At sign-in the challenge is tied to the
+  [set-up challenge](#flow-first-enrolment-from-an-emailed-code) instead, and ends with it.
 - **Discoverable passkeys.** A setting makes adding ask for a passkey that the
   picker can find without an address. The default is to prefer one. Passkeys already
   added keep working either way.
 - **Sign in.** Start with an address, or without one for the browser's own
   picker. Finish claims the challenge, checks the signature and starts the
-  session.
+  session. If the browser says whose passkey it is, that must be right, and without an
+  address it has to say.
 - **Confirm an action.** Same check, but it gives an action proof.
 - **Raise a session.** Same check, tied to the
   [live session](#flow-raising-a-live-session).
+
+- **Rename.** In a session. No notice, because nothing it protects changes.
+
+**The challenge is claimed on its own,** before the answer is looked at, so an answer that
+fails cannot be tried again and no lock is held while a signature is checked. This is the
+one exception to [rule 2](#rules-every-flow-follows): if storage fails afterwards, the
+person starts again.
+
+**The signature counter.** Once either count is above zero, the new one must be higher. A
+passkey that always says zero does not count, and is accepted. The count is compared again
+with the account locked.
 
 **Several sites, one RP ID.** Sites such as `example.org` and `admin.example.org`
 can share the RP ID `example.org`, so one passkey works on both. Each ceremony
@@ -1139,12 +1153,12 @@ still belongs to one site:
 | `auth.forbidden` | Start from a site not on the list |
 | `auth.passkey_registration_failed` | The new passkey does not check out, or is already registered |
 | `auth.passkey_authentication_failed` | Sign-in: everything that fails once the challenge is claimed and before a valid signature, plus a disallowed policy. In a session: bad signature or user verification |
-| `auth.passkey_credential_not_found` | In a session only: the passkey is not on this account |
+| `auth.passkey_credential_not_found` | In a session only: the passkey is not on this account, also when renaming |
 | `auth.passkey_counter_regression` | The counter went backwards |
-| `auth.2fa_not_set_up` | Confirming an action with no passkey on the account |
+| `auth.2fa_not_set_up` | Confirming an action, or raising, with no passkey on the account |
 | `auth.account_suspended`, `auth.account_deleted` | Only after a valid signature |
 | `auth.email_not_verified`, `auth.recent_sign_in_required`, `auth.mfa_required`, `auth.mfa_enrolment_closed` | [Adding](#flow-adding-removing-and-changing-methods) without what it needs |
-| `auth.rate_limited` | A limit |
+| `auth.rate_limited` | Too many sign-ins started from one IP |
 
 | Attack | Stopped by |
 | --- | --- |
@@ -1862,7 +1876,7 @@ long as one lasts.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
   the first proof of an address, changing a password, new recovery codes, a two-factor reset and closing the account.
-  The first proof and turning off an authenticator are built. For the rest, a product's own code calls `move_to_removed`.
+  The first proof, turning off an authenticator and removing a passkey are built. For the rest, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working
@@ -2228,7 +2242,8 @@ pub enum FlowError {
 mailer and the secret that hides addresses in the limit keys; without it, every code
 method is `Unavailable`. `with_authenticator` adds the key and settings that authenticators
 use; without it, whatever must set one up or check one is `Unavailable`.
-`encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
+`with_passkeys` adds the RP ID and the sites, and passkeys need `with_mailer` too, whose
+secret makes the decoys. `encrypt_authenticator_secrets` runs at start-up: it encrypts what is stored in plain text,
 and fails if the key does not open the rest. Each flow method takes a `Caller`:
 
 - `email_entry_start`, `email_entry_finish`; `verify_email_start`,
@@ -2236,25 +2251,28 @@ and fails if the key does not open the rest. Each flow method takes a `Caller`:
 - `password_sign_in`, `second_factor`, `second_factor_by_email`
 - `passkey_start`, `passkey_finish`, `google_start`, `google_finish`,
   `google_confirm`
-- `raise_by_authenticator`; `raise_by_email_start`, `raise_by_email_finish`; for passkeys,
-  `raise_start`, `raise_finish`; and `require_second_factor` for guards
+- `raise_by_authenticator`; `raise_by_email_start`, `raise_by_email_finish`;
+  `raise_by_passkey_start`, `raise_by_passkey_finish`; and `require_second_factor` for guards
 - `refresh`, `sign_out`, `sign_out_everywhere`, `sessions`, `end_session`
 - `request_code`, `request_new_address_code`, `resend_login_code`, `send_reset_code`,
   `check_code`, `contact_confirm_start`, `contact_confirm_check`
-- `prove` (gives an action proof), in parts: `prove_by_code`, `prove_by_authenticator`, and
-  `give_proof` for a password or passkey the product checked
+- `prove` (gives an action proof), in parts: `prove_by_code`, `prove_by_authenticator`,
+  `prove_by_passkey_start`, `prove_by_passkey_finish`, and `give_proof` for a password the
+  product checked
 - `set_password`, `reset_start`, `reset_verify`, `reset_finish`. Until step 8 the product
   finishes with `claim_reset_proof`
 - `start_authenticator`, `finish_authenticator`; `start_authenticator_at_sign_in`,
   `finish_authenticator_at_sign_in`; `remove_authenticator`
-- `add_*` and `remove_*` for passkey and Google; `change_email_*`
+- `add_passkey_start`, `add_passkey_finish`; `add_passkey_at_sign_in_start`,
+  `add_passkey_at_sign_in_finish`; `rename_passkey`, `remove_passkey`
+- `add_*` and `remove_*` for Google; `change_email_*`
 - `google_status`: linked or not, address and date; never tokens
 - `in_tx` forms for the product's admin work: `create_account`, `suspend`,
   `roles_changed`, `open_factor_setup`, `change_email`, `unlock`,
   `reset_two_factor`, `end_sessions`, `address_proved`
 - `open_factor_setup_for_existing`, once at [adoption](#flow-first-enrolment-from-an-emailed-code)
-- until step 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
-  `second_factor_added`, around the product's own code that stores a passkey. `factor_setup_account` says whose set-up challenge it is
+- until a product adopts step 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
+  `second_factor_added`, around its own code that stores a passkey. `factor_setup_account` says whose set-up challenge it is
 
 The `in_tx` forms return what they changed, so the product can audit it: whether
 the account was locked, which factors were removed or found, how many passkeys, the
@@ -2412,7 +2430,7 @@ design. Stop and revisit if that happens.
 | Code life, guesses, sends per address or account per hour, for each purpose | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
 | Public sends per address and IP per hour | 3 | Lower than the limit per address |
 | The same two counts for `contact_confirm` | 5 and 3, [counted apart](#limits-on-contact_confirm) | As above |
-| Public sends, and public guesses with password tries, per IP per hour | 60; 120 | At least 1. Raise them where many people share one IP |
+| Public sends, and public guesses with password tries, per IP per hour | 60; 120 | At least 1. Raise them where many people share one IP. Passkey sign-ins started have a count of their own, with the limit on guesses, so that autofill on a sign-in page does not use up password tries |
 | Per account per hour: authenticator and recovery guesses; password guesses in a session | 10; 10 | 5 to 30 each |
 | Action proof life; fresh sign-in | 5 minutes; 15 minutes | 15 minutes at most each |
 | How long a raise lasts | 12 hours | 15 minutes to 24 hours |
@@ -2626,7 +2644,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 4. Email entry (built) | Email entry, with an authenticator code where needed; creation steps; `address_proved`, `verify_email`, address helpers | Moves its creation work into product steps. Its own reset and Google code call `address_proved`. Closes any other self-service registration |
 | 5. Password sign-in (built) | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator (built) | Set-up, recovery codes, turning off, secret encryption, raise and `prove` by code | Set-up and turning off. Encrypts stored secrets at start-up |
-| 7. Passkeys | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
+| 7. Passkeys (built) | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
 | 8. Account security | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google | Link, create, sign in, status, disconnect | Google routes |
 | 10. Web | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
@@ -2665,7 +2683,7 @@ Notes:
 - **Step 4** adds the unproved-address rule and applies it to email entry. Reset
   moves in step 8 and Google in step 9. Until then the product's own code for both
   calls [`address_proved`](#unproved-addresses).
-- **Step 5** is the first to enforce the set-up window. From then until step 7, a
+- **Step 5** is the first to enforce the set-up window. From then until it adopts step 7, a
   product's own passkey code calls the same check, through `add_factor_in_session` or
   `add_factor_at_sign_in`.
 - **Step 4, one release.** Email entry moves together with the product's reset and Google
@@ -2681,6 +2699,8 @@ Notes:
   route before this step; either order works.
 - **Step 6** encrypts authenticator secrets only. State helpers that passkeys and Google
   share stay in the product until step 9.
+- **Step 7** keeps passkeys in the shape the `webauthn` module already stores, so those added
+  before still sign in. A product that stored another shape converts it in the same release.
 - **Step 8** needs web apps able to ask for a proof, by its own purpose, before the
   server moves. The same goes for adding and removing methods in steps 6, 7 and 9.
 - **Step 9** reads the hosted domain, and sets the browser cookie at start.
