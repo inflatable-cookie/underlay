@@ -20,8 +20,8 @@ use super::product::{
 };
 use super::send::{clear, code, not_ready, receipt, refused, try_later, unknown};
 use crate::{
-    CodeOutcome, Delivery, DeliveryResult, MessageKind, OptionalMessage, Queued, QuietHours,
-    Recipient, Subject, Template, Throttle,
+    CodeOutcome, Delivery, DeliveryResult, GroupMessage, MessageKind, OptionalMessage, Queued,
+    QuietHours, Recipient, Subject, Template, Throttle,
 };
 
 const TO: &str = "ann@example.com";
@@ -31,6 +31,14 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn ann() -> Recipient {
     Recipient::person(ANN, None)
+}
+
+fn group_offer() -> GroupMessage {
+    GroupMessage::new(
+        "offers",
+        Utc::now(),
+        Template::new("receipt", "1", json!({})),
+    )
 }
 
 fn offer(who: Recipient) -> OptionalMessage {
@@ -219,8 +227,11 @@ async fn a_throttle_is_spent_only_on_what_may_have_been_sent() {
             .refuses_duplicates
             .store(doubt, Ordering::Relaxed);
         bench.provider.will([answer]);
-        let part = [offer(ann())];
-        let _ = committed!(bench, |conn| bench.delivery.queue_group(conn, group, &part)).unwrap();
+        let (offer, who) = (group_offer(), [ann()]);
+        let _ = committed!(bench, |conn| bench
+            .delivery
+            .queue_group(conn, group, &offer, &who))
+        .unwrap();
         bench.work().await;
         committed!(bench, |conn| bench.delivery.cancel_group(conn, group)).unwrap();
         bench
@@ -791,8 +802,11 @@ async fn quiet_hours_delay_what_is_optional_and_nothing_else() {
     // A campaign waits too, and the sweep wakes it.
     fresh(&bench).await;
     quiet(&bench, 60, "UTC");
-    let (group, part) = (Uuid::from_u128(0x90), [offer(ann())]);
-    let _ = committed!(bench, |conn| bench.delivery.queue_group(conn, group, &part)).unwrap();
+    let (group, offer, who) = (Uuid::from_u128(0x90), group_offer(), [ann()]);
+    let _ = committed!(bench, |conn| bench
+        .delivery
+        .queue_group(conn, group, &offer, &who))
+    .unwrap();
     bench.work().await;
     bench.delivery.sweep().await.unwrap();
     assert_eq!(

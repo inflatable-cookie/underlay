@@ -532,7 +532,8 @@ fn next(from: MessageStatus, event: EventKind) -> Option<MessageStatus> {
     // An event before the send is recorded settles the message, and cancels a
     // retry that was waiting.
     let place = match from {
-        S::Queued | S::Sending | S::Unknown | S::Failed => 0,
+        // A restore can put one that was sent back on its group's list.
+        S::Listed | S::Queued | S::Sending | S::Unknown | S::Failed => 0,
         S::Sent => 1,
         S::Delivered => 2,
         S::Bounced => 3,

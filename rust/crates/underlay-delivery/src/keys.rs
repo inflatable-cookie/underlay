@@ -350,6 +350,11 @@ impl<'a> LiveKeys<'a> {
     }
 
     /// The hash to store for the product's name for a message.
+    /// The ID of the key that new hashes use.
+    pub(crate) fn current_id(&self, key_use: KeyUse) -> DeliveryResult<&str> {
+        Ok(&self.current(key_use)?.id)
+    }
+
     pub(crate) fn dedupe(&self, name: &str) -> DeliveryResult<KeyedHash> {
         let current = self.current(KeyUse::Dedupe)?;
         Ok(current.hash("dedupe", name.as_bytes()))

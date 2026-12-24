@@ -6,6 +6,13 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Underlay keeps a campaign's audience (breaking for unreleased `queue_group`).**
+  `Delivery::queue_group` takes a `GroupMessage` and the whole audience once, with no size
+  limit, instead of parts of 200. Its own job queues the list. `MessageStatus` gains
+  `Listed`, `GroupCounts` gains `because`, and `group_left_out` lists who will not get it or
+  may not have. Copy the new migration `0002_allow_unusable_entries.sql`
+  (`DELIVERY_LIST_SQL`). See the
+  [adoption steps](../docs/guides/190-upgrade-compatibility.md#campaigns).
 - **Account stored shapes, step 1 of the shared sign-in flows (additive, apart from
   the rename below).** `underlay-auth` gains an `accounts` feature with the flow types,
   `check_schema` and `security_changed`. Migration `0004_account_stored_shapes.sql`
@@ -163,7 +170,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `MessageLinks::click` make signed click links, which `click` and `follow_click` count and
   follow. Clicks are part of erasure and export. `DeliveryProduct::render` takes the
   message's links, and `SendSettings` has a new field. `release_after_restore` ends at most
-  200 messages a call: repeat it until `finished`. There is no new migration. See the
+  200 messages a call: repeat it until `finished`. See the
   [adoption steps](../docs/guides/190-upgrade-compatibility.md#campaigns).
 - **Message delivery and consent (additive to the last release).**
   `underlay-delivery` starts on a fresh schema with a versioned purpose list, key rotation,

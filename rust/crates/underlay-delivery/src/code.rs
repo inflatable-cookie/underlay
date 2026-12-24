@@ -168,7 +168,6 @@ impl Delivery {
             key: None,
             channel,
             kind,
-            group: None,
             sent,
             expires_at,
             canonical: canonical.as_ref(),

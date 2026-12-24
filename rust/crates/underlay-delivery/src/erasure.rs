@@ -18,7 +18,7 @@ use crate::delivery::{begin, canonical_all, Delivery};
 use crate::error::{DeliveryError, DeliveryResult};
 use crate::events::message_kind;
 use crate::keys::LiveKeys;
-use crate::locks::{enter, lock_addresses, lock_people, Isolation};
+use crate::locks::{enter, lock_addresses, lock_list_shared, lock_people, Isolation};
 use crate::product::MessageChange;
 use crate::purposes::StoredPurposes;
 use crate::stops::{At, NewStop, MERGED};
@@ -366,6 +366,8 @@ impl Delivery {
         let mut every = consent_addresses(conn, subject.person).await?;
         every.extend(addresses.iter().cloned());
         lock_addresses(conn, &every).await?;
+        // A list that is being saved must be seen here, or see this.
+        lock_list_shared(conn).await?;
 
         let receipt = |at, repeated, tables| ErasureReceipt {
             erasure_id: id,
@@ -498,7 +500,7 @@ impl Delivery {
         let cancelled: Vec<(Uuid, String, String)> = sqlx::query_as(
             "UPDATE delivery.message
              SET status = $2, reason = $3, status_at = clock_timestamp()
-             WHERE id = ANY($1) AND status = 'queued'
+             WHERE id = ANY($1) AND status IN ('listed', 'queued')
              RETURNING id, kind, purpose",
         )
         .bind(&marked)

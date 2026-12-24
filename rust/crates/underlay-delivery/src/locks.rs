@@ -1,5 +1,5 @@
 //! The one lock order: keys, then a group's row, then people, then addresses, then
-//! other rows.
+//! the list lock, then other rows.
 //!
 //! See [contract 061](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/061-message-delivery-and-consent.md#locks).
 
@@ -123,6 +123,25 @@ pub(crate) async fn lock_addresses<'a>(
         .into_iter()
         .map(|address| number("address", address.as_bytes()));
     lock_in_order(conn, numbers.collect()).await
+}
+
+/// Held by a group's new list until it commits. An erasure holds it shared, so it either
+/// finds the rows of a list or commits before the list looks for it.
+pub(crate) async fn lock_list(conn: &mut PgConnection) -> DeliveryResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(number("list", b""))
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// See [`lock_list`].
+pub(crate) async fn lock_list_shared(conn: &mut PgConnection) -> DeliveryResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(number("list", b""))
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 async fn lock_in_order(conn: &mut PgConnection, mut numbers: Vec<i64>) -> DeliveryResult<()> {
