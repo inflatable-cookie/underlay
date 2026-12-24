@@ -1,6 +1,9 @@
 //! Attacks that cross the steps: catch-up, live events, holds, staff and
 //! deletion at once, and a whole database put back.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use chrono::Utc;
 use serde_json::{json, Value};
 use sqlx::postgres::PgConnectOptions;
@@ -8,13 +11,16 @@ use sqlx::{ConnectOptions, Connection, PgConnection};
 use uuid::Uuid;
 
 use super::main_account;
-use super::objects::{intent, invoice, refund, session, with};
+use super::objects::{dispute, intent, invoice, refund, session, with};
 use super::shop::{expected, flags, gbp, kept, order, paid_session, restored, staff, Shop};
 use crate::testing::Play;
 use crate::{
     AmountRule, ErasureId, ErasureReceipt, PaymentError, PaymentId, PaymentResult, PaymentStatus,
     PaymentView,
 };
+
+/// Long enough for anything that does not wait to have finished.
+const PAUSE: Duration = Duration::from_millis(500);
 
 async fn forget(shop: &Shop, id: ErasureId, person: Uuid) -> PaymentResult<ErasureReceipt> {
     let mut tx = shop.pool().begin().await.unwrap();
@@ -263,6 +269,136 @@ async fn a_lift_and_a_deletion_meet_a_paused_read() {
     assert!(matches!(again, Err(PaymentError::AlreadyPaid)));
     shop.assert_settled().await;
     assert!(!shop.is_held().await);
+    shop.close().await;
+}
+
+/// Two tabs at the very same moment: the first has not committed when the
+/// second asks.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_second_tab_waits_for_the_first() {
+    let shop = Arc::new(Shop::open().await);
+    let mut first = shop.pool().begin().await.unwrap();
+    let id = shop.payments.expect(&mut first, expected("o1", 5000)).await;
+    let second = {
+        let shop = shop.clone();
+        tokio::spawn(async move { shop.try_expect(expected("o1", 5000)).await })
+    };
+    tokio::time::sleep(PAUSE).await;
+    assert!(!second.is_finished(), "it did not wait");
+    first.commit().await.unwrap();
+    assert_eq!(second.await.unwrap().unwrap(), id.unwrap());
+    assert_eq!(shop.all().await.len(), 1);
+}
+
+/// Someone buys while their deletion is not committed yet, and the other way
+/// round.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_purchase_and_a_deletion_wait_for_each_other() {
+    let shop = Arc::new(Shop::open().await);
+    let buy = |name: &str, person| {
+        let mut new = expected(name, 5000);
+        new.person = Some(person);
+        new
+    };
+    let person = shop.new_person().await;
+    let mut leaving = shop.pool().begin().await.unwrap();
+    sqlx::query("DELETE FROM product.person")
+        .execute(&mut *leaving)
+        .await
+        .unwrap();
+    let id = ErasureId(Uuid::now_v7());
+    let receipt = shop.payments.forget_person(&mut leaving, id, person).await;
+    assert!(receipt.unwrap().payments.is_empty());
+    let buying = {
+        let (shop, new) = (shop.clone(), buy("o1", person));
+        tokio::spawn(async move { shop.try_expect(new).await })
+    };
+    tokio::time::sleep(PAUSE).await;
+    leaving.commit().await.unwrap();
+    let bought = buying.await.unwrap();
+    assert!(
+        matches!(bought, Err(PaymentError::PersonErased)),
+        "{bought:?}"
+    );
+
+    let person = shop.new_person().await;
+    let mut buying = shop.pool().begin().await.unwrap();
+    let bought = shop.payments.expect(&mut buying, buy("o2", person)).await;
+    let leaving = {
+        let shop = shop.clone();
+        tokio::spawn(async move { forget(&shop, ErasureId(Uuid::now_v7()), person).await })
+    };
+    tokio::time::sleep(PAUSE).await;
+    buying.commit().await.unwrap();
+    let receipt = leaving.await.unwrap().unwrap();
+    let bought = bought.unwrap();
+    assert_eq!(receipt.payments, [bought]);
+    assert_eq!(shop.view(bought).await.person, None);
+}
+
+/// A dispute that was won is lost after all, while a worker still holds the
+/// answer that it was won. No other rule would notice.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_paused_worker_cannot_give_disputed_money_back() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.pay(id, "cs_1", "pi_1").await;
+    shop.happen(
+        "charge.dispute.closed",
+        dispute("dp_1", "pi_1", 5000, "won"),
+    )
+    .await;
+    let let_go = shop.stripe.hold("/v1/disputes?");
+    let runner = shop.runner();
+    let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
+    shop.stripe.until_held().await;
+    shop.happen(
+        "charge.dispute.updated",
+        dispute("dp_1", "pi_1", 5000, "lost"),
+    )
+    .await;
+    shop.run_jobs().await;
+    assert_eq!(shop.order("o1").await, (false, 1));
+    let told = shop.told().await.len();
+    let_go.notify_one();
+    slow.await.unwrap();
+    shop.run_later().await;
+    assert_eq!(kept(&shop.view(id).await), 0);
+    assert_eq!(shop.order("o1").await, (false, 1));
+    assert_eq!(shop.told().await.len(), told, "old news was told");
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
+/// The same news arrives while the old answer is on its way, and no other
+/// worker is free. The slow read must not count it as dealt with.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn news_that_arrives_during_a_read_is_read_after_it() {
+    let shop = Shop::open().await;
+    let id = shop.checkout("o1", "cs_1").await;
+    shop.pay(id, "cs_1", "pi_1").await;
+    shop.happen(
+        "charge.dispute.closed",
+        dispute("dp_1", "pi_1", 5000, "won"),
+    )
+    .await;
+    let let_go = shop.stripe.hold("/v1/disputes?");
+    let runner = shop.runner();
+    let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
+    shop.stripe.until_held().await;
+    let lost = dispute("dp_1", "pi_1", 5000, "lost");
+    shop.happen("charge.dispute.updated", lost).await;
+    let_go.notify_one();
+    slow.await.unwrap();
+    assert_eq!(kept(&shop.view(id).await), 5000);
+    shop.run_jobs().await;
+    assert_eq!(kept(&shop.view(id).await), 0);
+    assert_eq!(shop.order("o1").await, (false, 1));
+    shop.assert_settled().await;
     shop.close().await;
 }
 
@@ -596,6 +732,54 @@ mod subscriptions_by_published_description {
         for (_, facts) in &shop.plan_told().await[told..] {
             assert!(facts["person"].is_null() && facts["status"] == "canceled");
         }
+        shop.assert_settled().await;
+        shop.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_second_tab_waits_for_the_first_to_sign_up() {
+        let shop = Arc::new(Shop::open().await);
+        let mut first = shop.pool().begin().await.unwrap();
+        let new = || club::expected("ann", None);
+        let id = shop.payments.expect_subscription(&mut first, new()).await;
+        let second = {
+            let shop = shop.clone();
+            tokio::spawn(async move { shop.sign_up(club::expected("ann", None)).await })
+        };
+        tokio::time::sleep(PAUSE).await;
+        assert!(!second.is_finished(), "it did not wait");
+        first.commit().await.unwrap();
+        assert_eq!(second.await.unwrap().unwrap(), id.unwrap());
+        assert_eq!(shop.subs().await.len(), 1);
+    }
+
+    /// A renewal fails while a worker still holds the answer that they are paid
+    /// up. No other rule would notice.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_paused_read_cannot_make_an_unpaid_one_paid_up() {
+        let shop = Shop::open().await;
+        let ann = shop.join("ann").await;
+        let let_go = shop.stripe.hold("/v1/subscriptions/sub_ann");
+        shop.send("customer.subscription.updated", ann.plan("active", 0))
+            .await;
+        let runner = shop.runner();
+        let slow = tokio::spawn(async move { runner.run_once().await.unwrap() });
+        shop.stripe.until_held().await;
+        shop.stripe.put(ann.money("requires_payment_method", 1));
+        shop.stripe.put(ann.applied("open", 1));
+        shop.stripe.put(ann.bill("open", 1));
+        shop.happen("customer.subscription.updated", ann.plan("past_due", 1))
+            .await;
+        shop.run_jobs().await;
+        assert!(!shop.plan("ann").await.0);
+        let_go.notify_one();
+        slow.await.unwrap();
+        shop.run_later().await;
+        let view = shop.member(&ann).await;
+        assert_eq!(view.status, SubscriptionStatus::PastDue);
+        assert_eq!(shop.plan("ann").await, (false, 1));
         shop.assert_settled().await;
         shop.close().await;
     }
