@@ -529,6 +529,8 @@ pub(crate) struct Subscription {
     pub livemode: bool,
     pub status: String,
     pub collection_method: Option<String>,
+    /// Only compared with another's, and never stored.
+    pub customer: Option<Id>,
     pub latest_invoice: Option<Id>,
     cancel_at: Option<Time>,
     cancel_at_period_end: bool,
@@ -647,3 +649,11 @@ pub(crate) struct Carrier {
 }
 
 listed!(Carrier);
+
+/// Enough of a subscription to see whose it is at Stripe.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Billed {
+    pub id: Id,
+    pub livemode: bool,
+    pub customer: Option<Id>,
+}

@@ -107,6 +107,53 @@ async fn a_cleared_person_never_comes_back() {
     shop.close().await;
 }
 
+/// One ask that made several checkouts, and money that came after they left. All
+/// of it carries our ID, so it lands on the row that was cleared.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_second_payment_from_one_ask_is_on_the_same_row() {
+    let shop = Shop::open().await;
+    let person = shop.new_person().await;
+    let mut new = expected("o1", 5000);
+    new.person = Some(person);
+    let id = shop.try_expect(new).await.unwrap();
+    shop.payments.may_ask(id).await.unwrap();
+    shop.pay(id, "cs_1", "pi_1").await;
+    shop.pay(id, "cs_2", "pi_2").await;
+    let mut conn = shop.pool().acquire().await.unwrap();
+    let export = shop.payments.export_person(&mut conn, person).await;
+    drop(conn);
+    assert_eq!(export.unwrap().payments, [shop.view(id).await]);
+    assert_eq!(super::shop::kept(&shop.view(id).await), 10_000);
+    shop.alerts.take();
+
+    assert_eq!(
+        forget(&shop, ErasureId(Uuid::now_v7()), person)
+            .await
+            .payments,
+        [id]
+    );
+    shop.pay(id, "cs_3", "pi_3").await;
+    let ours = serde_json::json!({ "metadata": { "underlay_payment_id": id.to_string() } });
+    for (kind, object) in [
+        (
+            "payment_intent.succeeded",
+            intent("pi_4", "succeeded", 5000),
+        ),
+        ("invoice.finalized", invoice("in_5", "open", None)),
+    ] {
+        shop.happen(kind, super::objects::with(object, ours.clone()))
+            .await;
+    }
+    shop.run_jobs().await;
+    let all = shop.all().await;
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].person, super::shop::kept(&all[0])), (None, 20_000));
+    assert!(all[0].record.is_some());
+    shop.assert_settled().await;
+    shop.close().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn someone_deleted_while_buying_is_on_no_row() {

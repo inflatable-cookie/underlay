@@ -108,6 +108,7 @@ impl PaymentProblem {
                     Attention::PaidTwice => "payments.paid_twice",
                     Attention::UnknownStatus => "payments.unknown_status",
                     Attention::NotTold => "payments.not_told",
+                    Attention::PersonDeleted => "payments.person_deleted",
                     _ => "payments.flagged",
                 }
             }

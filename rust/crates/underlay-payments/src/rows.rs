@@ -119,7 +119,7 @@ impl Row {
 
     /// What the product is told about. The rest changes quietly.
     pub(crate) fn told_facts(&self) -> PaymentView {
-        let mut view = self.view.clone();
+        let mut view = self.view.clone().for_hook();
         view.objects.clear();
         view.flags.retain(|flag| !flag.is_from_telling());
         view
