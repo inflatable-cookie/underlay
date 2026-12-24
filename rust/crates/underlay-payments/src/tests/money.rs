@@ -194,17 +194,20 @@ async fn less_than_asked_or_another_currency_is_never_settled() {
 #[ignore = "requires Postgres"]
 async fn up_to_needs_a_discount_to_explain_a_lower_price() {
     let shop = Shop::open().await;
-    let ask = |order: &str| {
+    let ask = |order: &str, rule| {
         let mut new = expected(order, 5000);
-        new.amount = gbp(5000, AmountRule::UpTo);
+        new.amount = gbp(5000, rule);
         new
     };
-    for (order, received, discount, settled) in [
-        ("o1", 4000, 0, false),
-        ("o2", 4000, 1000, true),
-        ("o3", 0, 5000, true),
+    for (order, rule, received, discount, settled) in [
+        ("o1", AmountRule::UpTo, 4000, 0, false),
+        ("o2", AmountRule::UpTo, 4000, 1000, true),
+        ("o3", AmountRule::UpTo, 0, 5000, true),
+        // A code that the product did not allow for explains nothing.
+        ("o4", AmountRule::Exact, 4000, 1000, false),
+        ("o5", AmountRule::Exact, 0, 5000, false),
     ] {
-        let id = shop.try_expect(ask(order)).await.unwrap();
+        let id = shop.try_expect(ask(order, rule)).await.unwrap();
         shop.payments.may_ask(id).await.unwrap();
         let (cs, pi) = (format!("cs_{order}"), format!("pi_{order}"));
         // An abandoned checkout with a bigger discount explains nothing.

@@ -1,6 +1,7 @@
 # Contract: Payment Event Intake
 
-Status: decided 2026-12-23. Steps 1 to 4 of the [build steps](#build-steps) are built.
+Status: decided 2026-12-23. Steps 1 to 4 of the [build steps](#build-steps) are built,
+and [Review B](#review-b-done) of them is done.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -512,6 +513,7 @@ Each applied read works the flags out again, so a fixed one goes by itself.
 | `product:<reason>` | The hook returned `Flag`. Goes when it next returns `Done` |
 
 `unmatched`, `lost_row`, `currency_differs`, `paid_twice`, `unknown_status` and `not_told` alert.
+`unmatched` alerts again each time more money arrives on the payment.
 
 ### Moved objects
 
@@ -676,6 +678,7 @@ lines of an invoice.
 | None, or all `ended` | A new payment |
 | A live one for the same person and amount | That payment. Two tabs or a retried request share one |
 | A live one that differs, never asked for | That one is `ended`, and a new payment is made. A tab still holding the old one gets `payments.ended`, not a checkout for the old price |
+| A live one whose person was deleted | As one that differs, whoever asks. A guest never gets it |
 | A live one that differs, already [asked for](#words-used-here) | Refused: `payments.expected_differs`. End it at Stripe, `refresh`, then ask again |
 | A paid one | Refused: `payments.already_paid`, unless the product sets `asks_again` |
 
@@ -964,7 +967,16 @@ to remember.
    found again. Any whose row was lost show as unmatched, with the money recorded.
 3. Run the deletions made since the backup again. They come after catch-up, because until then a
    cancelled subscription still looks live and `forget_person` refuses.
-4. Clear what is [left over](#left-over), then lift the hold.
+4. Clear what is [left over](#left-over).
+5. Go through the other unmatched payments and subscriptions. The restore also forgot any match
+   that staff made since the backup, and Stripe never knew of it. Such a payment has no
+   `lost_row` flag, so it is not left over. Until it is matched again, its record looks unpaid.
+6. Lift the hold.
+
+**Begin no new deletion before step 6.** A subscription whose row was lost does not say whose
+it is, so `forget_person` cannot refuse for it, and it would go on charging someone who was deleted.
+Contract 063's [door](063-privacy-requests-retention-and-audit.md#restoring-a-backup) keeps
+requests out until then.
 
 It never lifts by itself after a restore, because only the product knows that step 3 is done.
 
@@ -1248,7 +1260,7 @@ Notes:
 - **Step 4** only adds events and reads, so it has one build. Way back: go back to
   the step 3 build, which has no hold for an old marker and leaves the catch-up jobs alone. A held
   account must be released first.
-- **Step 5** needs [Review B](#security-review) closed.
+- **Step 5** needs [Review B](#review-b-done) closed.
 - A record never ships without its clearing and export.
 - The product without subscriptions adopts each step first.
 
@@ -1351,6 +1363,12 @@ New tests, in Underlay, on real Postgres with a scripted Stripe:
   `may_ask` refused until the hold was lifted. An open checkout and a paid one with no row are both
   left over, also on the next run. `cancel_expected` refuses while held. Again with a gap over 30
   days, and with a queued job that had already asked
+- the same with the whole database copied and put back by Postgres. A match made since the backup is
+  gone and can be made again
+- lift the hold and delete the person while a worker is paused in the middle of reading their payment
+- Stripe answers 429 for three days: no try is used up, and other payments go on
+- an unmatched payment alerts when it is found and again when it is paid
+- each staff action needs a reason, and leaves one audit row with who, what and why
 - a crash between two event lists leaves `caught_up_to` where it was
 - the same restore without raising the number, from a day-old and a ten-minute-old backup:
   held at once, and nobody is asked twice. Pause between storing the events and reading
@@ -1415,3 +1433,26 @@ unpaid beside it, one live subscription for each record, and clearing a person.
 
 Out of scope: Stripe itself, the hosting platform, prices and access rules, and
 [contract 063](063-privacy-requests-retention-and-audit.md), which has its own review.
+
+### Review B: done
+
+Done on 2026-12-24, by a reviewer who wrote none of steps 1 to 4. Each item was tried on real
+Postgres with the scripted Stripe. No serious finding is open.
+
+**Fixed:**
+
+- Money that arrived on a payment already flagged `unmatched` raised no alert.
+- A guest who asked for the same record and amount was given the payment of someone deleted, and
+  could never pay it.
+
+**Left to the restore steps,** because neither our rows nor Stripe can show it: a match made since the
+backup, and whose a lost subscription is. See [Restore a backup](#restore-a-backup).
+
+**Open until the [invoice gate](#invoice-gate).** Stripe's description does not settle these, and the
+scripted Stripe only repeats it:
+
+- everything the gate lists, for invoices and for subscriptions
+- whether an invoice can be made void while a bank payment for it is processing. We call it `ended`,
+  so the customer could be asked again
+- which event Stripe sends when money is taken off an invoice. Its guide names
+  `invoice_payment.detached`, and its list of events does not. We do not ask for that kind

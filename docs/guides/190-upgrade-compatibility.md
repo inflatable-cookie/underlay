@@ -213,7 +213,12 @@ To go back, release any held account, then run the earlier build.
 4. Run the deletions made since the backup again.
 5. Clear what `left_over` still lists. Match each payment or subscription that was paid with
    `match_record` or `match_subscription`. Expire each open checkout at Stripe.
-6. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
+6. Go through every other payment and subscription flagged `unmatched`. A match made since the backup
+   is forgotten, so make it again. Otherwise its record looks unpaid and can be asked for twice.
+7. Call `lift_hold` with a reason. Until then, send no refunds and ask nobody to pay.
+
+Begin no new deletion before step 7. A subscription whose row was lost does not say whose it is, so
+`forget_person` cannot refuse for it.
 
 If you forget to raise the number, the account is still held until everything is read, but receipts
 may go out twice.
@@ -263,8 +268,9 @@ then recorded as unmatched. Before the first sale:
   exact start and end. If you collect the money outside the subscription, access stays off until the
   next renewal. Give it yourself.
 
-Once you have sold one, leave the feature on. With it off, `forget_person` no longer refuses for a
-live subscription, an export leaves them out, and `subscription_changed` misses refunds.
+Once you have sold one, leave the feature on. With it off, their news is not read, so
+`forget_person` goes on refusing for one that has since been cancelled, an export leaves them out,
+and `subscription_changed` misses refunds.
 
 ## Adopting the privacy register, step 1
 

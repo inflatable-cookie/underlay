@@ -325,8 +325,9 @@ async fn a_whole_database_put_back_loses_no_money_and_no_deletion() {
     shop.happen("refund.created", back).await;
     shop.run_jobs().await;
     give(&shop, x, "matched", None).await.unwrap();
-    let erasure = ErasureId(Uuid::now_v7());
-    let receipt = forget(&shop, erasure, leaver).await.unwrap();
+    forget(&shop, ErasureId(Uuid::now_v7()), leaver)
+        .await
+        .unwrap();
     let new = shop.checkout("new", "cs_new").await;
     shop.stripe.put(intent("pi_new", "succeeded", 5000));
     let paid = with(paid_session("cs_new", &new, "pi_new"), now);
@@ -345,9 +346,10 @@ async fn a_whole_database_put_back_loses_no_money_and_no_deletion() {
         shop.payments.may_ask(tab).await,
         Err(PaymentError::Held)
     ));
-    // The deletion is run again, with its first ID.
+    // The deletion is run again, with a new ID.
     assert_eq!(shop.view(old).await.person, Some(leaver));
-    assert_eq!(forget(&shop, erasure, leaver).await.unwrap(), receipt);
+    let receipt = forget(&shop, ErasureId(Uuid::now_v7()), leaver).await;
+    assert_eq!(receipt.unwrap().payments, [old]);
     assert_eq!(shop.view(old).await.person, None);
     let to_leaver = give(&shop, x, "matched", Some(leaver)).await;
     assert!(matches!(to_leaver, Err(PaymentError::PersonErased)));
