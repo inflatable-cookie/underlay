@@ -49,6 +49,9 @@ Primary:
 - [`rust/crates/underlay-auth/src/accounts/mod.rs`](../../../rust/crates/underlay-auth/src/accounts/mod.rs)
 - [`rust/crates/underlay-auth/src/accounts/start.rs`](../../../rust/crates/underlay-auth/src/accounts/start.rs), the one function that starts a session
 - [`rust/crates/underlay-auth/src/accounts/authenticator_setup.rs`](../../../rust/crates/underlay-auth/src/accounts/authenticator_setup.rs), turning an authenticator on and off
+- [`rust/crates/underlay-auth/src/accounts/password_change.rs`](../../../rust/crates/underlay-auth/src/accounts/password_change.rs), setting, changing and resetting a password
+- [`rust/crates/underlay-auth/src/accounts/address_change.rs`](../../../rust/crates/underlay-auth/src/accounts/address_change.rs), an owner's change of address
+- [`rust/crates/underlay-auth/src/accounts/support.rs`](../../../rust/crates/underlay-auth/src/accounts/support.rs), what support may do
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/migrations/0005_password_cost_index.sql`](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 - [`rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql`](../../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql)
@@ -580,7 +583,7 @@ Rules:
 
 ## Account Flows
 
-Status: decided 2026-12-22. Steps 1 to 7 are built.
+Status: decided 2026-12-22. Steps 1 to 8 are built.
 [Build steps](#build-steps) gives the order. Until a step lands, the seams above describe the code. When it lands,
 its change updates the text above and removes what it replaces.
 
@@ -745,7 +748,9 @@ same refusal. New products have no renames.
 
 Two kinds of reply are not flow refusals. Checks on the request itself are
 `auth.validation_failed`, `validation.*`, `auth.csrf.invalid` and
-`resource.precondition_*`. A product's own creation refusals, such as age, come
+`resource.precondition_*`. One of them is made with the account locked, so the flow
+gives it: `resource.precondition_failed` for an
+[address change](#flow-adding-removing-and-changing-methods). A product's own creation refusals, such as age, come
 from `may_create`, which can see the proof used.
 
 Shared HTTP status:
@@ -757,6 +762,7 @@ Shared HTTP status:
 | 403 | `auth.forbidden`, `auth.recent_sign_in_required`, `auth.email_not_verified`, `auth.email_change.not_allowed`, `auth.mfa_required`, `auth.mfa_enrolment_required`, `auth.mfa_enrolment_closed` |
 | 404 | `auth.session_not_found` |
 | 409 | `auth.password.exists`, `auth.sign_in_method.last_method`, `auth.last_mfa_factor`, `auth.email_change.address_unavailable` |
+| 412 | `resource.precondition_failed` |
 | 500 | `auth.internal`, `auth.email_send_failed` |
 | 400 | Everything else |
 
@@ -1061,12 +1067,16 @@ reset: `requested` → `code proved` (action proof given) → `done`, or `expire
   `password_set` proof.
 - **Change.** Needs the current password, or a `password_change` action proof.
   Under `ForAreas`, an account with a second factor also needs a raised session.
+  With a proof it counts as a password guess too, because the reply says whether the new
+  password is the current one.
 - **Reset.** Request → code → action proof → new password. Completion locks the
   account, claims the proof, stores the password, clears lockout and ends every
   session, in one transaction. It never starts a session. The proof works only while
   the address it was sent to is still the account's, and it verifies only that
   address, as a [first proof](#unproved-addresses) if it is one. A suspended account
   is refused unless its reason is on the product's list of ones a reset may lift.
+  A new password that is the old one is accepted, because saying so would let someone with
+  the mailbox guess at it.
 - **What risk remains.** As for [email entry](#flow-email-entry-with-or-without-an-account),
   someone with several IP addresses can use up an address's public reset requests every
   hour. A code already sent still works. Codes sent by support, after a password and
@@ -1077,7 +1087,8 @@ reset: `requested` → `code proved` (action proof given) → `done`, or `expire
 
 Policy: trim outer spaces, minimum length and strength from settings, refuse
 common passwords, optional breached-password check. Rules are checked before any
-write.
+write, and only for someone who may set the password. If the breached-password service
+does not answer, nothing is stored.
 
 | Refusal | When |
 | --- | --- |
@@ -1089,7 +1100,9 @@ write.
 | `auth.password_weak`, `auth.password_compromised`, `auth.password_same_as_current` | New password breaks a rule |
 | `auth.password.exists` | First password when there is one |
 | `auth.email_not_verified`, `auth.recent_sign_in_required` | First password without what it needs |
-| `auth.sensitive_action.proof_invalid` | Missing, old, used or wrong proof |
+| `auth.sensitive_action.proof_invalid` | Missing, old, used or wrong proof. For a reset, also an account that may not reset, or whose policy allows no password |
+| `auth.forbidden` | Setting or changing one the policy does not allow |
+| `auth.mfa_required` | A basic session, once there is a second factor |
 
 A reset request always gets the same success reply. A reset code that fails gets
 `auth.password_reset.invalid_code`, whatever the reason.
@@ -1468,12 +1481,14 @@ Support functions refuse with:
 
 | Refusal | When |
 | --- | --- |
-| `auth.user_not_found` | No such account |
-| `auth.account_suspended`, `auth.account_deleted` | Reset code for an account that may not reset |
+| `auth.user_not_found`, `auth.account_deleted` | No such account, or a deleted one |
+| `auth.account_suspended` | Reset code for an account that may not reset. The others work while it is suspended, and leave it so |
 | `auth.rate_limited` | Reset code over the account's hourly send limit |
 | `auth.email_change.same_address`, `.address_unavailable` | New address is the current one, or cannot be used |
 
-Unlock, two-factor reset and ending sessions succeed when there is nothing to do.
+Unlock, two-factor reset and ending sessions succeed when there is nothing to do. A
+two-factor reset still ends every session, and writes to the person only if it removed
+something. A support function calls no product hook: the product audits what it returns.
 The product's admin route decides what its staff see, and keeps its own codes for
 "not allowed to do this".
 
@@ -1515,11 +1530,14 @@ change: `proof claimed, code sent to new address` → `changed`, or `expired`, `
   cannot replace. Add another first. An emailed code replaces one only beside a password.
 - **Change address:** a fresh sign-in, an `email_change` action proof from a method
   already on the account, a code to the new address, and `If-Match` on the account.
-  The old address gets a notice. (Tom, 2026-12-22.)
+  The old address gets a notice. (Tom, 2026-12-22.) The address it has must be verified.
+  Otherwise an old password would be enough to take an account that support has just moved,
+  before its owner proves the new address.
 
 **The address-change proof.** The request claims the proof before any code is
-sent, and opens a 10-minute challenge holding the session, the new address and the
-code. Only that session can confirm.
+sent, and opens a 10-minute challenge tied to the session, the new address and the
+code. Only that session can confirm, and asking again replaces it. Confirming checks the
+policy again, and that the proof still counts.
 
 **A new address that is taken** gets the same reply. Its mailbox is sent a notice
 instead of a code, counted as a send, and a code nobody is told is stored, so confirm
@@ -1546,7 +1564,7 @@ session is refused, whoever wrote the row.
 | --- | --- |
 | `auth.recent_sign_in_required` | Sign-in is not fresh and no proof was sent |
 | `auth.sensitive_action.proof_invalid` | A proof was sent, or is required, and is missing, old, used, out of date, or for another account, purpose, target or session |
-| `auth.email_not_verified` | Adding a method before the address is verified |
+| `auth.email_not_verified` | Adding a method, or changing the address, before the address is verified |
 | `auth.mfa_required`, `auth.mfa_enrolment_closed` | A second factor must be proved first; the set-up window is closed |
 | `auth.sign_in_method.last_method` | Removing the last way in |
 | `auth.last_mfa_factor` | Removing the last second factor the policy needs |
@@ -1559,7 +1577,9 @@ session is refused, whoever wrote the row.
 Removing a passkey or authenticator that is not there succeeds, changes nothing
 and leaves the proof usable. Someone else's passkey gets the same reply.
 
-A missing `If-Match` gets the product's usual 428 reply, and a stale one 412.
+A missing `If-Match` gets the product's usual 428 reply. For the header it did send, the
+product passes the account's `updated_at`, which is compared with the account locked. A
+stale one is `resource.precondition_failed`, 412, and leaves the proof usable.
 
 | Attack | Stopped by |
 | --- | --- |
@@ -1876,7 +1896,7 @@ long as one lasts.
 - **Every flow that removes a method, or replaces its secret, moves the old one here** in
   the same transaction, with the account and credential locked. That covers removing,
   the first proof of an address, changing a password, new recovery codes, a two-factor reset and closing the account.
-  The first proof, turning off an authenticator and removing a passkey are built. For the rest, a product's own code calls `move_to_removed`.
+  All of these are built except new recovery codes, removing a Google link and closing the account. For those, a product's own code calls `move_to_removed`.
   Strengthening the hash of the same password is not a change. A product with its own
   column on `auth.credential` adds it here too, and it is copied.
 - **No sign-in, proof or recovery reads this table.** So a stolen passkey stops working
@@ -2258,19 +2278,20 @@ and fails if the key does not open the rest. Each flow method takes a `Caller`:
 - `request_code`, `request_new_address_code`, `resend_login_code`, `send_reset_code`,
   `check_code`, `contact_confirm_start`, `contact_confirm_check`
 - `prove` (gives an action proof), in parts: `prove_by_code`, `prove_by_authenticator`,
-  `prove_by_passkey_start`, `prove_by_passkey_finish`, and `give_proof` for a password the
-  product checked
-- `set_password`, `reset_start`, `reset_verify`, `reset_finish`. Until step 8 the product
-  finishes with `claim_reset_proof`
+  `prove_by_passkey_start`, `prove_by_passkey_finish`, `prove_by_password`
+- `set_password`, `change_password`; `reset_start`, `reset_verify`, `reset_finish`.
+  `with_breached_passwords` (feature `password-hibp`) adds the optional check
 - `start_authenticator`, `finish_authenticator`; `start_authenticator_at_sign_in`,
   `finish_authenticator_at_sign_in`; `remove_authenticator`
 - `add_passkey_start`, `add_passkey_finish`; `add_passkey_at_sign_in_start`,
   `add_passkey_at_sign_in_finish`; `rename_passkey`, `remove_passkey`
-- `add_*` and `remove_*` for Google; `change_email_*`
+- `add_*` and `remove_*` for Google; `change_email_start`, `change_email_finish`
 - `google_status`: linked or not, address and date; never tokens
-- `in_tx` forms for the product's admin work: `create_account`, `suspend`,
-  `roles_changed`, `open_factor_setup`, `change_email`, `unlock`,
-  `reset_two_factor`, `end_sessions`, `address_proved`
+- `in_tx` forms for the product's admin work: `roles_changed`, `open_factor_setup`,
+  `change_email`, `unlock`, `reset_two_factor`, `end_sessions`, `address_proved`.
+  `reset_two_factor` and `change_email` return a `Notice`, which goes to `send_notice`
+  after the commit. Creating and suspending an account stay the product's own code, with
+  `address_is_free` and `security_changed`
 - `open_factor_setup_for_existing`, once at [adoption](#flow-first-enrolment-from-an-emailed-code)
 - until a product adopts step 7, `add_factor_in_session` or `add_factor_at_sign_in`, then
   `second_factor_added`, around its own code that stores a passkey. `factor_setup_account` says whose set-up challenge it is
@@ -2331,8 +2352,9 @@ see.
 
 `underlay-delivery` has one, `CodeMailer`, behind its `accounts` feature. It sends every
 kind through `send_code` in [contract 061](061-message-delivery-and-consent.md#code-messages):
-a code for as long as it works, and the address-verified, method-added, method-removed and
-recovery-code-used notices, which have no code and no expiry of their own, for ten minutes. All get the same stops, restore
+a code for as long as it works, and the notices, which have no code and no expiry of their
+own, for ten minutes. Those are address verified, method added, method removed, recovery
+code used, password changed, address changed, address taken and second factor reset. All get the same stops, restore
 hold, pause and outcomes as other service mail. A notice is not queued, so a crash after
 the change is committed and before the provider takes it loses the notice and nothing sends
 it again. That is acceptable because a notice reports a change that has already happened
@@ -2426,6 +2448,7 @@ design. Stop and revisit if that happens.
 | Session latest end | 30 days | Shared devices: 24 hours at most |
 | Idle time | None | At least twice the access-token life |
 | Wrong passwords before lockout, and length | 5, 15 minutes | 3–10, 5–60 minutes |
+| New password: length, strength, breached-password check | 8 characters, good, off | 8 to 64 at least; fair at least |
 | Password tries per hour: at one address, and from one IP at it | 30; 10 | The second at least 1, and lower than the first |
 | Failures, and accounts, from one IP in 10 minutes that raise an [alert](#flow-lockout) | 20; 5 | At least 1 |
 | Code life, guesses, sends per address or account per hour, for each purpose | 10 minutes, 5, 5 | 15 minutes, 5 and 10 at most |
@@ -2646,7 +2669,7 @@ errors on auth routes, sessions ended by reason, codes sent against codes used.
 | 5. Password sign-in (built) | Password, lockout, alerts, second step, email fallback, set-up window | Opens the window for [people already there](#flow-first-enrolment-from-an-emailed-code), and at each invitation, grant and support reset |
 | 6. Authenticator (built) | Set-up, recovery codes, turning off, secret encryption, raise and `prove` by code | Set-up and turning off. Encrypts stored secrets at start-up |
 | 7. Passkeys (built) | Add, with the discoverable-passkey setting, sign in, prove, raise, rename, remove, decoys, several sites | All passkey routes |
-| 8. Account security | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
+| 8. Account security (built) | Set, change and reset password; change address; support functions | Web apps learn to ask for a proof first, then the server moves |
 | 9. Google | Link, create, sign in, status, disconnect | Google routes |
 | 10. Web | Handlers, typed calls, flow state | Its web apps use them. Pages stay |
 | 11. Clean up | Retires replaced traits and the old email-code service. Breaking, so the closing release is a minor one | Drops the replaced code and limit tables, with their clean-up jobs and privacy entries |
@@ -2675,14 +2698,14 @@ Notes:
   once.
 - **Step 3, older proofs.** An action proof from the older email-code service has no
   version, so `claim_proof` refuses it. Move earning and spending a purpose together.
-- **Step 3:** a product's own address-change confirm reads `auth.email_code` until
-  step 8 replaces it.
+- **Step 3:** a product's own address-change confirm reads `auth.email_code` until it
+  adopts step 8.
 - **Steps 3 and 4, attempt IDs.** Reset codes need them from step 3 and email entry from
   step 4. The web apps first learn to keep an attempt ID if the
   reply has one and send it back. Then the server moves. A page opened before that
   starts again. Reset codes in support and invitation emails carry theirs in the link.
 - **Step 4** adds the unproved-address rule and applies it to email entry. Reset
-  moves in step 8 and Google in step 9. Until then the product's own code for both
+  moves in step 8 and Google in step 9. Until it adopts each, the product's own code
   calls [`address_proved`](#unproved-addresses).
 - **Step 5** is the first to enforce the set-up window. From then until it adopts step 7, a
   product's own passkey code calls the same check, through `add_factor_in_session` or

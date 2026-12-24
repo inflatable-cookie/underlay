@@ -46,6 +46,8 @@ pub(super) enum Waiting {
     PasskeySignIn,
     PasskeyProof,
     PasskeyRaise,
+    /// The code sent to the address an account is moving to.
+    EmailChange,
 }
 
 impl Waiting {
@@ -59,13 +61,14 @@ impl Waiting {
             Self::PasskeySignIn => "accounts.passkey_sign_in",
             Self::PasskeyProof => "accounts.passkey_proof",
             Self::PasskeyRaise => "accounts.passkey_raise",
+            Self::EmailChange => "accounts.email_change",
         }
     }
 
     fn minutes(self) -> i32 {
         match self {
             Self::Authenticator => 5,
-            Self::EmailCode => 10,
+            Self::EmailCode | Self::EmailChange => 10,
             Self::FactorSetup
             | Self::AuthenticatorSetup
             | Self::PasskeyAdd

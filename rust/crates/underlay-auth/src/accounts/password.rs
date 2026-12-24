@@ -407,7 +407,7 @@ impl CodeParts {
     /// stored with them still works.
     ///
     /// Unless it matches, it does `all` the work, whatever the hash and with none.
-    async fn right_password(
+    pub(super) async fn right_password(
         &self,
         typed: &str,
         hash: Option<String>,

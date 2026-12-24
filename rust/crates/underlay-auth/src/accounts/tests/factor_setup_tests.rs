@@ -10,6 +10,7 @@ use underlay_core::Uuid;
 
 use super::code_tests::*;
 use super::email_entry_tests::*;
+use super::password_change_tests::reset_proof;
 use super::password_tests::*;
 use super::postgres_tests::{count, exec};
 use super::session_tests::*;
@@ -601,26 +602,10 @@ async fn a_thief_with_the_mailbox_gets_no_session_and_adds_nothing() {
         }
         let before = factors(&world, who.id).await;
 
-        // A reset, as the product's own code does it until step 8.
-        let reset = accounts.reset_start(me(), &address, None).await.unwrap();
+        let proof = reset_proof(&accounts, &mail, &address).await;
+        let reset = accounts.reset_finish(me(), proof, PASSWORD).await;
         accounts.finish_sending().await;
-        let typed = mail.code(&address);
-        let proof = accounts.reset_verify(me(), reset.attempt_id, &typed).await;
-        let mut tx = pool.begin().await.unwrap();
-        let proved = accounts
-            .claim_reset_proof(&mut tx, proof.unwrap().id)
-            .await
-            .unwrap();
-        let by = AddressProof::Reset;
-        accounts
-            .address_proved(&mut tx, who.id, &proved.address, by)
-            .await
-            .unwrap();
-        let effect = SessionEffect::EndAll { reason: "reset" };
-        security_changed(&mut tx, who.id, effect).await.unwrap();
-        tx.commit().await.unwrap();
-        world.add_method(who.id, "password").await;
-        set_password(&world, who.id, PASSWORD).await;
+        assert!(reset.unwrap().first_proof.is_some());
 
         let sent = mail.len();
         let entered = accounts

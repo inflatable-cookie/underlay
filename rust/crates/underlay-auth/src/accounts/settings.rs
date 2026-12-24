@@ -1,6 +1,7 @@
 use std::{fmt, time::Duration};
 
 use super::types::DeviceKind;
+use crate::password::PasswordStrength;
 use crate::session::SessionServiceConfig;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -103,7 +104,7 @@ impl CodeSettings {
     }
 }
 
-/// Settings for password sign-in. Start from the default and change what differs.
+/// Settings for passwords. Start from the default and change what differs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PasswordSettings {
@@ -116,6 +117,14 @@ pub struct PasswordSettings {
     /// The same from one IP. Default 10. It must be lower, so that one source cannot use
     /// up someone's tries.
     pub tries_per_ip_and_address: u32,
+    /// Guesses per hour at one account's password from inside its sessions, wherever it is
+    /// asked for. Default 10, from 5 to 30.
+    pub guesses_in_session: u32,
+    /// The shortest new password, in characters. Default 8, from 8 to 64.
+    pub min_length: usize,
+    /// The weakest new password. Default `Good`, and `Fair` at least. Common ones are
+    /// always refused.
+    pub min_strength: PasswordStrength,
     /// Failed sign-ins from one IP in ten minutes that raise an alert. Default 20.
     pub alert_failures: u32,
     /// Accounts with a failed sign-in from one IP in ten minutes that raise an alert.
@@ -130,6 +139,9 @@ impl Default for PasswordSettings {
             lockout: HOUR / 4,
             tries_per_address: 30,
             tries_per_ip_and_address: 10,
+            guesses_in_session: 10,
+            min_length: 8,
+            min_strength: PasswordStrength::Good,
             alert_failures: 20,
             alert_accounts: 5,
         }
@@ -150,6 +162,16 @@ impl PasswordSettings {
         {
             return fail(
                 "an address must allow fewer password tries an hour, but at least 1, from one IP",
+            );
+        }
+        if !(5..=30).contains(&self.guesses_in_session) {
+            return fail(
+                "an account must be allowed 5 to 30 password guesses an hour in a session",
+            );
+        }
+        if !(8..=64).contains(&self.min_length) || self.min_strength < PasswordStrength::Fair {
+            return fail(
+                "a new password must have 8 to 64 characters at least, and be fair or better",
             );
         }
         if self.alert_failures == 0 || self.alert_accounts == 0 {
@@ -233,7 +255,7 @@ impl AccountSettings {
         self
     }
 
-    /// Password sign-in, lockout and alerts.
+    /// Password sign-in, lockout and alerts, and rules for new passwords.
     #[must_use]
     pub fn with_passwords(mut self, passwords: PasswordSettings) -> Self {
         self.passwords = passwords;

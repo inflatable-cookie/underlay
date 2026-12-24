@@ -70,7 +70,7 @@ pub(super) struct Earned<'a> {
     pub security_version: i32,
 }
 
-fn invalid(reason: &'static str) -> FlowError {
+pub(super) fn invalid(reason: &'static str) -> FlowError {
     refused("auth.sensitive_action.proof_invalid", reason)
 }
 
@@ -181,7 +181,7 @@ impl<P: AccountProduct> Accounts<P> {
 
     /// The refusals that proving by this method would give for the account and session,
     /// without a code. It holds nothing afterwards.
-    async fn may_prove(&self, action: &Action<'_>, method: Method) -> Result<(), Stop> {
+    pub(super) async fn may_prove(&self, action: &Action<'_>, method: Method) -> Result<(), Stop> {
         let mut tx = self.open().await?;
         self.lock_with_session(&mut tx, action.account, action.session)
             .await?;
@@ -214,10 +214,10 @@ impl<P: AccountProduct> Accounts<P> {
         Ok(proof)
     }
 
-    /// Give an action proof for a password or passkey the product's own code has
-    /// checked. For an authenticator, call
-    /// [`prove_by_authenticator`](Self::prove_by_authenticator), and for a passkey
-    /// [`prove_by_passkey_start`](Self::prove_by_passkey_start).
+    /// Give an action proof for something the product's own code has checked. Call
+    /// [`prove_by_password`](Self::prove_by_password),
+    /// [`prove_by_authenticator`](Self::prove_by_authenticator) or
+    /// [`prove_by_passkey_start`](Self::prove_by_passkey_start) instead, which check it.
     ///
     /// Call it in the transaction that claims the challenge or authenticator step,
     /// and call [`lock_accounts`](super::lock_accounts) in that first. Otherwise a
@@ -339,15 +339,26 @@ impl<P: AccountProduct> Accounts<P> {
         if !allowed || !method_counts(method, action.purpose, &policy, &enrolled) {
             return Err(refused("auth.forbidden", "method_does_not_count").into());
         }
-        if policy.second_factor == SecondFactor::ForAreas
-            && enrolled.has_second_factor(&policy)
-            && !matches!(action.purpose, Purpose::Product(_))
-        {
-            let session = self
-                .live_session(conn, action.account, action.session)
-                .await?;
+        if matches!(action.purpose, Purpose::Product(_)) {
+            return Ok(());
+        }
+        self.check_raised(conn, action.account, action.session, &policy, &enrolled)
+            .await
+    }
+
+    /// Refuse a basic session under `ForAreas`, once there is a second factor.
+    pub(super) async fn check_raised(
+        &self,
+        conn: &mut PgConnection,
+        account: Uuid,
+        session: Uuid,
+        policy: &SignInPolicy,
+        enrolled: &Enrolled,
+    ) -> Result<(), Stop> {
+        if policy.second_factor == SecondFactor::ForAreas && enrolled.has_second_factor(policy) {
+            let session = self.live_session(conn, account, session).await?;
             let state = enrolled.second_factor(
-                &policy,
+                policy,
                 &session.proofs(),
                 self.settings.raise_lifetime(),
                 session.latest_end,
@@ -460,8 +471,9 @@ impl<P: AccountProduct> Accounts<P> {
         }
     }
 
-    /// Spend the proof from [`reset_verify`](Self::reset_verify), in the transaction
-    /// that stores the new password.
+    /// Spend the proof from [`reset_verify`](Self::reset_verify), in a transaction of the
+    /// product's own that stores the new password.
+    /// [`reset_finish`](Self::reset_finish) does all of this.
     ///
     /// It locks the account and says whose it is. Then store the password, clear any
     /// lockout or suspension the reset lifts, and call
@@ -478,16 +490,27 @@ impl<P: AccountProduct> Accounts<P> {
         proof: Uuid,
     ) -> Result<ProvedReset, FlowError> {
         needs_transaction(conn).map_err(FlowError::Unavailable)?;
+        let locked = self.claim_reset(conn, proof).await?;
+        Ok(ProvedReset {
+            account: locked.id,
+            address: locked.address,
+        })
+    }
+
+    /// [`claim_reset_proof`](Self::claim_reset_proof), with the account it locked.
+    pub(super) async fn claim_reset(
+        &self,
+        conn: &mut PgConnection,
+        proof: Uuid,
+    ) -> Result<LockedAccount, Stop> {
         let account: Option<RawUuid> =
             sqlx::query_scalar("SELECT user_id FROM auth.verification_session WHERE id = $1")
                 .bind(proof.into_inner())
                 .fetch_optional(&mut *conn)
-                .await
-                .map_err(Stop::from)?;
+                .await?;
         let account = Uuid::from(account.ok_or_else(|| invalid("proof_missing"))?);
         let locked = LockedAccount::lock(conn, account)
-            .await
-            .map_err(Stop::from)?
+            .await?
             .ok_or_else(|| invalid("account_missing"))?;
         locked
             .check_may_reset(self.settings.codes())
@@ -495,12 +518,9 @@ impl<P: AccountProduct> Accounts<P> {
         let purpose = Purpose::PasswordReset;
         let method = spend(conn, &locked, account, None, &purpose, None, proof).await?;
         if method != Method::EmailCode {
-            return Err(invalid("proof_names_no_address"));
+            return Err(invalid("proof_names_no_address").into());
         }
-        Ok(ProvedReset {
-            account,
-            address: locked.address,
-        })
+        Ok(locked)
     }
 }
 

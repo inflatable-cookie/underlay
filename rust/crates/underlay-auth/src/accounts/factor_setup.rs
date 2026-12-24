@@ -8,7 +8,6 @@ use sqlx::PgConnection;
 use underlay_core::{RawUuid, Uuid};
 
 use super::action_proofs::{method_counts, Action};
-use super::codes::needs_transaction;
 use super::live::{passkey_is_second_factor, Enrolled};
 use super::mailer::{AccountMessage, MessageContent};
 use super::product::AccountProduct;
@@ -19,6 +18,7 @@ use super::refusal::{refused, with_retry, Stop};
 use super::second_step::{invalid, Claimed, Owner, Waiting};
 use super::service::{AccountTx, Accounts, LockedAccount};
 use super::start::NewSession;
+use super::support::lock_for_support;
 use super::types::{
     AccountChange, AccountEvent, AuthOutcome, Caller, FlowError, Method, Purpose, SecondFactor,
     SignInPolicy, SignedIn,
@@ -44,6 +44,29 @@ pub struct EnrolledFactor {
     pub method: Method,
     pub added_at: DateTime<Utc>,
     pub last_used_at: Option<DateTime<Utc>>,
+}
+
+/// The finished ones, oldest first.
+pub(super) async fn enrolled_factors(
+    conn: &mut PgConnection,
+    account: Uuid,
+) -> Result<Vec<EnrolledFactor>, sqlx::Error> {
+    let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT type, created_at, last_used_at FROM auth.credential \
+         WHERE user_id = $1 AND verified AND type IN ('totp', 'passkey') \
+         ORDER BY created_at, id",
+    )
+    .bind(account.into_inner())
+    .fetch_all(conn)
+    .await?;
+    let factor = |(kind, added_at, last_used_at): (String, _, _)| {
+        Some(EnrolledFactor {
+            method: kind.parse().ok()?,
+            added_at,
+            last_used_at,
+        })
+    };
+    Ok(rows.into_iter().filter_map(factor).collect())
 }
 
 /// What a transaction is about to store.
@@ -100,13 +123,13 @@ fn check_allowed(policy: &SignInPolicy, factor: NewFactor) -> Result<(), FlowErr
     }
 }
 
-/// What lets a second factor be added in a session.
+/// What lets a method be added, or the address changed, in a session.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Grounds {
     /// An action proof, which this uses up.
     Proof(Uuid),
     FreshSignIn,
-    /// A set-up that one of those started, in this session, and what it was proved with.
+    /// A change that one of those started, in this session, and what it was proved with.
     Started(Option<Method>),
 }
 
@@ -151,14 +174,7 @@ impl<P: AccountProduct> Accounts<P> {
         conn: &mut PgConnection,
         account: Uuid,
     ) -> Result<FactorSetupOpened, FlowError> {
-        needs_transaction(conn).map_err(FlowError::Unavailable)?;
-        let locked = LockedAccount::lock(conn, account)
-            .await
-            .map_err(Stop::from)?
-            .ok_or_else(|| refused("auth.user_not_found", "account_missing"))?;
-        if let Err((code @ "auth.account_deleted", reason)) = locked.check_status() {
-            return Err(refused(code, reason));
-        }
+        lock_for_support(conn, account).await?;
         Ok(self.open_setup(conn, account).await?)
     }
 
@@ -167,24 +183,7 @@ impl<P: AccountProduct> Accounts<P> {
         conn: &mut PgConnection,
         account: Uuid,
     ) -> Result<FactorSetupOpened, Stop> {
-        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "SELECT type, created_at, last_used_at FROM auth.credential \
-             WHERE user_id = $1 AND verified AND type IN ('totp', 'passkey') \
-             ORDER BY created_at, id",
-        )
-        .bind(account.into_inner())
-        .fetch_all(&mut *conn)
-        .await?;
-        let enrolled: Vec<EnrolledFactor> = rows
-            .into_iter()
-            .filter_map(|(kind, added_at, last_used_at)| {
-                Some(EnrolledFactor {
-                    method: kind.parse().ok()?,
-                    added_at,
-                    last_used_at,
-                })
-            })
-            .collect();
+        let enrolled = enrolled_factors(conn, account).await?;
         let open_until = if enrolled.is_empty() {
             sqlx::query_scalar(
                 "UPDATE auth.users \
@@ -316,50 +315,16 @@ impl<P: AccountProduct> Accounts<P> {
         let enrolled = Enrolled::read(tx, account).await?;
         check_allowed(&policy, factor)?;
 
-        let purpose = factor.purpose();
-        let has_second_factor = enrolled.has_second_factor(&policy);
-        let by = if let Grounds::Proof(proof) = grounds {
-            let action = Action {
-                account,
-                session,
-                purpose: &purpose,
-                target: None,
-            };
-            Some(self.claim(tx, &action, proof).await?)
-        } else {
-            let stored = self.live_session(tx, account, session).await?;
-            let proofs = stored.proofs();
-            let state = enrolled.second_factor(
-                &policy,
-                &proofs,
-                self.settings.raise_lifetime(),
-                stored.latest_end,
-                stored.now,
-            );
-            let counts = |method: &Method| method_counts(*method, &purpose, &policy, &enrolled);
-            let last = proofs
-                .iter()
-                .filter(|proof| counts(&proof.method))
-                .max_by_key(|proof| proof.at);
-            let by = match grounds {
-                // A second factor added since then may ask for more.
-                Grounds::Started(by) => by.filter(counts),
-                _ => last.map(|proof| proof.method),
-            };
-            let basic =
-                policy.second_factor == SecondFactor::ForAreas && state.raised_until.is_none();
-            if has_second_factor && (by.is_none() || basic) {
-                return Err(refused("auth.mfa_required", "session_is_basic").into());
-            }
-            let since = stored.now - FRESH;
-            let fresh = stored.authenticated_at >= since
-                && (!has_second_factor || last.is_some_and(|proof| proof.at >= since));
-            if !fresh && !matches!(grounds, Grounds::Started(_)) {
-                return Err(refused("auth.recent_sign_in_required", "add_method").into());
-            }
-            by
+        let action = Action {
+            account,
+            session,
+            purpose: &factor.purpose(),
+            target: None,
         };
-        if !has_second_factor && policy.keeps_window() && !locked.setup_open {
+        let by = self
+            .check_grounds(tx, &action, &policy, &enrolled, grounds)
+            .await?;
+        if !enrolled.has_second_factor(&policy) && policy.keeps_window() && !locked.setup_open {
             return Err(closed().into());
         }
         if factor == NewFactor::Authenticator && enrolled.authenticator {
@@ -374,6 +339,55 @@ impl<P: AccountProduct> Accounts<P> {
             factor,
             session: Some(session),
         });
+        Ok(by)
+    }
+
+    /// Refuse a change to an account unless this session has shown enough for it, by the
+    /// account's rules as they stand now. The caller has locked the account and checked the
+    /// session. Returns what it was shown with.
+    pub(super) async fn check_grounds(
+        &self,
+        conn: &mut PgConnection,
+        action: &Action<'_>,
+        policy: &SignInPolicy,
+        enrolled: &Enrolled,
+        grounds: Grounds,
+    ) -> Result<Option<Method>, Stop> {
+        if let Grounds::Proof(proof) = grounds {
+            return Ok(Some(self.claim(conn, action, proof).await?));
+        }
+        let has_second_factor = enrolled.has_second_factor(policy);
+        let stored = self
+            .live_session(conn, action.account, action.session)
+            .await?;
+        let proofs = stored.proofs();
+        let state = enrolled.second_factor(
+            policy,
+            &proofs,
+            self.settings.raise_lifetime(),
+            stored.latest_end,
+            stored.now,
+        );
+        let counts = |method: &Method| method_counts(*method, action.purpose, policy, enrolled);
+        let last = proofs
+            .iter()
+            .filter(|proof| counts(&proof.method))
+            .max_by_key(|proof| proof.at);
+        let by = match grounds {
+            // A second factor added since then may ask for more.
+            Grounds::Started(by) => by.filter(counts),
+            _ => last.map(|proof| proof.method),
+        };
+        let basic = policy.second_factor == SecondFactor::ForAreas && state.raised_until.is_none();
+        if has_second_factor && (by.is_none() || basic) {
+            return Err(refused("auth.mfa_required", "session_is_basic").into());
+        }
+        let since = stored.now - FRESH;
+        let fresh = stored.authenticated_at >= since
+            && (!has_second_factor || last.is_some_and(|proof| proof.at >= since));
+        if !fresh && !matches!(grounds, Grounds::Started(_)) {
+            return Err(refused("auth.recent_sign_in_required", "sign_in_not_fresh").into());
+        }
         Ok(by)
     }
 

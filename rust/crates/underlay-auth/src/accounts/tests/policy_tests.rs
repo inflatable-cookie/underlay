@@ -7,6 +7,7 @@ use underlay_core::Uuid;
 
 use super::*;
 use crate::jwt::{JwtConfig, JwtService};
+use crate::password::PasswordStrength;
 use crate::session::SessionServiceConfig;
 use crate::AuthResult;
 
@@ -234,6 +235,21 @@ async fn settings_outside_their_limits_stop_start_up() {
         (false, passwords(&|p| p.tries_per_ip_and_address = 0)),
         // One source could use up all of someone's tries.
         (false, passwords(&|p| p.tries_per_ip_and_address = 30)),
+        (true, passwords(&|p| p.guesses_in_session = 5)),
+        (false, passwords(&|p| p.guesses_in_session = 4)),
+        (true, passwords(&|p| p.guesses_in_session = 30)),
+        (false, passwords(&|p| p.guesses_in_session = 31)),
+        (false, passwords(&|p| p.min_length = 7)),
+        (true, passwords(&|p| p.min_length = 64)),
+        (false, passwords(&|p| p.min_length = 65)),
+        (
+            true,
+            passwords(&|p| p.min_strength = PasswordStrength::Fair),
+        ),
+        (
+            false,
+            passwords(&|p| p.min_strength = PasswordStrength::Weak),
+        ),
         (false, passwords(&|p| p.alert_failures = 0)),
         (false, passwords(&|p| p.alert_accounts = 0)),
         (true, window(60)),

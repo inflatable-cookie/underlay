@@ -759,7 +759,8 @@ Then, in one release:
    a code. `CodeMailer` passes both to your render function.
 6. Handle `auth.last_mfa_factor`: the person adds a passkey first, or asks support.
 
-A support reset of someone's second factor is still your own code.
+For a support reset of someone's second factor, see
+[account security](#unreleased-account-security).
 
 ## Unreleased: passkeys
 
@@ -809,6 +810,64 @@ people share an IP.
 The `webauthn` module now returns `auth.passkey_counter_regression` when a counter goes
 back. Before, its finish calls returned `auth.passkey_authentication_failed`. Handle both if
 you still call it yourself.
+
+## Unreleased: account security
+
+Additive, with no migration, but a mailer that matches every message kind has four more to
+handle. It needs auth migration `0006`, because replaced methods move to
+`auth.removed_credential`. `Accounts` sets, changes and resets passwords, changes addresses,
+and has the functions support needs, by the rules in
+[contract 030](../knowledge/contracts/030-auth-and-session-systems.md#flow-passwords). The
+`accounts` feature now includes `password`.
+
+First, teach your web apps to:
+
+- ask for a proof for `email_change` before every change of address, send the challenge ID
+  back with the code, and use the same session for both
+- ask for a proof for `password_set` when the sign-in is more than 15 minutes old
+- send people to sign in after they change or reset a password, because every session ends
+
+Then, in one release:
+
+1. Replace your own code:
+
+   | You have | Call |
+   | --- | --- |
+   | First password | `set_password` |
+   | Change of password | `change_password`, with the current password or a proof |
+   | Storing a password after a reset code | `reset_finish` in place of `claim_reset_proof` and `address_proved` |
+   | Confirming an action with a password | `prove_by_password` in place of `give_proof` |
+   | Change of address | `change_email_start`, `change_email_finish` in place of `request_new_address_code` |
+
+2. For a change of address, answer a request without `If-Match` with your usual 428. When
+   the header is your `ETag` for the row you read, pass that row's `updated_at`. Every
+   write to `auth.users` that your `ETag` covers must move `updated_at`.
+3. Carry over your own rules for new passwords in `PasswordSettings`: `min_length` and
+   `min_strength`. For the breached-password check, turn on `password-hibp` and call
+   `with_breached_passwords`. If that service is down, nobody can set a password.
+4. Replace support actions. Call each in your admin transaction, after `lock_accounts` and
+   your own check of who may do it, and write your reason and audit row there:
+
+   | Support does | Call |
+   | --- | --- |
+   | Unlock | `unlock` |
+   | Reset two-factor | `reset_two_factor`, then `open_factor_setup` if they must add one again |
+   | Change the address | `change_email` |
+   | End sessions | `end_sessions` |
+   | Send a reset code | `send_reset_code`, after the commit |
+
+   `changed` is not called for these: audit what they return. After the commit, pass the
+   `Notice` to `send_notice`. If the person has lost their second factor as well as their
+   mailbox, call both `change_email` and `reset_two_factor`.
+5. Handle `MessageContent::PasswordChanged`, `AddressChanged`, `AddressTaken` and
+   `SecondFactorReset` in your mailer. None has a code. `CodeMailer` passes them to your
+   render function. `AddressTaken` goes to someone who did not ask for anything: say that
+   they already have an account and need do nothing. The person who asked is not told.
+6. Remove your own messages about these changes, and your own count of password guesses in
+   a session.
+
+Creating and suspending accounts stay your own code. Call `security_changed` when you
+suspend or reactivate one.
 
 ## Upgrading to 0.21.5
 

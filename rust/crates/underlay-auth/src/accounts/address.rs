@@ -16,9 +16,7 @@ use super::refusal::{refused, with_retry, Stop};
 use super::removed::{move_locked, RemovedBecause};
 use super::security::{change_security, SecurityChange, SessionEffect};
 use super::service::{refuse_status, Accounts, LockedAccount};
-use super::types::{
-    AccountChange, AccountEvent, Caller, FirstProof, FlowError, Method, Purpose, SignInPolicy,
-};
+use super::types::{AccountChange, Caller, FirstProof, FlowError, Method, Purpose, SignInPolicy};
 use crate::{AuthError, AuthResult};
 
 const FIRST_PROOF: &str = "address_first_proved";
@@ -227,6 +225,20 @@ impl<P: AccountProduct> Accounts<P> {
         } else {
             Older::Goes { except: None }
         };
+        self.first_proved(conn, caller, locked, policy, enrolled, older)
+            .await
+    }
+
+    /// [`set_verified`], and tell the product what it did.
+    pub(super) async fn first_proved(
+        &self,
+        conn: &mut PgConnection,
+        caller: &Caller,
+        locked: &LockedAccount,
+        policy: &SignInPolicy,
+        enrolled: &Enrolled,
+        older: Older,
+    ) -> Result<FirstProof, Stop> {
         let (first_proof, change) = set_verified(conn, locked, policy, enrolled, older).await?;
         let mut changes: Vec<AccountChange> = first_proof
             .removed
@@ -240,15 +252,7 @@ impl<P: AccountProduct> Accounts<P> {
             });
         }
         for change in changes {
-            let event = AccountEvent {
-                caller: caller.clone(),
-                account: locked.id,
-                change,
-            };
-            self.product
-                .changed(conn, &event)
-                .await
-                .map_err(FlowError::Unavailable)?;
+            self.report(conn, caller, locked.id, change).await?;
         }
         Ok(first_proof)
     }
