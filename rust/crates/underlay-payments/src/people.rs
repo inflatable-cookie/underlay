@@ -53,8 +53,9 @@ impl Payments {
     /// the whole of it again. [`PaymentError::SubscriptionLive`] means that they
     /// have a subscription that can still charge, or a checkout for one. Cancel
     /// the first at Stripe and call `refresh_subscription`, or expire the second
-    /// and call `find_asked_subscription`. [`PaymentError::NotNow`]
-    /// means a hold keeps the link.
+    /// and call `find_asked_subscription`. It can be an unmatched one that the same
+    /// ask made: [`export_person`](Self::export_person) lists them all.
+    /// [`PaymentError::NotNow`] means a hold keeps the link.
     pub async fn forget_person(
         &self,
         conn: &mut PgConnection,
@@ -114,17 +115,32 @@ impl Payments {
         // If the feature was turned off, one could still charge.
         let has_table = rows::has_subscription_table(conn).await?;
         if has_table {
-            let ids: Vec<Uuid> =
-                sqlx::query_scalar("SELECT id FROM payment.subscription WHERE person_id = $1")
-                    .bind(person)
-                    .fetch_all(&mut *conn)
-                    .await?;
-            let rows = subscriptions::load(conn, ids, Lock::Yes).await?;
-            for row in rows.values().filter(|row| row.is_live()) {
-                let is_held = self.hold(conn, row.account_id).await?.is_on();
-                if is_held || row.is_asked_for() {
-                    return Err(PaymentError::SubscriptionLive);
+            // A read can give this person another subscription, but only while it
+            // holds the lock of one they have. So look again after locking, until
+            // there is nothing new. Any later one finds them gone.
+            let mut locked: Vec<Uuid> = Vec::new();
+            loop {
+                let ids: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM payment.subscription
+                     WHERE person_id = $1 AND id <> ALL ($2)",
+                )
+                .bind(person)
+                .bind(&locked)
+                .fetch_all(&mut *conn)
+                .await?;
+                if ids.is_empty() {
+                    break;
                 }
+                let rows = subscriptions::load(conn, ids.iter().copied(), Lock::Yes).await?;
+                // Staff may have just given one to someone else.
+                let theirs = rows.values().filter(|row| row.view.person == Some(person));
+                for row in theirs.filter(|row| row.is_live()) {
+                    let is_held = self.hold(conn, row.account_id).await?.is_on();
+                    if is_held || row.is_asked_for() {
+                        return Err(PaymentError::SubscriptionLive);
+                    }
+                }
+                locked.extend(ids);
             }
         }
         sqlx::query("INSERT INTO payment.erasure (id) VALUES ($1) ON CONFLICT DO NOTHING")

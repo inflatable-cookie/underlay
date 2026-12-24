@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use crate::error::{PaymentError, PaymentResult};
 use crate::objects::{
-    Charge, CreditNote, Dispute, Id, Intent, Invoice, InvoicePayment, ListedInvoice, Metadata,
-    Refund, Session, Subscription,
+    Billed, Charge, CreditNote, Dispute, Id, Intent, Invoice, InvoicePayment, ListedInvoice,
+    Metadata, Refund, Session, Subscription,
 };
 use crate::stripe::{Answer, StripeClient};
 use crate::view::StripeObject;
@@ -52,6 +52,9 @@ pub(crate) struct Picture {
     /// Subscriptions still to be read. Empty without the feature.
     wanted: Vec<String>,
     pub takes_subscriptions: bool,
+    /// The customer of each subscription that one here names the row of, by
+    /// Stripe's ID. `None` if Stripe does not have it.
+    customers: BTreeMap<String, Option<String>>,
     /// Other IDs an event may use, and the object each leads to.
     pub aliases: Vec<(String, String)>,
 }
@@ -69,7 +72,9 @@ pub(crate) struct Known {
     pub owners: BTreeMap<Uuid, Uuid>,
     /// Our row for each subscription, by Stripe's ID.
     pub subscriptions: BTreeMap<String, Uuid>,
-    /// Subscriptions that Stripe has not made, and an object names.
+    /// Subscriptions of ours that an object names, and Stripe's ID for each.
+    pub asked: BTreeMap<Uuid, Option<String>>,
+    /// Those that Stripe has not made.
     pub unmade: HashSet<Uuid>,
 }
 
@@ -209,6 +214,45 @@ impl Picture {
             }
         }
         Ok(picture)
+    }
+
+    /// Ask who pays for each subscription that another one here says it was made
+    /// for. Anyone who can write `metadata` could name any row of ours.
+    pub(crate) async fn read_customers(
+        &mut self,
+        stripe: &StripeClient,
+        live: bool,
+        known: &Known,
+    ) -> PaymentResult<()> {
+        let names = (self.subscriptions.keys()).flat_map(|id| self.subscription_names(id));
+        let named = names.filter_map(|name| known.asked.get(&name)?.clone());
+        let missing: HashSet<String> = named
+            .filter(|id| !self.subscriptions.contains_key(id))
+            .collect();
+        for id in missing {
+            let path = format!("/v1/subscriptions/{id}");
+            let customer = match stripe.get::<Billed>(&path).await {
+                Answer::Missing => None,
+                answer => {
+                    let billed = answer.found()?;
+                    let is_same = billed.id.0 == id && billed.livemode == live;
+                    billed.customer.filter(|_| is_same).map(|id| id.0)
+                }
+            };
+            self.customers.insert(id, customer);
+        }
+        Ok(())
+    }
+
+    /// Does the same customer at Stripe pay for both? `None` if this was not
+    /// asked, because our rows have changed since.
+    pub(crate) fn is_same_customer(&self, one: &str, other: &str) -> Option<bool> {
+        let customer = |id: &str| match self.subscriptions.get(id) {
+            Some(read) => Some(read.customer.as_ref().map(|id| id.0.as_str())),
+            None => self.customers.get(id).map(Option::as_deref),
+        };
+        let (one, other) = (customer(one)?, customer(other)?);
+        Some(one.is_some() && one == other)
     }
 
     async fn session(

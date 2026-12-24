@@ -108,9 +108,14 @@ impl SubscriptionRow {
             || self.view.status != SubscriptionStatus::Expected
     }
 
+    /// Does nothing say whose it is, or was?
+    pub(crate) fn is_nobodys(&self) -> bool {
+        self.view.record.is_none() && self.view.person.is_none() && self.erasure.is_none()
+    }
+
     /// What the product is told about, beside the latest payment.
     fn told_facts(&self) -> (SubscriptionView, Option<Uuid>) {
-        let mut view = self.view.clone();
+        let mut view = self.view.clone().for_hook();
         view.flags.retain(|flag| !flag.is_from_telling());
         (view, self.latest)
     }
@@ -421,6 +426,68 @@ pub(crate) fn homes(picture: &Picture, known: &Known) -> BTreeMap<String, Option
         (id.clone(), home)
     });
     homes.collect()
+}
+
+/// One ask can make two subscriptions, by a fault or a mistake at Stripe. The
+/// second has no record, so give it the person of the first, or a deletion would
+/// leave it charging them. If they are gone, it takes their erasure instead.
+///
+/// `named` are the rows that those in `subs` name. All are locked, and so is
+/// everything that a deletion of the same person needs.
+///
+/// Gives back the ones that took something, or `None` if a row changed since
+/// Stripe was asked who pays for it.
+pub(crate) fn take_persons(
+    subs: &mut SubscriptionRows,
+    named: &SubscriptionRows,
+    picture: &Picture,
+) -> Option<HashSet<Uuid>> {
+    let mut found = Vec::new();
+    for (id, row) in subs.iter().filter(|(_, row)| row.is_nobodys()) {
+        let Some(provider) = &row.view.provider_id else {
+            continue;
+        };
+        let mut owners = Vec::new();
+        for name in picture.subscription_names(provider) {
+            let owner = subs.get(&name).or_else(|| named.get(&name));
+            let Some(owner) = owner.filter(|owner| owner.view.id.0 != *id) else {
+                continue;
+            };
+            // With nothing at Stripe to compare, a name proves nothing.
+            let Some(first) = &owner.view.provider_id else {
+                continue;
+            };
+            if picture.is_same_customer(provider, first)? {
+                owners.push((owner.view.person, owner.erasure));
+            }
+        }
+        // Someone still here comes first: they can still be asked about it.
+        owners.sort_by_key(|(person, _)| person.is_none());
+        let owner = owners.into_iter().find(|owner| *owner != (None, None));
+        found.extend(owner.map(|owner| (*id, owner)));
+    }
+    let mut took = HashSet::new();
+    for (id, (person, erasure)) in found {
+        let row = subs.get_mut(&id)?;
+        row.view.person = person;
+        row.erasure = erasure;
+        took.insert(id);
+    }
+    Some(took)
+}
+
+/// The payments of these subscriptions.
+pub(crate) async fn payments_of(
+    conn: &mut PgConnection,
+    subscriptions: &[Uuid],
+) -> PaymentResult<Vec<Uuid>> {
+    if subscriptions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = sqlx::query_scalar(
+        "SELECT payment_id FROM payment.subscription_payment WHERE subscription_id = ANY($1)",
+    );
+    Ok(ids.bind(subscriptions).fetch_all(conn).await?)
 }
 
 /// Link a payment to the subscription its invoice is for. Unless the product

@@ -178,7 +178,7 @@ and rebuild your disposable database. A live-system move needs its own design.
    unmatched flag and use `match_record` when they know which record it belongs to.
 7. Call `forget_person` in the deletion transaction and include `export_person` in your
    export. First cancel every subscription the customer has at Stripe, and close their open checkouts
-   and invoices. `forget_person` cannot refuse for a subscription flagged `unmatched`. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
+   and invoices. `export_person` lists every subscription we know is theirs. Practise the [restore](#restoring-a-backup-of-payments) before you go live.
 
 Keep test payments in Stripe's test mode until the relevant cases pass the
 [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate).
@@ -213,7 +213,8 @@ To go back, release any held account, then run the earlier build.
 1. Stop every process. Restore the database.
 2. Raise the restore number, the same one that Delivery uses, and start again. The account is held.
 3. Wait until `left_over` says `is_caught_up` and lists no `events`.
-4. Run the deletions made since the backup again.
+4. Run the deletions made since the backup again. If one is refused with
+   `payments.subscription_live`, cancel what `export_person` still shows as live, and refresh it.
 5. Clear what `left_over` still lists. Match each payment or subscription that was paid with
    `match_record` or `match_subscription`. Expire each open checkout at Stripe.
 6. Go through every other payment and subscription flagged `unmatched`. A match made since the backup
@@ -239,10 +240,14 @@ then recorded as unmatched. Before the first sale:
 2. Implement `subscription_changed`. Call `expect_subscription` and
    `may_ask_subscription` as you would for a payment. Put the ID under
    `SUBSCRIPTION_ID_METADATA` in both checkout and subscription metadata. Make one
-   checkout per ask. Use `match_subscription` to give an unmatched subscription a record.
+   checkout per ask, and give every checkout for one person the same Stripe `customer`. Use `match_subscription` to give an unmatched subscription a record.
 3. Before `forget_person`, cancel the person's subscriptions in Stripe and call
    `refresh_subscription`. Expire any open checkout and call `find_asked_subscription`.
-   Erasure refuses while a subscription can still charge.
+   Erasure refuses while a subscription can still charge, including an `unmatched`
+   [second one from the same ask](../knowledge/contracts/062-payment-event-intake.md#a-second-subscription-from-one-ask).
+   It cannot refuse for one with no person, so look at any `unmatched` alert soon. On
+   `payments.person_deleted`, cancel that subscription at Stripe first: it is charging someone
+   who was deleted.
 4. If you use the privacy register, use `payments_with_subscriptions()` in place of
    `payments()`. Wait for the subscription cases in the
    [invoice gate](../knowledge/contracts/062-payment-event-intake.md#invoice-gate)
@@ -258,6 +263,7 @@ then recorded as unmatched. Before the first sale:
   collection. If you want to keep access then, decide from `latest_payment`.
 - It says nothing of whether the subscription is over. Check `status` and `ended_at` too.
 - One record can have had several. News of one that is over must not take away what another gives.
+- An unmatched one has no record and no person here, even if staff lists show one. Give it nothing.
 - `payment_changed` is also called for each of its payments. A refund on an earlier renewal arrives
   only there.
 
