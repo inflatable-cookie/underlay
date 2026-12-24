@@ -9,10 +9,12 @@ use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 use underlay_db::audit::{append_audit_log_to_table, AuditAction, AuditEntry};
 use underlay_db::{lock_named, DeleteRefused, LockSide, HOLD_LOCK};
+use underlay_storage::blob::BlobAdapter;
 use uuid::Uuid;
 
 use crate::check::{Finding, Problem};
 use crate::error::{PrivacyError, PrivacyResult};
+use crate::parts::EXPORTS;
 use crate::register::Register;
 use crate::schema::check_schema;
 use crate::settings::{PrivacySettings, StartError};
@@ -68,6 +70,15 @@ pub enum PrivacyAlert {
     NotRunning {
         class: &'static str,
     },
+    /// Nobody can fetch it yet. It is tried again.
+    ExportFailed(Uuid),
+    /// A request must be answered within 7 days, or is late.
+    RequestDue(Uuid),
+    /// A JSON column holds a key that the register does not list. An export left it out.
+    JsonUnlisted {
+        table: &'static str,
+        column: &'static str,
+    },
     /// It has failed 5 times or more, and is tried again.
     FileNotDeleted {
         store: String,
@@ -97,12 +108,26 @@ pub enum LogProblem {
     Gone,
 }
 
+/// Who did something. A person's own ID is never kept in the audit table.
+#[derive(Clone, Copy)]
+pub(crate) enum By {
+    Staff(Uuid),
+    Person,
+    App,
+}
+
+impl From<Uuid> for By {
+    fn from(staff: Uuid) -> Self {
+        Self::Staff(staff)
+    }
+}
+
 /// Where alerts go. It must reach a person.
 pub trait AlertSink: Send + Sync {
     fn raise(&self, alert: PrivacyAlert);
 }
 
-/// Holds, timed deletion and files, for one app. Cheap to clone.
+/// Holds, timed deletion, files, requests and exports, for one app. Cheap to clone.
 #[derive(Clone)]
 pub struct Privacy(Arc<Inner>);
 
@@ -191,6 +216,10 @@ impl Privacy {
         &self.0.settings
     }
 
+    pub(crate) fn exports(&self) -> &dyn BlobAdapter {
+        self.settings().stores[EXPORTS].as_ref()
+    }
+
     pub(crate) fn alert(&self, alert: PrivacyAlert) {
         let mut raised = self.0.raised.lock().expect("no code panics with it held");
         raised.retain(|(_, at)| at.elapsed() < ALERT_AGAIN);
@@ -214,13 +243,24 @@ impl Privacy {
     pub(crate) async fn audit(
         &self,
         conn: &mut PgConnection,
-        by: Uuid,
+        by: impl Into<By>,
         action: &str,
         about: (&str, Uuid),
-        details: Value,
+        mut details: Value,
     ) -> PrivacyResult<()> {
+        let staff = match by.into() {
+            By::Staff(staff) => Some(staff),
+            By::Person => {
+                details["by"] = "person".into();
+                None
+            }
+            By::App => {
+                details["by"] = "app".into();
+                None
+            }
+        };
         let action = AuditAction::Custom(format!("privacy.{action}"));
-        let entry = AuditEntry::new(Some(by), action, about.0, about.1).with_details(details);
+        let entry = AuditEntry::new(staff, action, about.0, about.1).with_details(details);
         append_audit_log_to_table(conn, &self.settings().audit, entry).await?;
         Ok(())
     }
@@ -284,6 +324,9 @@ impl Privacy {
     /// Put back every hold the outside log has and this database lacks, then open the
     /// door. Raise the restore number in settings first. Safe to repeat.
     ///
+    /// It closes each export whose identity was checked, as `restored`, and drops every
+    /// export file, because either may have been withdrawn since. People ask again.
+    ///
     /// Returns the holds it put back. One that had ended since the backup is live
     /// again until someone ends it.
     ///
@@ -312,6 +355,7 @@ impl Privacy {
             return Err(PrivacyError::LogEntryBad);
         }
         let mut tx = self.pool().begin().await?;
+        let exports = self.forget_exports(&mut tx).await?;
         lock_named(&mut tx, &[HOLD_LOCK], LockSide::Alone).await?;
         let holds: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO privacy.hold (id, class, tables, scope, person_id, reason, case_ref,
@@ -325,8 +369,8 @@ impl Privacy {
         .bind(found.missing)
         .fetch_all(&mut *tx)
         .await?;
-        self.open_door(&mut tx, by, "restored", json!({ "holds": &holds }))
-            .await?;
+        let details = json!({ "holds": &holds, "exports_closed": exports });
+        self.open_door(&mut tx, by, "restored", details).await?;
         tx.commit().await?;
         self.remember_door(None);
         Ok(holds)
@@ -359,7 +403,7 @@ impl Privacy {
 
     /// Open the door although the outside log cannot be read, because it is lost. Any
     /// hold placed since the backup is forgotten. Nothing is deleted until a log can be
-    /// read again.
+    /// read again. Exports go as in [`restore`](Self::restore).
     ///
     /// # Errors
     ///
@@ -369,13 +413,10 @@ impl Privacy {
             return Err(PrivacyError::ReasonMissing);
         }
         let mut tx = self.pool().begin().await?;
-        self.open_door(
-            &mut tx,
-            by,
-            "opened_without_log",
-            json!({ "reason": reason }),
-        )
-        .await?;
+        let exports = self.forget_exports(&mut tx).await?;
+        let details = json!({ "reason": reason, "exports_closed": exports });
+        self.open_door(&mut tx, by, "opened_without_log", details)
+            .await?;
         sqlx::query("UPDATE privacy.restore_mark SET log_read_at = NULL")
             .execute(&mut *tx)
             .await?;

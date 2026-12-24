@@ -1,12 +1,14 @@
 //! An invented app, Acme, with answers that can be held, their marks, and files.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use underlay_db::audit::AuditTable;
 use underlay_storage::blob::{
     BlobAdapter, BlobError, BlobResult, DownloadRequest, ObjectInfo, SignedUrl, StoredObject,
@@ -17,9 +19,9 @@ use uuid::Uuid;
 
 use super::{database, decided, run, PRIVACY_SQL};
 use crate::{
-    parts, AlertSink, CanHold, Class, Kind, LeadsTo, Limit, NewHold, OutsideLog, Period,
-    PlacedHold, Privacy, PrivacyAlert, PrivacyResult, PrivacySettings, Register, RestoreNumber,
-    StartError, Table, Tables,
+    parts, AlertSink, CanHold, Class, ExportSettings, Kind, LeadsTo, Limit, NewHold, OutsideLog,
+    Period, PlacedHold, Privacy, PrivacyAlert, PrivacyResult, PrivacySettings, ReadyExport,
+    Register, RestoreNumber, StartError, Table, Tables, TellReady, EXPORTS,
 };
 
 pub(super) const AUDIT: &str = "CREATE SCHEMA acme;
@@ -158,8 +160,15 @@ impl BlobAdapter for Store {
     fn public_url(&self, _: &str) -> String {
         unreachable!()
     }
-    async fn signed_download_url(&self, _: DownloadRequest) -> BlobResult<SignedUrl> {
-        unreachable!()
+    async fn signed_download_url(&self, request: DownloadRequest) -> BlobResult<SignedUrl> {
+        let life = chrono::Duration::from_std(request.expires_in).unwrap();
+        self.call(|_| {
+            Ok(SignedUrl {
+                url: request.key.to_string(),
+                expires_at: chrono::Utc::now() + life,
+            })
+        })
+        .await
     }
     async fn head(&self, _: &str) -> BlobResult<ObjectInfo> {
         unreachable!()
@@ -207,6 +216,24 @@ impl BlobAdapter for Store {
         .await
     }
 
+    async fn put_file_create_only(
+        &self,
+        key: &str,
+        mut file: File,
+        kind: &str,
+    ) -> BlobResult<StoredObject> {
+        let mut bytes = Vec::new();
+        file.rewind()?;
+        file.read_to_end(&mut bytes)?;
+        self.put_bytes_create_only(key, &bytes, kind).await
+    }
+
+    async fn get_to_file(&self, key: &str, mut to: File) -> BlobResult<u64> {
+        let bytes = self.get_bytes_bounded(key, u64::MAX).await?;
+        to.write_all(&bytes)?;
+        Ok(bytes.len() as u64)
+    }
+
     async fn list_keys(&self, prefix: &str) -> BlobResult<Vec<String>> {
         self.call(|files| {
             let names = files.keys().filter(|key| key.starts_with(prefix));
@@ -232,10 +259,34 @@ impl AlertSink for Alerts {
     }
 }
 
+/// Everyone who was told that an export is ready.
+#[derive(Default)]
+pub(super) struct Told {
+    pub(super) all: Mutex<Vec<ReadyExport>>,
+    pub(super) fails: Mutex<bool>,
+}
+
+#[async_trait]
+impl TellReady for Told {
+    async fn export_ready(
+        &self,
+        _: &mut PgConnection,
+        export: ReadyExport,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if *self.fails.lock().unwrap() {
+            return Err("no mail today".into());
+        }
+        self.all.lock().unwrap().push(export);
+        Ok(())
+    }
+}
+
 pub(super) struct Bench {
     pub(super) db: TestDatabase,
     pub(super) log: Arc<Store>,
     pub(super) files: Arc<Store>,
+    pub(super) exports: Arc<Store>,
+    pub(super) told: Arc<Told>,
     pub(super) alerts: Arc<Alerts>,
     pub(super) privacy: Privacy,
 }
@@ -251,9 +302,9 @@ impl Bench {
         let mut all = vec![AUDIT, PRIVACY_SQL];
         all.extend(sql);
         let db = database(&all).await;
-        let (log, files) = (Store::new(), Store::new());
-        let alerts = Arc::new(Alerts::default());
-        let settings = settings(&log, &files, 0);
+        let (log, files, exports) = (Store::new(), Store::new(), Store::new());
+        let (alerts, told) = (Arc::new(Alerts::default()), Arc::new(Told::default()));
+        let settings = settings([&log, &files, &exports], &told, 0);
         let privacy = Privacy::start(db.pool().clone(), register, settings, alerts.clone())
             .await
             .unwrap();
@@ -261,6 +312,8 @@ impl Bench {
             db,
             log,
             files,
+            exports,
+            told,
             alerts,
             privacy,
         };
@@ -269,7 +322,7 @@ impl Bench {
     }
 
     pub(super) fn settings(&self, number: i32) -> PrivacySettings {
-        settings(&self.log, &self.files, number)
+        settings([&self.log, &self.files, &self.exports], &self.told, number)
     }
 
     /// The app is started again, with other settings or another register.
@@ -362,15 +415,25 @@ pub(super) fn new_hold(class: &str, person: Option<Uuid>) -> NewHold {
     }
 }
 
-fn settings(log: &Arc<Store>, files: &Arc<Store>, number: i32) -> PrivacySettings {
+fn settings(stores: [&Arc<Store>; 3], told: &Arc<Told>, number: i32) -> PrivacySettings {
+    let [log, files, exports] = stores.map(Arc::clone);
     PrivacySettings {
         restore: RestoreNumber::new(number).unwrap(),
         audit: AuditTable::parse("acme.audit_log").unwrap(),
-        log: OutsideLog::new(log.clone(), &[SECRET]).unwrap(),
+        log: OutsideLog::new(log, &[SECRET]).unwrap(),
         oldest_backup_days: 30,
         settling: Duration::from_secs(3600),
-        stores: BTreeMap::from([("files", files.clone() as Arc<dyn BlobAdapter>)]),
+        stores: BTreeMap::from([
+            ("files", files as Arc<dyn BlobAdapter>),
+            (EXPORTS, exports as Arc<dyn BlobAdapter>),
+        ]),
         deleted_elsewhere: Vec::new(),
         own_code: BTreeMap::new(),
+        exports: ExportSettings {
+            reply_within_days: 30,
+            how_to_ask: "Write to help@acme.example".into(),
+            copies_elsewhere: "Our bank has <your> name".into(),
+            ready: told.clone(),
+        },
     }
 }

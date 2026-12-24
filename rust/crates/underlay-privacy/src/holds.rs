@@ -320,11 +320,29 @@ impl Privacy {
     }
 }
 
+pub(crate) async fn has_accounts(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT to_regclass('auth.users') IS NOT NULL")
+        .fetch_one(conn)
+        .await
+}
+
+/// Lock an account, and say if it is still open. Nothing else may be locked yet.
+pub(crate) async fn lock_live_account(
+    conn: &mut PgConnection,
+    person: Uuid,
+) -> Result<bool, sqlx::Error> {
+    if !has_accounts(conn).await? {
+        return Ok(false);
+    }
+    let live = sqlx::query_scalar(
+        "SELECT status <> 'deleted' FROM auth.users WHERE id = $1 FOR NO KEY UPDATE",
+    );
+    let live: Option<bool> = live.bind(person).fetch_optional(conn).await?;
+    Ok(live == Some(true))
+}
+
 async fn has_live_account(conn: &mut PgConnection, person: Uuid) -> Result<bool, sqlx::Error> {
-    let exists: bool = sqlx::query_scalar("SELECT to_regclass('auth.users') IS NOT NULL")
-        .fetch_one(&mut *conn)
-        .await?;
-    if !exists {
+    if !has_accounts(conn).await? {
         return Ok(false);
     }
     sqlx::query_scalar(

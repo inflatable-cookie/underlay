@@ -179,7 +179,7 @@ impl Privacy {
 
     /// A new hold waits for these transactions, so none waits long for a locked row, or
     /// spends seconds on compiling a query for a few rows.
-    async fn begin_quick(&self) -> PrivacyResult<Transaction<'static, Postgres>> {
+    pub(crate) async fn begin_quick(&self) -> PrivacyResult<Transaction<'static, Postgres>> {
         let mut tx = self.pool().begin().await?;
         sqlx::raw_sql("SET LOCAL lock_timeout = '5s'; SET LOCAL jit = off")
             .execute(&mut *tx)

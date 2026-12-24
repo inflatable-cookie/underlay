@@ -127,6 +127,10 @@ async fn it_does_not_start_without_the_migrations_or_with_a_bad_setting() {
         |s| s.deleted_elsewhere = vec!["acme.unknown"],
         // It has no period, so no schedule would ever delete it.
         |s| s.deleted_elsewhere = vec!["answers"],
+        // A month is all the law gives.
+        |s| s.exports.reply_within_days = 31,
+        |s| s.exports.reply_within_days = 0,
+        |s| drop(s.stores.remove(crate::EXPORTS)),
     ] {
         let error = starts(change).await.unwrap_err();
         assert!(matches!(error, StartError::Settings(_)), "{error}");

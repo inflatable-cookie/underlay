@@ -22,22 +22,27 @@ aes-gcm = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true }
+futures-util = { workspace = true }
 rand = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true }
+tempfile = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
+underlay-auth = { path = "../underlay-auth", features = ["accounts"] }
 underlay-db = { path = "../underlay-db", features = ["audit"] }
-underlay-jobs = { path = "../underlay-jobs" }
+underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
 underlay-storage = { path = "../underlay-storage", features = ["blob"] }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+zip = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tower = { workspace = true, features = ["util"] }
-underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
+underlay-core = { workspace = true }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

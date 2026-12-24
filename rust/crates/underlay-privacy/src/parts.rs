@@ -876,6 +876,7 @@ pub fn privacy(proof: Period) -> Tables {
     }
 }
 
-/// Step 3 builds exports, so until then nothing needs this store.
-pub(crate) const EXPORTS: &str = "privacy-exports";
+/// The store for exports. Make it private, keep it out of backups, and let it delete what is
+/// 30 days old by itself: after a restore, nothing here remembers a newer file.
+pub const EXPORTS: &str = "privacy-exports";
 const EXPORT_FILE: Kind = Kind::File { store: EXPORTS };

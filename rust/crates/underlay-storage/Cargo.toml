@@ -26,6 +26,8 @@ s3 = [
   "dep:tokio",
   "dep:tracing",
   "dep:underlay-core",
+  "tokio/fs",
+  "tokio/io-util",
   "tokio/sync",
   "underlay-core/aws",
 ]
