@@ -17,7 +17,7 @@ use underlay_http::AuthCookieConfig;
 
 use super::code_tests::*;
 use super::email_entry_tests::*;
-use super::google_script::{elsewhere, gmail, Google};
+use super::google_support::{elsewhere, workspace, Google, REDIRECT};
 use super::http::*;
 use super::http_client::*;
 use super::passkey_tests::{keyed, Device};
@@ -49,7 +49,7 @@ impl SignedInFields for Acme {
 
 /// Every flow with a mailbox, a key, passkeys and Google.
 async fn shop(world: &World) -> (Accounts<Acme>, Mailbox, Google, Router) {
-    let google = Google::new().await;
+    let google = Google::start(REDIRECT).await;
     let (accounts, mail) = keyed(world.accounts.clone());
     let accounts = google.serves(accounts);
     let router = from(every().with_state(web(&accounts)), HERE);
@@ -249,7 +249,7 @@ async fn body_mode_is_not_for_pages() {
         &google,
         &start,
         start["cookie"].as_str().unwrap(),
-        &gmail("g-1", ROBIN),
+        &workspace("g-1", ROBIN),
     );
     let mut page = Client::browser(router);
     let no = page.post("/google/finish", back.clone()).await;
@@ -267,12 +267,14 @@ async fn body_mode_is_not_for_pages() {
 }
 
 /// The person agrees at Google. What the page then sends, with the cookie's value beside it.
-fn agree(google: &Google, start: &Value, cookie: &str, who: &Value) -> Value {
-    let start = GoogleStart {
-        authorization_url: start["authorization_url"].as_str().unwrap().to_string(),
-        cookie: SecretCode::new(cookie.to_string()),
-    };
-    let back = google.agree(&start, who);
+fn agree(
+    google: &Google,
+    start: &Value,
+    cookie: &str,
+    who: &crate::testing::GooglePerson,
+) -> Value {
+    let authorization_url = start["authorization_url"].as_str().unwrap();
+    let back = google.agree(authorization_url, who);
     json!({ "state": back.state, "code": back.code, "cookie": cookie, "answers": {} })
 }
 
@@ -591,7 +593,7 @@ async fn google_and_its_cookie() {
     let world = World::new().await;
     let (accounts, mail, google, router) = shop(&world).await;
     let mut browser = Client::browser(router.clone());
-    let robin = gmail("g-1", ROBIN);
+    let robin = workspace("g-1", ROBIN);
 
     let start = browser.send("POST", "/google", None).await;
     let value = browser.cookie("__Host-google_sign_in").unwrap().to_string();
@@ -672,7 +674,7 @@ async fn google_and_its_cookie() {
 async fn google_cookie_modes_shared_and_planted() {
     let world = World::new().await;
     let (accounts, _, google, router) = shop(&world).await;
-    let robin = gmail("g-1", ROBIN);
+    let robin = workspace("g-1", ROBIN);
 
     // Over plain HTTP the plain name stays, on the refresh cookie's path.
     let plain = from(
@@ -710,7 +712,7 @@ async fn google_cookie_modes_shared_and_planted() {
     let mut victim = Client::browser(router.clone());
     let start = victim.post("/google", json!({})).await.ok();
     let real = victim.cookie("__Host-google_sign_in").unwrap().to_string();
-    let pat = gmail("g-4", "pat@acme.example");
+    let pat = workspace("g-4", "pat@acme.example");
     let back = agree(&google, &start, &real, &pat);
     let mut thief = Client::browser(router.clone());
     thief
@@ -1131,7 +1133,7 @@ async fn nothing_secret_is_logged() {
     let recovery = on["recovery_codes"].as_array().unwrap().iter();
     secrets.extend(recovery.map(|code| code.as_str().unwrap().to_string()));
     let start = browser.post("/google", json!({})).await.ok();
-    let back = agree(&google, &start, "", &gmail("g-9", "zed@acme.example"));
+    let back = agree(&google, &start, "", &workspace("g-9", "zed@acme.example"));
     secrets.push(back["state"].as_str().unwrap().to_string());
     secrets.push(back["code"].as_str().unwrap().to_string());
     // Bodies that cannot be read, with a secret where something else belongs.

@@ -10,7 +10,7 @@ use underlay_core::Uuid;
 use super::address_change_tests::updated_at;
 use super::code_tests::*;
 use super::email_entry_tests::*;
-use super::google_script::*;
+use super::google_support::*;
 use super::google_tests::link;
 use super::password_change_tests::*;
 use super::password_tests::*;
@@ -42,7 +42,7 @@ async fn a_link_takes_the_browser_and_the_session_that_started_it() {
     let who = elsewhere("robin", "home@mail.example");
     let begin = async || {
         let start = accounts.add_google_start(robin.id, mine, None, None).await;
-        google.agree(&start.unwrap(), &who)
+        google.agree_start(&start.unwrap(), &who)
     };
     let end = async |account, session, back: &Back| {
         let result = accounts
@@ -88,7 +88,7 @@ async fn a_link_takes_the_browser_and_the_session_that_started_it() {
     let again = accounts.add_google_start(robin.id, mine, None, None).await;
     assert_eq!(code(&again), TAKEN);
     let start = accounts.add_google_start(sam.id, sams, None, None).await;
-    let back = google.agree(&start.unwrap(), &who);
+    let back = google.agree_start(&start.unwrap(), &who);
     assert_eq!(end(sam.id, sams, &back).await, TAKEN);
     assert_eq!(
         count(pool, "auth.credential WHERE type = 'oauth_google'").await,
@@ -97,11 +97,11 @@ async fn a_link_takes_the_browser_and_the_session_that_started_it() {
 
     // Google says no, and the session ends while Google is asked.
     let start = accounts.add_google_start(sam.id, sams, None, None).await;
-    let mut back = google.agree(&start.unwrap(), &elsewhere("sam", "sam@mail.example"));
+    let mut back = google.agree_start(&start.unwrap(), &elsewhere("sam", "sam@mail.example"));
     back.error = Some("access_denied".into());
     assert_eq!(end(sam.id, sams, &back).await, "auth.oauth_access_denied");
     let start = accounts.add_google_start(sam.id, sams, None, None).await;
-    let back = google.agree(&start.unwrap(), &elsewhere("sam", "sam@mail.example"));
+    let back = google.agree_start(&start.unwrap(), &elsewhere("sam", "sam@mail.example"));
     google.hold("/userinfo");
     let (ended, ()) = tokio::join!(end(sam.id, sams, &back), async {
         google.asked_for("/userinfo").await;
@@ -152,7 +152,7 @@ async fn linking_needs_a_verified_address_and_a_fresh_sign_in_or_proof() {
 
     // A second factor is added before it finishes. A password no longer counts.
     let phone = Phone::add(&world, robin.id).await;
-    let back = google.agree(&started, &gmail("robin", ROBIN));
+    let back = google.agree_start(&started, &workspace("robin", ROBIN));
     let end = async |back: &Back| {
         let result = accounts
             .add_google_finish(me(), robin.id, session, &back.callback())
@@ -170,7 +170,7 @@ async fn linking_needs_a_verified_address_and_a_fresh_sign_in_or_proof() {
         .unwrap();
     let started = start(None).await.unwrap();
     assert_eq!(
-        end(&google.agree(&started, &gmail("robin", ROBIN))).await,
+        end(&google.agree_start(&started, &workspace("robin", ROBIN))).await,
         "ok"
     );
 
@@ -179,7 +179,7 @@ async fn linking_needs_a_verified_address_and_a_fresh_sign_in_or_proof() {
     let session = world.sign_in(&sam).await.session;
     let started = accounts.add_google_start(sam.id, session, None, None).await;
     Phone::add(&world, sam.id).await;
-    let back = google.agree(&started.unwrap(), &gmail("sam", "sam@acme.example"));
+    let back = google.agree_start(&started.unwrap(), &workspace("sam", "sam@acme.example"));
     let ended = accounts
         .add_google_finish(me(), sam.id, session, &back.callback())
         .await;
@@ -199,8 +199,8 @@ async fn a_change_to_the_account_stops_a_link_that_was_started() {
             let who = member(&world, &name, &["learner"]).await;
             let session = world.sign_in(&who).await.session;
             let started = accounts.add_google_start(who.id, session, None, None).await;
-            let person = gmail(&name, "home@acme.example");
-            let back = google.agree(&started.unwrap(), &person);
+            let person = workspace(&name, "home@acme.example");
+            let back = google.agree_start(&started.unwrap(), &person);
             let change_it = async || {
                 let mut tx = pool.begin().await.unwrap();
                 make(&accounts, &mut tx, who.id, change).await;
@@ -232,7 +232,7 @@ async fn a_change_to_the_account_stops_a_link_that_was_started() {
         let who = member(&world, name, &["learner"]).await;
         let session = world.sign_in(&who).await.session;
         let started = accounts.add_google_start(who.id, session, None, None).await;
-        let back = google.agree(&started.unwrap(), &gmail("shared", "home@acme.example"));
+        let back = google.agree_start(&started.unwrap(), &workspace("shared", "home@acme.example"));
         finishes.push((who.id, session, back));
     }
     let held = hold(pool, "acme_audit").await;
@@ -261,7 +261,7 @@ async fn removing_the_link_leaves_a_way_in_and_tells_the_person() {
     let pool = world.pool();
     let (accounts, mail, google) = with_google(&world).await;
     let robin = member(&world, "robin", &["googler"]).await;
-    let person = gmail("robin", ROBIN);
+    let person = workspace("robin", ROBIN);
     let mine = done(google.sign_in(&accounts, &person).await).session;
     let to_remove = action(robin.id, mine, REMOVE);
     let remove = async |proof| accounts.remove_google(me(), robin.id, mine, proof).await;

@@ -1473,6 +1473,14 @@ up), and the product's creation refusals.
 | One Google account on two accounts | Google ID is unique across the product |
 | Swapping the linked Google account | On a verified address, an existing link must match the Google ID |
 
+**Testing with a scripted Google.** Enable `underlay-auth`'s `testing` feature in tests and use
+`underlay_auth::testing::ScriptedGoogle`. It listens on a loopback port, checks the client,
+secret, redirect, PKCE verifier and one-use codes, and gives a `GoogleOAuthService` through
+`service` to pass to `with_google`. It builds Gmail, Workspace and verified-but-unhosted
+people, agrees or denies from a start's authorization URL, and can make the token or profile
+call fail. It is for tests only: it holds no real account and calls nothing at Google, and no
+production build has a setting for another endpoint.
+
 ### Flow: recovery
 
 States: `locked out` → `proved another way` or `identity checked by support` →

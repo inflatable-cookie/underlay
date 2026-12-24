@@ -20,7 +20,7 @@ use underlay_http::{cors_layer, CorsConfig};
 
 use super::code_tests::Mailbox;
 use super::email_entry_tests::{whole, Phone};
-use super::google_script::{elsewhere, gmail, Google};
+use super::google_support::{elsewhere, workspace, Google};
 use super::http_client::{every, web};
 use super::password_tests::{member, PASSWORD};
 use super::postgres_tests::exec;
@@ -79,14 +79,10 @@ async fn shows(Json(ask): Json<Value>) -> Json<Value> {
 async fn agree((State(stage), Json(ask)): Act) -> Json<Value> {
     let (id, address) = (text(&ask, "id"), text(&ask, "address"));
     let who = match ask["hosted"].as_bool() {
-        Some(true) => gmail(id, address),
+        Some(true) => workspace(id, address),
         _ => elsewhere(id, address),
     };
-    let start = GoogleStart {
-        authorization_url: text(&ask, "url").to_string(),
-        cookie: SecretCode::new(String::new()),
-    };
-    let back = stage.google.agree(&start, &who);
+    let back = stage.google.agree(text(&ask, "url"), &who);
     let mut to = url::Url::parse(&stage.google.redirect).unwrap();
     to.query_pairs_mut()
         .append_pair("state", &back.state)
@@ -136,7 +132,7 @@ async fn serve() {
     let (site, api_url) = (origin(&page), origin(&api));
 
     let world = World::new().await;
-    let google = Google::sending_back_to(&format!("{site}/google")).await;
+    let google = Google::start(&format!("{site}/google")).await;
     let (accounts, mail) = whole(world.accounts.clone());
     let passkeys = WebAuthnConfig::new("localhost", &site, "Acme");
     let accounts = google
