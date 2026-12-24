@@ -601,8 +601,9 @@ A stale `If-Match` gets the product's usual 412.
 - An address is saved without spaces around it. One with a space inside is refused, and so is a
   domain that is not ASCII: write it in its `xn--` form. An account that spells the domain the
   other way still counts as using the address. A row that does is found too, in capitals, in
-  any other spelling of the same domain, or with spaces around the address. In the name before the `@` only `A` to `Z` are folded, as
-  in [contract 061](061-message-delivery-and-consent.md): other letters may be another mailbox.
+  any other spelling of the same domain, or with spaces, invisible marks or a last full stop
+  around the address. In the name before the `@` only `A` to `Z` are folded, as in
+  [contract 061](061-message-delivery-and-consent.md): other letters may be another mailbox.
 - An address counts as theirs only if they proved it. Others that
   [`subject_addresses`](061-message-delivery-and-consent.md#whose-rows) finds are shown to
   staff, because one may be a typing mistake that belongs to a stranger. Counting as theirs

@@ -16,6 +16,7 @@ use crate::holds::has_accounts;
 use crate::requests::{status, tidy, KnownAs, KnownAsKind, RequestState, RequestStatus};
 use crate::rows::Rows;
 use crate::start::{By, PrivacyAlert};
+use crate::whose::canonical;
 use crate::Privacy;
 
 /// How the account's own address is marked in `known_as`.
@@ -218,8 +219,9 @@ impl Privacy {
             }
         }
         let own = deletion.email.iter().cloned();
-        let known: Vec<String> = own.chain(deletion.proved_addresses()).collect();
-        other_addresses.retain(|one| !known.iter().any(|own| own.eq_ignore_ascii_case(one)));
+        let known = own.chain(deletion.proved_addresses());
+        let known: Vec<String> = known.map(|own| canonical(&own)).collect();
+        other_addresses.retain(|one| !known.contains(&canonical(one)));
         let look_in = { self.register().entries().iter() }
             .flat_map(|entry| {
                 let texts = entry

@@ -317,9 +317,14 @@ async fn an_account_that_spells_the_domain_another_way_still_uses_the_address() 
     office.join(ANN, "ann").await;
     let own = format!("UPDATE auth.users SET email = 'ann@ex\u{e4}mple.com' WHERE id = '{ANN}'");
     office.bench().run(own).await;
+    let sent = "UPDATE delivery.attempt SET address = 'OLD@ex\u{e4}mple.com'";
+    office.bench().run(sent).await;
     let window = Some(("2025-01-01", "2025-06-01"));
     let old = proved("Old@xn--exmple-cua.com", window);
     let request = office.ask(Some(ANN), vec![old]).await;
+    // The one she proved is not shown as someone else's.
+    let plan = office.privacy().plan(request, BY).await.unwrap();
+    assert_eq!(plan.other_addresses, ["ann@example.com"]);
     office.approve(request).await.unwrap();
     office.pass(request, WAIT).await;
     office

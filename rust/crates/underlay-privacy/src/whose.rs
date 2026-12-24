@@ -31,13 +31,18 @@ impl Whom {
     }
 }
 
-/// An address without spaces around it, with `A`-`Z` in lower case and its domain in ASCII form, as contract 061 compares
-/// them. So two spellings of one domain are equal.
+/// An address as contract 061 compares them: `A`-`Z` in lower case and the domain in ASCII
+/// form. Spaces, invisible marks and a last full stop, which can come with a pasted one, are
+/// left out. So all spellings of one address are equal.
 pub(crate) fn canonical(address: &str) -> String {
-    let address = address.trim();
+    let odd = |c: char| {
+        c.is_whitespace() || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}')
+    };
+    let address = address.trim_matches(odd);
     let encoded = address.rsplit_once('@').and_then(|(name, domain)| {
-        let domain = idna::domain_to_ascii(domain).ok()?;
-        Some(format!("{}@{domain}", name.to_ascii_lowercase()))
+        let domain = idna::domain_to_ascii(domain.trim_matches(odd)).ok()?;
+        let name = name.trim_matches(odd).to_ascii_lowercase();
+        Some(format!("{name}@{}", domain.trim_end_matches('.')))
     });
     encoded.unwrap_or_else(|| address.to_ascii_lowercase())
 }
@@ -118,8 +123,8 @@ impl Whose<'_> {
         })
     }
 
-    /// The SQL that reads each address with one of the names in `$1` that has a space or is not
-    /// ASCII, from every table by which a row of these may lead to a person.
+    /// The SQL that reads each address that Postgres may not compare rightly and that has one of
+    /// the names in `$1` somewhere, from every table by which a row of these may lead to a person.
     fn spellings(&self, tables: &[&Table]) -> BTreeSet<String> {
         let mut waiting = tables.to_vec();
         let mut seen = BTreeSet::new();
@@ -133,9 +138,11 @@ impl Whose<'_> {
                         _ => (format!("{column}::text"), String::new()),
                     };
                     all.insert(format!(
-                        r#"SELECT DISTINCT value FROM (SELECT {value} AS value FROM {} t {list}) AS it
-                           WHERE value ~ '[^\x21-\x7E]'
-                               AND lower(regexp_replace(split_part(value, '@', 1), '^\s+', '') COLLATE "C") = ANY ($1)"#,
+                        r#"SELECT DISTINCT value
+                           FROM (SELECT ({value}) COLLATE "C" AS value FROM {} t {list}) AS it
+                           WHERE value ~ '[^\x21-\x7E]|\.$'
+                               AND EXISTS (SELECT FROM unnest($1::text[]) AS name
+                                   WHERE strpos(lower(value), name) > 0)"#,
                         quote(table.name),
                     ));
                 }

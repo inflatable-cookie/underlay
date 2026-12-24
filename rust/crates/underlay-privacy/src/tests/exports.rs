@@ -398,8 +398,9 @@ async fn an_address_finds_only_rows_from_the_time_staff_confirmed() {
 }
 
 /// All are `ann@xn--exmple-cua.com`. The fourth has an accent of its own, and the fifth wide
-/// letters and a wide full stop. The last two have spaces around them.
-pub(super) const SPELLINGS: [&str; 8] = [
+/// letters and a wide full stop. The last ones have what may be
+/// pasted with an address: spaces, a mark that nobody sees and a full stop.
+pub(super) const SPELLINGS: [&str; 12] = [
     "ann@xn--exmple-cua.com",
     "Ann@exämple.com",
     "Ann@exÄmple.com",
@@ -408,6 +409,10 @@ pub(super) const SPELLINGS: [&str; 8] = [
     "ANN@XN--EXMPLE-CUA.COM",
     " Ann@xn--exmple-cua.com ",
     "\tann@exÄmple.com\n",
+    "\u{a0}ann@xn--exmple-cua.com",
+    "\u{feff}ann @ exÄmple.com",
+    "ann@exÄmple.com.",
+    "ann@xn--exmple-cua.com.",
 ];
 
 #[tokio::test]
@@ -428,6 +433,11 @@ async fn an_address_finds_every_spelling_of_its_domain() {
         rows.join(", ")
     );
     bench.run(sql).await;
+    // Postgres refuses to search text in such a column as it is.
+    let any_case = "CREATE COLLATION acme.any_case
+             (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+         ALTER TABLE acme.note ALTER address TYPE TEXT COLLATE acme.any_case;";
+    bench.run(any_case).await;
     let window = Some(("2025-02-01", "2025-03-01"));
     let known = vec![proved("ann@xn--exmple-cua.com", window)];
     let files = written(&bench, subject(None, known)).await;
