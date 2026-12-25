@@ -9,7 +9,7 @@ edition = "2021"
 license = "MIT"
 
 [workspace.metadata.underlay.contracts]
-wire = { epoch = 1, revision = 0 }
+wire = { epoch = 1, revision = 1 }
 config = { epoch = 3, revision = 1 }
 
 [workspace.dependencies]

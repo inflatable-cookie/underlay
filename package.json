@@ -138,6 +138,10 @@
 			"types": "./ts/src/styles/index.ts",
 			"default": "./ts/src/styles/index.ts"
 		},
+		"./client/transport": {
+			"types": "./ts/src/client/transport.ts",
+			"default": "./ts/src/client/transport.ts"
+		},
 		"./client/http": {
 			"types": "./ts/src/client/http.ts",
 			"default": "./ts/src/client/http.ts"

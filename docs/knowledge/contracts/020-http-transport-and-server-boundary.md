@@ -272,6 +272,15 @@ Rules:
   parsed body only
 - `204` and `304` may return `null` bodies
 
+The instance-scoped `client/transport` composes the HTTP client with operation
+metadata. Anonymous operations and calls with omitted credentials send no cookies,
+bearer token, or CSRF token. Mutations can use a supplied cached, fresh, or
+cookie CSRF provider; cached tokens are invalidated on 401 and retried once on
+an invalid-CSRF response. GET requests do not fetch CSRF tokens. Rate-limit
+responses surface immediately by default, with parsed retry delay and request ID;
+explicit bounded retries apply only to GET requests. The transport has no
+framework dependency and must be instantiated per request when used in SSR.
+
 The Rust `underlay_core::client` contract is narrower:
 
 - shared `reqwest::Client` setup
@@ -296,7 +305,8 @@ It is a convenience seam, not a domain client framework.
 
 Underlay owns a light reusable HTTP hardening boundary:
 
-- `CorsConfig` and `cors_layer()` for origin/header/method/credential policy
+- `CorsConfig` and `cors_layer()` for origin/header/method/credential policy;
+  the default exposed headers include `retry-after`
 - `MicroCache` and `SingleFlight` for hot read-path suppression
 - weak ETag helpers and matchers
 - shared cache-control constants for admin revalidation and no-store behavior

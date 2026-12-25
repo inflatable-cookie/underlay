@@ -79,10 +79,20 @@ async function readUntypedBody(res: Response): Promise<unknown> {
 	return null;
 }
 
-/** `Retry-After` in seconds. The date form is not read. */
-function retryAfterSeconds(res: Response): number | undefined {
-	const raw = res.headers?.get?.("retry-after") ?? "";
-	return /^\d+$/.test(raw) ? Number(raw) : undefined;
+function retryAfterSeconds(
+	res: Response,
+	envelope?: { error: { retry_after_secs?: unknown } },
+): number | undefined {
+	const raw = res.headers?.get?.("retry-after")?.trim();
+	if (raw && /^\d+$/.test(raw)) return Number(raw);
+	if (raw) {
+		const date = Date.parse(raw);
+		if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+	}
+	const fallback = envelope?.error.retry_after_secs;
+	return typeof fallback === "number" && Number.isFinite(fallback) && fallback >= 0
+		? fallback
+		: undefined;
 }
 
 function requestAborted(): UnderlayHttpError {
@@ -254,6 +264,7 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 				const isAccepted = res.ok || acceptedStatuses.has(res.status);
 
 				if (!isAccepted) {
+					if (res.status === 401) options.onUnauthorized?.();
 					let parsed: unknown;
 					if (hasJson || mediaType === null) {
 						try {
@@ -279,7 +290,13 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
 					if (canRetry) {
 						retryStatus = res.status;
 					} else {
-						throw new UnderlayHttpError(res.status, message, envelope, retryAfterSeconds(res));
+						throw new UnderlayHttpError(
+							res.status,
+							message,
+							envelope,
+							retryAfterSeconds(res, envelope),
+							res.headers?.get?.("x-request-id") ?? undefined,
+						);
 					}
 				} else {
 					const responseHeaders = headersToRecord(res.headers);

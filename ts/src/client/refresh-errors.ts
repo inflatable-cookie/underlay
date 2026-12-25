@@ -1,4 +1,5 @@
-import { UnderlayHttpError } from "./errors";
+import { UnderlayHttpError, isCsrfInvalidError } from "./errors";
+export { isCsrfInvalidError } from "./errors";
 
 function errorStatus(error: unknown): number | undefined {
 	if (typeof error === "object" && error !== null && "status" in error) {
@@ -29,11 +30,6 @@ function errorCode(error: unknown): string | undefined {
 export function isRefreshRevokedError(error: unknown): boolean {
 	const status = errorStatus(error);
 	return status === 400 || status === 401 || (status === 403 && !isCsrfInvalidError(error));
-}
-
-/** A CSRF refusal occurs before the refresh token is checked. */
-export function isCsrfInvalidError(error: unknown): boolean {
-	return errorStatus(error) === 403 && errorCode(error) === "auth.csrf.invalid";
 }
 
 /** A refresh endpoint 429, exposed separately so an app can show its notice. */

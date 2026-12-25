@@ -73,6 +73,7 @@ impl Default for CorsConfig {
             exposed_headers: vec![
                 HeaderName::from_static(REQUEST_ID_HEADER),
                 HeaderName::from_static("etag"),
+                HeaderName::from_static("retry-after"),
                 HeaderName::from_static("x-error-code"),
             ],
             allow_credentials: false,
