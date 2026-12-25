@@ -252,7 +252,7 @@ Rules:
   extra `headers`, `requestId` (`X-Request-Id`), `ifMatch`, `ifNoneMatch`,
   `idempotencyKey`, cache override, and extra invalidation tags
 - authenticated calls capture the bound session coordinator and its generation
-  when execution starts. Clearing or replacing that session aborts the call
+  when execution starts. Logout, revocation, or session replacement aborts the call
   with `session_changed` before any CSRF, 401, 429, or transient HTTP retry
   can dispatch. The transport also checks the session after awaiting CSRF
 - the HTTP client and session coordinator from `020` own 401 renewal. The

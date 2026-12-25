@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApiTransport } from "../../src/client/transport";
 import { UnderlayHttpError } from "../../src/client/errors";
-import { createSessionCoordinator } from "../../src/client/session";
+import { createSessionCoordinator, type SessionTokens } from "../../src/client/session";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
 	new Response(JSON.stringify(body), {
@@ -10,6 +10,11 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 	});
 const mutation = { method: "POST", path: "/thing", auth: "required" } as const;
 const get = { method: "GET", path: "/thing", auth: "required" } as const;
+const revokeSession = async (): Promise<SessionTokens> => {
+	throw new UnderlayHttpError(401, "Session revoked", {
+		error: { code: "auth.session_revoked", message: "Session revoked" },
+	});
+};
 
 describe("API transport", () => {
 	it("caches CSRF, retries one invalid token and clears on 401", async () => {
@@ -173,34 +178,76 @@ describe("API transport", () => {
 		await transport.execute(mutation);
 		expect(new Headers(fetch.mock.calls[0][1].headers).get("x-csrf-token")).toBe("csrf-B");
 	});
-	it.each([429, 502, 503, 504])(
-		"aborts a %s retry if the session ends during backoff",
-		async (status) => {
-			vi.useFakeTimers();
-			try {
-				const session = createSessionCoordinator();
-				session.setSession({ accessToken: "A" });
-				const fetch = vi.fn(async () => json(status, {}, { "retry-after": "1" }));
-				const transport = createApiTransport({
-					baseUrl: "https://example.test",
-					fetch,
-					session,
-					rateLimitRetry: { maxRetries: 1, maxRetryAfterSeconds: 1 },
-				});
-				const rejection = expect(transport.execute(get)).rejects.toMatchObject({
-					code: "session_changed",
-				});
-				await vi.advanceTimersByTimeAsync(0);
-				expect(vi.getTimerCount()).toBe(1);
+	it("discards cached CSRF when a separate refresh revokes the session", async () => {
+		const session = createSessionCoordinator({ refresh: revokeSession });
+		session.setSession({ accessToken: "A" });
+		const csrf = vi.fn(() => (session.getAccessToken() ? "csrf-A" : null));
+		const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, {}));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			session,
+			csrf: { mode: "cached-with-retry", getToken: csrf },
+		});
+		const operation = { ...mutation, auth: "optional" } as const;
+		await transport.execute(operation);
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("x-csrf-token")).toBe("csrf-A");
+
+		expect(await session.refresh()).toMatchObject({ status: "revoked" });
+
+		await transport.execute(operation);
+		expect(csrf).toHaveBeenCalledTimes(2);
+		const headers = new Headers(fetch.mock.calls[1][1].headers);
+		expect(headers.has("authorization")).toBe(false);
+		expect(headers.has("x-csrf-token")).toBe(false);
+	});
+	it("reports session_changed when a 401 renewal revokes the session", async () => {
+		const refresh = vi.fn(revokeSession);
+		const session = createSessionCoordinator({ refresh });
+		session.setSession({ accessToken: "A" });
+		const fetch = vi.fn(async () =>
+			json(401, { error: { code: "auth.token_expired", message: "expired" } }),
+		);
+		const transport = createApiTransport({ baseUrl: "https://example.test", fetch, session });
+
+		await expect(transport.execute(mutation)).rejects.toMatchObject({ code: "session_changed" });
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+	it.each([
+		[429, "logout"],
+		[502, "logout"],
+		[503, "logout"],
+		[504, "logout"],
+		[429, "revocation"],
+		[503, "revocation"],
+	])("aborts a %s retry if the session ends by %s during backoff", async (status, ending) => {
+		vi.useFakeTimers();
+		try {
+			const session = createSessionCoordinator({ refresh: revokeSession });
+			session.setSession({ accessToken: "A" });
+			const fetch = vi.fn(async () => json(status, {}, { "retry-after": "1" }));
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				session,
+				rateLimitRetry: { maxRetries: 1, maxRetryAfterSeconds: 1 },
+			});
+			const outcome = transport.execute(get).catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(vi.getTimerCount()).toBe(1);
+			if (ending === "revocation") {
+				expect(await session.refresh()).toMatchObject({ status: "revoked" });
+			} else {
 				await session.logout();
-				await vi.advanceTimersByTimeAsync(1000);
-				await rejection;
-				expect(fetch).toHaveBeenCalledTimes(1);
-			} finally {
-				vi.useRealTimers();
 			}
-		},
-	);
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(await outcome).toMatchObject({ code: "session_changed" });
+			expect(fetch).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it.each(["https://example.test/api", "https://example.test/api/"])(
 		"resolves operations under the mount at %s",
 		async (baseUrl) => {

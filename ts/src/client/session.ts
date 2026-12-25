@@ -708,6 +708,7 @@ export function createSessionCoordinator<TResult = SessionTokens>(
 				}
 
 				revokedSessionId = state.sessionId ?? revokedSessionId;
+				bumpGeneration();
 				state = {
 					accessToken: null,
 					refreshToken: null,
