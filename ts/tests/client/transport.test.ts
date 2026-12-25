@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApiTransport } from "../../src/client/transport";
 import { UnderlayHttpError } from "../../src/client/errors";
-import { createSessionCoordinator } from "../../src/client/session";
+import { createSessionCoordinator, type SessionTokens } from "../../src/client/session";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
 	new Response(JSON.stringify(body), {
@@ -10,6 +10,11 @@ const json = (status: number, body: unknown, headers: Record<string, string> = {
 	});
 const mutation = { method: "POST", path: "/thing", auth: "required" } as const;
 const get = { method: "GET", path: "/thing", auth: "required" } as const;
+const revokeSession = async (): Promise<SessionTokens> => {
+	throw new UnderlayHttpError(401, "Session revoked", {
+		error: { code: "auth.session_revoked", message: "Session revoked" },
+	});
+};
 
 describe("API transport", () => {
 	it("caches CSRF, retries one invalid token and clears on 401", async () => {
@@ -54,16 +59,18 @@ describe("API transport", () => {
 	});
 	it("keeps bearer auth, renewal, and CSRF when credentials are omitted", async () => {
 		const session = createSessionCoordinator({
-			refresh: async () => ({ accessToken: "renewed" }),
+			refresh: async () => ({ accessToken: "A-renewed", sessionId: "session-a" }),
 		});
-		session.setSession({ accessToken: "initial", refreshToken: "refresh" });
-		const csrf = vi.fn().mockResolvedValue("csrf-token");
-		const fetch = vi
-			.fn()
-			.mockImplementationOnce(async () =>
-				json(401, { error: { code: "auth.token_expired", message: "expired" } }),
-			)
-			.mockImplementationOnce(async () => json(200, { ok: true }));
+		session.setSession({ accessToken: "A-initial", sessionId: "session-a" });
+		const csrf = vi.fn(() => (session.getAccessToken() === "A-renewed" ? "CSRF-2" : "CSRF-1"));
+		const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+			const headers = new Headers(init.headers);
+			if (headers.get("authorization") === "Bearer A-initial")
+				return json(401, { error: { code: "auth.token_expired", message: "expired" } });
+			if (headers.get("x-csrf-token") !== "CSRF-2")
+				return json(403, { error: { code: "auth.csrf.invalid", message: "invalid" } });
+			return json(200, { ok: true });
+		});
 		const transport = createApiTransport({
 			baseUrl: "https://example.test",
 			fetch,
@@ -73,21 +80,209 @@ describe("API transport", () => {
 		});
 		expect(
 			await transport.execute(
-				mutation,
+				{ ...mutation, method: "PUT" },
 				{ name: "x" },
 				{ credentials: "omit", headers: { Cookie: "explicit=secret" } },
 			),
 		).toEqual({ ok: true });
 		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(csrf).toHaveBeenCalledTimes(2);
 		for (const [, init] of fetch.mock.calls) {
+			expect(init.method).toBe("PUT");
 			expect(init.credentials).toBe("omit");
-			const headers = new Headers(init.headers);
-			expect(headers.has("cookie")).toBe(false);
-			expect(headers.get("x-csrf-token")).toBe("csrf-token");
+			expect(new Headers(init.headers).has("cookie")).toBe(false);
 		}
-		expect(new Headers(fetch.mock.calls[0][1].headers).get("authorization")).toBe("Bearer initial");
-		expect(new Headers(fetch.mock.calls[1][1].headers).get("authorization")).toBe("Bearer renewed");
+		expect(
+			fetch.mock.calls.map(([, init]) => {
+				const headers = new Headers(init.headers);
+				return [headers.get("authorization"), headers.get("x-csrf-token")];
+			}),
+		).toEqual([
+			["Bearer A-initial", "CSRF-1"],
+			["Bearer A-renewed", "CSRF-2"],
+		]);
 	});
+	it.each([
+		[403, "auth.csrf.invalid"],
+		[401, "auth.token_expired"],
+	])(
+		"rejects a delayed %s after account replacement without replaying the mutation",
+		async (status, code) => {
+			const refresh = vi.fn(async () => ({ accessToken: "unused" }));
+			const session = createSessionCoordinator({ refresh });
+			session.setSession({ accessToken: "A", sessionId: "session-a" });
+			const dispatched = Promise.withResolvers<void>();
+			const response = Promise.withResolvers<Response>();
+			const fetch = vi
+				.fn<(url: string, init: RequestInit) => Promise<Response>>()
+				.mockImplementationOnce(() => {
+					dispatched.resolve();
+					return response.promise;
+				})
+				.mockImplementation(async () => json(200, {}));
+			const csrf = vi.fn(() => "csrf-" + session.getAccessToken());
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				session,
+				csrf: { mode: "cached-with-retry", getToken: csrf },
+			});
+			const pending = transport.execute(mutation, { owner: "A" });
+			await dispatched.promise;
+			session.setSession({ accessToken: "B", sessionId: "session-b" });
+			await transport.execute(mutation, { owner: "B" });
+			response.resolve(json(status, { error: { code, message: "retry" } }));
+			await expect(pending).rejects.toMatchObject({ code: "session_changed" });
+			expect(fetch).toHaveBeenCalledTimes(2);
+			expect(refresh).not.toHaveBeenCalled();
+
+			await transport.execute(mutation, { owner: "B", again: true });
+			expect(csrf).toHaveBeenCalledTimes(2);
+			expect(
+				fetch.mock.calls.map(([, init]) => {
+					const headers = new Headers(init.headers);
+					return [init.body, headers.get("authorization"), headers.get("x-csrf-token")];
+				}),
+			).toEqual([
+				['{"owner":"A"}', "Bearer A", "csrf-A"],
+				['{"owner":"B"}', "Bearer B", "csrf-B"],
+				['{"owner":"B","again":true}', "Bearer B", "csrf-B"],
+			]);
+		},
+	);
+	it("discards an in-flight CSRF token when the session changes", async () => {
+		const session = createSessionCoordinator();
+		session.setSession({ accessToken: "A" });
+		const started = Promise.withResolvers<void>();
+		const token = Promise.withResolvers<string>();
+		const csrf = vi
+			.fn()
+			.mockImplementationOnce(() => {
+				started.resolve();
+				return token.promise;
+			})
+			.mockResolvedValue("csrf-B");
+		const fetch = vi.fn(async () => json(200, {}));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			session,
+			csrf: { mode: "cached-with-retry", getToken: csrf },
+		});
+		const pending = transport.execute(mutation);
+		await started.promise;
+		session.setSession({ accessToken: "B" });
+		token.resolve("csrf-A");
+		await expect(pending).rejects.toMatchObject({ code: "session_changed" });
+		expect(fetch).not.toHaveBeenCalled();
+		await transport.execute(mutation);
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("x-csrf-token")).toBe("csrf-B");
+	});
+	it("discards cached CSRF when a separate refresh revokes the session", async () => {
+		const session = createSessionCoordinator({ refresh: revokeSession });
+		session.setSession({ accessToken: "A" });
+		const csrf = vi.fn(() => (session.getAccessToken() ? "csrf-A" : null));
+		const fetch = vi.fn(async (_url: string, _init: RequestInit) => json(200, {}));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			session,
+			csrf: { mode: "cached-with-retry", getToken: csrf },
+		});
+		const operation = { ...mutation, auth: "optional" } as const;
+		await transport.execute(operation);
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("x-csrf-token")).toBe("csrf-A");
+
+		expect(await session.refresh()).toMatchObject({ status: "revoked" });
+
+		await transport.execute(operation);
+		expect(csrf).toHaveBeenCalledTimes(2);
+		const headers = new Headers(fetch.mock.calls[1][1].headers);
+		expect(headers.has("authorization")).toBe(false);
+		expect(headers.has("x-csrf-token")).toBe(false);
+	});
+	it("reports session_changed when a 401 renewal revokes the session", async () => {
+		const refresh = vi.fn(revokeSession);
+		const session = createSessionCoordinator({ refresh });
+		session.setSession({ accessToken: "A" });
+		const fetch = vi.fn(async () =>
+			json(401, { error: { code: "auth.token_expired", message: "expired" } }),
+		);
+		const transport = createApiTransport({ baseUrl: "https://example.test", fetch, session });
+
+		await expect(transport.execute(mutation)).rejects.toMatchObject({ code: "session_changed" });
+		expect(refresh).toHaveBeenCalledTimes(1);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+	it.each([
+		[429, "logout"],
+		[502, "logout"],
+		[503, "logout"],
+		[504, "logout"],
+		[429, "revocation"],
+		[503, "revocation"],
+	])("aborts a %s retry if the session ends by %s during backoff", async (status, ending) => {
+		vi.useFakeTimers();
+		try {
+			const session = createSessionCoordinator({ refresh: revokeSession });
+			session.setSession({ accessToken: "A" });
+			const fetch = vi.fn(async () => json(status, {}, { "retry-after": "1" }));
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				session,
+				rateLimitRetry: { maxRetries: 1, maxRetryAfterSeconds: 1 },
+			});
+			const outcome = transport.execute(get).catch((error: unknown) => error);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(vi.getTimerCount()).toBe(1);
+			if (ending === "revocation") {
+				expect(await session.refresh()).toMatchObject({ status: "revoked" });
+			} else {
+				await session.logout();
+			}
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(await outcome).toMatchObject({ code: "session_changed" });
+			expect(fetch).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it.each(["https://example.test/api", "https://example.test/api/"])(
+		"resolves operations under the mount at %s",
+		async (baseUrl) => {
+			const fetch = vi.fn(async () => json(200, {}));
+			const transport = createApiTransport({ baseUrl, fetch });
+			await transport.execute({ ...get, path: "/v1/consent?x=1" });
+			expect(fetch).toHaveBeenCalledExactlyOnceWith(
+				"https://example.test/api/v1/consent?x=1",
+				expect.objectContaining({ method: "GET" }),
+			);
+		},
+	);
+	it.each([
+		"https://evil.test/v1/consent",
+		"//evil.test/v1/consent",
+		"/../v1/consent",
+		"/%2e%2e/v1/consent",
+		"https://example.test/api-other/v1/consent",
+	])(
+		"rejects an operation outside the origin or mount at %s before requesting CSRF",
+		async (path) => {
+			const csrf = vi.fn();
+			const fetch = vi.fn();
+			const transport = createApiTransport({
+				baseUrl: "https://example.test/api",
+				fetch,
+				csrf: { mode: "cached-with-retry", getToken: csrf },
+			});
+			await expect(transport.execute({ ...mutation, path })).rejects.toThrow(
+				/origin|mount|Protocol-relative/,
+			);
+			expect(csrf).not.toHaveBeenCalled();
+			expect(fetch).not.toHaveBeenCalled();
+		},
+	);
 	it.each(["options", "operation"] as const)(
 		"keeps session bearer auth when credentials omit comes from %s",
 		async (source) => {

@@ -271,7 +271,7 @@ describe("client/session coordinator", () => {
 	});
 
 	it.each([400, 401, 403])(
-		"treats refresh status %s as revoked and clears the session",
+		"treats refresh status %s as revoked and advances the cleared session's generation",
 		async (statusCode) => {
 			vi.stubGlobal("navigator", {});
 			const onLogout = vi.fn();
@@ -280,10 +280,12 @@ describe("client/session coordinator", () => {
 			});
 			const coordinator = createSessionCoordinator({ refresh, onLogout });
 			coordinator.setSession(SESSION);
+			const generation = coordinator.getSessionGeneration();
 
 			const outcome = await coordinator.refresh();
 
 			expect(outcome).toMatchObject({ status: "revoked" });
+			expect(coordinator.getSessionGeneration()).toBeGreaterThan(generation);
 			expect(refresh).toHaveBeenCalledTimes(1);
 			expect(coordinator.getState()).toMatchObject({
 				accessToken: null,

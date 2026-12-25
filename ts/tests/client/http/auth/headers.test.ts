@@ -70,7 +70,7 @@ describe("createHttpClient authentication headers", () => {
     expect(headers.Authorization).toBe("Bearer explicit-token");
   });
 
-  it("should not attach access token to absolute foreign-origin paths", async () => {
+  it("rejects an absolute foreign-origin path even with explicit credentials", async () => {
     fetchMock = mockFetchSuccess({});
 
     const tokenStore = new FakeTokenStore();
@@ -82,11 +82,10 @@ describe("createHttpClient authentication headers", () => {
       fetch: fetchMock,
     });
 
-    await client.get("https://evil.example.com/collect");
-
-    const { url, headers } = getFetchCallArgs(fetchMock);
-    expect(url).toBe("https://evil.example.com/collect");
-    expect(headers.Authorization).toBeUndefined();
+    await expect(
+      client.get("https://evil.example.com/collect", { Authorization: "Bearer explicit-token" }),
+    ).rejects.toThrow(/origin/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("should attach access token to absolute same-origin paths", async () => {

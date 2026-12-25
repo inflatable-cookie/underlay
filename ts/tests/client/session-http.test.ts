@@ -563,12 +563,11 @@ describe("client/session HTTP integration", () => {
 			session: coordinator,
 		});
 		await explicitClient.get("/data");
-		await explicitClient.get("https://other.test/leak");
+		await expect(explicitClient.get("https://other.test/leak")).rejects.toThrow(/origin/);
 
 		expect(seen).toEqual([
 			{ url: "https://billing.test/invoices", auth: "Bearer user-token" },
 			{ url: "https://explicit.test/data", auth: "Bearer user-token" },
-			{ url: "https://other.test/leak", auth: null },
 		]);
 	});
 

@@ -246,6 +246,9 @@ The TS `HttpClient` contract is intentionally small.
 Rules:
 
 - the shared client accepts a base URL and optional default headers
+- request paths use the base URL's path as a mount. Cross-origin and
+  protocol-relative URLs are rejected, as are paths that resolve outside
+  the mount. Use a client with its own base URL for another origin or mount
 - request bodies are JSON-encoded when present
 - `Accept: application/json` is added when absent
 - `Authorization: Bearer <token>` is attached when an access token exists and
@@ -281,8 +284,8 @@ metadata. Anonymous operations (`auth: "none"`) force `credentials: "omit"`
 and send no cookies, bearer token, or CSRF token. `credentials: "omit"` on an
 authenticated operation isolates cookies only and keeps bearer auth, session
 renewal, and CSRF active. Mutations can use a supplied cached, fresh, or
-cookie CSRF provider; cached tokens are invalidated on 401; all provider modes retry once on
-an invalid-CSRF response. GET requests do not fetch CSRF tokens. Rate-limit
+cookie CSRF provider. Contract `095` defines CSRF invalidation and session
+checks across retries. GET requests do not fetch CSRF tokens. Rate-limit
 responses surface immediately by default (the transport strips `429` from the
 HTTP client's retry statuses), with parsed retry delay and request ID;
 explicit bounded retries apply only to GET requests. The transport has no

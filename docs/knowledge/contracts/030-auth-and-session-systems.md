@@ -514,7 +514,9 @@ Rules:
   network/status 0, 5xx, 429, and other non-revoked statuses - is `temporary`,
   keeps the session, and lets the caller retry. `isTransientRefreshError()`
   (exported from `client/http` and `client/session`) is the one classification
-  rule, and 429 is exposed separately through `rateLimited`
+  rule, and 429 is exposed separately through `rateLimited`. A revoked refresh
+  advances the session generation as it clears the tokens so pending work can
+  detect that its session ended
 - body mode retains its refresh token across a same-session refresh that omits
   it, but a replacement login/session clears it when the new result omits it so
   one user cannot inherit another user's refresh token
@@ -562,8 +564,8 @@ Rules:
   takes the same lock as a refresh, because both replace the refresh cookie and the browser
   must keep the newer one. A 401 refreshes and tries once more. Any other refusal
   leaves the session as it was
-- `SessionCoordinator` also owns expiry-aware token access and the
-  login/logout/session-replacement generation rules, so app auth managers keep
+- `SessionCoordinator` also owns expiry-aware token access and session
+  generation changes, so app auth managers keep
   only their app-specific operations, loading, error, user, and route shape
 
 ### Retained auth workflow shells
