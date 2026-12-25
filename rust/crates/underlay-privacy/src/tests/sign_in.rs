@@ -114,13 +114,13 @@ async fn every_way_of_deleting_records_at_once_keeps_a_held_one() {
     bench.done().await;
 }
 
-/// Their own jobs, or later steps, delete these.
+/// Their own jobs delete these (delivery brings its own rules through `messages_by_time`).
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn the_schedule_leaves_classes_that_other_code_deletes() {
     let bench = bench().await;
     run_twice(&bench).await;
-    let others = "privacy.schedule_run WHERE class ~ '^(delivery|privacy)[.]'
+    let others = "privacy.schedule_run WHERE class ~ '^delivery[.]'
         OR class IN ('auth.challenges', 'auth.limits')";
     assert_eq!(bench.count(others).await, 0);
     assert!(bench.count("privacy.schedule_run").await > 0);

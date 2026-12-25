@@ -183,6 +183,8 @@ pub struct Table {
     pub untimed: bool,
     /// False for a class that has only some columns on another part's table.
     pub owns_rows: bool,
+    /// Short plain-words note shown beside this table's file in an export's `index.html`.
+    pub export_note: Option<&'static str>,
 }
 
 impl Table {
@@ -198,6 +200,7 @@ impl Table {
             deletes_rows: false,
             untimed: false,
             owns_rows: true,
+            export_note: None,
         }
     }
 
@@ -253,6 +256,13 @@ impl Table {
     /// These are columns of ours on a table whose rows another part owns.
     pub fn columns_only(mut self) -> Self {
         self.owns_rows = false;
+        self
+    }
+
+    /// A short plain-words note shown, escaped, beside this table's file in an export's
+    /// `index.html`.
+    pub fn export_note(mut self, note: &'static str) -> Self {
+        self.export_note = Some(note);
         self
     }
 }

@@ -231,8 +231,10 @@ async fn a_hold_on_columns_keeps_their_row_and_their_file_goes_with_it() {
 #[ignore = "requires Postgres"]
 async fn a_row_with_very_many_files_can_go() {
     let bench = Bench::new().await;
-    let dry = run(&bench).await.unwrap();
-    bench.privacy.confirm_run(dry, BY).await.unwrap();
+    bench.privacy.run_schedule().await.unwrap();
+    for waiting in bench.privacy.runs_to_confirm().await.unwrap() {
+        bench.privacy.confirm_run(waiting.id, BY).await.unwrap();
+    }
     assert_eq!(run(&bench).await, None);
     bench
         .run(
@@ -288,7 +290,12 @@ async fn a_build_leaves_a_run_that_another_build_began() {
     let rows = crate::rows::Rows::new(register, &catalog, class);
     assert!(!bench
         .privacy
-        .delete_batch(class, &rows, &mut crate::tree::Position::default())
+        .delete_batch(
+            class,
+            &rows,
+            &crate::log::InLog::default(),
+            &mut crate::tree::Position::default(),
+        )
         .await
         .unwrap());
     assert_eq!(bench.count("acme.answer").await, 5);

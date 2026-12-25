@@ -695,6 +695,44 @@ behind a call that Postgres does not mark as immutable. Let it be null, or write
 waits, with the person closed. Once anyone was deleted, keep imports off in any build that does
 not read your list.
 
+## Adopting proof clean-up and privacy reads, step 5
+
+Additive once step 4 is adopted, apart from the one compile change below, and not yet in a
+release. There is no migration.
+
+**Compile change:** `Table` gains `pub export_note: Option<&'static str>`, set through
+`Table::export_note`. Code using `Table::new(...)` needs no change; a `Table` struct literal
+written out in full needs the new field. `Class` is unchanged. `Privacy::start` now also checks
+that `privacy.requests` keeps proof longer than the outside log, matching `privacy.holds`.
+
+1. On the first run of `run_schedule`, `privacy.requests`, `privacy.holds` and `privacy.runs`
+   each record a dry run and wait for `confirm_run`. Review the counts and confirm them. Proof
+   clean-up obeys the 20-row and 10% stop, asks about holds, waits while the door is shut, and
+   keeps live holds, unfinished deletions, requests with pending file removals, and anything a
+   restore may still need.
+2. Move your staff and account screens onto the new reads, and **delete direct queries against
+   `privacy.request`, `privacy.export_file` and `privacy.hold`**:
+   - `list_requests(staff, &filter, limit, offset)` for a paged staff list (open, closed or all;
+     by kind; with `total` and `waits_for_me`). It names nobody; `open_request` stays the audited
+     way to see whom one is about.
+   - `person_requests(person, limit)` for a person's own requests, newest first, with
+     `file_until`. Pass the signed-in account's ID.
+   - `export_access(request, account)` to distinguish a person's own finished file from one a
+     colleague was named to review, sharing `open_export`'s check. `open_export` still makes the
+     real proof-checked read.
+   - `ended_holds(limit, offset)` and `hold(id)` for ended holds and single-hold lookups.
+     `live_holds` is unchanged.
+   None of these check who is signed in; the product decides who may call them, and each is
+   refused while the door is shut.
+3. Add `Table::export_note(...)` on any product table that needs a short plain-words note beside
+   its file in `index.html`. Underlay's `parts::messages` already sets the note on
+   `delivery.consent_record`.
+4. After a final comparison, **delete your old request tables** (keeping a final copy for 30
+   days as the way back).
+
+Check with `effigy rust:test:db -- -p underlay-privacy`.
+[Contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md)
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames

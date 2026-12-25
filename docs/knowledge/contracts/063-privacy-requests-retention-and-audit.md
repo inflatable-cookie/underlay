@@ -1,7 +1,7 @@
 # Contract: Privacy Requests, Retention and Audit
 
-Status: decided 2026-12-23. Steps 1 to 4 of the [build steps](#build-steps) are built. Only the
-clean-up of old proof is left. An app deletes nobody until it calls `allow_deletions`.
+Status: decided 2026-12-23. Steps 1 to 5 of the [build steps](#build-steps) are built. An app
+deletes nobody until it calls `allow_deletions`.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -466,8 +466,10 @@ People must look for these when they review a register:
   A test runs every migration in this repository against it. **A migration that adds a table or
   column fails that test until it is added there.**
 - **The schedule leaves some classes to other code:** challenges and limits to their own hourly
-  jobs, and this crate's proof to step 5. Delivery adds its message, in-app, token
-  and consent rules to this schedule. The delivery sweep clears finished erasure subjects.
+  jobs. This crate's proof (`privacy.requests`, `privacy.holds`, `privacy.runs`) runs on the
+  schedule, keeping live holds, unfinished deletions, rows with pending file removals, and
+  anything a restore may still need. Delivery adds its message, in-app, token and consent rules
+  to this schedule. The delivery sweep clears finished erasure subjects.
 - **The product registers** its captured mail and audit tables, because no migration here makes
   them, and `auth.users.role`, because the role is the product's own.
 - **Consent** is deleted with the person unless the app sets a keep date. An app
@@ -1015,10 +1017,15 @@ transaction that finishes it), `replaced_addresses` (those an account gave up si
 - in the caller's transaction: `ask`, `may_delete(conn, class, person)`, where no person means
   a row that names nobody or rows of everyone, and `save_outside_id`. `still_here(conn,
   person)`, `name_file` and `drop_file` need no `Privacy`
-- for the person: `request_status`, `withdraw`, `open_export`
-- for staff: `ask_for`, `open_requests`, `open_request`, which is audited because it shows who it
-  is about, `confirm_identity`, `plan`, `change_known_as`, `approve`, `refuse`, `open_export`, `place_hold`,
-  `end_hold`, `confirm_run`
+- for the person: `request_status`, `person_requests`, `export_access` (shares `open_export`'s
+  check, without spending a proof or auditing), `withdraw`, `open_export`
+- for staff: `ask_for`, `open_requests`, `list_requests` (paged, names nobody, says whether a
+  finished file waits for that reader), `open_request`, which is audited because it shows who it
+  is about, `confirm_identity`, `plan`, `change_known_as`, `approve`, `refuse`, `open_export`,
+  `place_hold`, `end_hold`, `live_holds`, `ended_holds`, `hold`, `confirm_run`
+  (`list_requests`, `person_requests`, `export_access`, `open_requests`, `open_request`,
+  `live_holds`, `ended_holds` and `hold` do not check who is signed in; the product decides who
+  may call them, and `open_export` makes the real proof-checked read)
 - for operators: `run_schedule`, `restore`, `not_restored`, `open_without_log`
 - for the app: `allow_deletions`, once the parts have started, `register_jobs`, the two tasks that schedule them, `is_open` and the `door`
 
@@ -1071,7 +1078,7 @@ person is told when. Adoption is proved on the local stack, with made-up people.
 | 2. Time and holds (built) | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
 | 3. Export (built) | Requests, identity checks, the file, and [rows about two people](#rows-about-two-people) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
 | 4. Deletion (built) | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |
-| 5. Clean up | Clean-up of old proof | A last comparison | Its old request tables |
+| 5. Clean up (built) | Clean-up of old proof, staff and person reads, and `Table::export_note` | A last comparison | Its old request tables and direct `privacy.*` queries |
 
 Each needs only the ones above it, except that 3 needs step 3 of contract 030, and 4 needs step
 2 of both 061 and 062. Until messages or payments land, the product registers its own tables

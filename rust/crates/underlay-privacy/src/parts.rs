@@ -392,7 +392,11 @@ pub fn messages(history: Period) -> Tables {
                             Personal,
                         )
                         .counts_from("keep_until")
-                        .delete_trigger("consent_record_keep"),
+                        .delete_trigger("consent_record_keep")
+                        .export_note(
+                            "An entry with no purpose means you allowed optional email again. \
+                             It is not a yes to any one kind.",
+                        ),
                 ],
                 on_delete: OnDelete::Delete,
                 // The delivery rule applies this only to forgotten evidence.
@@ -760,7 +764,40 @@ fn hold(clear: fn(Column) -> Column) -> Table {
         // The database wants this set as the person goes.
         .columns("person_cleared_at", clear(Plain.into()))
         .columns("placed_by ended_by", Personal.stays())
-        .counts_from("ended_at")
+}
+
+fn privacy_request(clear: fn(Column) -> Column, known_as: Kind) -> Table {
+    Table::new(
+        "privacy.request",
+        LeadsTo::PersonOrAddress {
+            person: "person_id",
+            address: "known_as",
+            written_at: "received_at",
+        },
+    )
+    .columns("rule version register_hash due_at", Plain)
+    .columns("check_method start_after prepared_at", Plain)
+    .columns("started_at logged_at log_parts created_at", Plain)
+    .columns("id kind asked_by state received_at", Plain.exported())
+    .columns(
+        "checked_at approved_at closed_at close_reason",
+        Plain.exported(),
+    )
+    // The person goes once it is closed, and the database wants
+    // this set with that.
+    .columns("subject_cleared_at", clear(Plain.into()))
+    .columns("person_id", clear(Person.into()))
+    .columns("known_as", clear(known_as.into()))
+    .columns("notice_ids erasure_id approved_by", Personal.stays())
+}
+
+fn schedule_run() -> Table {
+    Table::new("privacy.schedule_run", LeadsTo::Nobody)
+        .columns("id class rule cutoff dry_run started_at finished_at", Plain)
+        .columns("result total found deleted held blocked undated", Plain)
+        .columns("confirmed_at created_at", Plain)
+        .columns("uses_run", MayLose)
+        .columns("confirmed_by", Personal)
 }
 
 /// This crate's own tables. `proof` is how long to keep what shows that a request
@@ -786,29 +823,13 @@ pub fn privacy(proof: Period) -> Tables {
         classes: vec![
             Class {
                 tables: vec![
-                    Table::new(
-                        "privacy.request",
-                        LeadsTo::PersonOrAddress {
-                            person: "person_id",
-                            address: "known_as",
-                            written_at: "received_at",
-                        },
-                    )
-                    .columns("rule version register_hash due_at", Plain)
-                    .columns("check_method start_after prepared_at", Plain)
-                    .columns("started_at logged_at log_parts created_at", Plain)
-                    .columns("id kind asked_by state received_at", Plain.exported())
-                    .columns(
-                        "checked_at approved_at closed_at close_reason",
-                        Plain.exported(),
-                    )
-                    // The person goes once it is closed, and the database wants
-                    // this set with that.
-                    .columns("subject_cleared_at", Plain.blanked_by_own_code())
-                    .columns("person_id", Person.blanked_by_own_code())
-                    .columns("known_as", Column::from(known_as).blanked_by_own_code())
-                    .columns("notice_ids erasure_id approved_by", Personal.stays())
-                    .counts_from("closed_at"),
+                    privacy_request(Column::blanked_by_own_code, known_as.clone())
+                        .condition("closed_at IS NOT NULL")
+                        .counts_from("closed_at"),
+                    // An open request must keep its person until it closes.
+                    privacy_request(Column::stays, known_as)
+                        .condition("closed_at IS NULL")
+                        .untimed(),
                     Table::new("privacy.step", of_request)
                         .columns("request_id register_hash calling_at attempts", Plain)
                         .columns("last_error created_at", Plain)
@@ -831,9 +852,11 @@ pub fn privacy(proof: Period) -> Tables {
             },
             Class {
                 tables: vec![
-                    hold(Column::blanked_by_own_code).condition("ended_at IS NOT NULL"),
+                    hold(Column::blanked_by_own_code)
+                        .condition("ended_at IS NOT NULL")
+                        .counts_from("ended_at"),
                     // A live one must still say who it is for.
-                    hold(Column::stays).condition("ended_at IS NULL"),
+                    hold(Column::stays).condition("ended_at IS NULL").untimed(),
                 ],
                 on_delete: OnDelete::Blank,
                 limit: Limit::After(proof),
@@ -861,13 +884,12 @@ pub fn privacy(proof: Period) -> Tables {
                 ..Class::unsorted("privacy.files")
             },
             Class {
-                tables: vec![Table::new("privacy.schedule_run", LeadsTo::Nobody)
-                    .columns("id class rule cutoff dry_run started_at finished_at", Plain)
-                    .columns("result total found deleted held blocked undated", Plain)
-                    .columns("confirmed_at created_at", Plain)
-                    .columns("uses_run", MayLose)
-                    .columns("confirmed_by", Personal)
-                    .counts_from("started_at")],
+                tables: vec![
+                    schedule_run()
+                        .condition("finished_at IS NOT NULL")
+                        .counts_from("started_at"),
+                    schedule_run().condition("finished_at IS NULL").untimed(),
+                ],
                 on_delete: OnDelete::Keep {
                     reason: "It shows that old records were deleted on time, as counts.",
                 },

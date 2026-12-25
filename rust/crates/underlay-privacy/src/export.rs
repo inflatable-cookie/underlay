@@ -192,6 +192,7 @@ impl Write for Hashed {
 struct Found {
     file: String,
     rows: u64,
+    note: Option<&'static str>,
 }
 
 struct Reading<'a> {
@@ -238,7 +239,11 @@ impl Reading<'_> {
                     let file = self.file_name(entry);
                     begin_file(zip, &file)?;
                     zip.write_all(b"[\n").map_err(failed)?;
-                    found.insert(Found { file, rows: 0 })
+                    found.insert(Found {
+                        file,
+                        rows: 0,
+                        note: entry.table.export_note,
+                    })
                 }
             };
             serde_json::to_writer(&mut *zip, &row).map_err(failed)?;
@@ -426,9 +431,13 @@ impl Page {
             let file = escaped(&found.file);
             let _ = write!(
                 what,
-                "Included: <a href=\"{file}\">{file}</a>, records: {}.<br>",
+                "Included: <a href=\"{file}\">{file}</a>, records: {}.",
                 found.rows
             );
+            if let Some(note) = found.note {
+                let _ = write!(what, " {}", escaped(note));
+            }
+            what.push_str("<br>");
         }
         if found.is_empty() {
             what.push_str("Empty. We found nothing here that is yours.<br>");

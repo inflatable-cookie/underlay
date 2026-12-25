@@ -30,8 +30,10 @@ async fn confirm(bench: &Bench, run: Uuid) {
 /// Past the first dry run, with nothing old in the class yet.
 async fn trusted() -> Bench {
     let bench = Bench::new().await;
-    let first = run(&bench).await.unwrap();
-    confirm(&bench, first).await;
+    bench.privacy.run_schedule().await.unwrap();
+    for waiting in bench.privacy.runs_to_confirm().await.unwrap() {
+        confirm(&bench, waiting.id).await;
+    }
     assert_eq!(run(&bench).await, None);
     bench.alerts();
     bench
@@ -54,8 +56,10 @@ async fn kept_invoice_waits_for_younger_seat() {
     let sql = "CREATE TABLE acme.invoice (id UUID PRIMARY KEY, made_at TIMESTAMPTZ);
         CREATE TABLE acme.seat (id UUID PRIMARY KEY, invoice_id UUID NOT NULL REFERENCES acme.invoice(id) ON DELETE RESTRICT, person_id UUID, made_at TIMESTAMPTZ);";
     let bench = Bench::with(acme(vec![class]), &[sql]).await;
-    let dry = run(&bench).await.unwrap();
-    confirm(&bench, dry).await;
+    bench.privacy.run_schedule().await.unwrap();
+    for waiting in bench.privacy.runs_to_confirm().await.unwrap() {
+        confirm(&bench, waiting.id).await;
+    }
     assert_eq!(run(&bench).await, None);
     bench.alerts();
     bench.run("INSERT INTO acme.invoice VALUES ('00000000-0000-0000-0000-000000000001', now() - interval '40 days');
@@ -87,7 +91,7 @@ async fn a_new_rule_only_counts_until_it_is_confirmed_and_is_used_once() {
     let dry = run(&bench).await.unwrap();
     let class = "acme.answers";
     let alert = PrivacyAlert::RunNeedsConfirming { run: dry, class };
-    assert_eq!(bench.alerts(), [alert]);
+    assert!(bench.alerts().contains(&alert));
     assert_eq!(bench.count("acme.answer").await, 400);
     let waiting = &bench.privacy.runs_to_confirm().await.unwrap()[0];
     assert!(waiting.dry_run);
@@ -96,13 +100,16 @@ async fn a_new_rule_only_counts_until_it_is_confirmed_and_is_used_once() {
     // Another day passes, and it still only counts.
     let dry = run(&bench).await.unwrap();
     assert_eq!(bench.count("acme.answer").await, 400);
-    confirm(&bench, dry).await;
+    for waiting in bench.privacy.runs_to_confirm().await.unwrap() {
+        confirm(&bench, waiting.id).await;
+    }
     confirm(&bench, dry).await;
     // More became old since. Only what was counted may go.
     bench.answers(Some(ANN), 50, 40).await;
     assert_eq!(run(&bench).await, None);
     assert_eq!(bench.count("acme.answer").await, 390);
-    let audited = "acme.audit_log WHERE action = 'privacy.run_confirmed'";
+    let audited = "acme.audit_log WHERE action = 'privacy.run_confirmed'
+        AND details ->> 'class' = 'acme.answers'";
     assert_eq!(bench.count(audited).await, 1);
 
     // The rule is trusted now, but 50 of 390 is too many, and the run is used.
@@ -386,7 +393,7 @@ async fn a_schedule_that_has_stopped_is_noticed() {
     ran(&bench, "47 hours").await;
     assert_eq!(bench.alerts(), []);
     ran(&bench, "49 hours").await;
-    assert_eq!(bench.alerts(), [PrivacyAlert::NotRunning { class }]);
+    assert!(bench.alerts().contains(&PrivacyAlert::NotRunning { class }));
     // It may never have run at all. Then it counts from when it was first seen, so one
     // added long after the first start gets its 2 days.
     let bench2 = Bench::new().await;
@@ -489,15 +496,22 @@ async fn a_class_may_bring_its_own_code_or_be_left_to_an_older_job() {
         .restart(acme(vec![class.clone()]), settings)
         .await
         .unwrap();
-    assert_eq!(run(&bench).await, None);
-    assert_eq!(bench.count("privacy.schedule_run").await, 0);
+    bench.privacy.run_schedule().await.unwrap();
+    assert_eq!(
+        bench
+            .count("privacy.schedule_run WHERE class = 'acme.notes'")
+            .await,
+        0
+    );
 
     let mut settings = bench.settings(0);
     settings.own_code = BTreeMap::from([("acme.notes", Arc::new(Own) as Arc<dyn RemoveOld>)]);
     bench.restart(acme(vec![class]), settings).await.unwrap();
     let hold = bench.hold("acme.notes", None).await.unwrap().id;
-    let dry = run(&bench).await.unwrap();
-    confirm(&bench, dry).await;
+    bench.privacy.run_schedule().await.unwrap();
+    for waiting in bench.privacy.runs_to_confirm().await.unwrap() {
+        confirm(&bench, waiting.id).await;
+    }
     assert_eq!(run(&bench).await, None);
     assert_eq!(bench.count("acme.note").await, 5);
     bench.privacy.end_hold(hold, BY, "settled").await.unwrap();

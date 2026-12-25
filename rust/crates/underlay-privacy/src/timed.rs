@@ -11,7 +11,10 @@ use uuid::Uuid;
 use crate::catalog::Catalog;
 use crate::class::{Class, Limit, Period};
 use crate::error::{PrivacyError, PrivacyResult};
+use crate::files::drop_files;
 use crate::holds::Held;
+use crate::log::{InLog, EXTRA_DAYS};
+use crate::requests::export_named;
 use crate::rows::{quote, OldRows, Rows};
 use crate::start::PrivacyAlert;
 use crate::tree::Position;
@@ -23,8 +26,8 @@ const BATCH: i64 = 500;
 const FEW: i64 = 20;
 
 /// Tables that other code of Underlay's own deletes from: sign-in codes and limits by
-/// their hourly jobs, and proof by step 5. Delivery provides its own rules for this schedule.
-const NOT_FROM_HERE: [&str; 3] = ["auth.email_code", "auth.rate_limit_counters", "privacy."];
+/// their hourly jobs. Delivery provides its own rules for this schedule.
+const NOT_FROM_HERE: [&str; 2] = ["auth.email_code", "auth.rate_limit_counters"];
 
 /// Your own code for a class whose old rows must go in an order, or in two places at
 /// once. Both calls are in the schedule's transaction. `remove` has the hold lock.
@@ -197,7 +200,9 @@ impl Privacy {
     }
 
     fn rule(&self, class: &Class, rows: &Rows<'_>) -> String {
-        rows.rule(self.settings().own_code.contains_key(class.name))
+        let own_code = self.settings().own_code.contains_key(class.name)
+            || matches!(class.name, "privacy.requests" | "privacy.holds");
+        rows.rule(own_code)
     }
 
     /// Delete what is older than its class allows, ask to delete each person whose time is
@@ -223,11 +228,11 @@ impl Privacy {
         drop(conn);
         for class in self.timed_classes() {
             // A backup may have been restored since the last one.
-            self.check_log().await?;
+            let in_log = self.check_log().await?;
             self.check_may_delete(&mut *self.pool().acquire().await?)
                 .await?;
             let rows = Rows::new(self.register(), &catalog, class);
-            if let Err(error) = self.run_class(class, &rows).await {
+            if let Err(error) = self.run_class(class, &rows, &in_log).await {
                 tracing::warn!(class = class.name, %error, "timed deletion of a class failed");
                 self.alert(PrivacyAlert::RunFailed { class: class.name });
             }
@@ -235,16 +240,24 @@ impl Privacy {
         self.run_people().await
     }
 
-    async fn run_class(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<()> {
-        if self.plan_run(class, rows).await? {
+    async fn run_class(&self, class: &Class, rows: &Rows<'_>, in_log: &InLog) -> PrivacyResult<()> {
+        if self.plan_run(class, rows, in_log).await? {
             let mut position = Position::default();
-            while self.delete_batch(class, rows, &mut position).await? {}
+            while self
+                .delete_batch(class, rows, in_log, &mut position)
+                .await?
+            {}
         }
         Ok(())
     }
 
     /// Carry on with an unfinished run or make one. False if it may delete nothing.
-    async fn plan_run(&self, class: &Class, rows: &Rows<'_>) -> PrivacyResult<bool> {
+    async fn plan_run(
+        &self,
+        class: &Class,
+        rows: &Rows<'_>,
+        in_log: &InLog,
+    ) -> PrivacyResult<bool> {
         let rule = self.rule(class, rows);
         // Counting can take long, and must not keep a new hold waiting. Each batch asks
         // again.
@@ -271,7 +284,17 @@ impl Privacy {
         };
         let count = match self.settings().own_code.get(class.name) {
             Some(own) => own.count(&mut tx, cutoff, &held).await?,
-            None => rows.count_old(&mut tx, cutoff, &held).await?,
+            None => match class.name {
+                "privacy.requests" => {
+                    let keep = self.log_keep_days();
+                    count_proof_requests(&mut tx, cutoff, keep, &in_log.starts, &held).await?
+                }
+                "privacy.holds" => {
+                    let keep = self.log_keep_days();
+                    count_proof_holds(&mut tx, cutoff, keep, &in_log.holds, &held).await?
+                }
+                _ => rows.count_old(&mut tx, cutoff, &held).await?,
+            },
         };
         let new = NewRun {
             class: class.name,
@@ -335,6 +358,7 @@ impl Privacy {
         &self,
         class: &Class,
         rows: &Rows<'_>,
+        in_log: &InLog,
         position: &mut Position,
     ) -> PrivacyResult<bool> {
         let mut tx = self.begin_quick().await?;
@@ -355,7 +379,35 @@ impl Privacy {
                 let deleted = own.remove(&mut tx, run.cutoff, &held, at_most).await?;
                 (deleted > 0).then_some(deleted)
             }
-            None => { rows.delete_old(&mut tx, run.cutoff, &held, at_most, position) }.await?,
+            None => match class.name {
+                "privacy.requests" => {
+                    let keep = self.log_keep_days();
+                    let deleted = remove_proof_requests(
+                        &mut tx,
+                        run.cutoff,
+                        keep,
+                        &in_log.starts,
+                        &held,
+                        BATCH.min(at_most),
+                    )
+                    .await?;
+                    (deleted > 0).then_some(deleted)
+                }
+                "privacy.holds" => {
+                    let keep = self.log_keep_days();
+                    let deleted = remove_proof_holds(
+                        &mut tx,
+                        run.cutoff,
+                        keep,
+                        &in_log.holds,
+                        &held,
+                        BATCH.min(at_most),
+                    )
+                    .await?;
+                    (deleted > 0).then_some(deleted)
+                }
+                _ => { rows.delete_old(&mut tx, run.cutoff, &held, at_most, position) }.await?,
+            },
         };
         if let Some(deleted) = deleted {
             note_deleted(&mut tx, run.id, deleted).await?;
@@ -439,6 +491,15 @@ impl Privacy {
         Ok(runs.fetch_all(self.pool()).await?)
     }
 
+    fn log_keep_days(&self) -> i32 {
+        i32::try_from(
+            self.settings()
+                .oldest_backup_days
+                .saturating_add(EXTRA_DAYS),
+        )
+        .unwrap_or(i32::MAX)
+    }
+
     /// Alert about each class with no finished run for 2 days. One that has never finished
     /// counts from its own first try, or from when this first saw it. What other classes
     /// do says nothing about it.
@@ -520,4 +581,176 @@ pub(crate) async fn cutoff(
     .bind(i32::try_from(days).unwrap_or(i32::MAX))
     .fetch_one(conn)
     .await
+}
+
+fn any_held(held: &Held) -> bool {
+    !matches!(held, Held::People(people) if people.is_empty())
+}
+
+/// Old closed requests, excluding any with a pending file removal or whose outside-log
+/// entry may still be needed by a restore.
+const REQUEST_BLOCKED: &str = "EXISTS (
+        SELECT FROM privacy.file_removal fr WHERE fr.request_id = r.id
+    )
+    OR (r.started_at IS NOT NULL AND (
+        r.logged_at IS NULL
+        OR greatest(r.logged_at, r.created_at) >= now() - make_interval(days => $2)
+    ))
+    OR r.id = ANY ($3)";
+
+async fn count_proof_requests(
+    conn: &mut PgConnection,
+    cutoff: DateTime<Utc>,
+    log_keep_days: i32,
+    in_log: &[Uuid],
+    held: &Held,
+) -> Result<OldRows, sqlx::Error> {
+    let sql = format!(
+        "SELECT count(*),
+             count(*) FILTER (WHERE r.closed_at IS NOT NULL AND r.closed_at < $1),
+             count(*) FILTER (WHERE r.closed_at IS NOT NULL AND r.closed_at < $1
+                 AND ({REQUEST_BLOCKED}))
+         FROM privacy.request r"
+    );
+    let (total, found, blocked): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(cutoff)
+        .bind(log_keep_days)
+        .bind(in_log)
+        .fetch_one(conn)
+        .await?;
+    if any_held(held) {
+        return Ok(OldRows {
+            total,
+            found,
+            held: found,
+            blocked: 0,
+            undated: 0,
+        });
+    }
+    Ok(OldRows {
+        total,
+        found,
+        held: 0,
+        blocked,
+        undated: 0,
+    })
+}
+
+async fn remove_proof_requests(
+    conn: &mut PgConnection,
+    cutoff: DateTime<Utc>,
+    log_keep_days: i32,
+    in_log: &[Uuid],
+    held: &Held,
+    at_most: i64,
+) -> PrivacyResult<i64> {
+    if any_held(held) || at_most <= 0 {
+        return Ok(0);
+    }
+    let select_sql = format!(
+        "SELECT r.id FROM privacy.request r
+         WHERE r.closed_at IS NOT NULL AND r.closed_at < $1 AND NOT ({REQUEST_BLOCKED})
+         ORDER BY r.closed_at DESC, r.id DESC LIMIT $4 FOR UPDATE OF r SKIP LOCKED"
+    );
+    let ids: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(select_sql))
+        .bind(cutoff)
+        .bind(log_keep_days)
+        .bind(in_log)
+        .bind(at_most)
+        .fetch_all(&mut *conn)
+        .await?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let live_files: Vec<String> = sqlx::query_scalar(
+        "SELECT storage_key FROM privacy.export_file
+         WHERE request_id = ANY ($1) AND deleted_at IS NULL",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    drop_files(
+        conn,
+        live_files.into_iter().map(export_named).collect(),
+        None,
+    )
+    .await?;
+    let deleted = sqlx::query("DELETE FROM privacy.request WHERE id = ANY ($1)")
+        .bind(&ids)
+        .execute(conn)
+        .await?
+        .rows_affected();
+    Ok(i64::try_from(deleted).unwrap_or(i64::MAX))
+}
+
+/// Old ended holds, excluding any whose outside-log entry may still be needed by a restore.
+const HOLD_BLOCKED: &str = "(h.logged_at IS NOT NULL
+        AND greatest(h.logged_at, h.created_at) >= now() - make_interval(days => $2))
+    OR h.id = ANY ($3)";
+
+async fn count_proof_holds(
+    conn: &mut PgConnection,
+    cutoff: DateTime<Utc>,
+    log_keep_days: i32,
+    in_log: &[Uuid],
+    held: &Held,
+) -> Result<OldRows, sqlx::Error> {
+    let sql = format!(
+        "SELECT count(*),
+             count(*) FILTER (WHERE h.ended_at IS NOT NULL AND h.ended_at < $1),
+             count(*) FILTER (WHERE h.ended_at IS NOT NULL AND h.ended_at < $1
+                 AND ({HOLD_BLOCKED}))
+         FROM privacy.hold h"
+    );
+    let (total, found, blocked): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(cutoff)
+        .bind(log_keep_days)
+        .bind(in_log)
+        .fetch_one(conn)
+        .await?;
+    if any_held(held) {
+        return Ok(OldRows {
+            total,
+            found,
+            held: found,
+            blocked: 0,
+            undated: 0,
+        });
+    }
+    Ok(OldRows {
+        total,
+        found,
+        held: 0,
+        blocked,
+        undated: 0,
+    })
+}
+
+async fn remove_proof_holds(
+    conn: &mut PgConnection,
+    cutoff: DateTime<Utc>,
+    log_keep_days: i32,
+    in_log: &[Uuid],
+    held: &Held,
+    at_most: i64,
+) -> PrivacyResult<i64> {
+    if any_held(held) || at_most <= 0 {
+        return Ok(0);
+    }
+    let sql = format!(
+        "DELETE FROM privacy.hold WHERE id IN (
+             SELECT h.id FROM privacy.hold h
+             WHERE h.ended_at IS NOT NULL AND h.ended_at < $1 AND NOT ({HOLD_BLOCKED})
+             ORDER BY h.ended_at DESC, h.id DESC LIMIT $4 FOR UPDATE SKIP LOCKED
+         )"
+    );
+    let deleted = sqlx::query(AssertSqlSafe(sql))
+        .bind(cutoff)
+        .bind(log_keep_days)
+        .bind(in_log)
+        .bind(at_most)
+        .execute(conn)
+        .await?
+        .rows_affected();
+    Ok(i64::try_from(deleted).unwrap_or(i64::MAX))
 }
