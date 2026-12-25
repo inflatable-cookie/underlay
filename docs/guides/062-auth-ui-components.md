@@ -198,6 +198,11 @@ backend, and go in a later release.
 <LoginPage flow={signIn} methods={['password', 'passkey', 'google']} onComplete={handleComplete} />
 ```
 
+`LoginPage` and `ForgotPasswordFlow` call `resume()` on a passed shared flow when they mount,
+so an emailed code survives a page reload. If you draw your own steps with `SignIn` or
+`PasswordReset`, call `resume()` in `onMount` yourself. See the
+[upgrade guide](190-upgrade-compatibility.md#unreleased-shared-browser-code).
+
 It draws the first step and the second factor. Draw the other steps of `signIn.state`
 yourself, such as `factor_setup`. See the
 [upgrade guide](190-upgrade-compatibility.md#unreleased-shared-browser-code).

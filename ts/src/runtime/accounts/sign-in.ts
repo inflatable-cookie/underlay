@@ -8,6 +8,7 @@ import type {
 import type { AccountsClient } from "../../client/accounts";
 import { UnderlayHttpError } from "../../client/errors";
 import { Flow, sent, type FlowOptions } from "./flow.svelte";
+import { dropCodeNote, readCodeNote, saveCodeNote, SIGN_IN_NOTE } from "./code-note";
 import { goToGoogle, takeAnswer, tripOf, type GoTo } from "./google";
 import { makePasskey, usePasskey } from "./passkey";
 
@@ -46,7 +47,28 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 
 	override leave(): void {
 		this.#entry = undefined;
+		dropCodeNote(SIGN_IN_NOTE);
 		super.leave();
+	}
+
+	/**
+	 * Put a fresh flow back at its `code` step when this tab saved a live emailed-code
+	 * note. It sends no request; a stale or malformed note is dropped.
+	 */
+	resume(): void {
+		if (this.busy || this.state.step !== "start") return;
+		const note = readCodeNote(SIGN_IN_NOTE);
+		if (!note) return;
+		if (note.by === "email") {
+			const email = note.email;
+			if (email === undefined) {
+				dropCodeNote(SIGN_IN_NOTE);
+				return;
+			}
+			this.restore({ step: "code", by: "email", email, attempt_id: note.attempt_id }, note.sent_at);
+			return;
+		}
+		this.restore({ step: "code", by: "google", attempt_id: note.attempt_id }, note.sent_at);
 	}
 
 	/** Email a code to an address, whether or not it has an account. */
@@ -184,10 +206,25 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 		});
 	}
 
+	protected override entered(next: SignInStep<Fields>): void {
+		if (next.step === "code") {
+			saveCodeNote(SIGN_IN_NOTE, {
+				by: next.by,
+				...(next.by === "email" ? { email: next.email } : {}),
+				attempt_id: next.attempt_id,
+				sent_at: Date.now(),
+			});
+		} else if (next.step === "done" || next.step === "linked") {
+			dropCodeNote(SIGN_IN_NOTE);
+		}
+	}
+
 	protected override after(code: string): SignInStep<Fields> | undefined {
 		// The emailed code ran out while the second factor was looked for.
 		const over = this.state.step === "second_factor" && code === "auth.email_entry.invalid";
-		return over ? { step: "start" } : super.after(code);
+		const next: SignInStep<Fields> | undefined = over ? { step: "start" } : super.after(code);
+		if (next !== undefined) dropCodeNote(SIGN_IN_NOTE);
+		return next;
 	}
 
 	async #sendCode(

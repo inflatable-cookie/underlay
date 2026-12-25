@@ -1516,9 +1516,12 @@ if (typeof window !== "undefined") {
 
 ```svelte
 <script lang="ts">
+	import { onMount } from "svelte";
 	import { SignIn } from "@inflatable-cookie/underlay/runtime/accounts";
 	const signIn = new SignIn(accounts);
 	let code = $state("");
+
+	onMount(() => signIn.resume());
 
 	function finish(event: SubmitEvent) {
 		event.preventDefault();
@@ -1534,6 +1537,15 @@ if (typeof window !== "undefined") {
 {/if}
 {#if signIn.refusal}<p>{wordsFor(signIn.refusal)}</p>{/if}
 ```
+
+Call `resume()` on mount for `SignIn` and `PasswordReset`. It sends no request: if this
+tab saved an emailed code that is still live, it puts the fresh flow back at `code` and
+restores the rest of the resend wait; otherwise it does nothing. The note holds only the
+method, address if known, attempt ID and send time in `sessionStorage`, one key for each
+flow. `leave()`, completion and a refusal that ends the attempt remove it; a reload keeps
+it. A malformed note or one older than the server's 15-minute maximum code life is
+dropped, and storage that throws only loses the resume. A Google-sent code resumes too.
+Never store a code, password, proof, token or sign-up answers yourself.
 
 | Flow | For |
 | --- | --- |

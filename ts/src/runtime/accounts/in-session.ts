@@ -8,6 +8,7 @@ import type {
 } from "../../client/account-types";
 import type { AccountsClient } from "../../client/accounts";
 import { Flow, sent, type FlowOptions } from "./flow.svelte";
+import { dropCodeNote, PASSWORD_RESET_NOTE, readCodeNote, saveCodeNote } from "./code-note";
 import { goToGoogle, type GoTo } from "./google";
 import { makePasskey, usePasskey } from "./passkey";
 
@@ -27,6 +28,33 @@ export class PasswordReset extends Flow<PasswordResetStep> {
 		const attempt_id = options?.attempt_id;
 		super(attempt_id ? { step: "code", attempt_id } : { step: "start" }, options);
 		this.#accounts = accounts;
+	}
+
+	override leave(): void {
+		dropCodeNote(PASSWORD_RESET_NOTE);
+		super.leave();
+	}
+
+	/**
+	 * Put a fresh flow back at its `code` step when this tab saved a live emailed-code
+	 * note. It sends no request; a stale or malformed note is dropped.
+	 */
+	resume(): void {
+		if (this.busy || this.state.step !== "start") return;
+		const note = readCodeNote(PASSWORD_RESET_NOTE);
+		if (!note) return;
+		if (note.by !== "email") {
+			dropCodeNote(PASSWORD_RESET_NOTE);
+			return;
+		}
+		this.restore(
+			{
+				step: "code",
+				...(note.email !== undefined ? { email: note.email } : {}),
+				attempt_id: note.attempt_id,
+			},
+			note.sent_at,
+		);
 	}
 
 	sendCode(email: string): Promise<void> {
@@ -68,6 +96,25 @@ export class PasswordReset extends Flow<PasswordResetStep> {
 	): Promise<PasswordResetStep> {
 		const { attempt_id } = await this.#accounts.resetStart(ask, { signal });
 		return { step: "code", email: ask.email, attempt_id };
+	}
+
+	protected override entered(next: PasswordResetStep): void {
+		if (next.step === "code") {
+			saveCodeNote(PASSWORD_RESET_NOTE, {
+				by: "email",
+				...(next.email !== undefined ? { email: next.email } : {}),
+				attempt_id: next.attempt_id,
+				sent_at: Date.now(),
+			});
+		} else if (next.step === "done") {
+			dropCodeNote(PASSWORD_RESET_NOTE);
+		}
+	}
+
+	protected override after(code: string): PasswordResetStep | undefined {
+		const next = super.after(code);
+		if (next !== undefined) dropCodeNote(PASSWORD_RESET_NOTE);
+		return next;
 	}
 }
 

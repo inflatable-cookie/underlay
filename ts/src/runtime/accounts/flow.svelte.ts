@@ -97,6 +97,21 @@ export class Flow<Step extends { step: string }> {
 	}
 
 	/**
+	 * Called after a run moved the flow to `next`, before its resend wait starts.
+	 * A flow that keeps a note of a sent code saves it here.
+	 */
+	protected entered(_next: Step): void {}
+
+	/** Put a fresh flow on `next` from a saved note, waiting out the rest of `resendAfter`. */
+	protected restore(next: Step, sentAt: number): void {
+		this.#state = next;
+		this.#busy = false;
+		this.#refusal = null;
+		const left = (this.#resendAfter * 1000 - (Date.now() - sentAt)) / 1000;
+		this.#wait(Math.max(0, left));
+	}
+
+	/**
 	 * Do one thing and go to the step it gives. `sends` says whether that step waits for a
 	 * code that was just sent.
 	 */
@@ -113,6 +128,7 @@ export class Flow<Step extends { step: string }> {
 			const next = await work(signal);
 			if (signal.aborted) return;
 			this.#state = next;
+			this.entered(next);
 			if (sends?.(next)) this.#wait(this.#resendAfter);
 		} catch (error) {
 			if (signal.aborted) return;

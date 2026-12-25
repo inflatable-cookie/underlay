@@ -20,6 +20,7 @@
    * ```
    */
 
+  import { onMount } from "svelte";
   import { Button, Callout, Field, FormActions, TextInput } from "@inflatable-cookie/poodle-svelte";
   import type { PasswordRequirementsPolicy } from "@inflatable-cookie/poodle-svelte";
   import { resolveRedirectTo } from "../../client/route-protection";
@@ -63,6 +64,10 @@
     onResetPassword,
   }));
   const reset = $derived(flow ?? callbacks);
+
+  onMount(() => {
+    flow?.resume();
+  });
   const at = $derived(reset.state);
 
   let email = $state("");
