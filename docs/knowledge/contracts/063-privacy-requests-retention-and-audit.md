@@ -646,7 +646,7 @@ A deletion waits [7
 days](../questions.md#q-009--how-long-can-someone-change-their-mind-about-deletion) by default,
 and at least 3 when nobody approves. This is the defence against a stolen session.
 
-- Approval sends a warning with the reference, unless one went already. Each ID the product
+- Approval sends a warning with the reference and request version, unless one went already. Each ID the product
   returns must be a message of contract 061, or it is refused with `privacy.not_told`. It goes to the
   account's address and any it replaced in the last 30 days, since a thief may have just
   changed it.

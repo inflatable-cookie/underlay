@@ -8,16 +8,6 @@
    * 3. Password reset - set new password
    * 4. Success - confirmation with login link
    *
-   * @example
-   * ```svelte
-   * <ForgotPasswordFlow
-   *   onRequestCode={(email) => api.requestPasswordReset({ email })}
-   *   onVerifyCode={(email, code) => api.verifyPasswordReset({ email, code })}
-   *   onResetPassword={(token, password) => api.completePasswordReset({ resetToken: token, newPassword: password })}
-   *   fetchRequirements={() => api.passwordRequirements()}
-   *   loginHref="/login"
-   * />
-   * ```
    */
 
   import { onMount } from "svelte";
@@ -25,15 +15,14 @@
   import type { PasswordRequirementsPolicy } from "@inflatable-cookie/poodle-svelte";
   import { resolveRedirectTo } from "../../client/route-protection";
   import type { PasswordReset } from "../../runtime/accounts/in-session";
-  import { CallbackPasswordReset, type ResetCallbacks } from "./callback-flows";
 
   import { default as PasswordResetStep } from "./PasswordResetStep.svelte";
   import { default as SuccessStep } from "./SuccessStep.svelte";
   import { default as TwoFactorStep } from "./TwoFactorStep.svelte";
 
-  interface Props extends ResetCallbacks {
-    /** The shared reset flow. With it the page needs none of the three callbacks. */
-    flow?: PasswordReset;
+  interface Props {
+    /** The shared reset flow. */
+    flow: PasswordReset;
     /** Function to fetch password requirements */
     fetchRequirements: () => Promise<PasswordRequirementsPolicy>;
     /** URL to navigate to after success (login page) */
@@ -48,9 +37,6 @@
 
   let {
     flow,
-    onRequestCode,
-    onVerifyCode,
-    onResetPassword,
     fetchRequirements,
     loginHref = "/login",
     emailHint = "Enter your email address and we'll send you a code to reset your password.",
@@ -58,15 +44,10 @@
     class: className = "",
   }: Props = $props();
 
-  const callbacks = new CallbackPasswordReset(() => ({
-    onRequestCode,
-    onVerifyCode,
-    onResetPassword,
-  }));
-  const reset = $derived(flow ?? callbacks);
+  const reset = $derived(flow);
 
   onMount(() => {
-    flow?.resume();
+    flow.resume();
   });
   const at = $derived(reset.state);
 

@@ -92,7 +92,16 @@ async fn old_proof_is_cleaned_up_respecting_holds_stops_door_and_unfinished_work
              WHERE id = '{restored_hold}'"
         ))
         .await;
-    // Age the log entry for `old_hold` so `check_log` expires it.
+    // The old hold remains while its outside log entry remains.
+    office.privacy().run_schedule().await.unwrap();
+    assert_eq!(
+        office
+            .bench()
+            .count(&format!("privacy.hold WHERE id = '{old_hold}'"))
+            .await,
+        1
+    );
+    // Remove the outside log entry for `old_hold`.
     let old_key = format!("privacy-log/hold/{old_hold}/1");
     office.bench().log.files.lock().unwrap().remove(&old_key);
 
@@ -105,6 +114,15 @@ async fn old_proof_is_cleaned_up_respecting_holds_stops_door_and_unfinished_work
         .id;
     let unfinished = office.waited(CAT).await;
     office.run(unfinished).await;
+    office.bench().run(format!("UPDATE privacy.request SET started_at = now() - interval '8 years', received_at = now() - interval '8 years', due_at = now() - interval '8 years' WHERE id = '{unfinished}'")).await;
+    office.privacy().run_schedule().await.unwrap();
+    assert_eq!(
+        office
+            .bench()
+            .count(&format!("privacy.request WHERE id = '{unfinished}'"))
+            .await,
+        1
+    );
 
     // 4. Old closed request with no pending file removal goes; one with a pending file
     // removal is blocked.
@@ -770,9 +788,35 @@ async fn overdue_requests_are_listed_and_counted_without_rows() {
         .await
         .unwrap();
     assert_eq!(open.total, 4);
-    assert!(ids(&open).contains(&future_deletion));
+    assert_eq!(
+        ids(&open),
+        vec![old_deletion, new_deletion, late_export, future_deletion]
+    );
     assert!(!ids(&open).contains(&finished_late));
 
+    desk.bench.run(format!("UPDATE privacy.request SET received_at = CASE id WHEN '{old_deletion}' THEN '2020-01-01'::timestamptz WHEN '{new_deletion}' THEN '2021-01-01'::timestamptz WHEN '{late_export}' THEN '2022-01-01'::timestamptz WHEN '{future_deletion}' THEN '2023-01-01'::timestamptz ELSE '2024-01-01'::timestamptz END")).await;
+    let all = privacy
+        .list_requests(
+            BY,
+            &RequestFilter {
+                group: RequestGroup::All,
+                kind: None,
+            },
+            10,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&all),
+        vec![
+            finished_late,
+            future_deletion,
+            late_export,
+            new_deletion,
+            old_deletion
+        ]
+    );
     desk.bench.done().await;
 }
 

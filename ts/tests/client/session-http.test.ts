@@ -572,35 +572,32 @@ describe("client/session HTTP integration", () => {
 		]);
 	});
 
-	it.each(["Pat", "Robin"])(
-		"does not replay Robin's delayed request after revocation and %s signs in",
-		async (person) => {
-			vi.stubGlobal("navigator", {});
-			const response = deferred<Response>();
-			const refresh = vi
-				.fn()
-				.mockRejectedValueOnce(new UnderlayHttpError(401, "revoked"))
-				.mockResolvedValueOnce({ accessToken: "new-token", sessionId: "new-session" });
-			const onSessionReplaced = vi.fn();
-			const coordinator = createSessionCoordinator({ refresh, onSessionReplaced });
-			coordinator.setSession({ accessToken: "robin-token", sessionId: "old-session" });
-			const fetchMock = vi.fn(() => response.promise);
-			const client = createHttpClient({
-				baseUrl: "https://api.test",
-				fetch: fetchMock,
-				session: coordinator,
-			});
-			const request = client.get("/private");
-			await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-			expect((await coordinator.refresh()).status).toBe("revoked");
-			expect(coordinator.getSessionId()).toBeNull();
-			expect((await coordinator.refresh()).status).toBe("replaced");
-			response.resolve(errorResponse(401, "auth.token_expired"));
-			await expect(request).rejects.toMatchObject({ status: 401 });
-			expect(fetchMock).toHaveBeenCalledTimes(1);
-			expect(onSessionReplaced).toHaveBeenCalledTimes(1);
-		},
-	);
+	it("does not replay Robin's delayed request after revocation and another user signs in", async () => {
+		vi.stubGlobal("navigator", {});
+		const response = deferred<Response>();
+		const refresh = vi
+			.fn()
+			.mockRejectedValueOnce(new UnderlayHttpError(401, "revoked"))
+			.mockResolvedValueOnce({ accessToken: "new-token", sessionId: "new-session" });
+		const onSessionReplaced = vi.fn();
+		const coordinator = createSessionCoordinator({ refresh, onSessionReplaced });
+		coordinator.setSession({ accessToken: "robin-token", sessionId: "old-session" });
+		const fetchMock = vi.fn(() => response.promise);
+		const client = createHttpClient({
+			baseUrl: "https://api.test",
+			fetch: fetchMock,
+			session: coordinator,
+		});
+		const request = client.get("/private");
+		await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+		expect((await coordinator.refresh()).status).toBe("revoked");
+		expect(coordinator.getSessionId()).toBeNull();
+		expect((await coordinator.refresh()).status).toBe("replaced");
+		response.resolve(errorResponse(401, "auth.token_expired"));
+		await expect(request).rejects.toMatchObject({ status: 401 });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(onSessionReplaced).toHaveBeenCalledTimes(1);
+	});
 
 	it("does not replay a POST or parallel callers when a 401 refresh returns a different sessionId", async () => {
 		vi.stubGlobal("window", {});

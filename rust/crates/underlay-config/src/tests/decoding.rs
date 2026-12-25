@@ -23,9 +23,6 @@ fn an_empty_stack_decodes_to_the_documented_defaults() {
     assert_eq!(shared.services.email.templates_dir, "templates/emails");
     assert_eq!(shared.services.s3.region, "us-east-1");
     assert_eq!(shared.auth.password_min_length, 12);
-    assert_eq!(shared.auth.argon2_memory_kb, 65536);
-    assert_eq!(shared.auth.argon2_iterations, 3);
-    assert_eq!(shared.auth.argon2_parallelism, 4);
     assert_eq!(shared.auth.refresh_rate_limit_per_hour, 60);
     assert_eq!(shared.auth.absolute_session_timeout_days, 30);
     assert!(shared.auth.webauthn_rp_origins.is_empty());

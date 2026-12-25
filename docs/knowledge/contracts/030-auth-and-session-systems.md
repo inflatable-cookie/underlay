@@ -2908,10 +2908,10 @@ Notes:
 
 #### Old browser code
 
-Step 11 deletes these from `patterns/auth-workflows`:
+Step 11 removed these from `patterns/auth-workflows`:
 
 - the callback props of `LoginPage` and `ForgotPasswordFlow`, with `callback-flows.ts` and
-  the types `LoginResult` and `ResetCallbacks`. `flow` is then required
+  the types `LoginResult` and `ResetCallbacks`. `flow` is required
 - `SessionListItem`, `PassKeyStartPayload` and `AuthFieldErrors` in `types.ts`, which
   nothing uses
 
@@ -3009,3 +3009,9 @@ Use this contract to judge later implementation work:
 - are retained auth UI shells still generic workflow surfaces rather than app
   pages in disguise
 - does a product re-implement a flow, or read a table, that Underlay should own
+
+`passkey_finish` and `google_finish` have no rate count of their own. Start is limited per IP, each challenge works once, and a request without a live challenge costs one lookup and checks no signature. The app router or proxy handles junk floods.
+
+`contact_confirm` names no account: whoever holds the attempt ID and code can finish it. It is for optional mail. An app using it for an account-owned action must bind the attempt ID to the account and session that started it, verify that binding at finish, and consume it in the same transaction.
+
+An ended session’s ID is kept privately and compared on the next refresh. `renew` throws `session_changed` if its own refresh ends or replaces the session. The resend timer starts only for a call that asked for a code.

@@ -24,9 +24,6 @@ pub struct AuthSection {
     /// Unset means `app.name`.
     pub totp_issuer: Option<String>,
     pub password_min_length: usize,
-    pub argon2_memory_kb: u32,
-    pub argon2_iterations: u32,
-    pub argon2_parallelism: u32,
 
     pub login_rate_limit_per_hour: u32,
     pub register_rate_limit_per_hour: u32,
@@ -91,9 +88,6 @@ impl Default for AuthSection {
             jwt_leeway_seconds: 30,
             totp_issuer: None,
             password_min_length: 12,
-            argon2_memory_kb: 65536,
-            argon2_iterations: 3,
-            argon2_parallelism: 4,
             login_rate_limit_per_hour: 10,
             register_rate_limit_per_hour: 5,
             password_change_rate_limit_per_hour: 5,

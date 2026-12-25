@@ -331,9 +331,6 @@ Google OAuth provider:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ARGON2_MEMORY_KB` | `65536` | Memory cost in KB (64 MiB) |
-| `ARGON2_ITERATIONS` | `3` | Time cost (iterations) |
-| `ARGON2_PARALLELISM` | `4` | Parallelism degree |
 
 ### Auth Behavior Migration Pattern
 

@@ -380,6 +380,7 @@ impl Privacy {
                 to.retain(|address| seen.insert(address.to_lowercase()));
                 let warning = Warning {
                     request: deletion.id,
+                    version: deletion.version,
                     person: deletion.person_id,
                     to,
                     cooling_off_days: settings.cooling_off_days,

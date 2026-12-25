@@ -274,13 +274,10 @@ fn always_passkey_origins_match_the_rp_id() {
 }
 
 #[test]
-fn always_non_zero_argon2_and_token_lifetimes() {
+fn token_lifetimes_are_non_zero() {
     for field in [
         "jwt_access_token_lifetime_minutes",
         "jwt_refresh_token_lifetime_days",
-        "argon2_memory_kb",
-        "argon2_iterations",
-        "argon2_parallelism",
     ] {
         let result = local(&format!("[auth]\n{field} = 0\n")).load(&[("ENVIRONMENT", "test")]);
         assert_eq!(subjects(result), [format!("auth.{field}")]);

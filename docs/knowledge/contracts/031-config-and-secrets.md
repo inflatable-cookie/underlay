@@ -117,9 +117,6 @@ jwt_audience = ""
 jwt_leeway_seconds = 30
 totp_issuer = ""             # empty = app.name
 password_min_length = 12
-argon2_memory_kb = 65536
-argon2_iterations = 3
-argon2_parallelism = 4
 login_rate_limit_per_hour = 10
 register_rate_limit_per_hour = 5
 password_change_rate_limit_per_hour = 5
