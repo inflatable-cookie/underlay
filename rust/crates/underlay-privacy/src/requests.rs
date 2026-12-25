@@ -86,6 +86,9 @@ pub struct RequestStatus {
 pub enum RequestGroup {
     /// Not yet finished, soonest due first.
     Open,
+    /// Not yet finished and due before the database's `now()`, soonest due first. Always a
+    /// subset of `Open`.
+    Overdue,
     /// Finished (`done`, `refused`, or `withdrawn`), newest closed first.
     Closed,
     /// Both open and finished, newest received first.
@@ -660,8 +663,12 @@ impl Privacy {
     }
 
     /// A page of requests for staff, open or over, by kind, with a total. Open requests
-    /// come soonest due first; closed ones come newest closed first; all come newest
-    /// received first. A page holds at most 200.
+    /// come soonest due first; overdue ones (open and due before the database's `now()`)
+    /// too; closed ones come newest closed first; all come newest received first. A page
+    /// holds at most 200.
+    ///
+    /// `limit: 0` gives an empty page with the true `total`, so a count can skip reading
+    /// rows.
     ///
     /// Each entry says whether a finished export file waits for `staff` as its named
     /// reader, and until when. It names nobody: call [`open_request`](Self::open_request)
@@ -684,6 +691,10 @@ impl Privacy {
         self.check_open(&mut conn).await?;
         let (group_where, order) = match filter.group {
             RequestGroup::Open => ("r.closed_at IS NULL", "r.due_at ASC, r.id ASC"),
+            RequestGroup::Overdue => (
+                "r.closed_at IS NULL AND r.due_at < now()",
+                "r.due_at ASC, r.id ASC",
+            ),
             RequestGroup::Closed => ("r.closed_at IS NOT NULL", "r.closed_at DESC, r.id DESC"),
             RequestGroup::All => ("TRUE", "r.received_at DESC, r.id DESC"),
         };

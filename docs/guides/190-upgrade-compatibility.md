@@ -715,9 +715,11 @@ that `privacy.requests` keeps proof longer than the outside log, matching `priva
    and anything a restore may still need.
 2. Move your staff and account screens onto the new reads, and **delete direct queries against
    `privacy.request`, `privacy.export_file` and `privacy.hold`**:
-   - `list_requests(staff, &filter, limit, offset)` for a paged staff list (open, closed or all;
-     by kind; with `total` and `waits_for_me`). It names nobody; `open_request` stays the audited
-     way to see whom one is about.
+   - `list_requests(staff, &filter, limit, offset)` for a paged staff list (open, closed, all or
+     overdue; by kind; with `total` and `waits_for_me`). Overdue means open and due before the
+     database's `now()`. `limit: 0` gives the `total` with no rows, for a count. It names nobody;
+     `open_request` stays the audited way to see whom one is about. An exhaustive `match` on
+     `RequestGroup` needs one more arm for `Overdue`.
    - `person_requests(person, limit)` for a person's own requests, newest first, with
      `file_until`. Pass the signed-in account's ID.
    - `export_access(request, account)` to distinguish a person's own finished file from one a

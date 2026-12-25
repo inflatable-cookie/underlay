@@ -7,14 +7,14 @@ use uuid::Uuid;
 
 use super::bench::{audit_table, new_hold, Bench, BY};
 use super::deleting::{ANN as OFFICE_ANN, CAT};
-use super::exports::{bench as export_bench, notes, proved, unzip, ANN, BOB};
+use super::exports::{bench as export_bench, notes, proved, time, unzip, ANN, BOB};
 use super::going_back::{restore, Backup};
 use super::office::Office;
-use super::requests::{code, desk, nameless};
+use super::requests::{code, desk, nameless, Desk};
 use crate::export::Subject;
 use crate::{
-    ExportAccess, Identity, KnownAs, KnownAsKind, PrivacyAlert, PrivacyError, Register,
-    RequestFilter, RequestGroup, RequestKind,
+    ExportAccess, Identity, KnownAs, KnownAsKind, NewRequest, PrivacyAlert, PrivacyError, Register,
+    RequestFilter, RequestGroup, RequestKind, RequestPage,
 };
 
 use RequestKind::{Deletion, Export};
@@ -617,6 +617,161 @@ async fn staff_and_person_reads_respect_access_paging_and_shut_door() {
     );
     assert_eq!(code(shut.ended_holds(10, 0).await), "privacy.restoring");
     assert_eq!(code(shut.hold(live_hold).await), "privacy.restoring");
+
+    desk.bench.done().await;
+}
+
+/// A staff request about someone with no account, due at `due`, a Postgres expression such as
+/// `now() - interval '1 day'`.
+async fn staff_request(desk: &Desk, kind: RequestKind, address: &str, due: &str) -> Uuid {
+    let id = desk
+        .bench
+        .privacy
+        .ask_for(NewRequest {
+            kind,
+            person: None,
+            known_as: vec![KnownAs::new(KnownAsKind::Address, address)],
+            received_at: time("2026-01-01"),
+            by: BY,
+        })
+        .await
+        .unwrap()
+        .id;
+    desk.bench
+        .run(format!(
+            "UPDATE privacy.request SET due_at = {due} WHERE id = '{id}'"
+        ))
+        .await;
+    id
+}
+
+/// Overdue means open and due before the database's `now()`. A late request that is finished
+/// and a future one are left out. Covers both kinds, the `kind` filter, the order, a second
+/// page, and `limit: 0` as a count.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn overdue_requests_are_listed_and_counted_without_rows() {
+    let desk = desk().await;
+    let privacy = &desk.bench.privacy;
+    let overdue = |kind| RequestFilter {
+        group: RequestGroup::Overdue,
+        kind,
+    };
+    let ids =
+        |page: &RequestPage| -> Vec<Uuid> { page.requests.iter().map(|r| r.status.id).collect() };
+
+    let old_deletion = staff_request(
+        &desk,
+        Deletion,
+        "old@example.com",
+        "now() - interval '3 days'",
+    )
+    .await;
+    let new_deletion = staff_request(
+        &desk,
+        Deletion,
+        "new@example.com",
+        "now() - interval '2 days'",
+    )
+    .await;
+    let late_export = staff_request(
+        &desk,
+        Export,
+        "export@example.com",
+        "now() - interval '1 day'",
+    )
+    .await;
+    // Open, but due later.
+    let future_deletion = staff_request(
+        &desk,
+        Deletion,
+        "later@example.com",
+        "now() + interval '10 days'",
+    )
+    .await;
+    // Late, but already finished.
+    let finished_late = staff_request(
+        &desk,
+        Deletion,
+        "closed@example.com",
+        "now() - interval '5 days'",
+    )
+    .await;
+    desk.bench
+        .run(format!(
+            "UPDATE privacy.request SET state = 'refused', closed_at = now() - interval '4 days',
+                 close_reason = 'dup'
+             WHERE id = '{finished_late}'"
+        ))
+        .await;
+
+    // Both kinds: the three open requests due in the past, soonest due first.
+    let all = privacy
+        .list_requests(BY, &overdue(None), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(all.total, 3);
+    assert_eq!(ids(&all), vec![old_deletion, new_deletion, late_export]);
+
+    // The kind filter.
+    let deletions = privacy
+        .list_requests(BY, &overdue(Some(Deletion)), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(deletions.total, 2);
+    assert_eq!(ids(&deletions), vec![old_deletion, new_deletion]);
+    let exports = privacy
+        .list_requests(BY, &overdue(Some(Export)), 10, 0)
+        .await
+        .unwrap();
+    assert_eq!(exports.total, 1);
+    assert_eq!(ids(&exports), vec![late_export]);
+
+    // A second page, with the same total.
+    let first = privacy
+        .list_requests(BY, &overdue(None), 2, 0)
+        .await
+        .unwrap();
+    assert_eq!(first.total, 3);
+    assert_eq!(ids(&first), vec![old_deletion, new_deletion]);
+    let second = privacy
+        .list_requests(BY, &overdue(None), 2, 2)
+        .await
+        .unwrap();
+    assert_eq!(second.total, 3);
+    assert_eq!(ids(&second), vec![late_export]);
+
+    // `limit: 0` counts without returning rows.
+    let counted = privacy
+        .list_requests(BY, &overdue(None), 0, 0)
+        .await
+        .unwrap();
+    assert_eq!(counted.total, 3);
+    assert!(counted.requests.is_empty());
+    let counted_deletions = privacy
+        .list_requests(BY, &overdue(Some(Deletion)), 0, 0)
+        .await
+        .unwrap();
+    assert_eq!(counted_deletions.total, 2);
+    assert!(counted_deletions.requests.is_empty());
+
+    // Overdue sits inside Open: the future request is open but not overdue, and the finished
+    // late one is in neither.
+    let open = privacy
+        .list_requests(
+            BY,
+            &RequestFilter {
+                group: RequestGroup::Open,
+                kind: None,
+            },
+            10,
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(open.total, 4);
+    assert!(ids(&open).contains(&future_deletion));
+    assert!(!ids(&open).contains(&finished_late));
 
     desk.bench.done().await;
 }

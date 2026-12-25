@@ -1038,7 +1038,9 @@ transaction that finishes it), `replaced_addresses` (those an account gave up si
 - for the person: `request_status`, `person_requests`, `export_access` (shares `open_export`'s
   check, without spending a proof or auditing), `withdraw`, `open_export`
 - for staff: `ask_for`, `open_requests`, `list_requests` (paged, names nobody, says whether a
-  finished file waits for that reader), `open_request`, which is audited because it shows who it
+  finished file waits for that reader; the groups are open, closed, all and overdue, where
+  overdue is open and due before the database's `now()`; `limit: 0` gives an empty page with
+  the true `total`), `open_request`, which is audited because it shows who it
   is about, `confirm_identity`, `plan`, `change_known_as`, `approve`, `refuse`, `open_export`,
   `place_hold`, `end_hold`, `live_holds`, `ended_holds`, `hold`, `confirm_run`
   (`list_requests`, `person_requests`, `export_access`, `open_requests`, `open_request`,

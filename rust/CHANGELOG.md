@@ -55,7 +55,9 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   requests with pending file removals, and anything a restore may still need. `Privacy` gains
   `list_requests`, `person_requests`, `export_access` (sharing `open_export`'s check),
   `ended_holds` and `hold` (`RequestFilter`, `RequestGroup`, `StaffRequest`, `RequestPage`,
-  `ExportAccess`, `Hold`, `HoldPage`), all refused while the door is shut. `Table` gains
+  `ExportAccess`, `Hold`, `HoldPage`), all refused while the door is shut. `RequestGroup::Overdue`
+  lists open requests due before the database's `now()`, soonest due first (one more `match`
+  arm if exhaustive), and `limit: 0` gives the `total` without rows. `Table` gains
   `export_note` (a builder method and `pub export_note: Option<&'static str>`, shown escaped
   beside that table's file in `index.html`), set on `delivery.consent_record` in
   `parts::messages`. No migration is needed. See the
