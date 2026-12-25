@@ -1,0 +1,104 @@
+import { createResponseCache } from "@inflatable-cookie/underlay/client/cache";
+import { createApiTransport } from "@inflatable-cookie/underlay/client/transport";
+import {
+	createProjectsCommands,
+	createPublicCommands,
+	createTasksCommands,
+	operations,
+} from "./generated/index.generated.js";
+
+function assert(condition: unknown, message: string): asserts condition {
+	if (!condition) throw new Error(message);
+}
+
+const project = { id: "proj-1", title: "Launch", status: "active" as const, version: 1 };
+const task = { id: "task-1", project_id: "proj-1", title: "Ship it", completed: false };
+
+const cache = createResponseCache({ now: () => 0, defaultTtlMs: 1000 });
+const transport = createApiTransport({
+	baseUrl: "https://api.example.test",
+	auth: false,
+	cache,
+	fetch: async (input, init) => {
+		const url = new URL(String(input));
+		const headers = new Headers(init?.headers);
+		if (url.pathname === "/public/projects") {
+			assert(init?.credentials === "omit", "Public call must omit credentials");
+			assert(!headers.has("authorization") && !headers.has("cookie"), "Public call must strip auth");
+			return Response.json({ data: [project] });
+		}
+		if (url.pathname === "/projects" && init?.method === "GET") {
+			return Response.json({ data: [project], total: 3, has_more: true });
+		}
+		if (url.pathname === "/projects/proj-1" && init?.method === "GET") {
+			return Response.json({ data: project }, { headers: { etag: '"proj-v1"' } });
+		}
+		if (url.pathname === "/projects/proj-1" && init?.method === "PATCH") {
+			return Response.json({ data: { ...project, title: "Updated", version: 2 } });
+		}
+		if (url.pathname === "/projects/proj-1" && init?.method === "DELETE") {
+			return new Response(null, { status: 204 });
+		}
+		if (url.pathname === "/projects/proj-1/tasks" && init?.method === "GET") {
+			return Response.json({ data: [task] });
+		}
+		return Response.json({ data: task }, { status: 201 });
+	},
+});
+
+const projects = createProjectsCommands(transport);
+const tasks = createTasksCommands(transport);
+const pub = createPublicCommands(transport);
+
+const publicList = await pub.listPublicProjects({});
+assert(publicList[0]?.id === "proj-1", "Public list did not unwrap");
+
+const page = await projects.browseProjects({
+	query: {
+		variant: "open",
+		sort: "title:asc",
+		filter: { status: "active", priority: null },
+		search: "launch",
+		page: 1,
+		limit: 1,
+	},
+});
+assert(page.has_more === true && page.total === 3 && !("hasMore" in page), "Page shape drifted");
+
+const detail = await projects.getProject({ path: { project_id: "proj-1" } });
+assert(detail.version === 1, "Single response did not unwrap");
+
+const updated = await projects.updateProject(
+	{ path: { project_id: "proj-1" }, body: { title: "Updated" } },
+	{ ifMatch: '"proj-v1"' },
+);
+assert(updated.version === 2, "Update response did not unwrap");
+
+const taskList = await tasks.listTasks({ path: { project_id: "proj-1" } });
+assert(taskList[0]?.project_id === "proj-1", "Task list did not unwrap");
+
+const createdTask = await tasks.createTask({
+	path: { project_id: "proj-1" },
+	body: { title: "Ship it" },
+});
+assert(createdTask.id === "task-1", "Created task did not unwrap");
+
+const deleted: void = await projects.deleteProject({ path: { project_id: "proj-1" } });
+assert(deleted === undefined, "204 delete must return undefined");
+
+assert(operations.listPublicProjects.credentials === "omit", "Public credentials missing");
+assert(operations.browseProjects.cache.tags[0] === "projects", "Browse cache tags missing");
+assert(operations.updateProject.csrf === "cached-with-retry", "Update CSRF policy missing");
+
+if (false) {
+	// @ts-expect-error Page wire shape preserves snake_case has_more.
+	void page.hasMore;
+	// @ts-expect-error Unknown fields are rejected on unwrapped single responses.
+	void detail.unknown_field;
+	// @ts-expect-error Unknown fields are rejected on unwrapped list responses.
+	void taskList[0].unknown_field;
+	// @ts-expect-error Request bodies keep OpenAPI enum constraints.
+	void projects.createProject({ body: { title: "Bad", status: "draft" } });
+	// @ts-expect-error Empty-input operations reject unexpected properties.
+	void pub.listPublicProjects({ unexpected: true });
+}

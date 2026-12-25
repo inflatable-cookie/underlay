@@ -54,6 +54,7 @@ mod tests {
             .collect();
 
         assert!(header_names.contains(&"etag"));
+        assert!(header_names.contains(&"retry-after"));
         assert!(header_names.contains(&"x-request-id"));
         assert!(header_names.contains(&"x-error-code"));
     }
