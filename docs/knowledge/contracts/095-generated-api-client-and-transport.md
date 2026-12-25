@@ -236,7 +236,10 @@ is the instance-scoped execution layer every generated command calls through
 Rules:
 
 - one transport instance wraps one `createHttpClient` configuration:
-  `baseUrl`, default headers, timeout/retry settings from `020`, optional
+  `baseUrl`, default headers, timeout/retry settings from `020` (including
+  the optional `timeoutForMethod` policy, where `null` disables the
+  per-attempt client deadline for a method while caller cancellation still
+  applies), optional
   `apiVersion` (sent as `X-Api-Version`), optional CSRF provider, optional
   `onRateLimit` hook, optional bounded `rateLimitRetry`, optional `mapError`,
   and optional response cache

@@ -274,7 +274,15 @@ Rules:
   and proactive token provider callers) without replaying their requests
 - retries are only for idempotent methods (`GET`, `DELETE`) and only on the
   configured retryable statuses
-- timeout protection applies to all methods when `AbortController` is available
+- timeout protection applies to all methods when `AbortController` is available,
+  subject to the optional per-method policy below
+- the optional `timeoutForMethod(method)` policy resolves each request's
+  per-attempt client timeout: a positive finite number sets that method's
+  timeout in milliseconds, `null` disables the per-attempt client deadline for
+  that method while a caller-supplied `AbortSignal` still cancels the request,
+  and `undefined` falls back to `timeoutMs`. Numeric results must be positive
+  and finite; invalid timeout values are rejected. Omitting the policy leaves
+  `timeoutMs` applying uniformly to all methods
 - `requestWithMeta()` preserves status and headers; `request()` returns the
   parsed body only
 - `204` and `304` may return `null` bodies
@@ -427,7 +435,9 @@ export; page-shaped admin/resource browse surfaces should prefer
 `g07.023` re-audited TS HTTP retry and timeout behavior. The implementation is
 intentional: retry applies only to idempotent methods and configured retryable
 HTTP statuses; network failures and timeout aborts are normalized to
-`UnderlayHttpError(0)` without retry. Timeout protection applies to all methods when `AbortController` is available.
+`UnderlayHttpError(0)` without retry. Timeout protection applies to all methods when `AbortController` is available,
+unless the optional `timeoutForMethod` policy sets a method's timeout or
+disables it with `null` (caller `AbortSignal` cancellation still applies).
 
 `g09.031` confirmed the declared query vocabulary for valid inputs, pagination
 defaults, UUID path parsing, trusted-proxy resolution, cookies, browser HTTP
