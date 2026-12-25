@@ -177,12 +177,19 @@ const page = await widgets.browseWidgets(
 
 Behaviour to rely on (contract `095` has the full rules):
 
-- **Public calls:** operations without security requirements send
-  `credentials: "omit"` and no `Authorization`, `Cookie`, or CSRF headers,
-  even if surrounding config would add them.
+- **Public calls:** operations with `auth: "none"` (no security requirement)
+  are the only anonymous calls. They send `credentials: "omit"` and no
+  `Authorization`, `Cookie`, or CSRF headers, even if surrounding config
+  would add them.
+- **Cookie isolation:** `credentials: "omit"` on an authenticated operation
+  is not anonymity. It stops browser cookies from being sent and strips any
+  explicit `Cookie` header, while bearer auth (explicit `accessToken` or
+  session injection), 401 renewal, CSRF, and session-scoped caching remain
+  active. Bearer-authenticated SPAs can therefore omit cookies on normal API
+  calls and reserve `credentials: "include"` for cookie-backed endpoints.
 - **CSRF:** mutations use the configured mode (`cached-with-retry`, `fresh`,
   or `cookie`); an invalid-CSRF response clears the token and retries once.
-  GETs never fetch a token.
+  GETs never fetch a token, and `credentials: "omit"` does not disable CSRF.
 - **429:** rate-limited calls throw immediately with `retryAfter` parsed
   from `Retry-After` (or the envelope's `retry_after_secs`). Retries happen
   only with an explicit bounded `rateLimitRetry` policy, only for GETs.

@@ -277,8 +277,10 @@ Rules:
 - `204` and `304` may return `null` bodies
 
 The instance-scoped `client/transport` composes the HTTP client with operation
-metadata. Anonymous operations and calls with omitted credentials send no cookies,
-bearer token, or CSRF token. Mutations can use a supplied cached, fresh, or
+metadata. Anonymous operations (`auth: "none"`) force `credentials: "omit"`
+and send no cookies, bearer token, or CSRF token. `credentials: "omit"` on an
+authenticated operation isolates cookies only and keeps bearer auth, session
+renewal, and CSRF active. Mutations can use a supplied cached, fresh, or
 cookie CSRF provider; cached tokens are invalidated on 401; all provider modes retry once on
 an invalid-CSRF response. GET requests do not fetch CSRF tokens. Rate-limit
 responses surface immediately by default (the transport strips `429` from the

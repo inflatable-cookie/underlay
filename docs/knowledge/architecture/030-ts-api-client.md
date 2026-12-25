@@ -77,9 +77,12 @@ Import the factory from `index.generated.ts` and pass a transport from
 object with the declared `path`, `query`, `headers`, or `body` groups, plus
 optional transport call options. Supply `{}` if there are no input fields.
 Security inherits from the OpenAPI document unless overridden by the operation.
-Anonymous operations omit credentials. The config can also set Fetch
-`credentials` per operation. Cache and invalidation metadata use the transport's
-existing policies.
+Anonymous (`auth: "none"`) operations omit credentials; operations without a
+security requirement may also be called without a session (`auth: "optional"`).
+The config can set Fetch `credentials` per operation, and `credentials: "omit"`
+on an authenticated operation isolates cookies while keeping bearer auth,
+session renewal, and CSRF active. Cache and invalidation metadata use the
+transport's existing policies.
 
 Generation covers the transport's GET, POST, PUT, PATCH, and DELETE methods,
 JSON bodies, and empty success responses such as 204. Each operation needs
@@ -104,12 +107,13 @@ commands coexist until a domain's cutover is proven. For each domain:
    keep theirs.
 
 The transport supplies the shared behaviour both sides must match: anonymous
-operations send `credentials: "omit"` with no auth headers, mutations use
-the configured CSRF mode with one retry on invalid CSRF, 429 responses
-surface immediately unless an explicit bounded GET-only retry policy is set,
-and the response cache stays off unless an operation opts in. Contract
-`095` states these rules normatively; guide `080` gives the step-by-step
-rollout.
+(`auth: "none"`) operations send `credentials: "omit"` with no auth headers,
+cookie-isolated authenticated operations use `credentials: "omit"` while
+keeping bearer auth and CSRF, mutations use the configured CSRF mode with one
+retry on invalid CSRF, 429 responses surface immediately unless an explicit
+bounded GET-only retry policy is set, and the response cache stays off unless
+an operation opts in. Contract `095` states these rules normatively; guide
+`080` gives the step-by-step rollout.
 
 ## Handwritten commands
 

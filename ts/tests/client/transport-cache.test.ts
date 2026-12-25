@@ -258,6 +258,40 @@ describe("API transport response cache", () => {
 		expect(new Headers(fetch.mock.calls[2][1]?.headers).has("authorization")).toBe(false);
 	});
 
+	it("partitions cache entries by resolved credentials mode", async () => {
+		const session = createSessionCoordinator();
+		session.setSession({ accessToken: "tok" });
+		let calls = 0;
+		const fetch = vi.fn(async () => json(200, { n: (calls += 1) }));
+		const cache = createResponseCache({ now: () => 0, defaultTtlMs: 10000 });
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			cache,
+			session,
+		});
+		const cachedGet = { ...get, path: "/me", cache: true };
+
+		expect(await transport.execute(cachedGet, undefined, { credentials: "omit" })).toEqual({
+			n: 1,
+		});
+		expect(await transport.execute(cachedGet, undefined, { credentials: "include" })).toEqual({
+			n: 2,
+		});
+		expect(await transport.execute(cachedGet, undefined, { credentials: "omit" })).toEqual({
+			n: 1,
+		});
+		expect(await transport.execute(cachedGet, undefined, { credentials: "include" })).toEqual({
+			n: 2,
+		});
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(fetch.mock.calls[0][1].credentials).toBe("omit");
+		expect(fetch.mock.calls[1][1].credentials).toBe("include");
+		for (const [, init] of fetch.mock.calls) {
+			expect(new Headers(init.headers).get("authorization")).toBe("Bearer tok");
+		}
+	});
+
 	it("keeps cancellation isolated by bypassing shared cache flights", async () => {
 		const pending: Array<{
 			resolve: (response: Response) => void;
@@ -322,5 +356,33 @@ describe("API transport response cache", () => {
 			}),
 		).toEqual({ n: 2 });
 		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+	it("keeps cookie-isolated authenticated calls scoped by session generation", async () => {
+		const session = createSessionCoordinator();
+		session.setSession({ accessToken: "a", sessionId: "s1" });
+		let calls = 0;
+		const fetch = vi.fn(async () => json(200, { n: (calls += 1) }));
+		const cache = createResponseCache({ now: () => 0, defaultTtlMs: 10000 });
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			cache,
+			session,
+			credentials: "omit",
+		});
+		const cachedGet = { ...get, path: "/me", cache: true };
+
+		expect(await transport.execute(cachedGet)).toEqual({ n: 1 });
+		expect(await transport.execute(cachedGet)).toEqual({ n: 1 });
+		expect(fetch).toHaveBeenCalledTimes(1);
+
+		session.setSession({ accessToken: "b", sessionId: "s2" });
+		expect(await transport.execute(cachedGet)).toEqual({ n: 2 });
+		expect(await transport.execute(cachedGet)).toEqual({ n: 2 });
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(fetch.mock.calls[0][1].credentials).toBe("omit");
+		expect(fetch.mock.calls[1][1].credentials).toBe("omit");
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("authorization")).toBe("Bearer a");
+		expect(new Headers(fetch.mock.calls[1][1].headers).get("authorization")).toBe("Bearer b");
 	});
 });

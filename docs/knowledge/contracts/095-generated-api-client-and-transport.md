@@ -198,18 +198,29 @@ Rules:
 
 The generator derives each operation's auth posture from OpenAPI security:
 operation `security` wins over document `security`; an empty requirement
-(`{}`) means the operation may be called anonymously (`optional`), and no
-security requirement means `none`. The transport enforces the posture:
+(`{}`) means the operation may be called without a session (`optional`), and
+no security requirement means `none`. The transport enforces the posture.
+`auth: "none"` is the only anonymous posture; `credentials` is an independent
+Fetch cookie-mode choice:
 
-- `auth: "none"` operations always send Fetch `credentials: "omit"`, even if
-  config or call options say otherwise; public calls must work with no
-  cookies, bearer token, or CSRF token attached
-- anonymous calls (auth `none`, or credentials `omit`) strip any
-  `Authorization`, `Cookie`, and `x-csrf-token` headers, skip session refresh
-  binding, and never fetch a CSRF token
-- authenticated operations default to `credentials: "include"`; config
-  `credentials` overrides per operation, and per-call `CallOptions.credentials`
-  wins over both
+- `auth: "none"` operations are anonymous and always send Fetch
+  `credentials: "omit"`, even if config or call options say otherwise. They
+  strip any `Authorization`, `Cookie`, and `x-csrf-token` headers, skip
+  session and auth binding, and never fetch a CSRF token, even when a session
+  coordinator, per-call token, or default headers are present
+- authenticated operations (`auth: "required"` or `"optional"`) default to
+  `credentials: "include"`; operation config `credentials` overrides the
+  transport default, and per-call `CallOptions.credentials` wins over both
+- `credentials: "omit"` on an authenticated operation isolates cookies only:
+  `fetch` receives `credentials: "omit"` and any explicit `Cookie` header is
+  stripped, while bearer auth, session renewal, CSRF, and session-scoped
+  caching stay active. Bearer auth comes from an explicit per-call
+  `accessToken` or session/auth injection and 401 renewal, and non-GET
+  mutations still attach CSRF when `operation.csrf !== false` and a provider
+  is configured
+- `auth: "optional"` sends a bearer token when signed in and no bearer token
+  when signed out, while still using its resolved credentials mode and
+  keeping its authenticated CSRF and cache-scoping behaviour
 - an explicit per-call `accessToken` is sent as a bearer token only on
   non-anonymous calls, and disables the bound session coordinator for that
   call so tokens never leak across callers
@@ -244,10 +255,11 @@ Rules:
 
 ### CSRF lifecycle
 
-CSRF applies only to non-GET, non-anonymous operations with a configured
-provider. GET requests never fetch a token. Operation config
-(`cached-with-retry`, `fresh`, `cookie`) wins over the transport provider
-mode; `false` disables CSRF for that operation.
+CSRF applies only to non-GET operations whose auth is not `none` and that
+have a configured provider; `credentials: "omit"` does not disable CSRF. GET
+requests never fetch a token. Operation config (`cached-with-retry`, `fresh`,
+`cookie`) wins over the transport provider mode; `false` disables CSRF for
+that operation.
 
 Rules:
 
@@ -319,7 +331,10 @@ Rules:
   and authenticated state, plus an optional custom `scope()` callback; a
   bound coordinator automatically clears the cache on logout, revocation,
   and session replacement, and the transport binds its resolved coordinator
-  automatically
+  automatically. Authenticated operations with `credentials: "omit"` stay in
+  the session-scoped authenticated partition, and the partition includes the
+  resolved credentials mode so cookie-isolated and cookie-bearing calls never
+  share entries or flights; only `auth: "none"` uses the anonymous partition
 - concurrent loads for one scoped key share a single flight; calls carrying
   an `AbortSignal` bypass the cache entirely, so one caller's cancellation
   cannot reject a shared flight
@@ -378,8 +393,11 @@ big-bang rewrite. The normative ownership split is:
   `*.generated.ts` files are drift, not customisation
 - wire field names reach generated types unchanged; `has_more` stays
   `has_more`
-- public (`auth: "none"`) calls send no credentials, bearer token, or CSRF
-  token under any config combination
+- public (`auth: "none"`) calls are the only anonymous calls and send no
+  credentials, bearer token, or CSRF token under any config combination
+- `credentials: "omit"` isolates cookies only and never disables bearer auth,
+  session renewal, CSRF, or session-scoped caching on an authenticated
+  operation
 - a 429 surfaces immediately unless an explicit bounded GET-only retry policy
   was configured on the transport
 - caching is never implicit: no instance, no opt-in, no cache
