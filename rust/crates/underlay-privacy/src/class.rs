@@ -303,6 +303,13 @@ pub enum Kind {
     Personal,
     /// Text about themselves, or written for them.
     OwnText,
+    /// JSON that is wholly the person's own writing, exported exactly as stored.
+    ///
+    /// Never use this for JSON that can hold someone else's words or details, a staff
+    /// note, a secret, or a storage key: nothing inside is checked on export. A file
+    /// named inside must have its own row and [`Kind::File`] column. The app's own
+    /// validation on save is what makes it safe.
+    OwnDocument,
     /// Text that may be about someone else. Never exported.
     OthersText,
     /// Personal, and never exported.

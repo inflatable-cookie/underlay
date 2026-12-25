@@ -634,3 +634,331 @@ async fn someone_with_no_account_gets_their_earlier_requests() {
     }
     bench.done().await;
 }
+
+const DOC_EXAMPLE: &str = r#"["Dear all, ", {"text": "please", "styles": ["strong"]}, {"type": "list", "items": ["one", {"body": ["two", {"type": "list", "items": ["three"]}]}]}]"#;
+
+async fn doc_bench(on_delete: crate::OnDelete, exported: bool) -> Bench {
+    let sql = "CREATE TABLE acme.doc (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        person_id UUID,
+        doc JSONB,
+        extra JSONB,
+        hidden_doc JSONB);";
+    let mark = |kind: Kind| {
+        let col = if exported {
+            kind.exported()
+        } else {
+            kind.into()
+        };
+        match on_delete {
+            crate::OnDelete::Blank => col.blanked(),
+            _ => col,
+        }
+    };
+    let person = match on_delete {
+        crate::OnDelete::Blank => Kind::Person.stays(),
+        _ => Kind::Person.into(),
+    };
+    let extra = Kind::Json(vec![
+        ("body", Kind::OwnDocument),
+        ("about", Kind::OthersText),
+        ("label", Kind::Plain),
+        ("items", Kind::Json(vec![("name", Kind::OwnText)])),
+    ]);
+    let table = Table::new("acme.doc", LeadsTo::Person("person_id"))
+        .columns("id", Kind::Plain)
+        .columns("person_id", person)
+        .columns("doc", mark(Kind::OwnDocument))
+        .columns("extra", mark(extra))
+        .columns("hidden_doc", mark(Kind::OwnDocument));
+    let mut class = decided("acme.docs", table);
+    class.on_delete = on_delete;
+    if !exported {
+        class.export = crate::Export::LeftOut { why: "a test" };
+    }
+    let mut table_hidden = class.tables[0].clone();
+    table_hidden.columns[4].exported = false;
+    class.tables[0] = table_hidden;
+    let bench = Bench::with(super::bench::acme(vec![class]), &[sql]).await;
+    assert!(
+        bench.privacy.paused_by().is_empty(),
+        "{:?}",
+        bench.privacy.paused_by()
+    );
+    bench
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn own_document_exports_whole_as_column_and_inside_json() {
+    let bench = doc_bench(crate::OnDelete::Delete, true).await;
+    let rich = serde_json::json!([
+        "Dear all, ",
+        {"text": "please", "styles": ["strong"], "count": 42, "ratio": 3.5, "flag": true, "note": null},
+        {"type": "list", "items": ["one", {"body": ["two", {"type": "list", "items": ["three", null, 0]}]}]}
+    ]);
+    let example: serde_json::Value = serde_json::from_str(DOC_EXAMPLE).unwrap();
+    let rich_sql = serde_json::to_string(&rich).unwrap().replace('\'', "''");
+    let example_sql = DOC_EXAMPLE.replace('\'', "''");
+
+    // 1. Clean rows: no unlisted keys, so no alert and nothing listed as unlisted.
+    bench
+        .run(format!(
+            "INSERT INTO acme.doc (person_id, doc, extra, hidden_doc) VALUES
+                 ('{ANN}', '{example_sql}'::jsonb,
+                  jsonb_build_object('body', '{rich_sql}'::jsonb, 'about', 'staff note', 'label', 'greeting'),
+                  '{{\"secret\": \"kept hidden\"}}'::jsonb)"
+        ))
+        .await;
+    let files = written(&bench, subject(Some(ANN), vec![])).await;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&files["data/acme.docs/acme.doc.json"]).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["doc"], example);
+    assert_eq!(rows[0]["extra"]["body"], rich);
+    assert_eq!(rows[0]["extra"]["label"], "greeting");
+    assert!(rows[0]["extra"].get("about").is_none());
+    assert!(rows[0].get("hidden_doc").is_none());
+    let alerts = bench.alerts();
+    assert!(alerts.is_empty(), "{alerts:?}");
+    let page = &files["index.html"];
+    assert!(
+        page.contains("may be about other people: extra.about."),
+        "{page}"
+    );
+    assert!(
+        page.contains("Held, but not in this file: hidden_doc, person_id."),
+        "{page}"
+    );
+    assert!(!page.contains("Part of acme.doc.extra"), "{page}");
+    assert!(!page.contains("Part of acme.doc.doc"), "{page}");
+    assert!(!page.contains("staff note"), "{page}");
+    assert!(!page.contains("kept hidden"), "{page}");
+
+    // 2. Null and empty documents, as a column and inside Json.
+    bench.run("DELETE FROM acme.doc").await;
+    for (doc_sql, expected) in [
+        ("NULL", serde_json::Value::Null),
+        ("'null'::jsonb", serde_json::Value::Null),
+        ("'[]'::jsonb", serde_json::json!([])),
+        ("'{}'::jsonb", serde_json::json!({})),
+    ] {
+        bench.run("DELETE FROM acme.doc").await;
+        bench
+            .run(format!(
+                "INSERT INTO acme.doc (person_id, doc, extra)
+                 VALUES ('{ANN}', {doc_sql}, jsonb_build_object('body', {doc_sql}))"
+            ))
+            .await;
+        let files = written(&bench, subject(Some(ANN), vec![])).await;
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_str(&files["data/acme.docs/acme.doc.json"]).unwrap();
+        assert_eq!(rows[0]["doc"], expected, "{doc_sql}");
+        assert_eq!(rows[0]["extra"]["body"], expected, "{doc_sql}");
+        let alerts = bench.alerts();
+        assert!(alerts.is_empty(), "{alerts:?}");
+    }
+
+    // 3. Unlisted key and mixed list under Json beside OwnDocument still filter and alert.
+    bench.run("DELETE FROM acme.doc").await;
+    bench
+        .run(format!(
+            "INSERT INTO acme.doc (person_id, doc, extra) VALUES
+                 ('{ANN}', '{rich_sql}'::jsonb,
+                  jsonb_build_object(
+                      'body', '{example_sql}'::jsonb,
+                      'about', 'other person',
+                      'unexpected', 'drop me',
+                      'items', jsonb_build_array('bare text', jsonb_build_object('name', 'kept'))))"
+        ))
+        .await;
+    let files = written(&bench, subject(Some(ANN), vec![])).await;
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_str(&files["data/acme.docs/acme.doc.json"]).unwrap();
+    assert_eq!(rows[0]["doc"], rich);
+    assert_eq!(rows[0]["extra"]["body"], example);
+    assert_eq!(
+        rows[0]["extra"]["items"],
+        serde_json::json!([{"name": "kept"}])
+    );
+    assert!(rows[0]["extra"].get("about").is_none());
+    assert!(rows[0]["extra"].get("unexpected").is_none());
+    let page = &files["index.html"];
+    assert!(page.contains("Part of acme.doc.extra"), "{page}");
+    assert!(
+        page.contains("may be about other people: extra.about."),
+        "{page}"
+    );
+    assert!(
+        !page.contains("drop me") && !page.contains("bare text"),
+        "{page}"
+    );
+    assert!(!page.contains("other person"), "{page}");
+    assert_eq!(
+        bench.alerts(),
+        [PrivacyAlert::JsonUnlisted {
+            table: "acme.doc",
+            column: "extra"
+        }]
+    );
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn own_document_is_blanked_on_delete_and_dropped_beside_plain_keys() {
+    let bench = doc_bench(crate::OnDelete::Blank, true).await;
+    bench
+        .run(format!(
+            "INSERT INTO acme.doc (person_id, doc, extra, hidden_doc) VALUES
+                 ('{ANN}', '{DOC_EXAMPLE}'::jsonb,
+                  jsonb_build_object('body', '{DOC_EXAMPLE}'::jsonb, 'label', 'kept', 'about', 'other'),
+                  '[\"private\"]'::jsonb)"
+        ))
+        .await;
+    let mut tx = bench.pool().begin().await.unwrap();
+    let catalog = crate::catalog::Catalog::read(&mut tx).await.unwrap();
+    let class = bench.privacy.register().class("acme.docs").unwrap();
+    let rows = crate::rows::Rows::new(bench.privacy.register(), &catalog, class);
+    let whom = crate::whose::Whom::person(ANN);
+    rows.clear(&mut tx, &whom, true).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let (doc, extra, hidden): (
+        Option<serde_json::Value>,
+        serde_json::Value,
+        Option<serde_json::Value>,
+    ) = sqlx::query_as("SELECT doc, extra, hidden_doc FROM acme.doc")
+        .fetch_one(bench.pool())
+        .await
+        .unwrap();
+    assert_eq!(doc, None);
+    assert_eq!(extra, serde_json::json!({"label": "kept"}));
+    assert_eq!(hidden, None);
+    bench.done().await;
+}
+
+fn nested_arrays(depth: usize) -> String {
+    format!("{}\"x\"{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+async fn deep_doc_bench() -> Bench {
+    let sql = "CREATE TABLE acme.doc (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        person_id UUID,
+        doc JSONB,
+        extra JSONB);";
+    let extra = Kind::Json(vec![("body", Kind::OwnDocument)]);
+    let table = Table::new("acme.doc", LeadsTo::Person("person_id"))
+        .columns("id", Kind::Plain)
+        .columns("person_id", Kind::Person)
+        .columns("doc", Kind::OwnDocument.exported())
+        .columns("extra", extra.exported());
+    let mut parts = super::underlay();
+    let mut acme = super::parts::product();
+    acme.classes.push(decided("acme.docs", table));
+    parts.extend([audit_table(), acme]);
+    let migrations = super::parts::migrations();
+    let own = { migrations.iter() }
+        .map(String::as_str)
+        .filter(|sql| !sql.contains("privacy.restore_mark"));
+    let people = format!(
+        "INSERT INTO auth.users (id, email, status) VALUES ('{ANN}', 'ann@example.com', 'active');"
+    );
+    let all: Vec<_> = own.chain([sql, people.as_str()]).collect();
+    let bench = Bench::with(Register::new(parts), &all).await;
+    assert!(
+        bench.privacy.paused_by().is_empty(),
+        "{:?}",
+        bench.privacy.paused_by()
+    );
+    bench
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_deep_own_document_fails_export_with_error_and_alert() {
+    let bench = deep_doc_bench().await;
+    // serde_json allows 127 entered containers (remaining_depth starts at 128 and rejects 0).
+    // The exported row object takes 1 level; a key inside Kind::Json takes 1 more.
+    for (column, max_ok) in [("doc", 126_usize), ("extra", 125_usize)] {
+        let ok_doc = nested_arrays(max_ok);
+        let ok_value: serde_json::Value = serde_json::from_str(&ok_doc).unwrap();
+        bench.run("DELETE FROM acme.doc").await;
+        let insert_ok = if column == "doc" {
+            format!("INSERT INTO acme.doc (person_id, doc) VALUES ('{ANN}', '{ok_doc}'::jsonb)")
+        } else {
+            format!(
+                "INSERT INTO acme.doc (person_id, extra) VALUES ('{ANN}', jsonb_build_object('body', '{ok_doc}'::jsonb))"
+            )
+        };
+        bench.run(insert_ok).await;
+        let files = written(&bench, subject(Some(ANN), vec![])).await;
+        // The file wraps rows in an array, so parse the single row line to verify at the
+        // reader's exact limit (127 containers including the row object).
+        let file_text = &files["data/acme.docs/acme.doc.json"];
+        let row_line = file_text
+            .strip_prefix("[\n")
+            .and_then(|rest| rest.strip_suffix("\n]\n"))
+            .expect("single-row export file");
+        let row: serde_json::Value = serde_json::from_str(row_line).unwrap();
+        if column == "doc" {
+            assert_eq!(row["doc"], ok_value);
+        } else {
+            assert_eq!(row["extra"]["body"], ok_value);
+        }
+        let alerts = bench.alerts();
+        assert!(alerts.is_empty(), "{alerts:?}");
+
+        // One level deeper, and well beyond, both fail cleanly with an alert and no stored file.
+        for too_deep in [max_ok + 1, 200] {
+            let deep = nested_arrays(too_deep);
+            bench.run("DELETE FROM acme.doc").await;
+            let insert_deep = if column == "doc" {
+                format!("INSERT INTO acme.doc (person_id, doc) VALUES ('{ANN}', '{deep}'::jsonb)")
+            } else {
+                format!(
+                    "INSERT INTO acme.doc (person_id, extra) VALUES ('{ANN}', jsonb_build_object('body', '{deep}'::jsonb))"
+                )
+            };
+            bench.run(insert_deep).await;
+            let request = Uuid::new_v4();
+            bench
+                .run(format!(
+                    "UPDATE privacy.request SET state = 'withdrawn', closed_at = now(), close_reason = 'test'
+                     WHERE closed_at IS NULL;
+                     INSERT INTO privacy.request (id, kind, person_id, asked_by, state, received_at,
+                         due_at, checked_at, check_method)
+                     VALUES ('{request}', 'export', '{ANN}', 'person', 'checked', now(), now(), now(), 'test')"
+                ))
+                .await;
+            let result = bench.privacy.build_export(request).await;
+            assert!(result.is_err(), "{column} depth {too_deep} should fail");
+            let state: String =
+                sqlx::query_scalar("SELECT state FROM privacy.request WHERE id = $1")
+                    .bind(request)
+                    .fetch_one(bench.pool())
+                    .await
+                    .unwrap();
+            assert_eq!(state, "running", "{column} depth {too_deep}");
+            let alerts = bench.alerts();
+            assert!(
+                alerts.contains(&PrivacyAlert::ExportFailed(request)),
+                "{column} depth {too_deep}: {alerts:?}"
+            );
+            let ready: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM privacy.export_file WHERE request_id = $1 AND ready_at IS NOT NULL",
+            )
+            .bind(request)
+            .fetch_one(bench.pool())
+            .await
+            .unwrap();
+            assert_eq!(ready, 0, "{column} depth {too_deep}");
+            assert!(
+                bench.exports.files.lock().unwrap().is_empty(),
+                "{column} depth {too_deep}"
+            );
+        }
+    }
+    bench.done().await;
+}

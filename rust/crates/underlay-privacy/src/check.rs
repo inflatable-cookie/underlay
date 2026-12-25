@@ -560,7 +560,8 @@ fn check_json(entry: &Entry<'_>, catalog: &Catalog, found: &mut Findings) {
     for (_, column) in entry.columns.iter().filter(|(_, column)| column.exported) {
         let table = entry.table.name;
         let is_json = matches!(catalog.type_of(table, column.name), Some("json" | "jsonb"));
-        let unlisted = is_json && !matches!(column.kind, Kind::Json(_) | Kind::Plain);
+        let unlisted =
+            is_json && !matches!(column.kind, Kind::Json(_) | Kind::OwnDocument | Kind::Plain);
         let at = format!("{table}.{}", column.name);
         found.add_if(unlisted, Problem::Undecided, at);
     }

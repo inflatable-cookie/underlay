@@ -215,6 +215,148 @@ async fn every_rule_left_out_is_named() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn own_document_follows_own_text_rules_in_check() {
+    let bench = Bench::new().await;
+    let sql = "CREATE TABLE acme.a (id UUID, person_id UUID, doc JSONB, extra JSONB);";
+    let base = |doc: crate::Column, extra: crate::Column, on_delete: OnDelete| {
+        let person = match on_delete {
+            OnDelete::Blank => Kind::Person.stays(),
+            _ => Kind::Person.into(),
+        };
+        let table = Table::new("acme.a", LeadsTo::Person("person_id"))
+            .columns("id", Kind::Plain)
+            .columns("person_id", person)
+            .columns("doc", doc)
+            .columns("extra", extra);
+        let mut class = decided("a", table);
+        class.on_delete = on_delete;
+        register(vec![class])
+    };
+    let json_with_doc = Kind::Json(vec![("body", Kind::OwnDocument)]);
+    for doc in [Kind::OwnDocument.exported(), Kind::OwnDocument.into()] {
+        bench
+            .expect(
+                sql,
+                &base(doc, json_with_doc.clone().exported(), OnDelete::Delete),
+                &[],
+            )
+            .await;
+    }
+    // Plain table refuses OwnDocument as personal.
+    let mut wrong = register(vec![]);
+    wrong.parts[0].plain =
+        vec![plain("acme.a", "id person_id extra").columns("doc", Kind::OwnDocument)];
+    bench
+        .expect(sql, &wrong, &[("acme.a.doc", PersonalInPlain)])
+        .await;
+    // Blank class requires a decision and a nullable/defaulted column, like OwnText.
+    bench
+        .expect(
+            sql,
+            &base(
+                Kind::OwnDocument.exported(),
+                json_with_doc.clone().blanked(),
+                OnDelete::Blank,
+            ),
+            &[("acme.a.doc", Undecided)],
+        )
+        .await;
+    for doc in [Kind::OwnDocument.blanked(), Kind::OwnDocument.stays()] {
+        bench
+            .expect(
+                sql,
+                &base(doc, json_with_doc.clone().blanked(), OnDelete::Blank),
+                &[],
+            )
+            .await;
+    }
+    let not_null =
+        "CREATE TABLE acme.a (id UUID, person_id UUID, doc JSONB NOT NULL, extra JSONB);";
+    bench
+        .expect(
+            not_null,
+            &base(
+                Kind::OwnDocument.blanked(),
+                json_with_doc.clone().blanked(),
+                OnDelete::Blank,
+            ),
+            &[("acme.a.doc", BlankHasNoValue)],
+        )
+        .await;
+    // Plain `json` (not only `jsonb`) accepts exported OwnDocument too.
+    let plain_json = "CREATE TABLE acme.a (id UUID, person_id UUID, doc JSON, extra JSON);";
+    bench
+        .expect(
+            plain_json,
+            &base(
+                Kind::OwnDocument.exported(),
+                json_with_doc.clone().exported(),
+                OnDelete::Delete,
+            ),
+            &[],
+        )
+        .await;
+    // OwnDocument beside File or Unsorted inside Json does not hide them.
+    let with_file = Kind::Json(vec![
+        ("body", Kind::OwnDocument),
+        ("photo", Kind::File { store: "files" }),
+    ]);
+    bench
+        .expect(
+            sql,
+            &base(
+                Kind::OwnDocument.exported(),
+                with_file.exported(),
+                OnDelete::Delete,
+            ),
+            &[("acme.a.extra", FileInJson)],
+        )
+        .await;
+    let with_unsorted = Kind::Json(vec![("body", Kind::OwnDocument), ("other", Kind::Unsorted)]);
+    bench
+        .expect(
+            sql,
+            &base(
+                Kind::OwnDocument.exported(),
+                with_unsorted.exported(),
+                OnDelete::Delete,
+            ),
+            &[("acme.a.extra", Undecided)],
+        )
+        .await;
+    // Exported OwnDocument on a two-person table must say whom it is about.
+    let two_sql =
+        "CREATE TABLE acme.a (id UUID, person_id UUID, second_id UUID, doc JSONB, extra JSONB);";
+    let two = |doc: crate::Column| {
+        let table = Table::new("acme.a", LeadsTo::Person("person_id"))
+            .also("second_id", "TRUE")
+            .columns("id", Kind::Plain)
+            .columns("person_id second_id", Kind::Person.stays())
+            .columns("doc", doc)
+            .columns("extra", Kind::Plain);
+        let mut class = decided("a", table);
+        class.on_delete = OnDelete::Blank;
+        register(vec![class])
+    };
+    bench
+        .expect(
+            two_sql,
+            &two(Kind::OwnDocument.exported().blanked()),
+            &[("acme.a.doc", Undecided)],
+        )
+        .await;
+    bench
+        .expect(
+            two_sql,
+            &two(Kind::OwnDocument.exported().blanked().about_first()),
+            &[],
+        )
+        .await;
+    bench.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn a_personal_column_nobody_blanked_is_named() {
     let bench = Bench::new().await;
     let sql = "CREATE TABLE acme.a (id UUID, person_id UUID, phone TEXT);";

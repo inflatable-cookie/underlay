@@ -282,6 +282,7 @@ impl Reading<'_> {
                 let name = name.or_insert_with(|| format!("files/{number}{ending}"));
                 Value::String(name.clone())
             }
+            (Kind::OwnDocument, value) => value,
             (Kind::Json(_), value) => {
                 let mut unlisted = false;
                 let value = listed(kind, value, &mut unlisted);
@@ -312,13 +313,14 @@ fn file_ending(key: &str) -> String {
 fn is_shown(kind: &Kind) -> bool {
     matches!(
         kind,
-        Kind::Plain | Kind::Personal | Kind::OwnText | Kind::Json(_)
+        Kind::Plain | Kind::Personal | Kind::OwnText | Kind::OwnDocument | Kind::Json(_)
     )
 }
 
 /// Keep only what the register lists. Anything else might be about someone else.
 fn listed(kind: &Kind, value: Value, unlisted: &mut bool) -> Option<Value> {
     match (kind, value) {
+        (Kind::OwnDocument, value) => Some(value),
         (_, Value::Null) => Some(Value::Null),
         (_, Value::Array(items)) => {
             let kept = items
