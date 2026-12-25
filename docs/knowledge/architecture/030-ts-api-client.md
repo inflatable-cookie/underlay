@@ -1,6 +1,6 @@
 # TypeScript API Client
 
-The TS client layer is the bridge between the Rust API and SvelteKit apps.
+The TypeScript client layer connects consumer apps to the API.
 
 ## Principles
 
@@ -17,7 +17,65 @@ The TS client layer is the bridge between the Rust API and SvelteKit apps.
 - `@inflatable-cookie/underlay/client/http` provides the small `HttpClient`
   abstraction used to build command modules.
 
-## Command Pattern
+## Generated commands
+
+Use `underlay-generate-client --config client-gen.yaml` to generate TypeScript
+commands from a bundled OpenAPI 3.0 or 3.1 document. The config and OpenAPI file
+can use JSON or YAML. Input and output paths resolve from the config file.
+Commit the generated files and use the same command with `--check` in CI.
+Check mode reports missing, changed, and stale files with a nonzero exit
+status and does not modify the output directory.
+
+```yaml
+input: ./openapi.yaml
+outputDir: ./src/api/generated
+include:
+  tags: [widgets]
+exclude:
+  pathPrefixes: [/internal/]
+envelopes:
+  browseWidgets: page
+csrf:
+  createWidget: fresh
+cache:
+  browseWidgets: { ttlMs: 5000, tags: [widgets] }
+invalidates:
+  createWidget: [widgets]
+renames:
+  browseWidgets: { name: browse, domain: catalog }
+schemaOverrides:
+  WidgetId: { type: string, format: uuid }
+```
+
+Each filter matches any listed tag, literal path prefix, or operation ID.
+Exclude takes precedence. Commands are grouped by their first tag and use
+their operation ID as the method name unless renamed. Untagged commands use
+the default domain. The generator recognizes conventional single and bounded
+list envelope component names and unwraps their required `data` field.
+For other names, configure an operation as `single`, `list`, `page`, or
+`raw`. Paged responses retain their wire fields, including `has_more`.
+The schema override replaces a named OpenAPI component everywhere it is
+referenced. Use `allowUntyped` with an operation ID only for a temporary
+exception to [contract 032](../contracts/032-openapi-quality-and-declaration.md).
+
+Import the factory from `index.generated.ts` and pass a transport from
+`@inflatable-cookie/underlay/client/transport`. A command takes one input
+object with the declared `path`, `query`, `headers`, or `body` groups, plus
+optional transport call options. Supply `{}` if there are no input fields.
+Security inherits from the OpenAPI document unless overridden by the operation.
+Anonymous operations omit credentials. The config can also set Fetch
+`credentials` per operation. Cache and invalidation metadata use the transport's
+existing policies.
+
+Generation covers the transport's GET, POST, PUT, PATCH, and DELETE methods,
+JSON bodies, and empty success responses such as 204. Each operation needs
+one consistent success body mode. Path and header parameters use simple
+serialization. Query parameters support form and flat deep-object serialization.
+Bundle references before generation. The tooling export
+`@inflatable-cookie/underlay/tools/client-gen` also exposes in-memory generation
+for build tools. Generated commands depend on the framework-free transport.
+
+## Handwritten commands
 
 Commands are standalone async functions that:
 1. Accept `fetchFn` and `accessToken` as parameters
