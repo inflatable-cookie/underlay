@@ -114,15 +114,6 @@ async fn old_proof_is_cleaned_up_respecting_holds_stops_door_and_unfinished_work
         .id;
     let unfinished = office.waited(CAT).await;
     office.run(unfinished).await;
-    office.bench().run(format!("UPDATE privacy.request SET started_at = now() - interval '8 years', received_at = now() - interval '8 years', due_at = now() - interval '8 years' WHERE id = '{unfinished}'")).await;
-    office.privacy().run_schedule().await.unwrap();
-    assert_eq!(
-        office
-            .bench()
-            .count(&format!("privacy.request WHERE id = '{unfinished}'"))
-            .await,
-        1
-    );
 
     // 4. Old closed request with no pending file removal goes; one with a pending file
     // removal is blocked.
@@ -308,13 +299,30 @@ async fn a_restore_from_a_backup_before_proof_cleanup_still_repeats_missing_dele
              WHERE id = '{anns}'"
         ))
         .await;
-    office
+    let start_key = format!("privacy-log/start/{anns}/1");
+    assert!(office
         .bench()
         .log
         .files
         .lock()
         .unwrap()
-        .retain(|key, _| !key.contains(&anns.to_string()));
+        .contains_key(&start_key));
+    office.privacy().run_schedule().await.unwrap();
+    assert_eq!(
+        office
+            .bench()
+            .count(&format!("privacy.request WHERE id = '{anns}'"))
+            .await,
+        1
+    );
+    assert!(office
+        .bench()
+        .log
+        .files
+        .lock()
+        .unwrap()
+        .remove(&start_key)
+        .is_some());
 
     // Backup is taken BEFORE Cat is deleted and BEFORE proof clean-up runs.
     let backup = Backup::take(&office).await;

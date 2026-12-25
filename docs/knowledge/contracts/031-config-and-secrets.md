@@ -313,7 +313,7 @@ rewrite behaviour for every loader.
 
 | When | Check |
 | --- | --- |
-| Always | parse and strict keys; URL shapes; `app.urls.api_version` ∈ `app.urls.supported_versions`; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero Argon2 values and token lifetimes; S3 keys set as a pair |
+| Always | parse and strict keys; URL shapes; `app.urls.api_version` ∈ `app.urls.supported_versions`; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero token lifetimes; S3 keys set as a pair |
 | Deployed | overlay present; no secrets in any file |
 | Deployed, `Postgres` | database URL set, so from the environment |
 | Deployed, `Web` | CORS origins present, https, no wildcard, loopback or `.test`; secure cookies; CSRF on; public URLs not local |

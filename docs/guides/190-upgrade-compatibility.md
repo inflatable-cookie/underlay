@@ -1646,9 +1646,8 @@ Then delete your own copies of these:
 - a refresh token kept in the page. Those sessions cannot move to the cookie, so people sign in
   once more
 
-`LoginPage` and `ForgotPasswordFlow` take a flow in the new `flow` prop. Their callback props
-still work and go in a later release, so move to `flow` when you adopt this. Two changes
-apply now:
+`LoginPage` and `ForgotPasswordFlow` require a shared flow in their `flow` prop; replace
+the removed callback props when upgrading. Two changes apply now:
 
 - `UnderlayHttpError` has `retryAfter`, in seconds
 - `SessionCoordinator` has a new method, `renew`. Add it to a mock that has the whole type

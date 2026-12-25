@@ -784,7 +784,7 @@ Operational rule:
 The completion decision for this Underlay batch is:
 
 - keep `usePasskeyRegistration()` and `usePasskeyAuthentication()` as the recommended shared surface
-- give `LoginPage` a `SignIn` flow to have it run the passkey steps, or keep `onPasskeyLogin(email?)` for your own backend
+- give `LoginPage` a `SignIn` flow to have it run the passkey steps
 
 ---
 

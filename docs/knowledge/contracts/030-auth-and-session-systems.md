@@ -576,13 +576,8 @@ Current exported workflow shells:
 - `ForgotPasswordFlow`
 - `PasswordRequirements`
 
-Supporting workflow/types surface:
-
-- shared auth field-error types
-- the optional `flow` prop of `LoginPage` and `ForgotPasswordFlow`, which takes `SignIn` or
-  `PasswordReset` from `runtime/accounts`. Without it their callback props drive the same
-  state, until [step 11](#build-steps)
-- passkey button-start payload and session-list item types
+The `flow` prop is required: `LoginPage` takes `SignIn` and `ForgotPasswordFlow` takes
+`PasswordReset` from `runtime/accounts`.
 
 Rules:
 
@@ -2933,8 +2928,7 @@ password. Ship each alone.
   extractors, JWT, session service, credential modules and `RateLimitBackend` stay
   public.
 - **Using the page shells.** `LoginPage`, `ForgotPasswordFlow` and
-  `PasswordRequirements` keep working. Before step 11, the first two move from callback
-  props to `flow`.
+  `PasswordRequirements` keep working. The first two require the shared `flow` prop.
 
 The list of consumers is in
 [contract 023](023-release-and-compatibility-rollout.md).
