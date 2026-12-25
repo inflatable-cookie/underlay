@@ -377,6 +377,10 @@ impl Privacy {
     ///
     /// This does not check who is asking; the product decides who may see holds.
     ///
+    /// It is still allowed while the door is shut, as is [`end_hold`](Self::end_hold),
+    /// because staff may need both before a restore is finished. The list may lack holds
+    /// until [`restore`](Self::restore) has put them back.
+    ///
     /// # Errors
     ///
     /// The database did not answer.

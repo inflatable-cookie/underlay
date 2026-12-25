@@ -6,6 +6,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 - Body-mode account calls refuse a refresh cookie even when its value is empty.
 
+### Fixed
+
+- `Privacy::plan` now counts unnamed rows (`PlannedClass::nameless`) under the account's
+  present address in any spelling before approval, matching the plan read after approval,
+  without adding the address to `known_as` or treating those rows as theirs.
+
 ### Changed
 
 - **The Google sign-in cookie is a `__Host-` cookie when cookies are secure.** The

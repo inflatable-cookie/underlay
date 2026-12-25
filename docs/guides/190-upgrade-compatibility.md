@@ -705,11 +705,14 @@ release. There is no migration.
 written out in full needs the new field. `Class` is unchanged. `Privacy::start` now also checks
 that `privacy.requests` keeps proof longer than the outside log, matching `privacy.holds`.
 
-1. On the first run of `run_schedule`, `privacy.requests`, `privacy.holds` and `privacy.runs`
-   each record a dry run and wait for `confirm_run`. Review the counts and confirm them. Proof
-   clean-up obeys the 20-row and 10% stop, asks about holds, waits while the door is shut, and
-   keeps live holds, unfinished deletions, requests with pending file removals, and anything a
-   restore may still need.
+1. **Check the period passed to `parts::privacy(...)` before adopting.** It had no effect before
+   step 5, and now decides when proof of requests and ended holds is deleted once someone confirms
+   the run. [Q-011](../knowledge/questions.md#q-011--how-long-do-we-keep-proof-of-privacy-requests)
+   recommends six years. On the first run of `run_schedule`, `privacy.requests`, `privacy.holds`
+   and `privacy.runs` each record a dry run and wait for `confirm_run`. Review the counts and
+   confirm them. Proof clean-up obeys the 20-row and 10% stop, asks about holds, waits while the
+   door is shut, and keeps live holds, unfinished deletions, requests with pending file removals,
+   and anything a restore may still need.
 2. Move your staff and account screens onto the new reads, and **delete direct queries against
    `privacy.request`, `privacy.export_file` and `privacy.hold`**:
    - `list_requests(staff, &filter, limit, offset)` for a paged staff list (open, closed or all;
@@ -722,8 +725,12 @@ that `privacy.requests` keeps proof longer than the outside log, matching `priva
      real proof-checked read.
    - `ended_holds(limit, offset)` and `hold(id)` for ended holds and single-hold lookups.
      `live_holds` is unchanged.
-   None of these check who is signed in; the product decides who may call them, and each is
-   refused while the door is shut.
+   None of these check who is signed in; the product decides who may call them. `list_requests`,
+   `person_requests`, `export_access`, `ended_holds` and `hold` are refused while the door is
+   shut. `live_holds` and `end_hold` are not, on purpose: staff may need both before a restore is
+   finished. `live_holds` may lack holds until `restore` has put them back. Because `hold` and
+   `ended_holds` are refused while the door is shut, a command that ends holds should not call
+   `hold` first.
 3. Add `Table::export_note(...)` on any product table that needs a short plain-words note beside
    its file in `index.html`. Underlay's `parts::messages` already sets the note on
    `delivery.consent_record`.

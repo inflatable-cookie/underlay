@@ -741,3 +741,138 @@ async fn a_plan_from_before_the_rules_changed_never_passes() {
     approve(new.version, new.read_at).await.unwrap();
     office.done().await;
 }
+
+/// An account's own address counts unnamed rows in every plan, before and after approval,
+/// without treating them as theirs.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_plan_counts_unnamed_rows_under_the_accounts_own_address() {
+    let office = Office::open().await;
+    office.join(ANN, "ann").await;
+    office.join(CAT, "cat").await;
+    office
+        .bench()
+        .run(format!(
+            "UPDATE auth.users SET email = 'ann@ex\u{e4}mple.com' WHERE id = '{ANN}';
+             UPDATE auth.users SET email = 'cat@ex\u{e4}mple.com' WHERE id = '{CAT}';
+             INSERT INTO acme.note (address, words, written_at) VALUES
+                 ('ann@ex\u{e4}mple.com', 'ann-plain', '2024-06-01Z'),
+                 ('  Ann@xn--exmple-cua.com. ', 'ann-spelled', '2025-02-15Z'),
+                 ('cat@ex\u{e4}mple.com', 'cat-before', '2024-06-01Z'),
+                 ('Cat@xn--exmple-cua.com', 'cat-during', '2025-02-15Z'),
+                 ('  cat@ex\u{e4}mple.com. ', 'cat-after', '2025-09-01Z'),
+                 ('other@example.com', 'stranger', '2025-02-15Z');
+             INSERT INTO delivery.message (id, dedupe_hash, dedupe_key_id, channel, kind,
+                 purpose, inputs, person_id, address, address_hash, address_key_id,
+                 expires_at, status, status_at, created_at) VALUES
+                 (gen_random_uuid(), 'a1', 'dedupe-1', 'email', 'service', 'p', '{{}}', NULL,
+                     'ANN@xn--exmple-cua.com', 'h', 'address-1', now(), 'sent', now(),
+                     '2024-06-01Z'),
+                 (gen_random_uuid(), 'c1', 'dedupe-1', 'email', 'service', 'p', '{{}}', NULL,
+                     'Cat@ex\u{e4}mple.com', 'h', 'address-1', now(), 'sent', now(),
+                     '2024-06-01Z');"
+        ))
+        .await;
+
+    let counts = |plan: &crate::DeletionPlan, class: &str| {
+        let found = plan
+            .classes
+            .iter()
+            .find(|planned| planned.class == class)
+            .unwrap();
+        (found.rows, found.nameless)
+    };
+
+    // Ann has nothing in known_as yet.
+    let ann_req = office.ask(Some(ANN), Vec::new()).await;
+    let before = office.privacy().plan(ann_req, BY).await.unwrap();
+    assert_eq!(counts(&before, "acme.notes"), (2, 2));
+    assert_eq!(counts(&before, "delivery.messages"), (3, 1));
+    assert_eq!(
+        before.other_addresses,
+        ["ann-attempt@example.com", "ann@example.com"]
+    );
+    assert!(before.concerns.is_empty());
+    // Planning does not save the account's address onto the request.
+    let saved: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT known_as FROM privacy.request WHERE id = $1")
+            .bind(ann_req)
+            .fetch_one(office.bench().pool())
+            .await
+            .unwrap();
+    assert!(saved.is_none());
+
+    office
+        .privacy()
+        .approve(ann_req, before.version, before.read_at, BY)
+        .await
+        .unwrap();
+    let after = office.privacy().plan(ann_req, BY).await.unwrap();
+    assert_eq!(counts(&after, "acme.notes"), counts(&before, "acme.notes"));
+    // Approval inserts one warning message belonging to Ann; nameless is unchanged.
+    assert_eq!(counts(&after, "delivery.messages"), (4, 1));
+    assert_eq!(after.other_addresses, before.other_addresses);
+    assert_eq!(after.concerns, before.concerns);
+
+    office.pass(ann_req, WAIT).await;
+    office.finish(ann_req).await;
+
+    // Cat also has the address in known_as with dates confirmed for part of the time.
+    let confirmed = KnownAs {
+        proved_at: Some(Utc::now()),
+        how: Some("letter".into()),
+        from: Some(time("2025-01-01")),
+        to: Some(time("2025-06-01")),
+        ..KnownAs::new(KnownAsKind::Address, "cat@xn--exmple-cua.com")
+    };
+    let cat_req = office.ask(Some(CAT), vec![confirmed]).await;
+    let cat_before = office.privacy().plan(cat_req, BY).await.unwrap();
+    // Owned note + reply (2) + cat-during (1); cat-before and cat-after each counted once.
+    assert_eq!(counts(&cat_before, "acme.notes"), (3, 2));
+    assert_eq!(counts(&cat_before, "delivery.messages"), (3, 1));
+
+    office
+        .privacy()
+        .approve(cat_req, cat_before.version, cat_before.read_at, BY)
+        .await
+        .unwrap();
+    let cat_after = office.privacy().plan(cat_req, BY).await.unwrap();
+    assert_eq!(
+        counts(&cat_after, "acme.notes"),
+        counts(&cat_before, "acme.notes")
+    );
+    assert_eq!(counts(&cat_after, "delivery.messages"), (4, 1));
+
+    office.pass(cat_req, WAIT).await;
+    office.finish(cat_req).await;
+
+    let left_notes: Vec<String> = sqlx::query_scalar("SELECT words FROM acme.note ORDER BY words")
+        .fetch_all(office.bench().pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        left_notes,
+        [
+            "ann-plain",
+            "ann-spelled",
+            "cat-after",
+            "cat-before",
+            "stranger",
+        ]
+    );
+    let left_messages: Vec<(String, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT encode(dedupe_hash, 'escape'), person_id, address FROM delivery.message
+         WHERE address IS NOT NULL ORDER BY 1",
+    )
+    .fetch_all(office.bench().pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        left_messages,
+        [
+            ("a1".into(), None, "ANN@xn--exmple-cua.com".into()),
+            ("c1".into(), None, "Cat@ex\u{e4}mple.com".into()),
+        ]
+    );
+    office.done().await;
+}
