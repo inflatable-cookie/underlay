@@ -17,7 +17,8 @@
 		"underlay-migrate-0.14": "./ts/bin/underlay-migrate-0.14.ts",
 		"underlay-consumer-security": "./ts/bin/underlay-consumer-security.sh",
 		"underlay-workspace-shape": "./ts/bin/underlay-workspace-shape.ts",
-		"underlay-env-authority": "./ts/config/bin/underlay-env-authority.ts"
+		"underlay-env-authority": "./ts/config/bin/underlay-env-authority.ts",
+		"underlay-generate-client": "./ts/bin/underlay-generate-client.ts"
 	},
 	"exports": {
 		"./config": {
@@ -230,6 +231,10 @@
 			"types": "./ts/src/testing/index.ts",
 			"default": "./ts/src/testing/index.ts"
 		},
+		"./tools/client-gen": {
+			"types": "./ts/src/tools/client-gen/index.ts",
+			"default": "./ts/src/tools/client-gen/index.ts"
+		},
 		"./tools/guardrails": {
 			"types": "./ts/src/tools/guardrails.ts",
 			"default": "./ts/src/tools/guardrails.ts"
@@ -327,7 +332,9 @@
 		"esm-env": "^1.2.2",
 		"isomorphic-dompurify": "^4.9.0",
 		"marked": "^18.3.0",
-		"smol-toml": "^1.9.1"
+		"openapi-typescript": "^7.13.0",
+		"smol-toml": "^1.9.1",
+		"yaml": "^2.8.3"
 	},
 	"devDependencies": {
 		"@sveltejs/vite-plugin-svelte": "^7.3.2",

@@ -170,6 +170,10 @@ Disallowed posture:
 - password requirements or TOTP status documented as generic `Object`
 - helper batch results documented with no typed summary object
 
+The TypeScript command generator rejects anonymous response schemas with a
+contract 032 diagnostic identifying the operation and response status. Its
+per-operation `allowUntyped` list records temporary exceptions.
+
 ### Typed DTO rule
 
 OpenAPI declarations should prefer named DTOs for any payload shape that is

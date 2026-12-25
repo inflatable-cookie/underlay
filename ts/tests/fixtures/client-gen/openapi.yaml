@@ -1,0 +1,163 @@
+openapi: 3.1.0
+info:
+  title: Acme widgets
+  version: "1"
+security:
+  - bearer: []
+paths:
+  /widgets/{widget_id}:
+    parameters:
+      - $ref: "#/components/parameters/WidgetId"
+      - name: include_details
+        in: query
+        schema: { type: string }
+    get:
+      operationId: getWidget
+      tags: [widgets]
+      parameters:
+        - name: include_details
+          in: query
+          schema: { type: boolean }
+        - name: field
+          in: query
+          schema: { type: array, items: { type: string } }
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema:
+            type: object
+            properties:
+              mode: { type: string }
+              cursor: { type: string, nullable: true }
+        - name: X-Workspace
+          in: header
+          required: true
+          schema: { type: integer }
+        - name: X-View
+          in: header
+          schema:
+            type: object
+            properties:
+              mode: { type: string }
+              cursor: { type: string, nullable: true }
+      responses:
+        "200":
+          $ref: "#/components/responses/Widget"
+    delete:
+      operationId: deleteWidget
+      tags: [widgets]
+      responses:
+        "204":
+          description: Deleted
+  /widgets:
+    get:
+      operationId: browseWidgets
+      tags: [widgets]
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer }
+      responses:
+        "200":
+          description: A page of widgets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PageList_Widget" }
+    post:
+      operationId: createWidget
+      tags: [widgets]
+      requestBody:
+        $ref: "#/components/requestBodies/CreateWidget"
+      responses:
+        "201":
+          $ref: "#/components/responses/Widget"
+  /public/widgets:
+    get:
+      operationId: listPublicWidgets
+      tags: [public]
+      security: []
+      responses:
+        "200":
+          description: A bounded public list
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ListResponse_Widget" }
+  /public/featured:
+    get:
+      operationId: featuredWidget
+      tags: [public]
+      security: [{}, { bearer: [] }]
+      responses:
+        "200":
+          description: A public widget
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Widget" }
+  /internal:
+    get:
+      operationId: weakRoute
+      tags: [internal]
+      responses:
+        "200":
+          description: Legacy response
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Object" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    WidgetId:
+      name: widget_id
+      in: path
+      required: true
+      schema: { type: string }
+  requestBodies:
+    CreateWidget:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [display_name]
+            properties:
+              display_name: { type: string }
+  responses:
+    Widget:
+      description: A widget
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/SingleResponse_Widget" }
+  schemas:
+    Widget:
+      type: object
+      required: [widget_id, display_name]
+      properties:
+        widget_id: { type: integer }
+        display_name: { type: string }
+    SingleResponse_Widget:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Widget" }
+    ListResponse_Widget:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Widget" }
+    PageList_Widget:
+      type: object
+      required: [data, has_more, page, limit, total]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Widget" }
+        has_more: { type: boolean }
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+    Object:
+      type: object

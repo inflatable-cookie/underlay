@@ -1,0 +1,85 @@
+import { createApiTransport } from "@inflatable-cookie/underlay/client/transport";
+import {
+	createPublicCatalogCommands,
+	createWidgetsCommands,
+	operations,
+} from "./generated/index.generated.js";
+
+function assert(condition: unknown, message: string): asserts condition {
+	if (!condition) throw new Error(message);
+}
+
+const widget = { widget_id: "7", display_name: "Fixture" };
+const transport = createApiTransport({
+	baseUrl: "https://api.example.test",
+	auth: false,
+	defaultHeaders: { Authorization: "Bearer default", Cookie: "session=default" },
+	fetch: async (request, init) => {
+		const url = new URL(String(request));
+		const headers = new Headers(init?.headers);
+		if (url.pathname === "/public/widgets") {
+			assert(init?.credentials === "omit", "Public calls must omit credentials");
+			assert(!headers.has("authorization") && !headers.has("cookie"), "Public calls must strip auth headers");
+			return Response.json({ data: [widget] });
+		}
+		if (url.pathname === "/widgets" && init?.method === "GET") {
+			assert(url.search === "?page=2", "Paging parameter was not serialized");
+			return Response.json({ data: [widget], has_more: true, page: 2, limit: 1, total: 3 });
+		}
+		if (url.pathname === "/widgets" && init?.method === "POST") {
+			assert(init?.body === '{"display_name":"New widget"}', "Wrong request body");
+			return Response.json({ data: widget });
+		}
+		if (url.pathname === "/widgets/7" && init?.method === "DELETE") {
+			return new Response(null, { status: 204 });
+		}
+		assert(url.pathname === "/widgets/7%2F8", "Path parameter was not encoded");
+		assert(url.search === "?field=widget_id&field=display_name&filter%5Bmode%5D=compact&include_details=false", "Wrong query encoding");
+		assert(headers.get("x-workspace") === "42", "Wrong parameter header");
+		assert(headers.get("x-view") === "mode,compact", "Null object members must be omitted from headers");
+		assert(headers.get("x-request-id") === "fixture", "CallOptions not passed through");
+		return Response.json({ data: widget });
+	},
+});
+
+const widgets = createWidgetsCommands(transport);
+const single = await widgets.getWidget(
+	{
+		path: { widget_id: "7/8" },
+		query: { include_details: false, field: ["widget_id", "display_name"], filter: { mode: "compact", cursor: null } },
+		headers: { "X-Workspace": 42, "X-View": { mode: "compact", cursor: null } },
+	},
+	{ requestId: "fixture" },
+);
+const widgetId: string = single.widget_id;
+assert(widgetId === "7", "Wrong wire schema override");
+assert(single.display_name === "Fixture", "Single response was not unwrapped");
+assert((await widgets.createWidget({ body: { display_name: "New widget" } })).widget_id === "7", "Wrong mutation payload");
+const list = await createPublicCatalogCommands(transport).list({});
+assert(list[0]?.widget_id === "7", "List response was not unwrapped");
+const page = await widgets.browseWidgets({ query: { page: 2 } });
+assert(page.has_more && page.page === 2 && page.limit === 1 && page.total === 3, "Wrong page metadata");
+assert(page.data[0]?.display_name === "Fixture" && !("hasMore" in page), "Page wire names changed");
+const deleted: void = await widgets.deleteWidget({ path: { widget_id: "7" } });
+assert(deleted === undefined, "204 response did not return undefined");
+assert(operations.featuredWidget.auth === "optional" && operations.featuredWidget.credentials === "omit", "Wrong security metadata");
+assert(operations.getWidget.auth === "required", "Root security was not inherited");
+assert(operations.createWidget.csrf === "fresh" && operations.deleteWidget.csrf === false, "Wrong CSRF metadata");
+assert(operations.getWidget.cache.tags[0] === "widgets" && operations.deleteWidget.invalidatesTags[0] === "widgets", "Wrong cache metadata");
+
+if (false) {
+	// @ts-expect-error The command requires the wire path parameter and headers.
+	void widgets.getWidget({});
+	// @ts-expect-error Request types use OpenAPI wire names.
+	void widgets.createWidget({ body: { displayName: "Wrong casing" } });
+	// @ts-expect-error Page response fields use OpenAPI wire names.
+	void page.hasMore;
+	// @ts-expect-error Specializing a shared envelope retains the DTO type.
+	void page.data[0].unknown_field;
+	// @ts-expect-error List item types also narrow the shared response schema.
+	void list[0].unknown_field;
+	// @ts-expect-error Single payloads also narrow the shared response schema.
+	void single.unknown_field;
+	// @ts-expect-error No-payload commands take an empty input object.
+	void createPublicCatalogCommands(transport).list({ unexpected: true });
+}
