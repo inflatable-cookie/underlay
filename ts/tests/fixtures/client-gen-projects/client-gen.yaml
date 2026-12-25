@@ -1,0 +1,22 @@
+input: ./openapi.yaml
+outputDir: ./generated
+cache:
+  browseProjects:
+    tags: [projects]
+    ttlMs: 100
+  getProject:
+    tags: [projects, project-detail]
+    ttlMs: 100
+  listTasks:
+    tags: [tasks]
+    ttlMs: 100
+csrf:
+  createProject: cached-with-retry
+  updateProject: cached-with-retry
+  deleteProject: cached-with-retry
+  createTask: cached-with-retry
+invalidates:
+  createProject: [projects]
+  updateProject: [projects, project-detail]
+  deleteProject: [projects, project-detail, tasks]
+  createTask: [tasks]

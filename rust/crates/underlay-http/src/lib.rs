@@ -53,6 +53,10 @@ mod error_logging_tests;
 mod responses_tests;
 
 #[cfg(test)]
+#[path = "tests/round_trip_tests.rs"]
+mod round_trip_tests;
+
+#[cfg(test)]
 #[path = "tests/log_capture.rs"]
 mod log_capture;
 
