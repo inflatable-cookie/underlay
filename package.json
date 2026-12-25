@@ -142,6 +142,10 @@
 			"types": "./ts/src/client/transport.ts",
 			"default": "./ts/src/client/transport.ts"
 		},
+		"./client/cache": {
+			"types": "./ts/src/client/cache.ts",
+			"default": "./ts/src/client/cache.ts"
+		},
 		"./client/http": {
 			"types": "./ts/src/client/http.ts",
 			"default": "./ts/src/client/http.ts"

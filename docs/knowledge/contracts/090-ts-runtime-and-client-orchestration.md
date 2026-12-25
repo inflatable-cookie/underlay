@@ -86,7 +86,8 @@ config package is retired at 0.18.0. Every peer in
 consumer package declares the peers required by the Svelte subpaths it uses.
 
 - **Core** covers `config`, `server`, `utils/*`, `tools/*`, `testing`,
-  the CLIs and the framework-free client subpaths, including `client/query`.
+  the CLIs and the framework-free client subpaths, including `client/cache`,
+  `client/query`, and `client/transport`.
 - **Svelte** covers `runtime` and `runtime/*`, `patterns`, `templates`,
   `nightfire/*`, `styles`, and the client subpaths `client/navigation`,
   `client/sveltekit` and `client/useAuth`. The `client` barrel also belongs
@@ -127,12 +128,12 @@ nor `@sveltejs/kit` (including type-only imports):
   `./runtime/media/detail`, `./runtime/media/types`, `./runtime/media/upload`,
   `./runtime/navigation`, `./runtime/relations`, `./runtime/reorder`,
   `./runtime/selection`
-- **Client (17):** `./client/accounts`, `./client/auth`, `./client/auth-types`,
-  `./client/envelopes`, `./client/errors`, `./client/format`, `./client/http`,
-  `./client/media`, `./client/page-lists`, `./client/pagination`,
-  `./client/query`, `./client/restore`, `./client/route-protection`,
-  `./client/session`, `./client/suggestions`, `./client/types`,
-  `./client/useAuth`
+- **Client (19):** `./client/accounts`, `./client/auth`, `./client/auth-types`,
+  `./client/cache`, `./client/envelopes`, `./client/errors`, `./client/format`,
+  `./client/http`, `./client/media`, `./client/page-lists`,
+  `./client/pagination`, `./client/query`, `./client/restore`,
+  `./client/route-protection`, `./client/session`, `./client/suggestions`,
+  `./client/transport`, `./client/types`, `./client/useAuth`
 - **Nightfire and styles (3):** `./nightfire/editor`, `./nightfire/media`,
   `./styles`
 - **Testing and tools (7):** `./testing`, `./tools/env-authority`,
@@ -144,7 +145,7 @@ nor `@sveltejs/kit` (including type-only imports):
 - **CSS (4):** `./styles/base.css`, `./styles/forms.css`,
   `./styles/optimistic.css`, `./styles/tokens.css`
 
-Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 52
+Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 54
 TS/JS subpaths and 4 CSS subpaths above (subject to their other optional peers,
 such as Svelte 5, Zod, Poodle, or Nightfire). They cannot import `./client`,
 `./client/navigation`, `./client/sveltekit`, `./patterns`, or `./templates`.

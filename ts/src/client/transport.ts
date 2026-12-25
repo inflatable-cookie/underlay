@@ -1,6 +1,14 @@
-import { createHttpClient, type HttpClientOptions, type HttpMethod } from "./http.js";
+import {
+	createHttpClient,
+	type HttpClientOptions,
+	type HttpMethod,
+	type HttpResponse,
+} from "./http.js";
 import { UnderlayHttpError, isRateLimitedError } from "./errors.js";
 import { isCsrfInvalidError } from "./refresh-errors.js";
+import { hasHeader } from "./http-headers.js";
+import type { CachePolicy, ResponseCache } from "./cache.js";
+import { getSessionCoordinator, type SessionCoordinator } from "./session.js";
 
 export interface OperationDescriptor {
 	method: HttpMethod;
@@ -8,6 +16,10 @@ export interface OperationDescriptor {
 	auth: "required" | "optional" | "none";
 	credentials?: RequestCredentials;
 	csrf?: "cached-with-retry" | "fresh" | "cookie" | false;
+	/** Opt in to response caching for a GET operation; omitted means uncached. */
+	cache?: boolean | CachePolicy;
+	/** Tags invalidated after this mutation succeeds. */
+	invalidatesTags?: readonly string[];
 }
 export interface CallOptions {
 	fetch?: typeof globalThis.fetch;
@@ -19,6 +31,10 @@ export interface CallOptions {
 	ifMatch?: string;
 	ifNoneMatch?: string;
 	idempotencyKey?: string;
+	/** Per-call cache opt-in/override; `false` bypasses the cache. */
+	cache?: boolean | CachePolicy;
+	/** Additional tags invalidated after this mutation succeeds. */
+	invalidatesTags?: readonly string[];
 }
 export interface CsrfProvider {
 	mode: "cached-with-retry" | "fresh" | "cookie";
@@ -30,8 +46,60 @@ export interface ApiTransportOptions extends HttpClientOptions {
 	onRateLimit?: (event: { error: UnderlayHttpError; operation: OperationDescriptor }) => void;
 	rateLimitRetry?: { maxRetries: number; maxRetryAfterSeconds: number };
 	mapError?: (error: unknown) => unknown;
+	/** Optional instance-scoped response cache; operations still opt in individually. */
+	cache?: ResponseCache;
 }
+
+function normalizeCachePolicy(value: boolean | CachePolicy | undefined): CachePolicy | null {
+	if (value === undefined) return null;
+	if (typeof value === "boolean") return { enabled: value };
+	return { ...value, enabled: value.enabled ?? true };
+}
+
+function mergeCachePolicy(
+	base: CachePolicy | null,
+	override: CachePolicy | null,
+): CachePolicy | null {
+	if (!override) return base;
+	if (override.enabled === false) return null;
+	const merged: CachePolicy = { ...(base ?? {}), ...override, enabled: true };
+	const tags = [...(base?.tags ?? []), ...(override.tags ?? [])];
+	if (tags.length > 0) merged.tags = [...new Set(tags)];
+	return merged;
+}
+
+function resolveReadCachePolicy(
+	operation: OperationDescriptor,
+	call: CallOptions,
+): CachePolicy | null {
+	const base = normalizeCachePolicy(operation.cache);
+	const override = normalizeCachePolicy(call.cache);
+	if (override) return mergeCachePolicy(base, override);
+	if (!base || base.enabled === false) return null;
+	return base;
+}
+
+function hasNoStoreDirective(headers: Headers): boolean {
+	const raw = headers.get("cache-control");
+	if (!raw) return false;
+	return raw.split(",").some((part) => {
+		const name = part.trim().split("=", 1)[0]?.trim().toLowerCase();
+		return name === "no-store";
+	});
+}
+
+function resolveTransportSession(options: ApiTransportOptions): SessionCoordinator<any> | null {
+	if (options.auth === false || options.session === false) return null;
+	if (options.session) return options.session;
+	if (options.auth) return null;
+	return getSessionCoordinator(options.baseUrl);
+}
+
 export function createApiTransport(options: ApiTransportOptions) {
+	if (options.cache) {
+		const session = resolveTransportSession(options);
+		if (session) options.cache.bindSession(session);
+	}
 	let token: string | null = null;
 	let inFlight: Promise<string | null> | null = null;
 	let generation = 0;
@@ -71,19 +139,20 @@ export function createApiTransport(options: ApiTransportOptions) {
 				? "omit"
 				: (call.credentials ?? operation.credentials ?? options.credentials ?? "include");
 		const anonymous = credentials === "omit" || operation.auth === "none";
-		const headers = new Headers(options.defaultHeaders);
-		new Headers(call.headers).forEach((value, key) => headers.set(key, value));
+		const baseHeaders = new Headers(options.defaultHeaders);
+		new Headers(call.headers).forEach((value, key) => baseHeaders.set(key, value));
 		if (anonymous) {
-			headers.delete("authorization");
-			headers.delete("cookie");
-			headers.delete("x-csrf-token");
+			baseHeaders.delete("authorization");
+			baseHeaders.delete("cookie");
+			baseHeaders.delete("x-csrf-token");
 		}
-		if (options.apiVersion) headers.set("X-Api-Version", options.apiVersion);
-		if (call.requestId) headers.set("X-Request-Id", call.requestId);
-		if (call.ifMatch) headers.set("If-Match", call.ifMatch);
-		if (call.ifNoneMatch) headers.set("If-None-Match", call.ifNoneMatch);
-		if (call.idempotencyKey) headers.set("Idempotency-Key", call.idempotencyKey);
-		if (!anonymous && call.accessToken) headers.set("Authorization", `Bearer ${call.accessToken}`);
+		if (options.apiVersion) baseHeaders.set("X-Api-Version", options.apiVersion);
+		if (call.requestId) baseHeaders.set("X-Request-Id", call.requestId);
+		if (call.ifMatch) baseHeaders.set("If-Match", call.ifMatch);
+		if (call.ifNoneMatch) baseHeaders.set("If-None-Match", call.ifNoneMatch);
+		if (call.idempotencyKey) baseHeaders.set("Idempotency-Key", call.idempotencyKey);
+		if (!anonymous && call.accessToken)
+			baseHeaders.set("Authorization", `Bearer ${call.accessToken}`);
 		const client = createHttpClient({
 			...options,
 			retryStatuses: options.retryStatuses?.filter((status) => status !== 429),
@@ -99,9 +168,15 @@ export function createApiTransport(options: ApiTransportOptions) {
 		});
 		const mode = operation.csrf === false ? false : (operation.csrf ?? options.csrf?.mode);
 		const needsCsrf = !anonymous && operation.method !== "GET" && mode && options.csrf;
-		let csrfRetried = false;
-		let rateRetries = 0;
-		try {
+
+		async function send<U>(revalidateWith?: string): Promise<HttpResponse<U>> {
+			const headers = new Headers(baseHeaders);
+			if (revalidateWith && !headers.has("if-none-match")) {
+				headers.set("If-None-Match", revalidateWith);
+			}
+			const acceptNotModified = Boolean(revalidateWith);
+			let csrfRetried = false;
+			let rateRetries = 0;
 			while (true) {
 				if (needsCsrf) {
 					const value = await csrfToken(mode);
@@ -109,18 +184,24 @@ export function createApiTransport(options: ApiTransportOptions) {
 					else headers.delete("x-csrf-token");
 				}
 				try {
-					const response = await client.requestWithMeta<T>(
+					const requestOptions = acceptNotModified
+						? { signal: call.signal, acceptedStatuses: [304] }
+						: { signal: call.signal };
+					const response = await client.requestWithMeta<U>(
 						{
 							method: operation.method,
 							path: operation.path,
 							body,
 							headers: Object.fromEntries(headers.entries()),
 						},
-						{ signal: call.signal },
+						requestOptions,
 					);
-					return response.body as T;
+					return response;
 				} catch (error) {
-					if (error instanceof UnderlayHttpError && error.status === 401) clear();
+					if (error instanceof UnderlayHttpError && error.status === 401) {
+						clear();
+						options.cache?.clear();
+					}
 					if (needsCsrf && !csrfRetried && isCsrfInvalidError(error)) {
 						csrfRetried = true;
 						clear();
@@ -158,6 +239,47 @@ export function createApiTransport(options: ApiTransportOptions) {
 					throw error;
 				}
 			}
+		}
+
+		try {
+			if (operation.method === "GET" && options.cache) {
+				const policy = resolveReadCachePolicy(operation, call);
+				const requestNoStore = hasNoStoreDirective(baseHeaders);
+				const explicitCallAuth =
+					!anonymous &&
+					((typeof call.accessToken === "string" && call.accessToken.length > 0) ||
+						hasHeader(call.headers ?? {}, "authorization") ||
+						hasHeader(call.headers ?? {}, "cookie"));
+				const explicitConditional =
+					call.ifNoneMatch !== undefined ||
+					hasHeader(call.headers ?? {}, "if-none-match") ||
+					hasHeader(options.defaultHeaders ?? {}, "if-none-match");
+				if (policy && !requestNoStore && !explicitCallAuth && !explicitConditional) {
+					const key = policy.key ?? operation.path;
+					const partition = `transport:${options.baseUrl}:${anonymous ? "anonymous" : "authenticated"}`;
+					return await options.cache.run<T>(
+						key,
+						async (context) => {
+							const response = await send<T>(context.ifNoneMatch);
+							return {
+								status: response.status,
+								headers: response.headers,
+								body: response.body as T,
+							};
+						},
+						{ ...policy, partition },
+					);
+				}
+			}
+
+			const response = await send<T>();
+			if (operation.method !== "GET" && options.cache) {
+				const tags = [
+					...new Set([...(operation.invalidatesTags ?? []), ...(call.invalidatesTags ?? [])]),
+				];
+				if (tags.length > 0) options.cache.invalidateTags(tags);
+			}
+			return response.body as T;
 		} catch (error) {
 			throw options.mapError ? options.mapError(error) : error;
 		}
