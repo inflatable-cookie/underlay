@@ -106,7 +106,9 @@ export class PasswordReset extends Flow<PasswordResetStep> {
 				attempt_id: next.attempt_id,
 				sent_at: Date.now(),
 			});
-		} else if (next.step === "done") {
+		} else if (next.step === "password" || next.step === "done") {
+			// Verification consumes the code; the proof that lets a new password be set is
+			// only in memory, so a reload cannot finish from here.
 			dropCodeNote(PASSWORD_RESET_NOTE);
 		}
 	}

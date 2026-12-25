@@ -2507,9 +2507,11 @@ shows their use.
 - **Emailed-code note.** When `SignIn` or `PasswordReset` reaches the `code` step, that flow
   saves one `sessionStorage` note under its own key: the method (`by`), the address if
   known, the `attempt_id` and when it was sent. It never holds a code, password, token,
-  proof or the product's sign-up answers. A page discards or reloads without calling
-  `leave()`, so the note stays. `leave()`, the `done` step and a refusal that ends the
-  attempt remove it. An emailed code that asks for a second factor keeps its note: after a
+  proof or the product's sign-up answers. A page discards or reloads, or the component that
+  made the flow is destroyed, without calling `leave()`, so the note stays (the component
+  teardown resets only the in-memory flow). `leave()`, the `done` step, a refusal that ends
+  the attempt, and `PasswordReset` moving to `password` after verification consumes the
+  code remove it. An emailed code that asks for a second factor keeps its note: after a
   reload `resume()` puts the fresh flow back at `code`, and typing the same code again
   works because the server does not use it up when the second factor is missing.
 - **Resuming.** Both flows have `resume()`. A fresh flow calls it on mount: it sends no
@@ -2518,7 +2520,9 @@ shows their use.
   wait. A Google-sent code (`by: "google"`) resumes too. A malformed or unknown note, or
   one older than any code can live, is dropped without an error; refreshing a flow that
   is already under way does nothing. Constructors never read storage and stay safe on the
-  server. Storage that throws only loses the resume.
+  server. Storage that throws only loses the resume. A reset whose code was verified keeps
+  no note, because the proof for its `password` step lives only in memory; a reload there
+  starts again rather than resuming a spent code.
 - **Who owns code life.** The server owns how long a code lives: Rust
   `CodeSettings::code_life` defaults to 10 minutes and permits 15 minutes at most (see
   [Settings](#settings)). The browser does not know a product's setting, so it drops a

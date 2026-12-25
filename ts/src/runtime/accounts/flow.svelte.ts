@@ -44,8 +44,9 @@ export interface FlowOptions {
  * nothing, so a double press sends one request. `leave` drops the attempt: its request is
  * aborted, and what still arrives changes nothing.
  *
- * Created in a component's script it is left with the component. Created anywhere else,
- * call `leave` yourself.
+ * Created in a component's script its request and in-memory state are dropped with the
+ * component, but a saved emailed-code note stays for `resume()`. Call `leave` to abandon
+ * the attempt and clear its note. Created anywhere else, call `leave` yourself.
  */
 export class Flow<Step extends { step: string }> {
 	readonly #first: Step;
@@ -62,7 +63,8 @@ export class Flow<Step extends { step: string }> {
 		this.#state = first;
 		this.#resendAfter = resendAfter;
 		try {
-			onDestroy(() => this.leave());
+			// Dropping the component does not abandon a saved code attempt.
+			onDestroy(() => this.#discard());
 		} catch {
 			// Not in a component.
 		}
@@ -88,12 +90,7 @@ export class Flow<Step extends { step: string }> {
 
 	/** Go back to the first step and forget the rest. */
 	leave(): void {
-		this.#attempt.abort();
-		this.#attempt = new AbortController();
-		this.#state = this.#first;
-		this.#busy = false;
-		this.#refusal = null;
-		this.#wait(0);
+		this.#discard();
 	}
 
 	/**
@@ -154,6 +151,15 @@ export class Flow<Step extends { step: string }> {
 	/** Change the step in the middle of a run, because something was used up. */
 	protected move(to: Step, signal: AbortSignal): void {
 		if (!signal.aborted) this.#state = to;
+	}
+
+	#discard(): void {
+		this.#attempt.abort();
+		this.#attempt = new AbortController();
+		this.#state = this.#first;
+		this.#busy = false;
+		this.#refusal = null;
+		this.#wait(0);
 	}
 
 	#wait(seconds: number): void {

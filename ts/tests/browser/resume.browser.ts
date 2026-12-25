@@ -52,6 +52,22 @@ describe("resuming an emailed code after a reload", () => {
 			expect(await robin.page.evaluate(() => Object.keys(sessionStorage))).toEqual([]);
 		}));
 
+	it("does not resume a used reset code after reloading at the password step", () =>
+		visit(async (robin) => {
+			const who = await person("learner");
+			await robin.show("PasswordReset");
+			await robin.does("sendCode", who.address);
+			const code = await mailed(who.address);
+			await robin.does("finishCode", code);
+			await robin.sees("password");
+			expect(await robin.page.evaluate(() => Object.keys(sessionStorage))).toEqual([]);
+
+			await robin.reload();
+			await robin.show("PasswordReset");
+			await robin.does("resume");
+			await robin.sees("start");
+		}));
+
 	it("resumes nothing after resetting a password and reloading", () =>
 		visit(async (robin) => {
 			const who = await person("learner");

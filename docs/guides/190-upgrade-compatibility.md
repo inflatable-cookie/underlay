@@ -1512,7 +1512,7 @@ if (typeof window !== "undefined") {
 - `onChange` hears of a sign-in, refresh, raise and sign-out. After the person changes or verifies their address, call
   `accounts.session.refresh()` to hear of it.
 
-**2. Create a flow in the component that draws it.** It is left with the component.
+**2. Create a flow in the component that draws it.** Its request and in-memory state are left with the component; a saved emailed-code note stays for `resume()` until `leave()`, completion or a refusal ends the attempt.
 
 ```svelte
 <script lang="ts">
@@ -1542,10 +1542,11 @@ Call `resume()` on mount for `SignIn` and `PasswordReset`. It sends no request: 
 tab saved an emailed code that is still live, it puts the fresh flow back at `code` and
 restores the rest of the resend wait; otherwise it does nothing. The note holds only the
 method, address if known, attempt ID and send time in `sessionStorage`, one key for each
-flow. `leave()`, completion and a refusal that ends the attempt remove it; a reload keeps
-it. A malformed note or one older than the server's 15-minute maximum code life is
-dropped, and storage that throws only loses the resume. A Google-sent code resumes too.
-Never store a code, password, proof, token or sign-up answers yourself.
+flow. `leave()`, completion, a refusal that ends the attempt and a password reset moving to
+its `password` step after verification consumes the code remove it; a reload or component
+teardown keeps it. A malformed note or one older than the server's 15-minute maximum code
+life is dropped, and storage that throws only loses the resume. A Google-sent code resumes
+too. Never store a code, password, proof, token or sign-up answers yourself.
 
 | Flow | For |
 | --- | --- |

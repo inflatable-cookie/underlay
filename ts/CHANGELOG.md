@@ -12,10 +12,11 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `sessionStorage` note per flow on reaching `code` (method, address if known, attempt ID
   and send time, never a code, password, proof, token or sign-up answers) and gain `resume()`
   to return a fresh flow to that step without a request. Resent codes replace the note and
-  restore the rest of the resend wait; `done`, `leave()` and an attempt-ending refusal remove
-  it, while a reload keeps it. A Google-sent code resumes too. Malformed or unknown notes,
-  notes older than the server's 15-minute maximum code life, and storage that throws lose
-  only the resume. `LoginPage` and `ForgotPasswordFlow` resume a passed flow on mount.
+  restore the rest of the resend wait; `done`, `leave()`, an attempt-ending refusal and a
+  reset reaching its `password` step after verification consumes the code remove it, while a
+  reload or component teardown keeps it. A Google-sent code resumes too. Malformed or unknown
+  notes, notes older than the server's 15-minute maximum code life, and storage that throws
+  lose only the resume. `LoginPage` and `ForgotPasswordFlow` resume a passed flow on mount.
   Impact class: `additive`. See
   [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#web) and the
   [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).

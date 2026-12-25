@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render } from "@testing-library/svelte";
 import * as flows from "../../src/runtime/accounts";
 import {
 	CODE_LIFE_MS,
@@ -6,6 +7,7 @@ import {
 	SIGN_IN_NOTE,
 } from "../../src/runtime/accounts/code-note";
 import { fakeAccounts, refused } from "./fake-accounts";
+import Leaves from "./Leaves.svelte";
 
 const ROBIN = "robin@acme.example";
 const SESSION = { session_id: "session" };
@@ -70,6 +72,26 @@ describe("emailed-code notes", () => {
 			step: "code",
 			email: ROBIN,
 			attempt_id: "reset",
+		});
+	});
+
+	it("keeps a sign-in note when the component that made it is discarded", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.SignIn;
+		const page = render(Leaves, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		expect(readNote(SIGN_IN_NOTE).attempt_id).toBe("attempt-1");
+
+		page.unmount();
+		expect(flow.state).toEqual({ step: "start" });
+		expect(sessionStorage.getItem(SIGN_IN_NOTE)).not.toBeNull();
+		const fresh = new flows.SignIn(accounts);
+		fresh.resume();
+		expect(fresh.state).toEqual({
+			step: "code",
+			by: "email",
+			email: ROBIN,
+			attempt_id: "attempt-1",
 		});
 	});
 
@@ -345,6 +367,25 @@ describe("password reset notes", () => {
 		expect(accounts.resetStart).not.toHaveBeenCalled();
 	});
 
+	it("keeps a reset note when the component that made it is discarded", async () => {
+		const accounts = fakeAccounts({ resetStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.PasswordReset;
+		const page = render(Leaves, { make: () => (flow = new flows.PasswordReset(accounts)) });
+		await flow.sendCode(ROBIN);
+		expect(readNote(PASSWORD_RESET_NOTE).attempt_id).toBe("attempt-1");
+
+		page.unmount();
+		expect(flow.state).toEqual({ step: "start" });
+		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).not.toBeNull();
+		const fresh = new flows.PasswordReset(accounts);
+		fresh.resume();
+		expect(fresh.state).toEqual({
+			step: "code",
+			email: ROBIN,
+			attempt_id: "attempt-1",
+		});
+	});
+
 	it("replaces a reset note on resend and restores the rest of the wait", async () => {
 		const accounts = fakeAccounts();
 		accounts.resetStart
@@ -381,15 +422,7 @@ describe("password reset notes", () => {
 		});
 		const flow = new flows.PasswordReset(accounts);
 		await flow.sendCode(ROBIN);
-		await flow.finishCode("123456");
-		expect(flow.state.step).toBe("password");
 		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).not.toBeNull();
-		await flow.setPassword("a purple tricycle");
-		expect(flow.state.step).toBe("done");
-		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).toBeNull();
-
-		flow.leave();
-		await flow.sendCode(ROBIN);
 		flow.leave();
 		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).toBeNull();
 
@@ -399,12 +432,32 @@ describe("password reset notes", () => {
 		expect(flow.state.step).toBe("code");
 		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).not.toBeNull();
 
-		accounts.resetVerify.mockResolvedValueOnce({ proof_id: "proof" });
+		accounts.resetVerify.mockRejectedValueOnce(refused("auth.challenge_invalid"));
 		await flow.finishCode("123456");
-		accounts.resetFinish.mockRejectedValueOnce(refused("auth.sensitive_action.proof_invalid"));
-		await flow.setPassword("a purple tricycle");
 		expect(flow.state.step).toBe("start");
 		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).toBeNull();
+
+		await flow.sendCode(ROBIN);
+		await flow.finishCode("123456");
+		await flow.setPassword("a purple tricycle");
+		expect(flow.state.step).toBe("done");
+		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).toBeNull();
+	});
+
+	it("clears a reset note when verification consumes the code, so a reload there does not resume", async () => {
+		const accounts = fakeAccounts({
+			resetStart: { attempt_id: "attempt-1" },
+			resetVerify: { proof_id: "proof" },
+		});
+		const flow = new flows.PasswordReset(accounts);
+		await flow.sendCode(ROBIN);
+		await flow.finishCode("123456");
+		expect(flow.state).toEqual({ step: "password", proof_id: "proof" });
+		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).toBeNull();
+
+		const fresh = new flows.PasswordReset(accounts);
+		fresh.resume();
+		expect(fresh.state).toEqual({ step: "start" });
 	});
 
 	it("drops stale, malformed and unknown reset notes without an error", async () => {
