@@ -7,7 +7,7 @@
    * 2FA flows and optional post-login setup prompts.
   */
 
-  import { untrack } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { resolveRedirectTo } from "../../client/route-protection";
   import type { LoginMethod, LoginPageProps } from "./login-page.types";
   import { CallbackSignIn } from "./callback-flows";
@@ -50,6 +50,10 @@
     onGoogleLogin
   }));
   const signIn = $derived(flow ?? callbacks);
+
+  onMount(() => {
+    flow?.resume();
+  });
 
   let activeMethod = $state<LoginMethod>(untrack(() => methods[0] ?? "password"));
 
