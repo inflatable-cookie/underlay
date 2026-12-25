@@ -154,6 +154,17 @@ impl Deletion {
             .map(|one| one.value.clone())
             .collect()
     }
+
+    /// What a plan counts: `known_as`, plus the account's present address with no dates so
+    /// unnamed rows under it are counted without treating them as theirs.
+    fn known_for_plan(&self) -> Vec<KnownAs> {
+        let mut known_as = self.known_as().to_vec();
+        if let Some(email) = &self.email {
+            known_as.retain(|one| !is_own(one));
+            known_as.push(KnownAs::new(KnownAsKind::Address, email));
+        }
+        known_as
+    }
 }
 
 pub(crate) fn is_own(one: &KnownAs) -> bool {
@@ -193,6 +204,7 @@ impl Privacy {
             return Err(PrivacyError::NotFound);
         }
         let catalog = Catalog::read(&mut tx).await?;
+        let known_as = deletion.known_for_plan();
         let mut classes = Vec::new();
         for class in self.register().classes() {
             if class.name.starts_with("privacy.") {
@@ -200,7 +212,7 @@ impl Privacy {
             }
             let rows = Rows::new(self.register(), &catalog, class);
             let whose = (request, deletion.person_id);
-            let whom = rows.whom(&mut tx, whose, deletion.known_as()).await?;
+            let whom = rows.whom(&mut tx, whose, &known_as).await?;
             let held = self.held(&mut tx, class).await?;
             let outside = class.tables.is_empty() && held.keeps(deletion.person_id);
             classes.push(PlannedClass {
