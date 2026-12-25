@@ -1420,6 +1420,9 @@ async fn a_code_is_never_stored_logged_or_printed() {
     let robin = world.person("robin", &[]).await;
     let session = world.sign_in(&robin).await.session;
     let address = "robin@acme.example";
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()

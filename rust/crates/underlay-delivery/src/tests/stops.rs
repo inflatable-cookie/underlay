@@ -28,10 +28,11 @@ pub(super) fn off(owner: StopOwner, purpose: &str) -> Stop {
     )
 }
 
-fn proof(minutes: i64) -> AddressProof {
+/// A proof dated by the database, which dates the stops it is compared with.
+async fn proof(bench: &Bench, minutes: i64) -> AddressProof {
     AddressProof {
         address: address(INBOX),
-        proved_at: Utc::now() + TimeDelta::minutes(minutes),
+        proved_at: bench.now().await + TimeDelta::minutes(minutes),
     }
 }
 
@@ -138,12 +139,12 @@ async fn asking_again_moves_one_stop_and_each_owner_keeps_their_own() {
     let owners: Vec<_> = live.iter().map(|stop| stop.person_id).collect();
     assert_eq!(owners, [Some(BO), None]);
 
-    // The database's clock may be a little ahead of ours.
-    bench
-        .run("UPDATE delivery.suppression SET stopped_at = stopped_at - interval '1 minute'")
-        .await;
     // A contact needs a proof from after the stop, for this address.
-    for (proof, lifts) in [(proof(-5), false), (proof(5), false), (proof(0), true)] {
+    for (proof, lifts) in [
+        (proof(&bench, -5).await, false),
+        (proof(&bench, 5).await, false),
+        (proof(&bench, 0).await, true),
+    ] {
         let result = agree(&bench, None, INBOX, "newsletter", Some(proof.proved_at)).await;
         assert_eq!(result.is_ok(), lifts);
     }
@@ -191,10 +192,6 @@ async fn support_lifts_facts_and_not_a_persons_own_choice() {
     suppress(&bench, off(StopOwner::Contact, "offers"))
         .await
         .unwrap();
-    // The database's clock may be a little ahead of ours.
-    bench
-        .run("UPDATE delivery.suppression SET stopped_at = stopped_at - interval '1 minute'")
-        .await;
     let stops = committed!(bench, |conn| bench.delivery.stops_at(conn, &inbox)).unwrap();
     let id = |reason: &str, person| {
         let found = |stop: &&crate::HeldStop| stop.reason == reason && stop.person_id == person;
@@ -203,7 +200,7 @@ async fn support_lifts_facts_and_not_a_persons_own_choice() {
     let bounce = id("hard_bounce", None);
     let nobodys = id("unsubscribed", None);
     let elsewhere = address("else@example.com");
-    let (old, new) = (proof(-5), proof(0));
+    let (old, new) = (proof(&bench, -5).await, proof(&bench, 0).await);
     for (to, stop, proof, code) in [
         (&elsewhere, bounce, None, Some("delivery.stop_not_found")),
         (

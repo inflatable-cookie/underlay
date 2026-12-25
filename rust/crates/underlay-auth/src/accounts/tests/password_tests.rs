@@ -998,6 +998,9 @@ async fn a_password_or_code_is_never_logged_or_printed() {
     let (accounts, mail) = whole(world.accounts.clone());
     let robin = member(&world, "robin", &["Always/Always"]).await;
     let phone = Phone::add(&world, robin.id).await;
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()

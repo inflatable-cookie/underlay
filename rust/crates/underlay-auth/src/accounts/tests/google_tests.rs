@@ -987,6 +987,9 @@ async fn nothing_of_googles_is_stored_logged_or_printed() {
     let world = World::new().await;
     let pool = world.pool();
     let (accounts, mail, google) = with_google(&world).await;
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()
