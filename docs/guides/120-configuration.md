@@ -327,14 +327,6 @@ Google OAuth provider:
 | `WEBAUTHN_RP_ORIGIN` | `http://localhost:4174` | Relying party origin (full URL) |
 | `WEBAUTHN_RP_NAME` | — | Human-readable RP name |
 
-### Password Hashing (Argon2)
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `ARGON2_MEMORY_KB` | `65536` | Memory cost in KB (64 MiB) |
-| `ARGON2_ITERATIONS` | `3` | Time cost (iterations) |
-| `ARGON2_PARALLELISM` | `4` | Parallelism degree |
-
 ### Auth Behavior Migration Pattern
 
 Use one typed auth behavior config at bootstrap so non-secret auth behavior does not drift across env files.

@@ -159,6 +159,10 @@ async fn a_callback_works_once_and_only_in_the_browser_that_started() {
     let thief = workspace("thief", "thief@acme.example");
     let start = async |cookie: Option<&str>| accounts.google_start(me(), cookie).await.unwrap();
 
+    let authorization = start(None).await.authorization_url;
+    let url = url::Url::parse(&authorization).unwrap();
+    assert!(!url.query_pairs().any(|(key, _)| key == "access_type"));
+
     // The victim's browser has no cookie, one of its own, or one it was never given.
     let sent = google.visit(&accounts, &thief).await;
     let theirs = start(None).await.cookie.expose().to_string();

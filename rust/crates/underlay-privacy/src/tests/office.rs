@@ -237,6 +237,11 @@ struct Product(Arc<Acme>);
 #[async_trait]
 impl DeletionProduct for Product {
     async fn warn(&self, conn: &mut PgConnection, warning: Warning) -> Result<Vec<Uuid>, BoxError> {
+        let version: i32 = sqlx::query_scalar("SELECT version FROM privacy.request WHERE id = $1")
+            .bind(warning.request)
+            .fetch_one(&mut *conn)
+            .await?;
+        assert_eq!(warning.version, version);
         self.0.called("warn").await?;
         let mail = *self.0.mail.lock().unwrap();
         let status = match mail {

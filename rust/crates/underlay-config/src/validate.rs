@@ -87,9 +87,6 @@ fn always(config: &SharedConfig, report: &mut Report) {
             "auth.jwt_refresh_token_lifetime_days",
             auth.jwt_refresh_token_lifetime_days > 0,
         ),
-        ("auth.argon2_memory_kb", auth.argon2_memory_kb > 0),
-        ("auth.argon2_iterations", auth.argon2_iterations > 0),
-        ("auth.argon2_parallelism", auth.argon2_parallelism > 0),
     ] {
         if !positive {
             report.error(path, "must be greater than 0");

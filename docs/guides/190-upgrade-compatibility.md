@@ -125,15 +125,15 @@ stored. 0005 marks each grouped message that has a click, so it reads `delivery.
    trigger that is still there counts each message twice. `acme.campaign_totals` stands for
    the app's table, with one row for each group, status and reason:
 
+   Run this as one migration, or inside a transaction when running it by hand.
+
    ```sql
-   BEGIN;
    DROP TRIGGER IF EXISTS campaign_totals_on_delete ON delivery.message;
    INSERT INTO delivery.group_total (group_id, status, reason, count, clicked, read)
    SELECT k.group_id, k.status, coalesce(k.reason, ''), k.count, k.clicked, k.read
    FROM acme.campaign_totals k
    JOIN delivery.message_group g ON g.id = k.group_id;
    DROP TABLE acme.campaign_totals;
-   COMMIT;
    ```
 
    Set `clicked` and `read` to 0 where the app did not keep them. Each must be at most
@@ -1646,9 +1646,8 @@ Then delete your own copies of these:
 - a refresh token kept in the page. Those sessions cannot move to the cookie, so people sign in
   once more
 
-`LoginPage` and `ForgotPasswordFlow` take a flow in the new `flow` prop. Their callback props
-still work and go in a later release, so move to `flow` when you adopt this. Two changes
-apply now:
+`LoginPage` and `ForgotPasswordFlow` require a shared flow in their `flow` prop; replace
+the removed callback props when upgrading. Two changes apply now:
 
 - `UnderlayHttpError` has `retryAfter`, in seconds
 - `SessionCoordinator` has a new method, `renew`. Add it to a mock that has the whole type
@@ -2731,3 +2730,9 @@ After upgrades that change conventions, update:
 - `docs/patterns/000-index.md` (recipe links/prompts)
 - impacted recipe/guides with current API/component names
 - this guide when the upgrade introduces a new recurring consumer obligation
+
+`passkey_finish` and `google_finish` have no rate count of their own. Start is limited per IP, each challenge works once, and a request without a live challenge costs one lookup and checks no signature. The app router or proxy handles junk floods.
+
+`contact_confirm` names no account: whoever holds the attempt ID and code can finish it. It is for optional mail. An app using it for an account-owned action must bind the attempt ID to the account and session that started it, verify that binding at finish, and consume it in the same transaction.
+
+Before upgrading, delete `auth.argon2_memory_kb`, `auth.argon2_iterations`, and `auth.argon2_parallelism` from configuration; unknown keys are rejected.

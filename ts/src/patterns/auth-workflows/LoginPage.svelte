@@ -10,7 +10,6 @@
   import { onMount, untrack } from "svelte";
   import { resolveRedirectTo } from "../../client/route-protection";
   import type { LoginMethod, LoginPageProps } from "./login-page.types";
-  import { CallbackSignIn } from "./callback-flows";
 
   import { default as LoginGoogleTab } from "./LoginGoogleTab.svelte";
   import { default as LoginMethodTabs } from "./LoginMethodTabs.svelte";
@@ -23,13 +22,7 @@
   let {
     flow,
     methods = ["password"],
-    onPasswordLogin,
-    onTwoFactorVerify,
-    onRequestEmailCode,
-    onResendEmailCode,
-    onPasskeyLogin,
     showPasskeyEmailField = false,
-    onGoogleLogin,
     onComplete,
     forgotPasswordHref,
     registerHref,
@@ -41,18 +34,10 @@
     class: className = ""
   }: LoginPageProps = $props();
 
-  const callbacks = new CallbackSignIn(() => ({
-    onPasswordLogin,
-    onTwoFactorVerify,
-    onRequestEmailCode,
-    onResendEmailCode,
-    onPasskeyLogin,
-    onGoogleLogin
-  }));
-  const signIn = $derived(flow ?? callbacks);
+  const signIn = $derived(flow);
 
   onMount(() => {
-    flow?.resume();
+    flow.resume();
   });
 
   let activeMethod = $state<LoginMethod>(untrack(() => methods[0] ?? "password"));
@@ -78,9 +63,9 @@
     missing ??
       (signIn.refusal ? signIn.refusal.message || (second ? "Verification failed" : "Login failed") : null)
   );
-  const google = $derived(flow ? () => flow.google() : onGoogleLogin);
-  const requestEmailCode = $derived(flow ? second?.choices.includes("email_totp") : onRequestEmailCode);
-  const resendEmailCode = $derived(flow ? flow.resendIn === 0 : onResendEmailCode);
+  const google = () => flow.google();
+  const requestEmailCode = $derived(second?.choices.includes("email_totp"));
+  const resendEmailCode = $derived(flow.resendIn === 0);
 
   function completeIfDone() {
     if (signIn.state.step === "done") onComplete?.();
@@ -152,7 +137,7 @@
   {#if second}
     <TwoFactorStep
       hasTotpSetup={second.choices.includes("totp")}
-      email={(flow ? undefined : callbacks.sentTo) ?? email}
+      email={email}
       bind:code
       {loading}
       {error}

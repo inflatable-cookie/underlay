@@ -190,6 +190,8 @@ pub trait Part: Send + Sync {
 pub struct Warning {
     /// The reference to give.
     pub request: Uuid,
+    /// Version of the request used to approve this plan.
+    pub version: i32,
     pub person: Option<Uuid>,
     /// Send it to each of these. One may belong to a thief, and another to the real person.
     pub to: Vec<String>,

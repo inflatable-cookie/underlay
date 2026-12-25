@@ -576,13 +576,8 @@ Current exported workflow shells:
 - `ForgotPasswordFlow`
 - `PasswordRequirements`
 
-Supporting workflow/types surface:
-
-- shared auth field-error types
-- the optional `flow` prop of `LoginPage` and `ForgotPasswordFlow`, which takes `SignIn` or
-  `PasswordReset` from `runtime/accounts`. Without it their callback props drive the same
-  state, until [step 11](#build-steps)
-- passkey button-start payload and session-list item types
+The `flow` prop is required: `LoginPage` takes `SignIn` and `ForgotPasswordFlow` takes
+`PasswordReset` from `runtime/accounts`.
 
 Rules:
 
@@ -2908,10 +2903,10 @@ Notes:
 
 #### Old browser code
 
-Step 11 deletes these from `patterns/auth-workflows`:
+Step 11 removed these from `patterns/auth-workflows`:
 
 - the callback props of `LoginPage` and `ForgotPasswordFlow`, with `callback-flows.ts` and
-  the types `LoginResult` and `ResetCallbacks`. `flow` is then required
+  the types `LoginResult` and `ResetCallbacks`. `flow` is required
 - `SessionListItem`, `PassKeyStartPayload` and `AuthFieldErrors` in `types.ts`, which
   nothing uses
 
@@ -2933,8 +2928,7 @@ password. Ship each alone.
   extractors, JWT, session service, credential modules and `RateLimitBackend` stay
   public.
 - **Using the page shells.** `LoginPage`, `ForgotPasswordFlow` and
-  `PasswordRequirements` keep working. Before step 11, the first two move from callback
-  props to `flow`.
+  `PasswordRequirements` keep working. The first two require the shared `flow` prop.
 
 The list of consumers is in
 [contract 023](023-release-and-compatibility-rollout.md).
@@ -3009,3 +3003,9 @@ Use this contract to judge later implementation work:
 - are retained auth UI shells still generic workflow surfaces rather than app
   pages in disguise
 - does a product re-implement a flow, or read a table, that Underlay should own
+
+`passkey_finish` and `google_finish` have no rate count of their own. Start is limited per IP, each challenge works once, and a request without a live challenge costs one lookup and checks no signature. The app router or proxy handles junk floods.
+
+`contact_confirm` names no account: whoever holds the attempt ID and code can finish it. It is for optional mail. An app using it for an account-owned action must bind the attempt ID to the account and session that started it, verify that binding at finish, and consume it in the same transaction.
+
+An ended session’s ID is kept privately and compared on the next refresh. `renew` throws `session_changed` if its own refresh ends or replaces the session. The resend timer starts only for a call that asked for a code.

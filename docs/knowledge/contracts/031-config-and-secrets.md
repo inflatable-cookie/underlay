@@ -117,9 +117,6 @@ jwt_audience = ""
 jwt_leeway_seconds = 30
 totp_issuer = ""             # empty = app.name
 password_min_length = 12
-argon2_memory_kb = 65536
-argon2_iterations = 3
-argon2_parallelism = 4
 login_rate_limit_per_hour = 10
 register_rate_limit_per_hour = 5
 password_change_rate_limit_per_hour = 5
@@ -316,7 +313,7 @@ rewrite behaviour for every loader.
 
 | When | Check |
 | --- | --- |
-| Always | parse and strict keys; URL shapes; `app.urls.api_version` ∈ `app.urls.supported_versions`; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero Argon2 values and token lifetimes; S3 keys set as a pair |
+| Always | parse and strict keys; URL shapes; `app.urls.api_version` ∈ `app.urls.supported_versions`; pool bounds; known adapter and enum values; passkey origins match the RP ID; non-zero token lifetimes; S3 keys set as a pair |
 | Deployed | overlay present; no secrets in any file |
 | Deployed, `Postgres` | database URL set, so from the environment |
 | Deployed, `Web` | CORS origins present, https, no wildcard, loopback or `.test`; secure cookies; CSRF on; public URLs not local |
