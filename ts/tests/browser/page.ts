@@ -2,6 +2,7 @@ import { mount } from "svelte";
 import { createAccountsClient, type AccountHandler } from "../../src/client/accounts";
 import * as runtime from "../../src/runtime/accounts";
 import Page from "./Page.svelte";
+import SessionForm from "./SessionForm.svelte";
 import { shown } from "./shown.svelte";
 
 /** Where `http_client::every` mounts them. */
@@ -77,6 +78,14 @@ const app = {
 	show(flow: runtime.Flow<any>) {
 		shown.flow = flow;
 		app.flow = flow;
+	},
+	showClosing(name: keyof typeof runtime, ...args: unknown[]) {
+		mount(SessionForm, {
+			target: document.body.appendChild(document.createElement("div")),
+			props: { name, args },
+		});
+		app.flow = shown.flow!;
+		return app.flow;
 	},
 };
 export type App = typeof app;

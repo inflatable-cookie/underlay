@@ -1546,9 +1546,12 @@ restores the rest of the resend wait; otherwise it does nothing. The note holds 
 method, address if known, attempt ID and send time in `sessionStorage`, one key for each
 flow. `leave()`, completion, a refusal that ends the attempt and a password reset moving to
 its `password` step after verification consumes the code remove it; a reload or component
-teardown keeps it. A malformed note or one older than the server's 15-minute maximum code
-life is dropped, and storage that throws only loses the resume. A Google-sent code resumes
-too. Never store a code, password, proof, token or sign-up answers yourself.
+teardown keeps it. A reply that succeeds or ends the attempt after the component was
+destroyed still removes only the note its run started with, so a newer note saved in the tab
+survives. `SignIn` keeps its note at `second_factor`, and a request aborted with an unknown
+result keeps its note. A malformed note or one older than the server's 15-minute maximum
+code life is dropped, and storage that throws only loses the resume. A Google-sent code
+resumes too. Never store a code, password, proof, token or sign-up answers yourself.
 
 `VerifyEmail`, `Raise`, `ChangeEmail` and every `ActionProof` (`AddPasskey`, `RemoveMethod`
 and the others) also email a code, and also have `resume()`, with the same rules. Call it once
@@ -1572,9 +1575,11 @@ asked for the code, and `resume()` does nothing, and keeps the note, while
 A page that is only shown to a signed-in person can call `resume()` on mount, because it opens
 once the session is there. A note for another session is dropped, so a second person who
 signs in in the same tab does not land on the first person's step. A refresh and a raise keep
-the session ID. An `ActionProof` resumes only for the same purpose and target: a flow made for
-a different action, or a different passkey, does nothing and leaves the note for the flow it is
-for. `ChangeEmail` resumes at `code` with the new address and its `challenge_id`, or at
+the session ID. A late reply that removes a note does so even after the session was replaced
+or ended, because it compares the note its run started with instead of the current session
+ID. An `ActionProof` resumes only for the same purpose and target: a flow made for a different
+action, or a different passkey, does nothing and leaves the note for the flow it is for.
+`ChangeEmail` resumes at `code` with the new address and its `challenge_id`, or at
 `prove_code`; the proof itself is never kept, so after `proved` a reload means proving again.
 The notes never hold a code, password, proof ID, token, authenticator secret or recovery code.
 Destroying the component that made a `SignIn` also clears the code and answers it held for a

@@ -44,6 +44,13 @@ const SHAPES: Record<string, { required: string[]; optional: string[] }> = {
 };
 const TEXT = ["email", "attempt_id", "challenge_id", "session_id", "purpose", "target"];
 
+/** Bumped on every write or removal, so a late reply can tell its note from a newer one. */
+const revisions = new Map<string, number>();
+
+function bump(key: string): void {
+	revisions.set(key, (revisions.get(key) ?? 0) + 1);
+}
+
 function storage(): Storage | null {
 	try {
 		return typeof sessionStorage === "undefined" ? null : sessionStorage;
@@ -54,7 +61,10 @@ function storage(): Storage | null {
 
 export function saveCodeNote(key: string, note: CodeNote): void {
 	try {
-		storage()?.setItem(key, JSON.stringify(note));
+		const store = storage();
+		if (!store) return;
+		store.setItem(key, JSON.stringify(note));
+		bump(key);
 	} catch {
 		// Storage that throws only loses the resume.
 	}
@@ -62,7 +72,10 @@ export function saveCodeNote(key: string, note: CodeNote): void {
 
 export function dropCodeNote(key: string): void {
 	try {
-		storage()?.removeItem(key);
+		const store = storage();
+		if (!store) return;
+		store.removeItem(key);
+		bump(key);
 	} catch {
 		// Storage that throws only loses the resume.
 	}
@@ -111,6 +124,12 @@ export function readCodeNote(key: string, now = Date.now()): CodeNote | null {
 	return note as unknown as CodeNote;
 }
 
+/** The note a run started with, kept so a late reply removes only that one. */
+export interface HeldNote {
+	readonly raw: string;
+	readonly revision: number;
+}
+
 /**
  * What a flow does with its note. A flow made for a session ties the note to that
  * session's ID, and a note that belongs to another session is dropped.
@@ -148,6 +167,36 @@ export class CodeKeeper {
 			if (note && !this.#mine(note)) return;
 		}
 		dropCodeNote(this.#key);
+	}
+
+	/** The note this flow has now, or null if it has none of its own. */
+	hold(): HeldNote | null {
+		const raw = this.#stored();
+		if (raw === null) return null;
+		const note = readCodeNote(this.#key);
+		if (note === null) return null;
+		if (this.#session) {
+			const id = this.#session();
+			if (id !== null && note.session_id !== id) return null;
+		}
+		if (this.#mine && !this.#mine(note)) return null;
+		return { raw, revision: revisions.get(this.#key) ?? 0 };
+	}
+
+	/** Remove the held note only if no other write replaced it, whatever the session is now. */
+	dropHeld(held: HeldNote | null | undefined): void {
+		if (held === null || held === undefined) return;
+		if ((revisions.get(this.#key) ?? 0) !== held.revision) return;
+		if (this.#stored() !== held.raw) return;
+		dropCodeNote(this.#key);
+	}
+
+	#stored(): string | null {
+		try {
+			return storage()?.getItem(this.#key) ?? null;
+		} catch {
+			return null;
+		}
 	}
 
 	/**

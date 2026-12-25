@@ -7,6 +7,7 @@ import {
 	SIGN_IN_NOTE,
 } from "../../src/runtime/accounts/code-note";
 import { fakeAccounts, refused } from "./fake-accounts";
+import Form from "./Form.svelte";
 import Leaves from "./Leaves.svelte";
 
 const ROBIN = "robin@acme.example";
@@ -517,5 +518,129 @@ describe("password reset notes", () => {
 		await flow.setPassword("a purple tricycle");
 		expect(flow.state.step).toBe("done");
 		expect(() => flow.leave()).not.toThrow();
+	});
+});
+
+describe("a page that closes the sign-in form when the session appears", () => {
+	const state = `google-close-${process.pid}`;
+	async function cameBackFromGoogle() {
+		const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state));
+		const hash = Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0"));
+		sessionStorage.setItem("underlay.google", `sign_in ${hash.join("")}`);
+		history.replaceState(null, "", `/?state=${state}&code=code-1`);
+	}
+
+	it("clears the note after an emailed sign-in code succeeds", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		accounts.emailEntryFinish.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			return SESSION;
+		});
+		await flow.finishCode("123456");
+		expect(flow.state).toEqual({ step: "start" });
+		expect(sessionStorage.getItem(SIGN_IN_NOTE)).toBeNull();
+		const fresh = new flows.SignIn(accounts);
+		fresh.resume();
+		expect(fresh.state).toEqual({ step: "start" });
+	});
+
+	it("clears the note after a Google-sent code succeeds", async () => {
+		await cameBackFromGoogle();
+		const accounts = fakeAccounts({
+			googleFinish: { status: "email_code", attempt_id: "attempt-g" },
+		});
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.returnFromGoogle();
+		expect(readNote(SIGN_IN_NOTE).by).toBe("google");
+		accounts.googleConfirm.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			return SESSION;
+		});
+		await flow.finishCode("123456");
+		expect(flow.state).toEqual({ step: "start" });
+		expect(sessionStorage.getItem(SIGN_IN_NOTE)).toBeNull();
+	});
+
+	it("clears the note after the second factor finishes", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		accounts.emailEntryFinish.mockRejectedValueOnce(refused("auth.2fa_required"));
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		await flow.finishCode("123456");
+		expect(flow.state).toEqual({ step: "second_factor", choices: ["totp"] });
+		accounts.emailEntryFinish.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			return SESSION;
+		});
+		await flow.secondFactor("654321");
+		expect(sessionStorage.getItem(SIGN_IN_NOTE)).toBeNull();
+	});
+
+	it("keeps the note when a torn-down reply reaches second_factor", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		accounts.passwordSignIn.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			return {
+				status: "second_factor",
+				login_state_id: "login",
+				choices: ["totp", "email_totp"],
+			};
+		});
+		await flow.password(ROBIN, "a purple tricycle");
+		expect(flow.state).toEqual({ step: "start" });
+		expect(readNote(SIGN_IN_NOTE).attempt_id).toBe("attempt-1");
+	});
+
+	it("leaves a newer sign-in note alone when an older reply arrives after teardown", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		const other = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-2" } });
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		accounts.emailEntryFinish.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			await new flows.SignIn(other).sendCode(ROBIN);
+			return SESSION;
+		});
+		await flow.finishCode("123456");
+		expect(readNote(SIGN_IN_NOTE).attempt_id).toBe("attempt-2");
+	});
+
+	it("clears the note when a torn-down request is refused and ends the attempt", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		accounts.emailEntryFinish.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			throw refused("auth.challenge_invalid");
+		});
+		await flow.finishCode("123456");
+		expect(flow.state).toEqual({ step: "start" });
+		expect(sessionStorage.getItem(SIGN_IN_NOTE)).toBeNull();
+	});
+
+	it("keeps the note when a torn-down request is aborted with an unknown result", async () => {
+		const accounts = fakeAccounts({ emailEntryStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.SignIn;
+		const page = render(Form, { make: () => (flow = new flows.SignIn(accounts)) });
+		await flow.sendCode(ROBIN);
+		let fail!: (error: unknown) => void;
+		accounts.emailEntryFinish.mockImplementationOnce(
+			() => new Promise((_, reject) => (fail = reject)),
+		);
+		const pending = flow.finishCode("123456");
+		await page.rerender({ make: () => flow, open: false });
+		fail(refused("aborted"));
+		await pending;
+		expect(readNote(SIGN_IN_NOTE).attempt_id).toBe("attempt-1");
 	});
 });

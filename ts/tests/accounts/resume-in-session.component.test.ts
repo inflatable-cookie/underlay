@@ -4,10 +4,12 @@ import * as flows from "../../src/runtime/accounts";
 import {
 	ACTION_PROOF_NOTE,
 	CODE_LIFE_MS,
+	PASSWORD_RESET_NOTE,
 	RAISE_NOTE,
 	VERIFY_EMAIL_NOTE,
 } from "../../src/runtime/accounts/code-note";
 import { fakeAccounts, refused, type FakeAccounts } from "./fake-accounts";
+import Form from "./Form.svelte";
 import Leaves from "./Leaves.svelte";
 
 const SESSION = { session_id: "session-1" };
@@ -517,5 +519,149 @@ describe("SignIn teardown", () => {
 			{ second_factor_code: "654321" },
 			expect.anything(),
 		);
+	});
+});
+
+describe("a page that closes the form when the session appears or the reply arrives", () => {
+	it("clears a raise note when the form closes as the session is renewed", async () => {
+		const accounts = fakeAccounts({ raiseByEmailStart: {} });
+		signedInAs(accounts, "session-1");
+		let flow!: flows.Raise;
+		const page = render(Form, { make: () => (flow = new flows.Raise(accounts)) });
+		await flow.sendCode();
+		expect(readNote(RAISE_NOTE)).toMatchObject({ session_id: "session-1" });
+		accounts.raiseByEmailFinish.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			signedInAs(accounts, "session-2");
+			return SESSION;
+		});
+		await flow.finishCode("123456");
+		expect(sessionStorage.getItem(RAISE_NOTE)).toBeNull();
+	});
+
+	it("clears a verify note when the form is torn down during the reply, even after the session changes", async () => {
+		const accounts = fakeAccounts({ verifyEmailStart: {} });
+		signedInAs(accounts, "session-1");
+		let flow!: flows.VerifyEmail;
+		const page = render(Form, { make: () => (flow = new flows.VerifyEmail(accounts)) });
+		await flow.sendCode();
+		let resolve!: (value: unknown) => void;
+		accounts.verifyEmailFinish.mockImplementationOnce(
+			() => new Promise((done) => (resolve = done)),
+		);
+		const pending = flow.finishCode("123456");
+		await page.rerender({ make: () => flow, open: false });
+		signedInAs(accounts, "session-2");
+		resolve({});
+		await pending;
+		expect(sessionStorage.getItem(VERIFY_EMAIL_NOTE)).toBeNull();
+	});
+
+	it("clears a verify note on a refusal that ends a torn-down attempt", async () => {
+		const accounts = fakeAccounts({ verifyEmailStart: {} });
+		signedInAs(accounts, "session-1");
+		let flow!: flows.VerifyEmail;
+		const page = render(Form, { make: () => (flow = new flows.VerifyEmail(accounts)) });
+		await flow.sendCode();
+		accounts.verifyEmailFinish.mockImplementationOnce(async () => {
+			await page.rerender({ make: () => flow, open: false });
+			throw refused("auth.challenge_invalid");
+		});
+		await flow.finishCode("123456");
+		expect(sessionStorage.getItem(VERIFY_EMAIL_NOTE)).toBeNull();
+	});
+
+	it("keeps a verify note when a torn-down request is aborted with an unknown result", async () => {
+		const accounts = fakeAccounts({ verifyEmailStart: {} });
+		signedInAs(accounts, "session-1");
+		let flow!: flows.VerifyEmail;
+		const page = render(Form, { make: () => (flow = new flows.VerifyEmail(accounts)) });
+		await flow.sendCode();
+		let fail!: (error: unknown) => void;
+		accounts.verifyEmailFinish.mockImplementationOnce(
+			() => new Promise((_, reject) => (fail = reject)),
+		);
+		const pending = flow.finishCode("123456");
+		await page.rerender({ make: () => flow, open: false });
+		fail(refused("aborted"));
+		await pending;
+		expect(readNote(VERIFY_EMAIL_NOTE).session_id).toBe("session-1");
+	});
+
+	it("clears a reset note when the form is torn down while verification succeeds", async () => {
+		const accounts = fakeAccounts({ resetStart: { attempt_id: "attempt-1" } });
+		let flow!: flows.PasswordReset;
+		const page = render(Form, { make: () => (flow = new flows.PasswordReset(accounts)) });
+		await flow.sendCode(NEW_ADDRESS);
+		let resolve!: (value: unknown) => void;
+		accounts.resetVerify.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+		const pending = flow.finishCode("123456");
+		await page.rerender({ make: () => flow, open: false });
+		resolve({ proof_id: "proof" });
+		await pending;
+		expect(sessionStorage.getItem(PASSWORD_RESET_NOTE)).toBeNull();
+	});
+
+	it("clears an action note when the form is torn down while proving by code succeeds", async () => {
+		const accounts = fakeAccounts({ requestCode: {}, proveByCode: { proof_id: "proof" } });
+		signedInAs(accounts, "session-1");
+		let flow!: flows.ActionProof;
+		const page = render(Form, {
+			make: () => (flow = new flows.ActionProof(accounts, "password_set")),
+		});
+		await flow.sendProofCode();
+		let resolve!: (value: unknown) => void;
+		accounts.proveByCode.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+		const pending = flow.proveByCode("123456");
+		await page.rerender({ make: () => flow, open: false });
+		signedInAs(accounts, "session-2");
+		resolve({ proof_id: "proof" });
+		await pending;
+		expect(sessionStorage.getItem(ACTION_PROOF_NOTE)).toBeNull();
+	});
+
+	it("leaves a newer action note alone even when the older reply was for the same action", async () => {
+		const accounts = fakeAccounts({ requestCode: {}, proveByCode: { proof_id: "proof" } });
+		signedInAs(accounts, "session-1");
+		let flow!: flows.ActionProof;
+		const page = render(Form, {
+			make: () => (flow = new flows.ActionProof(accounts, "password_set")),
+		});
+		await flow.sendProofCode();
+		let resolve!: (value: unknown) => void;
+		accounts.proveByCode.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+		const pending = flow.proveByCode("123456");
+		await page.rerender({ make: () => flow, open: false });
+		const newer = new flows.ActionProof(accounts, "password_set");
+		await newer.sendProofCode();
+		resolve({ proof_id: "proof" });
+		await pending;
+		expect(readNote(ACTION_PROOF_NOTE).purpose).toBe("password_set");
+		newer.resume();
+		expect(newer.state).toEqual({ step: "prove_code" });
+	});
+
+	it("clears a change-email note when the form is torn down while finishing succeeds", async () => {
+		const accounts = fakeAccounts({
+			requestCode: {},
+			proveByCode: { proof_id: "proof" },
+			emailChangeStart: { challenge_id: "challenge-1" },
+		});
+		signedInAs(accounts, "session-1");
+		let flow!: flows.ChangeEmail;
+		const page = render(Form, { make: () => (flow = new flows.ChangeEmail(accounts)) });
+		await flow.sendProofCode();
+		await flow.proveByCode("123456");
+		await flow.change(NEW_ADDRESS, '"7"');
+		expect(readNote(ACTION_PROOF_NOTE).email).toBe(NEW_ADDRESS);
+		let resolve!: (value: unknown) => void;
+		accounts.emailChangeFinish.mockImplementationOnce(
+			() => new Promise((done) => (resolve = done)),
+		);
+		const pending = flow.finish("654321");
+		await page.rerender({ make: () => flow, open: false });
+		resolve({});
+		await pending;
+		expect(sessionStorage.getItem(ACTION_PROOF_NOTE)).toBeNull();
 	});
 });

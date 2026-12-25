@@ -2500,7 +2500,8 @@ shows their use.
   time, so a double press sends one request. Leaving it aborts the request, forgets what was
   typed and returns to the first step. So does destroying the component that made it, which
   also clears a code and sign-up answers that `SignIn` held for a second factor, and keeps only
-  the emailed-code note below. A late reply changes nothing.
+  the emailed-code note below. A late reply changes nothing else: no step, refusal, timer or
+  new note, though it still removes the note its run started with as below.
 - **Aborting** stops the page from waiting, not the server. A sign-in that had already
   succeeded there leaves its cookie, so a reload may find the person signed in. Requests that
   renew a session are never aborted, because the browser has to get the new cookie.
@@ -2518,11 +2519,16 @@ shows their use.
   recovery code or the product's sign-up answers. `proved` is never saved: the person proves
   again after a reload. A page discards or reloads, or the component that
   made the flow is destroyed, without calling `leave()`, so the note stays (the component
-  teardown resets only the in-memory flow). `leave()`, the `done` step, a refusal that ends
-  the attempt, and `PasswordReset` moving to `password` after verification consumes the
-  code remove it. An emailed code that asks for a second factor keeps its note: after a
-  reload `resume()` puts the fresh flow back at `code`, and typing the same code again
-  works because the server does not use it up when the second factor is missing.
+  teardown resets only the in-memory flow). `leave()`, the `done` step, the `linked` step, a
+  refusal that ends the attempt, and `PasswordReset` moving to `password` after verification
+  consumes the code or an `ActionProof` reaching `proved` remove it. A reply that arrives
+  after the component was destroyed still removes the note its run started with when its
+  step would have removed it or its refusal ends the attempt; it removes only that note, so
+  a newer note saved in the tab for a new code or another action survives. An emailed code
+  that asks for a second factor keeps its note, also when a torn-down reply reaches
+  `second_factor`: after a reload `resume()` puts the fresh flow back at `code`, and typing
+  the same code again works because the server does not use it up when the second factor is
+  missing. A request aborted with an unknown result keeps its note.
 - **Resuming.** Each of these flows has `resume()`. A fresh flow calls it on mount: it sends
   no request, restores the code step from a well-formed note, and restores what is left of
   the resend wait from the saved time. A resent code replaces the note and restarts the
@@ -2540,10 +2546,13 @@ shows their use.
   yet, `resume()` does nothing and keeps the note: the page calls it again once
   `session.initialize()` or a sign-in has given the session. A refresh and a raise renew the
   same session and keep its ID, so a note survives both; a refresh that finds the session
-  replaced has another ID, and the note is dropped when it is next read. An `ActionProof`
-  resumes only for the same `purpose` and `target`. A note for another action or another
-  passkey is left for the flow that owns it, and only that flow's `leave()` or end removes
-  it. Where two actions send a code in one tab, the later code replaces the earlier note.
+  replaced has another ID, and the note is dropped when it is next read. A reply that removes
+  a note does so whether or not `getSessionId()` still matches the ID the run started with,
+  so a late success or refusal ending the attempt clears it after the session was replaced
+  or ended. An `ActionProof` resumes only for the same `purpose` and `target`. A note for
+  another action or another passkey is left for the flow that owns it, and only that flow's
+  `leave()` or end removes it. Where two actions send a code in one tab, the later code
+  replaces the earlier note.
 - **Who owns code life.** The server owns how long a code lives: Rust
   `CodeSettings::code_life` defaults to 10 minutes and permits 15 minutes at most (see
   [Settings](#settings)). The browser does not know a product's setting, so it drops a
