@@ -44,7 +44,6 @@ export function createApiTransport(options: ApiTransportOptions) {
 		const provider = options.csrf;
 		if (!provider) return null;
 		if (mode === "cached-with-retry" && token !== null) return token;
-		if (mode === "cookie") return await provider.getToken();
 		if (!inFlight) {
 			const started = generation;
 			const flight = Promise.resolve()
@@ -72,9 +71,11 @@ export function createApiTransport(options: ApiTransportOptions) {
 				? "omit"
 				: (call.credentials ?? operation.credentials ?? options.credentials ?? "include");
 		const anonymous = credentials === "omit" || operation.auth === "none";
-		const headers = new Headers(call.headers);
+		const headers = new Headers(options.defaultHeaders);
+		new Headers(call.headers).forEach((value, key) => headers.set(key, value));
 		if (anonymous) {
 			headers.delete("authorization");
+			headers.delete("cookie");
 			headers.delete("x-csrf-token");
 		}
 		if (options.apiVersion) headers.set("X-Api-Version", options.apiVersion);
@@ -94,7 +95,7 @@ export function createApiTransport(options: ApiTransportOptions) {
 			credentials,
 			session: anonymous || call.accessToken !== undefined ? false : options.session,
 			auth: anonymous || call.accessToken !== undefined ? false : options.auth,
-			defaultHeaders: anonymous ? undefined : options.defaultHeaders,
+			defaultHeaders: undefined,
 		});
 		const mode = operation.csrf === false ? false : (operation.csrf ?? options.csrf?.mode);
 		const needsCsrf = !anonymous && operation.method !== "GET" && mode && options.csrf;
@@ -120,12 +121,7 @@ export function createApiTransport(options: ApiTransportOptions) {
 					return response.body as T;
 				} catch (error) {
 					if (error instanceof UnderlayHttpError && error.status === 401) clear();
-					if (
-						needsCsrf &&
-						mode === "cached-with-retry" &&
-						!csrfRetried &&
-						isCsrfInvalidError(error)
-					) {
+					if (needsCsrf && !csrfRetried && isCsrfInvalidError(error)) {
 						csrfRetried = true;
 						clear();
 						continue;

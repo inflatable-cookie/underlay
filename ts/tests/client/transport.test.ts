@@ -44,6 +44,7 @@ describe("API transport", () => {
 			baseUrl: "https://example.test",
 			fetch,
 			csrf: { mode: "cached-with-retry", getToken: csrf },
+			defaultHeaders: { "X-Client": "test", Cookie: "secret", Authorization: "secret" },
 			session: false,
 		});
 		await transport.execute(get);
@@ -53,11 +54,13 @@ describe("API transport", () => {
 			{
 				credentials: "omit",
 				accessToken: "secret",
-				headers: { Authorization: "secret", "x-csrf-token": "secret" },
+				headers: { Authorization: "secret", Cookie: "secret", "x-csrf-token": "secret" },
 			},
 		);
 		expect(csrf).not.toHaveBeenCalled();
 		expect(new Headers(fetch.mock.calls[1][1].headers).has("authorization")).toBe(false);
+		expect(new Headers(fetch.mock.calls[1][1].headers).has("cookie")).toBe(false);
+		expect(new Headers(fetch.mock.calls[1][1].headers).get("x-client")).toBe("test");
 		expect(new Headers(fetch.mock.calls[1][1].headers).has("x-csrf-token")).toBe(false);
 	});
 	it.each([
@@ -87,6 +90,7 @@ describe("API transport", () => {
 		} catch (error) {
 			expect(error).toBeInstanceOf(UnderlayHttpError);
 			expect((error as UnderlayHttpError).retryAfter).toBe(expected);
+			if (header) expect((error as UnderlayHttpError).requestId).toBe("id");
 		}
 		expect(fetch).toHaveBeenCalledTimes(1);
 		expect(observer).toHaveBeenCalledTimes(1);
@@ -106,5 +110,66 @@ describe("API transport", () => {
 		});
 		expect(await transport.execute(get)).toEqual({ ok: true });
 		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+	it.each(["cached-with-retry", "fresh", "cookie"] as const)(
+		"coalesces and retries %s tokens once",
+		async (mode) => {
+			let resolve!: (value: string) => void;
+			const csrf = vi
+				.fn()
+				.mockImplementationOnce(
+					() =>
+						new Promise<string>((r) => {
+							resolve = r;
+						}),
+				)
+				.mockResolvedValue("new");
+			const fetch = vi.fn().mockImplementation(async () => json(200, {}));
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				csrf: { mode, getToken: csrf },
+			});
+			const a = transport.execute(mutation);
+			const b = transport.execute(mutation);
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(csrf).toHaveBeenCalledTimes(1);
+			resolve("old");
+			await Promise.all([a, b]);
+			fetch.mockImplementation(async () =>
+				json(403, { error: { code: "auth.csrf.invalid", message: "invalid" } }),
+			);
+			await expect(transport.execute(mutation)).rejects.toBeInstanceOf(UnderlayHttpError);
+			expect(fetch).toHaveBeenCalledTimes(4);
+		},
+	);
+	it("passes headers and maps errors in an SSR-safe default session", async () => {
+		const fetch = vi
+			.fn()
+			.mockImplementation(async () => json(400, { error: { code: "bad", message: "bad" } }));
+		const mapped = new Error("mapped");
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			apiVersion: "v1",
+			mapError: () => mapped,
+		});
+		await expect(
+			transport.execute(get, undefined, {
+				requestId: "req",
+				ifMatch: "a",
+				ifNoneMatch: "b",
+				idempotencyKey: "key",
+			}),
+		).rejects.toBe(mapped);
+		const headers = new Headers(fetch.mock.calls[0][1].headers);
+		expect([
+			headers.get("x-api-version"),
+			headers.get("x-request-id"),
+			headers.get("if-match"),
+			headers.get("if-none-match"),
+			headers.get("idempotency-key"),
+		]).toEqual(["v1", "req", "a", "b", "key"]);
 	});
 });

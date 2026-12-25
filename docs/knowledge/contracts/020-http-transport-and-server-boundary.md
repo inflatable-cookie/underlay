@@ -275,7 +275,7 @@ Rules:
 The instance-scoped `client/transport` composes the HTTP client with operation
 metadata. Anonymous operations and calls with omitted credentials send no cookies,
 bearer token, or CSRF token. Mutations can use a supplied cached, fresh, or
-cookie CSRF provider; cached tokens are invalidated on 401 and retried once on
+cookie CSRF provider; cached tokens are invalidated on 401; all provider modes retry once on
 an invalid-CSRF response. GET requests do not fetch CSRF tokens. Rate-limit
 responses surface immediately by default, with parsed retry delay and request ID;
 explicit bounded retries apply only to GET requests. The transport has no
