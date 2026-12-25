@@ -1,9 +1,5 @@
-import {
-	createHttpClient,
-	type HttpClientOptions,
-	type HttpMethod,
-	type HttpResponse,
-} from "./http.js";
+import { createHttpClientInternal, resolveRequestUrl, sessionChangedError } from "./http-client.js";
+import type { HttpClientOptions, HttpMethod, HttpResponse } from "./http.js";
 import { UnderlayHttpError, isRateLimitedError } from "./errors.js";
 import { isCsrfInvalidError } from "./refresh-errors.js";
 import { hasHeader } from "./http-headers.js";
@@ -108,6 +104,16 @@ export function createApiTransport(options: ApiTransportOptions) {
 		generation++;
 		inFlight = null;
 	};
+	let csrfOwner: { session: SessionCoordinator<any> | null; generation: number | null } | undefined;
+	function syncCsrfOwner() {
+		const session = resolveTransportSession(options);
+		const generation = session?.getSessionGeneration() ?? null;
+		if (!csrfOwner || csrfOwner.session !== session || csrfOwner.generation !== generation) {
+			clear();
+			csrfOwner = { session, generation };
+		}
+		return csrfOwner;
+	}
 	async function csrfToken(mode: CsrfProvider["mode"]): Promise<string | null> {
 		const provider = options.csrf;
 		if (!provider) return null;
@@ -117,6 +123,7 @@ export function createApiTransport(options: ApiTransportOptions) {
 			const flight = Promise.resolve()
 				.then(() => provider.getToken())
 				.then((value) => {
+					syncCsrfOwner();
 					if (started === generation && mode === "cached-with-retry") token = value;
 					return value;
 				})
@@ -132,9 +139,12 @@ export function createApiTransport(options: ApiTransportOptions) {
 		body?: unknown,
 		call: CallOptions = {},
 	): Promise<T> {
-		if (new URL(operation.path, options.baseUrl).origin !== new URL(options.baseUrl).origin)
-			throw new Error("Operation URL must use the transport origin");
+		const owner = syncCsrfOwner();
+		const path = resolveRequestUrl(operation.path, options.baseUrl).href;
 		const anonymous = operation.auth === "none";
+		const assertSession = () => {
+			if (!anonymous && syncCsrfOwner() !== owner) throw sessionChangedError();
+		};
 		const credentials = anonymous
 			? "omit"
 			: (call.credentials ?? operation.credentials ?? options.credentials ?? "include");
@@ -154,21 +164,49 @@ export function createApiTransport(options: ApiTransportOptions) {
 		if (call.idempotencyKey) baseHeaders.set("Idempotency-Key", call.idempotencyKey);
 		if (!anonymous && call.accessToken)
 			baseHeaders.set("Authorization", `Bearer ${call.accessToken}`);
-		const client = createHttpClient({
-			...options,
-			retryStatuses: options.retryStatuses?.filter((status) => status !== 429),
-			onUnauthorized: () => {
-				clear();
-				options.onUnauthorized?.();
-			},
-			fetch: call.fetch ?? options.fetch,
-			credentials,
-			session: anonymous || call.accessToken !== undefined ? false : options.session,
-			auth: anonymous || call.accessToken !== undefined ? false : options.auth,
-			defaultHeaders: undefined,
-		});
 		const mode = operation.csrf === false ? false : (operation.csrf ?? options.csrf?.mode);
-		const needsCsrf = !anonymous && operation.method !== "GET" && mode && options.csrf;
+		const csrfMode = !anonymous && operation.method !== "GET" && options.csrf ? mode : false;
+
+		async function applyCsrf(headers: Headers): Promise<void> {
+			if (!csrfMode) return;
+			let value: string | null;
+			try {
+				value = await csrfToken(csrfMode);
+			} finally {
+				assertSession();
+			}
+			if (value) headers.set("x-csrf-token", value);
+			else headers.delete("x-csrf-token");
+		}
+
+		const client = createHttpClientInternal(
+			{
+				...options,
+				retryStatuses: options.retryStatuses?.filter((status) => status !== 429 && status !== 401),
+				onUnauthorized: () => {
+					if (syncCsrfOwner() === owner) clear();
+					options.onUnauthorized?.();
+				},
+				fetch: call.fetch ?? options.fetch,
+				credentials,
+				session: anonymous || call.accessToken !== undefined ? false : (owner.session ?? false),
+				auth: anonymous || call.accessToken !== undefined ? false : options.auth,
+				defaultHeaders: undefined,
+			},
+			{
+				assertSession,
+				prepareUnauthorizedRetry: csrfMode
+					? async (headers) => {
+							assertSession();
+							// Another call may have cached a token while renewal was pending.
+							clear();
+							const renewedHeaders = new Headers(headers);
+							await applyCsrf(renewedHeaders);
+							return Object.fromEntries(renewedHeaders.entries());
+						}
+					: undefined,
+			},
+		);
 
 		async function send<U>(revalidateWith?: string): Promise<HttpResponse<U>> {
 			const headers = new Headers(baseHeaders);
@@ -179,11 +217,8 @@ export function createApiTransport(options: ApiTransportOptions) {
 			let csrfRetried = false;
 			let rateRetries = 0;
 			while (true) {
-				if (needsCsrf) {
-					const value = await csrfToken(mode);
-					if (value) headers.set("x-csrf-token", value);
-					else headers.delete("x-csrf-token");
-				}
+				assertSession();
+				if (csrfMode) await applyCsrf(headers);
 				try {
 					const requestOptions = acceptNotModified
 						? { signal: call.signal, acceptedStatuses: [304] }
@@ -191,7 +226,7 @@ export function createApiTransport(options: ApiTransportOptions) {
 					const response = await client.requestWithMeta<U>(
 						{
 							method: operation.method,
-							path: operation.path,
+							path,
 							body,
 							headers: Object.fromEntries(headers.entries()),
 						},
@@ -200,10 +235,11 @@ export function createApiTransport(options: ApiTransportOptions) {
 					return response;
 				} catch (error) {
 					if (error instanceof UnderlayHttpError && error.status === 401) {
-						clear();
+						assertSession();
 						options.cache?.clear();
 					}
-					if (needsCsrf && !csrfRetried && isCsrfInvalidError(error)) {
+					if (csrfMode && !csrfRetried && isCsrfInvalidError(error)) {
+						assertSession();
 						csrfRetried = true;
 						clear();
 						continue;
@@ -218,6 +254,7 @@ export function createApiTransport(options: ApiTransportOptions) {
 							error.retryAfter !== undefined &&
 							error.retryAfter <= policy.maxRetryAfterSeconds
 						) {
+							assertSession();
 							rateRetries++;
 							await new Promise<void>((resolve, reject) => {
 								if (call.signal?.aborted) {

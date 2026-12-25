@@ -242,14 +242,21 @@ Rules:
   and optional response cache
 - the transport is framework-free and instance-scoped; instantiate it per
   request in SSR instead of sharing module-global state across users
-- operation paths must resolve to the transport `baseUrl` origin; a
-  cross-origin operation path fails before any request is sent
+- operation paths resolve under the `baseUrl` mount, with or without a
+  trailing slash on the base. For example, `/v1/items?x=1` on
+  `https://example.test/api` targets `https://example.test/api/v1/items?x=1`.
+  Cross-origin URLs, protocol-relative URLs, and paths that resolve outside
+  the mount fail before token lookup or dispatch. A same-origin absolute URL
+  must already be inside the mount
 - per-call options carry `fetch`, `accessToken`, `signal`, `credentials`,
   extra `headers`, `requestId` (`X-Request-Id`), `ifMatch`, `ifNoneMatch`,
   `idempotencyKey`, cache override, and extra invalidation tags
-- 401 handling stays with the HTTP client and session coordinator from `020`;
-  the transport only clears its cached CSRF token and response cache on 401,
-  so refresh behaviour is never forked
+- authenticated calls capture the bound session coordinator and its generation
+  when execution starts. Clearing or replacing that session aborts the call
+  with `session_changed` before any CSRF, 401, 429, or transient HTTP retry
+  can dispatch. The transport also checks the session after awaiting CSRF
+- the HTTP client and session coordinator from `020` own 401 renewal. The
+  transport supplies fresh CSRF headers for the renewed attempt
 - `mapError`, when supplied, transforms every error leaving `execute`,
   including rate-limit and CSRF errors
 
@@ -274,8 +281,9 @@ Rules:
 - an invalid-CSRF response (`auth.csrf.invalid`) clears the cached token and
   retries the operation exactly once with a newly fetched token; a second
   invalid-CSRF response surfaces to the caller
-- 401 responses and the client's unauthorized hook also clear the cached
-  token, so a refreshed session never replays a stale token
+- the transport discards cached and in-flight CSRF tokens when the bound
+  session changes. A 401 invalidates the cached token, and its renewed replay
+  obtains a fresh token after renewal before dispatch
 
 ```ts
 const transport = createApiTransport({

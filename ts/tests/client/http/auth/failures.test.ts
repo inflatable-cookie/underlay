@@ -11,21 +11,20 @@ describe("createHttpClient authentication failures", () => {
 	});
 
 	it.each(["https://cdn.example.com/private", "//cdn.example.com/private"])(
-		"keeps base-origin credentials when %s returns 401",
+		"rejects %s without refreshing or clearing base-origin credentials",
 		async (path) => {
 			const tokenStore = new FakeTokenStore();
 			tokenStore.seedTokens("access-token", "refresh-token");
 			const refresh = vi.fn(async () => ({ success: false }));
-			fetchMock = vi.fn(async () => new Response(null, { status: 401 }));
 			const client = createHttpClient({
 				baseUrl: "https://api.example.com",
 				auth: { tokenStore, refresh },
 				fetch: fetchMock,
 			});
 
-			await expect(client.get(path)).rejects.toMatchObject({ status: 401 });
+			await expect(client.get(path)).rejects.toThrow(/origin|Protocol-relative/);
 			expect(refresh).not.toHaveBeenCalled();
-			expect(fetchMock).toHaveBeenCalledOnce();
+			expect(fetchMock).not.toHaveBeenCalled();
 			tokenStore.expectTokens("access-token", "refresh-token");
 		},
 	);
