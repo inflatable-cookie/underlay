@@ -82,6 +82,13 @@ Use `ListResponse<T>` for small bounded helper collections. Use
 `PagedListResponse<T>` for admin root lists and detail-tab child collections
 that feed `EntityListPage` / `EntityList`.
 
+> **Generated page shapes keep the wire spelling.** `hasMore` above is the
+> handwritten client boundary. Generated commands return the raw wire body,
+> so a page result carries `has_more` exactly as the API sent it. Map
+> explicitly where a generated result feeds a template expecting `hasMore`;
+> never rename wire fields in the schema or generator to bridge the two.
+> Contract `095` owns this rule.
+
 For canonical resource collection routes, prefer one route family per resource.
 You may still keep separate exported wrappers for page and filter consumers when
 they are thin typed wrappers over that same route family. Selector and filter
@@ -100,6 +107,139 @@ consumers should not require separate path variants just to get a narrower DTO.
   session-replacement detection, and
   success/replaced/temporary/revoked/stale outcomes. See
   [Shared Browser Session Coordinator](./065-session-management.md#shared-browser-session-coordinator-client-session).
+
+## Generated API Clients and Incremental Adoption
+
+For new domains — and domain by domain for existing handwritten clients —
+generate TypeScript commands from the API's OpenAPI document instead of
+writing command wrappers by hand. The normative rules live in contract
+[`095`](../knowledge/contracts/095-generated-api-client-and-transport.md);
+this section is the rollout procedure.
+
+### Generate and commit
+
+Bundle the OpenAPI document first (external `$ref` files must be inlined;
+the generator resolves local references only), then add a config next to it:
+
+```yaml
+input: ./openapi.yaml
+outputDir: ./src/api/generated
+include:
+  tags: [widgets]
+envelopes:
+  browseWidgets: page
+csrf:
+  createWidget: cached-with-retry
+cache:
+  browseWidgets: { ttlMs: 5000, tags: [widgets] }
+invalidates:
+  createWidget: [widgets]
+schemaOverrides:
+  WidgetId: { type: string, format: uuid }
+```
+
+```bash
+underlay-generate-client --config client-gen.yaml
+```
+
+Commit the generated files (`types.generated.ts`, `operations.generated.ts`,
+`domains/*.generated.ts`, `index.generated.ts`) and run the same command
+with `--check` in CI. Check mode is read-only and fails on missing, changed,
+or stale output, so drift between the document, config, and committed files
+cannot land silently. Never edit `*.generated.ts` files: fix the document
+or the config and regenerate.
+
+### Compose the transport
+
+Generated factories take a transport from
+`@inflatable-cookie/underlay/client/transport`. Create one per request in
+SSR (never a module-global shared across users), and pass the request's
+`fetch` per call where the framework supplies it:
+
+```ts
+import { createApiTransport } from "@inflatable-cookie/underlay/client/transport";
+import { createResponseCache } from "@inflatable-cookie/underlay/client/cache";
+import { createWidgetsCommands } from "./generated/index.generated.js";
+
+const transport = createApiTransport({
+  baseUrl,
+  apiVersion,
+  csrf: { mode: "cached-with-retry", getToken: readCsrfToken },
+  cache: createResponseCache(), // optional; see below
+});
+const widgets = createWidgetsCommands(transport);
+
+const page = await widgets.browseWidgets(
+  { query: { page: 2, limit: 10, sort: "title:asc" } },
+  { fetch: event.fetch },
+);
+```
+
+Behaviour to rely on (contract `095` has the full rules):
+
+- **Public calls:** operations without security requirements send
+  `credentials: "omit"` and no `Authorization`, `Cookie`, or CSRF headers,
+  even if surrounding config would add them.
+- **CSRF:** mutations use the configured mode (`cached-with-retry`, `fresh`,
+  or `cookie`); an invalid-CSRF response clears the token and retries once.
+  GETs never fetch a token.
+- **429:** rate-limited calls throw immediately with `retryAfter` parsed
+  from `Retry-After` (or the envelope's `retry_after_secs`). Retries happen
+  only with an explicit bounded `rateLimitRetry` policy, only for GETs.
+  Use `onRateLimit` to show a notice.
+- **Cache:** off unless you pass a `createResponseCache()` instance *and*
+  the operation opts in via config or per-call `cache`. Cached GETs are
+  session-scoped, single-flight deduplicated, ETag-revalidated, and never
+  store `no-store` responses. Successful mutations invalidate their declared
+  tags. Calls with an `AbortSignal` or explicit token bypass the cache.
+- **Wire names:** generated types preserve the document's property names
+  exactly (`has_more`, `created_at`, …). There is no camelCase conversion;
+  see the `PagedListResponse` note above.
+
+### Roll out domain by domain
+
+Replace handwritten commands one domain at a time. Do not big-bang a whole
+client: each domain cuts over only after its parity check passes, and the
+handwritten commands stay in place as the rollback path until then.
+
+1. **Scope generation to the domain.** Add an `include` filter for the
+   domain's tag (or its operation IDs), generate, and commit. Other domains
+   keep their handwritten commands untouched.
+2. **Wire the transport** for the generated factory at the same composition
+   sites that create the handwritten client, with the domain's CSRF modes,
+   cache opt-ins, and invalidation tags declared in config.
+3. **Run the wire-parity check below** against the handwritten commands.
+4. **Cut the domain over:** point call sites at the generated factory and
+   delete the handwritten commands for that domain only. Regenerate and
+   re-run `--check` whenever the document or config changes.
+
+### Verify wire parity before cutover
+
+Parity means identical observable behaviour, not just identical types. For
+each operation in the domain, run the generated and handwritten commands
+against the same stubbed or recorded responses and compare:
+
+- **Requests:** method, path (including encoded path parameters), query
+  serialization (`sort=field:asc`, `filter[field]=value`, `page`/`limit`),
+  headers (`X-Api-Version`, `X-Request-Id`, conditional and idempotency
+  headers), JSON body, and `credentials` mode — public calls must show
+  `omit` with no auth headers.
+- **Outputs:** unwrapped payloads for single/list envelopes, the full raw
+  body for page/raw shapes (assert `has_more`, and that no `hasMore` field
+  appears), and `void` for 204s.
+- **Errors:** status, envelope code, `requestId`, and field errors for
+  4xx/5xx responses; 412 precondition failures surfacing untouched;
+  invalid-CSRF retrying exactly once; 401 refreshing through the shared
+  session path; 429 surfacing immediately with the parsed retry delay.
+- **Cache behaviour** where opted in: a second call within the TTL makes no
+  request, a stale call revalidates with `If-None-Match`, a successful
+  mutation invalidates its tags, and a session change clears entries.
+
+Record the parity scenarios as tests next to the generated client (the
+Underlay proof fixtures in `ts/tests/tools/client-gen-projects-proof.test.ts`
+show the pattern: one stub serving both implementations, recorded requests
+diffed directly). A domain is done when parity passes and
+`underlay-generate-client --check` is green in CI.
 
 ## Step 1: Package Setup
 
@@ -342,6 +482,10 @@ export function getHttpClient(options?: HttpClientOptions): HttpClient {
 ```
 
 ## Step 4: Commands (Standalone Functions)
+
+Domains covered by generated commands skip this step; handwritten commands
+remain for domains not yet cut over. See "Generated API Clients and
+Incremental Adoption" above.
 
 **Key principle:** Commands are standalone async functions that call `http.get()`/`http.post()` directly. They accept `fetchFn` and `accessToken` as parameters and unwrap responses.
 

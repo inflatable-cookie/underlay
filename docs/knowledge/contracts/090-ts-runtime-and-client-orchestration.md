@@ -2,7 +2,7 @@
 
 Status: active
 Owner: repo maintainers
-Depends on: `020-http-transport-and-server-boundary.md`, `030-auth-and-session-systems.md`, `040-storage-blob-and-media-systems.md`, `080-ai-runtime-and-suggestions.md`
+Depends on: `020-http-transport-and-server-boundary.md`, `030-auth-and-session-systems.md`, `040-storage-blob-and-media-systems.md`, `080-ai-runtime-and-suggestions.md`, `095-generated-api-client-and-transport.md`
 
 ## Purpose
 
@@ -41,7 +41,10 @@ Primary:
 - [`ts/src/client/envelopes.ts`](../../../ts/src/client/envelopes.ts)
 - [`ts/src/client/http.ts`](../../../ts/src/client/http.ts)
 - [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
+- [`ts/src/client/transport.ts`](../../../ts/src/client/transport.ts)
+- [`ts/src/client/cache.ts`](../../../ts/src/client/cache.ts)
 - [`ts/src/client/refresh-errors.ts`](../../../ts/src/client/refresh-errors.ts)
+- [`ts/src/tools/client-gen/index.ts`](../../../ts/src/tools/client-gen/index.ts)
 - [`ts/src/client/navigation.ts`](../../../ts/src/client/navigation.ts)
 - [`ts/src/client/restore.ts`](../../../ts/src/client/restore.ts)
 - [`ts/src/client/route-protection.ts`](../../../ts/src/client/route-protection.ts)
@@ -87,7 +90,7 @@ consumer package declares the peers required by the Svelte subpaths it uses.
 
 - **Core** covers `config`, `server`, `utils/*`, `tools/*`, `testing`,
   the CLIs and the framework-free client subpaths, including `client/cache`,
-  `client/query`, and `client/transport`.
+  `client/query`, `client/transport`, and `tools/client-gen`.
 - **Svelte** covers `runtime` and `runtime/*`, `patterns`, `templates`,
   `nightfire/*`, `styles`, and the client subpaths `client/navigation`,
   `client/sveltekit` and `client/useAuth`. The `client` barrel also belongs
@@ -134,10 +137,10 @@ nor `@sveltejs/kit` (including type-only imports):
   `./client/pagination`, `./client/query`, `./client/restore`,
   `./client/route-protection`, `./client/session`, `./client/suggestions`,
   `./client/transport`, `./client/types`, `./client/useAuth`
-- **Nightfire and styles (3):** `./nightfire/editor`, `./nightfire/media`,
-  `./styles`
-- **Testing and tools (7):** `./testing`, `./tools/env-authority`,
-  `./tools/guardrails`, `./tools/guardrails-config`,
+- **Nightfire and styles (4):** `./nightfire/content-card`,
+  `./nightfire/editor`, `./nightfire/media`, `./styles`
+- **Testing and tools (8):** `./testing`, `./tools/client-gen`,
+  `./tools/env-authority`, `./tools/guardrails`, `./tools/guardrails-config`,
   `./tools/templates/banned-apis`, `./tools/templates/sveltekit-ssr`,
   `./tools/workspace-shape`
 - **Utils (5):** `./utils/html`, `./utils/i18n`, `./utils/sequence`,
@@ -145,7 +148,7 @@ nor `@sveltejs/kit` (including type-only imports):
 - **CSS (4):** `./styles/base.css`, `./styles/forms.css`,
   `./styles/optimistic.css`, `./styles/tokens.css`
 
-Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 54
+Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 56
 TS/JS subpaths and 4 CSS subpaths above (subject to their other optional peers,
 such as Svelte 5, Zod, Poodle, or Nightfire). They cannot import `./client`,
 `./client/navigation`, `./client/sveltekit`, `./patterns`, or `./templates`.
@@ -386,6 +389,34 @@ Rules:
 - `client/types` remains an aggregate compatibility barrel over those focused
   client subpaths
 
+### Generated API client seam
+
+Generated commands, the transport they call, and the opt-in response cache
+are Core-layer surfaces owned normatively by contract `095`, not by the
+`runtime/*` orchestration surface.
+
+Core pieces:
+
+- `createApiTransport()` and `OperationDescriptor` from `client/transport`
+- `createResponseCache()` and `CachePolicy` from `client/cache`
+- `generateClient()` / `runClientGenerator()` and the
+  `underlay-generate-client` CLI from `tools/client-gen`
+
+Rules:
+
+- generated commands are app-owned output (committed by the consuming app),
+  produced by the shared generator; Underlay owns the generator, transport,
+  and cache behaviour, apps own their config and generated files
+- `runtime/*` controllers may call generated commands like any other command
+  module, but generation itself never moves into `runtime/*` — the generator
+  is build tooling and must stay importable without Svelte or SvelteKit
+- transport and cache instances are created at the app composition site
+  (per request in SSR) and passed into generated factories; neither layer
+  reads framework globals to find itself
+- handwritten commands under `client/*`-consuming app code remain valid
+  during incremental adoption; contract `095` fixes the parity bar for
+  cutting a domain over
+
 ### Internationalization posture
 
 The shared surface is **English-only by decision** (recorded g08.029). Rationale:
@@ -414,6 +445,8 @@ Rules:
 Underlay owns:
 
 - curated `runtime/*` public subpaths
+- the generated-client generator, `ApiTransport`, and opt-in response cache
+  (contract `095`)
 - reusable client auth commands and browser auth store
 - SvelteKit auth/cookie and navigation integration
 - generic route-protection helpers

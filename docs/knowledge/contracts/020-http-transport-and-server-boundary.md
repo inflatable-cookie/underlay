@@ -37,6 +37,8 @@ Primary:
 - [`rust/crates/underlay-http/src/http_config.rs`](../../../rust/crates/underlay-http/src/http_config.rs)
 - [`rust/crates/underlay-core/src/client/mod.rs`](../../../rust/crates/underlay-core/src/client/mod.rs)
 - [`ts/src/client/http.ts`](../../../ts/src/client/http.ts)
+- [`ts/src/client/transport.ts`](../../../ts/src/client/transport.ts)
+- [`ts/src/client/cache.ts`](../../../ts/src/client/cache.ts)
 - [`ts/src/client/errors.ts`](../../../ts/src/client/errors.ts)
 - [`ts/src/client/query.ts`](../../../ts/src/client/query.ts)
 - [`ts/src/server/csp.ts`](../../../ts/src/server/csp.ts)
@@ -46,6 +48,7 @@ Primary:
 Supporting:
 
 - [`010-foundation-primitives-and-envelopes.md`](010-foundation-primitives-and-envelopes.md)
+- [`095-generated-api-client-and-transport.md`](095-generated-api-client-and-transport.md)
 - [`docs/knowledge/architecture/015-error-and-envelopes.md`](../architecture/015-error-and-envelopes.md)
 - [`docs/knowledge/architecture/030-ts-api-client.md`](../architecture/030-ts-api-client.md)
 
@@ -137,9 +140,10 @@ Underlay owns three distinct list-response shapes:
   - `pagination.total`
   - `pagination.total_pages`
 - canonical page-shaped resource envelope: `PageList<T>` with raw wire fields
-  `data`, `total`, and `has_more`, as defined by contract `115`; TypeScript may
-  normalize this to `PagedListResponse<T>` with `hasMore` at its public client
-  boundary
+  `data`, `total`, and `has_more`, as defined by contract `115`; the
+  handwritten TypeScript client may normalize this to `PagedListResponse<T>`
+  with `hasMore` at its public client boundary, while generated commands
+  return the raw wire fields unchanged (contract `095`)
 
 Contract `020` owns the generic transport vocabulary and keeps all three shapes
 distinct. Contract `115` selects `PageList<T>` as the canonical shape for admin
@@ -277,9 +281,13 @@ metadata. Anonymous operations and calls with omitted credentials send no cookie
 bearer token, or CSRF token. Mutations can use a supplied cached, fresh, or
 cookie CSRF provider; cached tokens are invalidated on 401; all provider modes retry once on
 an invalid-CSRF response. GET requests do not fetch CSRF tokens. Rate-limit
-responses surface immediately by default, with parsed retry delay and request ID;
+responses surface immediately by default (the transport strips `429` from the
+HTTP client's retry statuses), with parsed retry delay and request ID;
 explicit bounded retries apply only to GET requests. The transport has no
 framework dependency and must be instantiated per request when used in SSR.
+Contract `095` is the normative owner for the transport, generated commands,
+and cache composition built on these rules; this contract keeps the lower
+HTTP-client rules above.
 
 The optional instance-scoped `client/cache` response cache is strictly opt-in:
 with no cache instance, or an operation/call that does not enable `cache`, GET

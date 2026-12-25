@@ -5,9 +5,11 @@ The TypeScript client layer connects consumer apps to the API.
 ## Principles
 
 - Centralise HTTP concerns (base URL, headers, auth token, error parsing).
-- Expose app-specific *commands* as standalone functions grouped by domain.
-- Commands call `http.get()`/`http.post()` directly - no intermediate abstraction.
-- Keep DTOs aligned with the API contract (ideally generated from OpenAPI).
+- Expose app-specific *commands* grouped by domain: generated commands call
+  the shared `ApiTransport`; handwritten commands call `http.get()`/
+  `http.post()` directly.
+- Keep DTOs aligned with the API contract by generating commands and types
+  from OpenAPI (contract `095`).
 - **Avoid duplicating client wrappers** across frontend apps.
 
 ## Underlay exports
@@ -16,6 +18,15 @@ The TypeScript client layer connects consumer apps to the API.
   `ListResponse`, `SingleResponse`, and `ErrorEnvelope`.
 - `@inflatable-cookie/underlay/client/http` provides the small `HttpClient`
   abstraction used to build command modules.
+- `@inflatable-cookie/underlay/client/transport` provides `createApiTransport`,
+  the instance-scoped execution layer generated commands call.
+- `@inflatable-cookie/underlay/client/cache` provides the opt-in
+  `createResponseCache` the transport can compose.
+- `@inflatable-cookie/underlay/tools/client-gen` provides in-memory
+  generation (`generateClient`) for build tools.
+
+Contract [`095`](../contracts/095-generated-api-client-and-transport.md) is
+the normative owner for this layer. This page summarises it.
 
 ## Generated commands
 
@@ -54,7 +65,9 @@ the default domain. The generator recognizes conventional single and bounded
 list envelope component names and unwraps their required `data` field.
 Set an operation's envelope to `single`, `list`, `page`, or `raw` to override
 inference from schema names and paging fields. Paged responses retain their
-wire fields, including `has_more`.
+wire fields, including `has_more`: generated types preserve OpenAPI property
+names exactly (no camelCase conversion), unlike the handwritten
+`PagedListResponse<T>` boundary which exposes `hasMore`.
 The schema override replaces a named OpenAPI component everywhere it is
 referenced. Use `allowUntyped` with an operation ID only for a temporary
 exception to [contract 032](../contracts/032-openapi-quality-and-declaration.md).
@@ -76,9 +89,33 @@ Bundle references before generation. The tooling export
 `@inflatable-cookie/underlay/tools/client-gen` also exposes in-memory generation
 for build tools. Generated commands depend on the framework-free transport.
 
+### Adoption and wire parity
+
+Adopt generated commands one domain at a time; handwritten and generated
+commands coexist until a domain's cutover is proven. For each domain:
+
+1. Generate with an `include` filter scoped to that domain's tag or
+   operations, and commit the output.
+2. Run both implementations against the same recorded responses and compare
+   wire requests (method, path, query encoding, headers, credentials mode),
+   outputs (including envelope unwrapping and `has_more` on page shapes),
+   and errors (status, code, request ID, rate-limit and CSRF behaviour).
+3. Only then delete the handwritten commands for that domain; other domains
+   keep theirs.
+
+The transport supplies the shared behaviour both sides must match: anonymous
+operations send `credentials: "omit"` with no auth headers, mutations use
+the configured CSRF mode with one retry on invalid CSRF, 429 responses
+surface immediately unless an explicit bounded GET-only retry policy is set,
+and the response cache stays off unless an operation opts in. Contract
+`095` states these rules normatively; guide `080` gives the step-by-step
+rollout.
+
 ## Handwritten commands
 
-Commands are standalone async functions that:
+Handwritten commands remain the pattern for domains not yet generated, and
+the parity reference during a domain's cutover. They are standalone async
+functions that:
 1. Accept `fetchFn` and `accessToken` as parameters
 2. Call `getHttpClient()` to get a configured HttpClient
 3. Make HTTP requests directly with `http.get()`/`http.post()`
