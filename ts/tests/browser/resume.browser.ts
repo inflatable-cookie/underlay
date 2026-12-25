@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mailed, person, shows, visit } from "./visitor";
+import { mailed, person, shows, sql, visit } from "./visitor";
 
 describe("resuming an emailed code after a reload", () => {
 	it("signs in with the same code after a real reload", () =>
@@ -100,6 +100,101 @@ describe("resuming an emailed code after a reload", () => {
 			await robin.does("finishCode", code);
 			await robin.sees("second_factor");
 			await robin.does("secondFactor", await shows(who.secret));
+			await robin.sees("done");
+		}));
+});
+
+describe("resuming an emailed code inside a session after a reload", () => {
+	it("verifies the address with the same code after a real reload", () =>
+		visit(async (robin) => {
+			const who = await person("learner");
+			await sql(`UPDATE auth.users SET email_verified_at = NULL WHERE id = '${who.id}'`);
+			await robin.show("SignIn");
+			await robin.does("password", who.address, who.password);
+			await robin.sees("done");
+			await robin.show("VerifyEmail");
+			await robin.does("sendCode");
+			await robin.sees("code");
+			const code = await mailed(who.address);
+
+			expect(await robin.reload()).toBe("success");
+			await robin.show("VerifyEmail");
+			await robin.does("resume");
+			await robin.sees("code");
+			await robin.does("finishCode", code);
+			await robin.sees("done");
+		}));
+
+	it("raises the session with the same code after a real reload", () =>
+		visit(async (robin) => {
+			const who = await person("member");
+			await robin.show("SignIn");
+			await robin.does("password", who.address, who.password);
+			await robin.sees("done");
+			await robin.show("Raise");
+			await robin.does("sendCode");
+			await robin.sees("code");
+			const code = await mailed(who.address);
+
+			expect(await robin.reload()).toBe("success");
+			await robin.show("Raise");
+			await robin.does("resume");
+			await robin.sees("code");
+			await robin.does("finishCode", code);
+			await robin.sees("done");
+			expect((await robin.state()).session.second_factor.until).toBeTruthy();
+		}));
+
+	it("changes the address with the same code after a real reload", () =>
+		visit(async (robin) => {
+			const who = await person("learner");
+			const next = `moved-${who.address}`;
+			await robin.signIn(who.address);
+			await robin.show("Methods");
+			await robin.does("load");
+			const { etag } = await robin.state();
+			await robin.show("ChangeEmail");
+			await robin.does("proveByPassword", who.password);
+			await robin.does("change", next, etag);
+			await robin.sees("code");
+			const code = await mailed(next);
+
+			expect(await robin.reload()).toBe("success");
+			await robin.show("ChangeEmail");
+			await robin.does("resume");
+			await robin.sees("code");
+			expect(await robin.state()).toMatchObject({ email: next });
+			await robin.does("finish", code);
+			await robin.sees("done");
+			expect(await robin.reload()).toBe("success");
+			expect(await robin.drawn("who")).toBe(next);
+		}));
+
+	it("proves an action with the same code after a real reload, and not another action", () =>
+		visit(async (robin) => {
+			const who = await person("learner");
+			await sql(`DELETE FROM auth.credential WHERE user_id = '${who.id}'`);
+			await robin.signIn(who.address);
+			await sql(
+				`UPDATE auth.session SET authenticated_at = now() - interval '16 minutes' WHERE user_id = '${who.id}'`,
+			);
+			await robin.show("SetPassword");
+			await robin.does("set", "a purple tricycle");
+			await robin.sees("prove", "auth.recent_sign_in_required");
+			await robin.does("sendProofCode");
+			await robin.sees("prove_code");
+			const code = await mailed(who.address);
+
+			expect(await robin.reload()).toBe("success");
+			await robin.show("AddAuthenticator");
+			await robin.does("resume");
+			await robin.sees("start");
+			await robin.show("SetPassword");
+			await robin.does("resume");
+			await robin.sees("prove_code");
+			await robin.does("proveByCode", code);
+			await robin.sees("proved");
+			await robin.does("set", "a purple tricycle");
 			await robin.sees("done");
 		}));
 });

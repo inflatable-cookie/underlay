@@ -20,6 +20,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   Impact class: `additive`. See
   [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#web) and the
   [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).
+- **Emailed codes inside a session survive a page reload too.** `VerifyEmail`, `Raise`,
+  `ChangeEmail` and every `ActionProof` (`AddPasskey`, `RemoveMethod` and the others) gain
+  `resume()` with the rules of `SignIn` and `PasswordReset`. Each note is tied to the session
+  ID and resumes only for that session: another session drops it, and with no session restored
+  `resume()` does nothing and keeps the note, so call it once the session is there. An
+  `ActionProof` note also holds its purpose and target and resumes only for the same two;
+  `ChangeEmail` at `code` keeps the new address and `challenge_id`. `proved` is not resumed,
+  and no code, password, proof ID, token, authenticator secret or recovery code is saved.
+  Destroying the component that made a `SignIn` now also clears the code and answers it held
+  for a second factor, keeping the note. Impact class: `additive`. See
+  [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#web) and the
+  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).
 - **Shared browser code for accounts.** `client/accounts` has a typed call for each shared
   account handler, and `runtime/accounts` the state of each flow: step, busy, refusal and
   resend timer. `LoginPage` and `ForgotPasswordFlow` take one in a new `flow` prop, and their

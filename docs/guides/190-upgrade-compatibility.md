@@ -1548,6 +1548,36 @@ teardown keeps it. A malformed note or one older than the server's 15-minute max
 life is dropped, and storage that throws only loses the resume. A Google-sent code resumes
 too. Never store a code, password, proof, token or sign-up answers yourself.
 
+`VerifyEmail`, `Raise`, `ChangeEmail` and every `ActionProof` (`AddPasskey`, `RemoveMethod`
+and the others) also email a code, and also have `resume()`, with the same rules. Call it once
+the session is restored, not on mount alone: the note is tied to the ID of the session that
+asked for the code, and `resume()` does nothing, and keeps the note, while
+`accounts.session.getSessionId()` is still `null`.
+
+```svelte
+<script lang="ts">
+	import { onMount } from "svelte";
+	import { VerifyEmail } from "@inflatable-cookie/underlay/runtime/accounts";
+	const verify = new VerifyEmail(accounts);
+
+	onMount(async () => {
+		await accounts.session.initialize();
+		verify.resume();
+	});
+</script>
+```
+
+A page that is only shown to a signed-in person can call `resume()` on mount, because it opens
+once the session is there. A note for another session is dropped, so a second person who
+signs in in the same tab does not land on the first person's step. A refresh and a raise keep
+the session ID. An `ActionProof` resumes only for the same purpose and target: a flow made for
+a different action, or a different passkey, does nothing and leaves the note for the flow it is
+for. `ChangeEmail` resumes at `code` with the new address and its `challenge_id`, or at
+`prove_code`; the proof itself is never kept, so after `proved` a reload means proving again.
+The notes never hold a code, password, proof ID, token, authenticator secret or recovery code.
+Destroying the component that made a `SignIn` also clears the code and answers it held for a
+second factor, while keeping the note.
+
 | Flow | For |
 | --- | --- |
 | `SignIn` | Emailed code, password, second factor, passkey, Google and first set-up |

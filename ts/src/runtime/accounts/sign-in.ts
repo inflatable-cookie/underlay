@@ -8,7 +8,7 @@ import type {
 import type { AccountsClient } from "../../client/accounts";
 import { UnderlayHttpError } from "../../client/errors";
 import { Flow, sent, type FlowOptions } from "./flow.svelte";
-import { dropCodeNote, readCodeNote, saveCodeNote, SIGN_IN_NOTE } from "./code-note";
+import { CodeKeeper, SIGN_IN_NOTE, type CodeNoteFields } from "./code-note";
 import { goToGoogle, takeAnswer, tripOf, type GoTo } from "./google";
 import { makePasskey, usePasskey } from "./passkey";
 
@@ -43,12 +43,12 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 	constructor(accounts: AccountsClient<Fields, Answers>, options?: FlowOptions) {
 		super({ step: "start" }, options);
 		this.#accounts = accounts;
+		this.notes = new CodeKeeper(SIGN_IN_NOTE);
 	}
 
-	override leave(): void {
+	/** What was typed is not kept when the attempt is dropped, nor when its component is. */
+	protected override discarded(): void {
 		this.#entry = undefined;
-		dropCodeNote(SIGN_IN_NOTE);
-		super.leave();
 	}
 
 	/**
@@ -56,19 +56,16 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 	 * note. It sends no request; a stale or malformed note is dropped.
 	 */
 	resume(): void {
-		if (this.busy || this.state.step !== "start") return;
-		const note = readCodeNote(SIGN_IN_NOTE);
+		const note = this.recall();
 		if (!note) return;
-		if (note.by === "email") {
-			const email = note.email;
-			if (email === undefined) {
-				dropCodeNote(SIGN_IN_NOTE);
-				return;
-			}
-			this.restore({ step: "code", by: "email", email, attempt_id: note.attempt_id }, note.sent_at);
-			return;
+		const attempt_id = note.attempt_id!;
+		if (note.by === "google") {
+			this.restore({ step: "code", by: "google", attempt_id }, note.sent_at);
+		} else if (note.email === undefined) {
+			this.notes?.drop();
+		} else {
+			this.restore({ step: "code", by: "email", email: note.email, attempt_id }, note.sent_at);
 		}
-		this.restore({ step: "code", by: "google", attempt_id: note.attempt_id }, note.sent_at);
 	}
 
 	/** Email a code to an address, whether or not it has an account. */
@@ -206,25 +203,22 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 		});
 	}
 
+	/** An emailed code that asks for a second factor keeps its note: its code can be typed again. */
 	protected override entered(next: SignInStep<Fields>): void {
-		if (next.step === "code") {
-			saveCodeNote(SIGN_IN_NOTE, {
-				by: next.by,
-				...(next.by === "email" ? { email: next.email } : {}),
-				attempt_id: next.attempt_id,
-				sent_at: Date.now(),
-			});
-		} else if (next.step === "done" || next.step === "linked") {
-			dropCodeNote(SIGN_IN_NOTE);
-		}
+		if (next.step === "code") super.entered(next);
+		else if (next.step === "done" || next.step === "linked") this.notes?.drop();
+	}
+
+	protected override noted(next: SignInStep<Fields>): CodeNoteFields | null {
+		if (next.step !== "code") return null;
+		const { by, attempt_id } = next;
+		return { by, attempt_id, ...(next.by === "email" ? { email: next.email } : {}) };
 	}
 
 	protected override after(code: string): SignInStep<Fields> | undefined {
 		// The emailed code ran out while the second factor was looked for.
 		const over = this.state.step === "second_factor" && code === "auth.email_entry.invalid";
-		const next: SignInStep<Fields> | undefined = over ? { step: "start" } : super.after(code);
-		if (next !== undefined) dropCodeNote(SIGN_IN_NOTE);
-		return next;
+		return over ? { step: "start" } : super.after(code);
 	}
 
 	async #sendCode(

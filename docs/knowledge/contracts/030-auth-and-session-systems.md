@@ -589,7 +589,8 @@ Rules:
 - these are workflow shells over the shared auth contract, not app-branded page
   frameworks
 - `LoginPage` and `ForgotPasswordFlow` call `resume()` on a passed shared flow when they
-  mount, and a page drawing its own steps calls `resume()` in `onMount`
+  mount, and a page drawing its own steps calls `resume()` in `onMount`; a page drawing a
+  flow inside a session calls it once the session is restored
 - they may orchestrate shared browser auth mechanics and passkey hooks
 - app-specific copy, layout, routing, and post-auth destinations stay outside
   the shared contract unless explicitly promoted later
@@ -2497,32 +2498,52 @@ shows their use.
 - **Refusals** have the shared code, also where a route renames it, and the seconds to wait.
 - **A flow** has a step, busy, the last refusal and a resend timer. It does one thing at a
   time, so a double press sends one request. Leaving it aborts the request, forgets what was
-  typed and returns to the first step. A late reply changes nothing.
+  typed and returns to the first step. So does destroying the component that made it, which
+  also clears a code and sign-up answers that `SignIn` held for a second factor, and keeps only
+  the emailed-code note below. A late reply changes nothing.
 - **Aborting** stops the page from waiting, not the server. A sign-in that had already
   succeeded there leaves its cookie, so a reload may find the person signed in. Requests that
   renew a session are never aborted, because the browser has to get the new cookie.
 - **Google.** Before it leaves, a tab keeps whether it is signing in or linking, with a hash
   of Google's `state`, in `sessionStorage`. On return it finishes only what matches, once,
   and takes the code out of the address bar. The server's cookie is still the real check.
-- **Emailed-code note.** When `SignIn` or `PasswordReset` reaches the `code` step, that flow
-  saves one `sessionStorage` note under its own key: the method (`by`), the address if
-  known, the `attempt_id` and when it was sent. It never holds a code, password, token,
-  proof or the product's sign-up answers. A page discards or reloads, or the component that
+- **Emailed-code note.** When a flow that waits for an emailed code reaches that step, it
+  saves one `sessionStorage` note under a key of its own: `SignIn` and `PasswordReset` at
+  `code`, `VerifyEmail` and `Raise` at `code`, an `ActionProof` at `prove_code` and
+  `ChangeEmail` at its own `code`. `SignIn` and `PasswordReset` save the method (`by`), the
+  address if known and the `attempt_id`. The flows inside a session save the session ID
+  instead. An `ActionProof` also saves its `purpose` and `target`, and `ChangeEmail` at `code`
+  the new address and `challenge_id`, under the same key as `ActionProof`. Every note has when
+  the code was sent. It never holds a code, password, token, proof ID, authenticator secret,
+  recovery code or the product's sign-up answers. `proved` is never saved: the person proves
+  again after a reload. A page discards or reloads, or the component that
   made the flow is destroyed, without calling `leave()`, so the note stays (the component
   teardown resets only the in-memory flow). `leave()`, the `done` step, a refusal that ends
   the attempt, and `PasswordReset` moving to `password` after verification consumes the
   code remove it. An emailed code that asks for a second factor keeps its note: after a
   reload `resume()` puts the fresh flow back at `code`, and typing the same code again
   works because the server does not use it up when the second factor is missing.
-- **Resuming.** Both flows have `resume()`. A fresh flow calls it on mount: it sends no
-  request, restores the `code` step from a well-formed note, and restores what is left of
+- **Resuming.** Each of these flows has `resume()`. A fresh flow calls it on mount: it sends
+  no request, restores the code step from a well-formed note, and restores what is left of
   the resend wait from the saved time. A resent code replaces the note and restarts the
-  wait. A Google-sent code (`by: "google"`) resumes too. A malformed or unknown note, or
-  one older than any code can live, is dropped without an error; refreshing a flow that
-  is already under way does nothing. Constructors never read storage and stay safe on the
-  server. Storage that throws only loses the resume. A reset whose code was verified keeps
-  no note, because the proof for its `password` step lives only in memory; a reload there
-  starts again rather than resuming a spent code.
+  wait; `ChangeEmail` at `code` never waited and restores none. A Google-sent code
+  (`by: "google"`) resumes too. A malformed or unknown note, or one older than any code can
+  live, is dropped without an error; refreshing a flow that is already under way does
+  nothing. Constructors never read storage and stay safe on the server. Storage that throws
+  only loses the resume. A reset whose code was verified keeps no note, because the proof for
+  its `password` step lives only in memory; a reload there starts again rather than resuming
+  a spent code.
+- **Resuming in a session.** A note of `VerifyEmail`, `Raise`, `ActionProof` or `ChangeEmail`
+  is tied to the session that asked for the code, and `resume()` takes it only when
+  `session.getSessionId()` is that ID. Another ID drops the note, so a second person who
+  signs in in the same tab never gets the first person's step. With no session restored
+  yet, `resume()` does nothing and keeps the note: the page calls it again once
+  `session.initialize()` or a sign-in has given the session. A refresh and a raise renew the
+  same session and keep its ID, so a note survives both; a refresh that finds the session
+  replaced has another ID, and the note is dropped when it is next read. An `ActionProof`
+  resumes only for the same `purpose` and `target`. A note for another action or another
+  passkey is left for the flow that owns it, and only that flow's `leave()` or end removes
+  it. Where two actions send a code in one tab, the later code replaces the earlier note.
 - **Who owns code life.** The server owns how long a code lives: Rust
   `CodeSettings::code_life` defaults to 10 minutes and permits 15 minutes at most (see
   [Settings](#settings)). The browser does not know a product's setting, so it drops a
