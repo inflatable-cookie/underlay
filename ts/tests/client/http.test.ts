@@ -40,16 +40,17 @@ describe("timeoutForMethod", () => {
 		);
 	}
 
-	// A fetch that resolves after a delay, regardless of its abort signal.
+	// A fetch that resolves after a delay unless its abort signal fires first.
 	function delayedFetch(
 		delayMs: number,
 		onSignal?: (signal: AbortSignal | null | undefined) => void,
 	) {
 		return vi.fn(
 			(_url: string, init?: RequestInit) =>
-				new Promise<Response>((resolve) => {
-					onSignal?.(init?.signal);
-					setTimeout(
+				new Promise<Response>((resolve, reject) => {
+					const signal = init?.signal;
+					onSignal?.(signal);
+					const timer = setTimeout(
 						() =>
 							resolve(
 								new Response(JSON.stringify({ ok: true }), {
@@ -58,6 +59,14 @@ describe("timeoutForMethod", () => {
 								}),
 							),
 						delayMs,
+					);
+					signal?.addEventListener(
+						"abort",
+						() => {
+							clearTimeout(timer);
+							reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+						},
+						{ once: true },
 					);
 				}),
 		);
@@ -108,13 +117,15 @@ describe("timeoutForMethod", () => {
 			await vi.advanceTimersByTimeAsync(50);
 			await getRejection;
 
+			// timeoutMs is 50 here: if null fell back to timeoutMs, the PUT would
+			// time out at 50 ms instead of settling at 100 ms.
 			let putSignal: AbortSignal | null | undefined;
 			const slowClient = createHttpClient({
 				baseUrl: "https://example.test",
 				fetch: delayedFetch(100, (signal) => {
 					putSignal = signal;
 				}),
-				timeoutMs: 5000,
+				timeoutMs: 50,
 				timeoutForMethod,
 			});
 			const pending = slowClient.put("/thing", {});

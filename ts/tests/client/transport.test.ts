@@ -525,9 +525,18 @@ describe("API transport", () => {
 				);
 			const slowOk = (delayMs: number) =>
 				vi.fn(
-					(_url: string, _init?: RequestInit) =>
-						new Promise<Response>((resolve) => {
-							setTimeout(() => resolve(json(200, { ok: true })), delayMs);
+					(_url: string, init?: RequestInit) =>
+						new Promise<Response>((resolve, reject) => {
+							const signal = init?.signal;
+							const timer = setTimeout(() => resolve(json(200, { ok: true })), delayMs);
+							signal?.addEventListener(
+								"abort",
+								() => {
+									clearTimeout(timer);
+									reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+								},
+								{ once: true },
+							);
 						}),
 				);
 			const put = { method: "PUT", path: "/thing", auth: "required" } as const;
@@ -548,8 +557,13 @@ describe("API transport", () => {
 			await vi.advanceTimersByTimeAsync(50);
 			await getRejection;
 
-			// PUT has no client deadline: a response at 100 ms still succeeds.
-			const putTransport = createApiTransport({ ...options, fetch: slowOk(100) });
+			// PUT has no client deadline: with timeoutMs at 50, a response at
+			// 100 ms still succeeds (it would time out if null fell back).
+			const putTransport = createApiTransport({
+				...options,
+				timeoutMs: 50,
+				fetch: slowOk(100),
+			});
 			const putPending = putTransport.execute(put, {});
 			await vi.advanceTimersByTimeAsync(0);
 			await vi.advanceTimersByTimeAsync(100);
