@@ -332,8 +332,9 @@ Rules:
   bound coordinator automatically clears the cache on logout, revocation,
   and session replacement, and the transport binds its resolved coordinator
   automatically. Authenticated operations with `credentials: "omit"` stay in
-  the session-scoped authenticated partition; only `auth: "none"` uses the
-  anonymous partition
+  the session-scoped authenticated partition, and the partition includes the
+  resolved credentials mode so cookie-isolated and cookie-bearing calls never
+  share entries or flights; only `auth: "none"` uses the anonymous partition
 - concurrent loads for one scoped key share a single flight; calls carrying
   an `AbortSignal` bypass the cache entirely, so one caller's cancellation
   cannot reject a shared flight

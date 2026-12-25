@@ -266,7 +266,7 @@ export function createApiTransport(options: ApiTransportOptions) {
 					!cancellable
 				) {
 					const key = policy.key ?? operation.path;
-					const partition = `transport:${options.baseUrl}:${anonymous ? "anonymous" : "authenticated"}`;
+					const partition = `transport:${options.baseUrl}:${anonymous ? "anonymous" : "authenticated"}:${credentials}`;
 					return await options.cache.run<T>(
 						key,
 						async (context) => {
