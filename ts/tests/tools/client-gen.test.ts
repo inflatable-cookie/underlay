@@ -25,6 +25,12 @@ const fixture = readFileSync(
 	new URL("../fixtures/client-gen/openapi.yaml", import.meta.url),
 	"utf8",
 );
+const sharedEnvelopes = parse(
+	readFileSync(
+		new URL("../../../contracts/openapi/underlay.openapi.yaml", import.meta.url),
+		"utf8",
+	),
+).components.schemas;
 const config: GenerationOptions = {
 	include: { tags: ["widgets"], pathPrefixes: ["/public"], operationIds: ["weakRoute"] },
 	exclude: { operationIds: ["weakRoute"] },
@@ -77,6 +83,40 @@ describe("OpenAPI client generator", () => {
 		await expect(generateClient(spec)).resolves.toBeInstanceOf(Map);
 		spec.components.schemas.PageList_Widget.properties.data.items = {};
 		await expect(generateClient(spec)).rejects.toThrow(/Contract 032.*browseWidgets/);
+	});
+
+	it("honors explicit envelope modes on schemas with paging fields", async () => {
+		const spec = parse(fixture);
+		const media = spec.paths["/public/featured"].get.responses["200"].content["application/json"];
+		media.schema = {
+			type: "object",
+			required: ["data", "total"],
+			properties: {
+				total: { type: "integer" },
+				data: {
+					type: "object",
+					required: ["count"],
+					properties: { count: { type: "integer" } },
+				},
+			},
+		};
+		const single = await generateClient(spec, {
+			...config,
+			envelopes: { featuredWidget: "single" },
+		});
+		expect(single.get("domains/public.generated.ts")).toContain(")).data;");
+
+		media.schema.properties.data = { type: "object" };
+		const raw = await generateClient(spec, { ...config, envelopes: { featuredWidget: "raw" } });
+		expect(raw.get("domains/public.generated.ts")).not.toContain(")).data;");
+		await expect(
+			generateClient(spec, { ...config, envelopes: { featuredWidget: "page" } }),
+		).rejects.toThrow(/Contract 032.*featuredWidget/);
+
+		media.schema.required = ["total"];
+		await expect(
+			generateClient(spec, { ...config, envelopes: { featuredWidget: "single" } }),
+		).rejects.toThrow("a single/list response envelope must declare a required data field");
 	});
 
 	it("overrides named wire schemas throughout inputs and responses without changing the source", async () => {
@@ -170,6 +210,26 @@ describe("OpenAPI client generator", () => {
 	it("typechecks and executes generated commands with the actual transport and no Svelte dependencies", async () => {
 		const cwd = workspace();
 		const document = { ...parse(fixture), openapi: "3.0.3" };
+		const schemas = document.components.schemas;
+		for (const [base, specialized] of [
+			["SingleResponse", "SingleResponse_Widget"],
+			["ListResponse", "ListResponse_Widget"],
+			["PagedListResponse", "PageList_Widget"],
+		]) {
+			const { required, ...refinement } = schemas[specialized];
+			schemas[base] = sharedEnvelopes[base];
+			schemas[specialized] = {
+				allOf: [
+					{ $ref: `#/components/schemas/${base}` },
+					{ ...refinement, required: required.filter((name: string) => name !== "data") },
+				],
+			};
+		}
+		// Exercise page inference through allOf alone and an explicit list mode.
+		document.paths["/widgets"].get.responses["200"].content["application/json"].schema =
+			schemas.PageList_Widget;
+		document.paths["/public/widgets"].get.responses["200"].content["application/json"].schema =
+			schemas.ListResponse_Widget;
 		writeFileSync(join(cwd, "api.json"), JSON.stringify(document));
 		writeFileSync(
 			join(cwd, "client.yaml"),
@@ -177,6 +237,7 @@ describe("OpenAPI client generator", () => {
 				...config,
 				input: "api.json",
 				outputDir: "generated",
+				envelopes: { listPublicWidgets: "list" },
 				schemaOverrides: {
 					Widget: {
 						...document.components.schemas.Widget,
@@ -215,11 +276,13 @@ describe("OpenAPI client generator", () => {
 			join(cwd, "proof.ts"),
 			readFileSync(new URL("../fixtures/client-gen/proof.ts.txt", import.meta.url)),
 		);
-		execFileSync(
+		const typecheck = spawnSync(
 			process.execPath,
 			[join(root, "node_modules/typescript/bin/tsc"), "--noEmit", "-p", "tsconfig.json"],
-			{ cwd, stdio: "pipe" },
+			{ cwd, encoding: "utf8" },
 		);
-		execFileSync("bun", ["proof.ts"], { cwd, stdio: "pipe" });
+		expect(typecheck.status, typecheck.stdout + typecheck.stderr).toBe(0);
+		const proof = spawnSync("bun", ["proof.ts"], { cwd, encoding: "utf8" });
+		expect(proof.status, proof.stdout + proof.stderr).toBe(0);
 	}, 15000);
 });

@@ -71,11 +71,11 @@ function objectProperty(
 	name: string,
 	context: string,
 	seen = new Set<Schema>(),
-): { schema?: Schema; required: boolean } {
-	if (seen.has(schema)) return { required: false };
+): { schemas: Schema[]; required: boolean } {
+	if (seen.has(schema)) return { schemas: [], required: false };
 	seen.add(schema);
 	const { value } = resolveReference<SchemaObject>(document, schema, context);
-	if (!value || typeof value !== "object") return { required: false };
+	if (!value || typeof value !== "object") return { schemas: [], required: false };
 	const own =
 		"properties" in value && value.properties && Object.hasOwn(value.properties, name)
 			? value.properties[name]
@@ -83,9 +83,23 @@ function objectProperty(
 	const inherited =
 		value.allOf?.map((part) => objectProperty(document, part, name, context, seen)) ?? [];
 	return {
-		schema: own ?? inherited.find((part) => part.schema)?.schema,
+		schemas: [...(own === undefined ? [] : [own]), ...inherited.flatMap((part) => part.schemas)],
 		required: Boolean(value.required?.includes(name) || inherited.some((part) => part.required)),
 	};
+}
+
+function inferEnvelope(document: OpenAPI3, schema: Schema, context: string): ResponseEnvelope {
+	const { names } = resolveReference<SchemaObject>(document, schema, context);
+	if (
+		names.some((name) => /^(?:PageList|PagedListResponse)(?:$|[_<]|[A-Z])/.test(name)) ||
+		["has_more", "total", "page", "limit"].some(
+			(name) => objectProperty(document, schema, name, context).schemas.length > 0,
+		)
+	)
+		return "page";
+	if (names.some((name) => /^(?:Api)?ListResponse(?:$|[_<]|[A-Z])/.test(name))) return "list";
+	if (names.some((name) => /^(?:Api)?SingleResponse(?:$|[_<]|[A-Z])/.test(name))) return "single";
+	return "raw";
 }
 
 export function responseEnvelope(
@@ -93,26 +107,18 @@ export function responseEnvelope(
 	schema: Schema,
 	override: ResponseEnvelope | undefined,
 	context: string,
-): { unwrap: boolean; payload: Schema } {
-	const { names } = resolveReference<SchemaObject>(document, schema, context);
-	const paged =
-		names.some((name) => /^(?:PageList|PagedListResponse)(?:$|[_<]|[A-Z])/.test(name)) ||
-		["has_more", "total", "page", "limit"].some(
-			(name) => objectProperty(document, schema, name, context).schema,
-		);
-	const conventional = names.some((name) =>
-		/^(?:Api)?(?:Single|List)Response(?:$|[_<]|[A-Z])/.test(name),
-	);
-	const unwrap =
-		!paged && (override === "single" || override === "list" || (!override && conventional));
-	const data = unwrap || paged ? objectProperty(document, schema, "data", context) : undefined;
-	if (!unwrap) return { unwrap, payload: data?.schema ?? schema };
-	if (!data?.schema || !data.required) {
+): { unwrap: boolean; payloads: Schema[] } {
+	const envelope = override ?? inferEnvelope(document, schema, context);
+	if (envelope === "raw") return { unwrap: false, payloads: [schema] };
+
+	const data = objectProperty(document, schema, "data", context);
+	const unwrap = envelope === "single" || envelope === "list";
+	if (unwrap && (!data.schemas.length || !data.required)) {
 		throw new Error(
 			`${context}: a single/list response envelope must declare a required data field.`,
 		);
 	}
-	return { unwrap, payload: data.schema };
+	return { unwrap, payloads: data.schemas.length ? data.schemas : [schema] };
 }
 
 export function isUntypedResponse(

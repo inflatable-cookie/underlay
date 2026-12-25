@@ -64,7 +64,7 @@ const parameterHelpers = `function scalar(value: unknown): string {
 function simple(value: unknown, explode: boolean, encode: (part: string) => string): string {
 	if (Array.isArray(value)) return value.map((part) => encode(scalar(part))).join(",");
 	if (value !== null && typeof value === "object") {
-		return Object.entries(value).filter(([, part]) => part !== undefined).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1)
+		return Object.entries(value).filter(([, part]) => part !== undefined && part !== null).sort(([a], [b]) => a < b ? -1 : a === b ? 0 : 1)
 			.map(([name, part]) => [encode(name), encode(scalar(part))].join(explode ? "=" : ","))
 			.join(",");
 	}
@@ -96,7 +96,7 @@ const pathHelper = `export function operationPath(
 		} else if (typeof value === "object" && !Array.isArray(value) && explode) {
 			for (const key of Object.keys(value).sort()) {
 				const part = (value as Record<string, unknown>)[key];
-				if (part !== undefined) params.append(style === "deepObject" ? name + "[" + key + "]" : key, scalar(part));
+				if (part !== undefined && part !== null) params.append(style === "deepObject" ? name + "[" + key + "]" : key, scalar(part));
 			}
 		} else {
 			params.append(name, simple(value, false, (part) => part));
@@ -162,8 +162,14 @@ function emitCommand(command: Command): string {
 	const { id, name, parameters, responses, unwrap, bodyMedia } = command;
 	const op = `operations[${JSON.stringify(id)}]`;
 	const types = `Commands[${JSON.stringify(id)}]`;
-	const responseType = `${types}["response"]`;
-	const result = responses.length ? responseType + (unwrap ? '["data"]' : "") : "void";
+	const wireType = `${types}["response"]`;
+	// Data is required across the envelope branches, even if a refinement declares it optional.
+	const result = unwrap
+		? `Exclude<${wireType}["data"], undefined>`
+		: responses.length
+			? wireType
+			: "void";
+	const responseType = unwrap ? `{ data: ${result} }` : responses.length ? wireType : "unknown";
 	const hasHeaders = parameters.some(({ in: location }) => location === "header");
 	const hasPath = parameters.some(({ in: location }) => location === "path");
 	const hasQuery = parameters.some(({ in: location }) => location === "query");
@@ -197,7 +203,7 @@ function emitCommand(command: Command): string {
 	];
 	const options = needsOptions(command) ? `operationOptions(${optionsArgs.join(", ")})` : "options";
 	const inputName = parameters.length || bodyMedia ? "input" : "_input";
-	const call = `transport.execute<${responses.length ? responseType : "unknown"}>(${operation}, ${bodyMedia ? "input.body" : "undefined"}, ${options})`;
+	const call = `transport.execute<${responseType}>(${operation}, ${bodyMedia ? "input.body" : "undefined"}, ${options})`;
 	const body = !responses.length
 		? `await ${call};`
 		: unwrap

@@ -146,13 +146,16 @@ function successResponses(
 			throw new Error(`${location}: expected a JSON success response.`);
 		}
 		const schema = requestSchema(document, media[1], location);
-		const { unwrap, payload } = responseEnvelope(
+		const { unwrap, payloads } = responseEnvelope(
 			document,
 			schema,
 			success ? override : "raw",
 			location,
 		);
-		if (!config.allowUntyped?.includes(id) && isUntypedResponse(document, payload, location)) {
+		if (
+			!config.allowUntyped?.includes(id) &&
+			payloads.every((payload) => isUntypedResponse(document, payload, location))
+		) {
 			throw new Error(
 				`Contract 032: ${location} uses an anonymous Object response schema. Declare a typed response or add ${JSON.stringify(id)} to allowUntyped.`,
 			);

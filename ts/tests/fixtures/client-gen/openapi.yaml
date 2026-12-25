@@ -21,10 +21,26 @@ paths:
         - name: field
           in: query
           schema: { type: array, items: { type: string } }
+        - name: filter
+          in: query
+          style: deepObject
+          explode: true
+          schema:
+            type: object
+            properties:
+              mode: { type: string }
+              cursor: { type: string, nullable: true }
         - name: X-Workspace
           in: header
           required: true
           schema: { type: integer }
+        - name: X-View
+          in: header
+          schema:
+            type: object
+            properties:
+              mode: { type: string }
+              cursor: { type: string, nullable: true }
       responses:
         "200":
           $ref: "#/components/responses/Widget"

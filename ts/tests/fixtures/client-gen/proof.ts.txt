@@ -34,8 +34,9 @@ const transport = createApiTransport({
 			return new Response(null, { status: 204 });
 		}
 		assert(url.pathname === "/widgets/7%2F8", "Path parameter was not encoded");
-		assert(url.search === "?field=widget_id&field=display_name&include_details=false", "Wrong query encoding");
+		assert(url.search === "?field=widget_id&field=display_name&filter%5Bmode%5D=compact&include_details=false", "Wrong query encoding");
 		assert(headers.get("x-workspace") === "42", "Wrong parameter header");
+		assert(headers.get("x-view") === "mode,compact", "Null object members must be omitted from headers");
 		assert(headers.get("x-request-id") === "fixture", "CallOptions not passed through");
 		return Response.json({ data: widget });
 	},
@@ -43,7 +44,11 @@ const transport = createApiTransport({
 
 const widgets = createWidgetsCommands(transport);
 const single = await widgets.getWidget(
-	{ path: { widget_id: "7/8" }, query: { include_details: false, field: ["widget_id", "display_name"] }, headers: { "X-Workspace": 42 } },
+	{
+		path: { widget_id: "7/8" },
+		query: { include_details: false, field: ["widget_id", "display_name"], filter: { mode: "compact", cursor: null } },
+		headers: { "X-Workspace": 42, "X-View": { mode: "compact", cursor: null } },
+	},
 	{ requestId: "fixture" },
 );
 const widgetId: string = single.widget_id;
@@ -69,6 +74,12 @@ if (false) {
 	void widgets.createWidget({ body: { displayName: "Wrong casing" } });
 	// @ts-expect-error Page response fields use OpenAPI wire names.
 	void page.hasMore;
+	// @ts-expect-error Specializing a shared envelope retains the DTO type.
+	void page.data[0].unknown_field;
+	// @ts-expect-error List item types also narrow the shared response schema.
+	void list[0].unknown_field;
+	// @ts-expect-error Single payloads also narrow the shared response schema.
+	void single.unknown_field;
 	// @ts-expect-error No-payload commands take an empty input object.
 	void createPublicCatalogCommands(transport).list({ unexpected: true });
 }

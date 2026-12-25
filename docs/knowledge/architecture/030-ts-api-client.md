@@ -52,8 +52,9 @@ Exclude takes precedence. Commands are grouped by their first tag and use
 their operation ID as the method name unless renamed. Untagged commands use
 the default domain. The generator recognizes conventional single and bounded
 list envelope component names and unwraps their required `data` field.
-For other names, configure an operation as `single`, `list`, `page`, or
-`raw`. Paged responses retain their wire fields, including `has_more`.
+Set an operation's envelope to `single`, `list`, `page`, or `raw` to override
+inference from schema names and paging fields. Paged responses retain their
+wire fields, including `has_more`.
 The schema override replaces a named OpenAPI component everywhere it is
 referenced. Use `allowUntyped` with an operation ID only for a temporary
 exception to [contract 032](../contracts/032-openapi-quality-and-declaration.md).
