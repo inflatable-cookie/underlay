@@ -291,8 +291,10 @@ and explicit per-call bearer tokens bypass it. Request and response
 support concurrent single-flight deduplication, stored-ETag `If-None-Match` to
 `304 Not Modified` revalidation, TTL with stale-while-revalidate and an
 injectable clock, `invalidateKey`, `invalidatePrefix`, `invalidateTags`, and
-`clear`. Successful mutations invalidate their declared `invalidatesTags`. The
-cache has no framework dependency and is instance-scoped for SSR safety.
+`clear`. Calls that supply an `AbortSignal` bypass the cache so one caller's
+cancellation cannot reject a shared single-flight request. Successful mutations
+invalidate their declared `invalidatesTags`. The cache has no framework
+dependency and is instance-scoped for SSR safety.
 
 The Rust `underlay_core::client` contract is narrower:
 

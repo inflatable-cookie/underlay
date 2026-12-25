@@ -232,6 +232,73 @@ describe("API transport response cache", () => {
 		expect(await transport.execute(cachedGet)).toEqual({ n: 3 });
 	});
 
+	it("bypasses the authenticated cache for explicit null or empty bearer overrides", async () => {
+		const session = createSessionCoordinator();
+		session.setSession({ accessToken: "secret-tok", sessionId: "s1" });
+		let calls = 0;
+		const fetch = vi.fn(async () => json(200, { n: (calls += 1) }));
+		const cache = createResponseCache({ now: () => 0, defaultTtlMs: 10000 });
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			cache,
+			session,
+		});
+		const cachedGet = { ...get, path: "/me", auth: "optional", cache: true } as const;
+
+		expect(await transport.execute(cachedGet)).toEqual({ n: 1 });
+		expect(await transport.execute(cachedGet, undefined, { accessToken: null })).toEqual({ n: 2 });
+		expect(await transport.execute(cachedGet, undefined, { accessToken: "" })).toEqual({ n: 3 });
+		expect(await transport.execute(cachedGet)).toEqual({ n: 1 });
+		expect(fetch).toHaveBeenCalledTimes(3);
+		expect(new Headers(fetch.mock.calls[0][1]?.headers).get("authorization")).toBe(
+			"Bearer secret-tok",
+		);
+		expect(new Headers(fetch.mock.calls[1][1]?.headers).has("authorization")).toBe(false);
+		expect(new Headers(fetch.mock.calls[2][1]?.headers).has("authorization")).toBe(false);
+	});
+
+	it("keeps cancellation isolated by bypassing shared cache flights", async () => {
+		const pending: Array<{
+			resolve: (response: Response) => void;
+			reject: (error: unknown) => void;
+		}> = [];
+		const fetch = vi.fn(
+			(_url: string, init?: RequestInit) =>
+				new Promise<Response>((resolve, reject) => {
+					const signal = init?.signal;
+					if (signal?.aborted) {
+						reject(signal.reason ?? new Error("aborted"));
+						return;
+					}
+					signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), {
+						once: true,
+					});
+					pending.push({ resolve, reject });
+				}),
+		);
+		const cache = createResponseCache({ now: () => 0, defaultTtlMs: 10000 });
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			session: false,
+			cache,
+		});
+		const cachedGet = { ...get, cache: true };
+		const abort = new AbortController();
+
+		const first = transport.execute(cachedGet, undefined, {
+			signal: abort.signal,
+		});
+		const second = transport.execute(cachedGet);
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+
+		abort.abort();
+		await expect(first).rejects.toBeInstanceOf(UnderlayHttpError);
+		pending[1]?.resolve(json(200, { ok: true }));
+		expect(await second).toEqual({ ok: true });
+	});
+
 	it("bypasses the cache for explicit per-call bearer tokens", async () => {
 		let calls = 0;
 		const fetch = vi.fn(async () => json(200, { n: (calls += 1) }));

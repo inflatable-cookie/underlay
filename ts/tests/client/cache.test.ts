@@ -115,6 +115,34 @@ describe("client/cache", () => {
 		expect(loader).toHaveBeenCalledTimes(3);
 	});
 
+	it("deletes and retries when a 304 revalidation carries no-store", async () => {
+		let clock = 0;
+		const loader = vi
+			.fn()
+			.mockResolvedValueOnce(response("old", { etag: '"v1"' }))
+			.mockResolvedValueOnce(
+				response(
+					null as never,
+					{
+						etag: '"v1"',
+						"cache-control": "no-store",
+					},
+					304,
+				),
+			)
+			.mockResolvedValueOnce(response("new", { etag: '"v2"' }));
+		const cache = createResponseCache({ now: () => clock, defaultTtlMs: 50 });
+
+		expect(await cache.run("key", loader)).toBe("old");
+		clock = 100;
+		expect(await cache.run("key", loader)).toBe("new");
+		expect(loader).toHaveBeenCalledTimes(3);
+		expect(loader.mock.calls[1][0]).toEqual({ ifNoneMatch: '"v1"' });
+		expect(loader.mock.calls[2][0]).toEqual({});
+		expect(await cache.run("key", loader)).toBe("new");
+		expect(loader).toHaveBeenCalledTimes(3);
+	});
+
 	it("coalesces concurrent loads with SingleFlight", async () => {
 		const pending = Promise.withResolvers<CacheResponse<string>>();
 		const loader = vi.fn(() => pending.promise);

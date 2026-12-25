@@ -247,14 +247,23 @@ export function createApiTransport(options: ApiTransportOptions) {
 				const requestNoStore = hasNoStoreDirective(baseHeaders);
 				const explicitCallAuth =
 					!anonymous &&
-					((typeof call.accessToken === "string" && call.accessToken.length > 0) ||
+					(call.accessToken !== undefined ||
 						hasHeader(call.headers ?? {}, "authorization") ||
 						hasHeader(call.headers ?? {}, "cookie"));
 				const explicitConditional =
 					call.ifNoneMatch !== undefined ||
 					hasHeader(call.headers ?? {}, "if-none-match") ||
 					hasHeader(options.defaultHeaders ?? {}, "if-none-match");
-				if (policy && !requestNoStore && !explicitCallAuth && !explicitConditional) {
+				// Cancellation is per caller, so cancellable calls do not share a
+				// single-flight flight that another caller's abort could reject.
+				const cancellable = call.signal !== undefined;
+				if (
+					policy &&
+					!requestNoStore &&
+					!explicitCallAuth &&
+					!explicitConditional &&
+					!cancellable
+				) {
 					const key = policy.key ?? operation.path;
 					const partition = `transport:${options.baseUrl}:${anonymous ? "anonymous" : "authenticated"}`;
 					return await options.cache.run<T>(
