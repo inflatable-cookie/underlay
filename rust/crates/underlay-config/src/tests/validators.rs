@@ -1,6 +1,7 @@
 //! One test per row of the validator table.
 
 use super::support::*;
+use std::fs;
 
 /// The deployment passes, and each change fails on exactly its own subject.
 fn assert_rejects(env_name: &str, changes: &[(&str, &str)], subject: &str) {
@@ -96,6 +97,12 @@ fn always_strict_keys() {
         ("[integrations.vimeo]\n", "integrations"),
         ("[acme.front]\n", "acme"),
         ("[observability]\nx = 1\n", "observability.x"),
+        (
+            "[auth]\nargon2_memory_kb_extra = 1\n",
+            "auth.argon2_memory_kb_extra",
+        ),
+        ("[auth]\nnew_key = 1\n", "auth.new_key"),
+        ("[server]\nnew_key = 1\n", "server.new_key"),
     ] {
         let result = local(files).load(&[("ENVIRONMENT", "test")]);
         assert_eq!(subjects(result), [subject], "{files}");
@@ -124,6 +131,60 @@ fn always_strict_keys() {
         subjects(local("[demo]\nseat = 1\n").load(&[("ENVIRONMENT", "test")])),
         ["demo"]
     );
+}
+
+#[test]
+fn retired_argon2_file_keys_are_ignored_and_warned() {
+    let stack = deployed_stack("uat", &[("auth.argon2_parallelism", "4")]);
+    fs::write(
+        stack.0.join("default.toml"),
+        "[app]\nname = \"Acme\"\nnamespaces = [\"demo\"]\n\n[auth]\nargon2_memory_kb = 65536\nargon2_iterations = 3\n",
+    )
+    .expect("write retired keys to default config");
+
+    let mut env = vec![("ENVIRONMENT", "uat")];
+    env.extend(DEPLOYED_SECRETS);
+    let loaded = stack
+        .loader(&env)
+        .require(&ALL_SERVICES)
+        .load::<Demo>()
+        .expect("retired keys are ignored");
+
+    assert_eq!(loaded.warnings().len(), 3);
+    for key in [
+        "auth.argon2_memory_kb",
+        "auth.argon2_iterations",
+        "auth.argon2_parallelism",
+    ] {
+        assert!(
+            loaded
+                .warnings()
+                .iter()
+                .any(|warning| warning.contains(key)),
+            "missing warning for {key}: {:?}",
+            loaded.warnings()
+        );
+    }
+}
+
+#[test]
+fn retired_argon2_keys_do_not_hide_overlay_read_or_parse_errors() {
+    let unreadable = Stack::new(&[("default.toml", "")]);
+    fs::create_dir(unreadable.0.join("uat.toml")).expect("create directory overlay");
+    let read_report = unreadable
+        .load(&[("ENVIRONMENT", "uat")])
+        .expect_err("overlay read errors remain errors");
+    assert_eq!(read_report.errors()[0].subject(), "uat.toml");
+
+    let malformed = Stack::new(&[
+        ("default.toml", ""),
+        ("uat.toml", "[auth]\nargon2_memory_kb = 65536\nbroken = [\n"),
+    ]);
+    let parse_report = malformed
+        .load(&[("ENVIRONMENT", "uat")])
+        .expect_err("overlay parse errors remain errors");
+    assert_eq!(parse_report.errors()[0].subject(), "uat.toml");
+    assert!(parse_report.errors()[0].message().contains("invalid TOML"));
 }
 
 #[test]

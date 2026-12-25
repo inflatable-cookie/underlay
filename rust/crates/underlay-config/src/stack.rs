@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use toml::Value;
 
 use crate::merge::{merge_values, select_namespaced_or_legacy, set_dotted_value};
+use crate::retired::strip_retired_auth_argon2_keys;
 use crate::{ConfigError, DEFAULT_CONFIG_DIR, DEFAULT_ENVIRONMENT, DEFAULT_ENV_VAR};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,11 +72,18 @@ impl ConfigStack {
     where
         T: DeserializeOwned,
     {
-        let value = select_namespaced_or_legacy(self.load_value()?, namespace);
+        let mut value = select_namespaced_or_legacy(self.load_raw_value()?, namespace);
+        warn_retired_auth_argon2_keys(&mut value);
         value.try_into().map_err(ConfigError::Decode)
     }
 
     pub fn load_value(&self) -> Result<Value, ConfigError> {
+        let mut value = self.load_raw_value()?;
+        warn_retired_auth_argon2_keys(&mut value);
+        Ok(value)
+    }
+
+    fn load_raw_value(&self) -> Result<Value, ConfigError> {
         let mut merged = Value::Table(Default::default());
 
         self.merge_required_file(&mut merged, "default")?;
@@ -116,6 +124,12 @@ impl ConfigStack {
         };
         merge_values(merged, next);
         Ok(())
+    }
+}
+
+fn warn_retired_auth_argon2_keys(value: &mut Value) {
+    for key in strip_retired_auth_argon2_keys(value) {
+        eprintln!("warning: config: auth.{key} is retired and ignored");
     }
 }
 

@@ -194,35 +194,45 @@ describe("API transport", () => {
 	});
 	it.each([
 		["7", undefined, 7],
-		[new Date(Date.now() + 60000).toUTCString(), undefined, 60],
+		["http-date", undefined, 60],
 		[undefined, 9, 9],
 	])("surfaces retry after", async (header, fallback, expected) => {
-		const fetch = vi
-			.fn()
-			.mockImplementation(async () =>
-				json(
-					429,
-					{ error: { code: "limited", message: "wait", retry_after_secs: fallback } },
-					header ? { "retry-after": header, "x-request-id": "id" } : {},
-				),
-			);
-		const observer = vi.fn();
-		const transport = createApiTransport({
-			baseUrl: "https://example.test",
-			fetch,
-			session: false,
-			onRateLimit: observer,
-		});
+		const useHttpDate = header === "http-date";
 		try {
-			await transport.execute(get);
-			throw new Error("expected failure");
-		} catch (error) {
-			expect(error).toBeInstanceOf(UnderlayHttpError);
-			expect((error as UnderlayHttpError).retryAfter).toBe(expected);
-			if (header) expect((error as UnderlayHttpError).requestId).toBe("id");
+			if (useHttpDate) {
+				vi.useFakeTimers();
+				vi.setSystemTime(new Date("2026-12-25T00:00:00.000Z"));
+			}
+			const retryAfter = useHttpDate ? new Date(Date.now() + 60_000).toUTCString() : header;
+			const fetch = vi
+				.fn()
+				.mockImplementation(async () =>
+					json(
+						429,
+						{ error: { code: "limited", message: "wait", retry_after_secs: fallback } },
+						retryAfter ? { "retry-after": retryAfter, "x-request-id": "id" } : {},
+					),
+				);
+			const observer = vi.fn();
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				session: false,
+				onRateLimit: observer,
+			});
+			try {
+				await transport.execute(get);
+				throw new Error("expected failure");
+			} catch (error) {
+				expect(error).toBeInstanceOf(UnderlayHttpError);
+				expect((error as UnderlayHttpError).retryAfter).toBe(expected);
+				if (retryAfter) expect((error as UnderlayHttpError).requestId).toBe("id");
+			}
+			expect(fetch).toHaveBeenCalledTimes(1);
+			expect(observer).toHaveBeenCalledTimes(1);
+		} finally {
+			if (useHttpDate) vi.useRealTimers();
 		}
-		expect(fetch).toHaveBeenCalledTimes(1);
-		expect(observer).toHaveBeenCalledTimes(1);
 	});
 	it("retries 429 only when GET retries are enabled", async () => {
 		const fetch = vi

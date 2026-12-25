@@ -45,6 +45,18 @@ struct AuthConfig {
     audience: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StrictLegacyAuthConfig {
+    issuer: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StrictLegacyConfig {
+    auth: StrictLegacyAuthConfig,
+}
+
 #[test]
 fn stacks_default_environment_local_and_explicit_overrides() {
     let dir = temp_config_dir("stack");
@@ -101,6 +113,45 @@ port = 4000
             },
         }
     );
+}
+
+#[test]
+fn namespaced_or_legacy_stack_ignores_retired_auth_keys() {
+    for (name, contents) in [
+        (
+            "top-level-retired-auth",
+            "[auth]\nissuer = \"legacy\"\nargon2_memory_kb = 65536\n",
+        ),
+        (
+            "namespaced-retired-auth",
+            "[my_app.auth]\nissuer = \"namespaced\"\nargon2_iterations = 3\nargon2_parallelism = 2\n",
+        ),
+    ] {
+        let dir = temp_config_dir(name);
+        fs::create_dir_all(&dir).expect("create config dir");
+        fs::write(dir.join("default.toml"), contents).expect("write config");
+
+        let loaded: StrictLegacyConfig = ConfigStack::new(&dir)
+            .with_environment("")
+            .load_namespaced_or_legacy("my_app")
+            .expect("retired keys are ignored before strict decoding");
+
+        assert!(loaded.auth.issuer.is_some(), "{name}");
+    }
+}
+
+#[test]
+fn namespaced_or_legacy_stack_still_rejects_other_auth_keys() {
+    let dir = temp_config_dir("namespaced-unknown-auth");
+    fs::create_dir_all(&dir).expect("create config dir");
+    fs::write(dir.join("default.toml"), "[my_app.auth]\nnew_key = 1\n").expect("write config");
+
+    let err = ConfigStack::new(&dir)
+        .with_environment("")
+        .load_namespaced_or_legacy::<StrictLegacyConfig>("my_app")
+        .expect_err("other auth keys remain strict");
+
+    assert!(matches!(err, ConfigError::Decode(_)));
 }
 
 #[test]

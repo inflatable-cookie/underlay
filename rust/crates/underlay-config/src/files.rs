@@ -7,6 +7,7 @@ use underlay_core::Environment;
 
 use crate::decode::SHARED_TABLES;
 use crate::report::Report;
+use crate::retired::strip_retired_auth_argon2_keys;
 use crate::stack::read_toml_file;
 use crate::{ConfigError, EnvKey};
 
@@ -33,7 +34,12 @@ pub(crate) fn read_files(
     let mut broken = false;
     for (name, required) in wanted {
         match read_toml_file(&dir.join(&name)) {
-            Ok(value) => files.push((name, value)),
+            Ok(mut value) => {
+                for key in strip_retired_auth_argon2_keys(&mut value) {
+                    report.warn(format!("auth.{key} is retired and ignored"));
+                }
+                files.push((name, value));
+            }
             Err(ConfigError::Read { source, .. })
                 if source.kind() == std::io::ErrorKind::NotFound =>
             {

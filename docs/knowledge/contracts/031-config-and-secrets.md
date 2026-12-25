@@ -156,6 +156,10 @@ Rules:
 
 - Unknown keys in shared tables, and top-level tables not listed in
   `app.namespaces`, are errors. An app cannot add a field to a shared table.
+  The retired `[auth]` keys `argon2_memory_kb`, `argon2_iterations`, and
+  `argon2_parallelism` are ignored with a deprecation warning by Rust config
+  loading so existing files and overlays can be upgraded without blocking
+  startup. Every other unknown key remains an error.
 - `app.environment` is rejected. `ENVIRONMENT` is the only source.
 - An empty string is unset in shared tables and for bound app secrets. Other
   app values decode as written.
