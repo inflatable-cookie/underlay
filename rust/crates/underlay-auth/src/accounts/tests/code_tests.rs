@@ -1522,15 +1522,46 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
         }
         result.ok()
     }
-    /// Run one flow many times, and say how often it reached its end.
-    async fn many<F: Future<Output = Option<()>>>(mut one: impl FnMut() -> F) -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let remaining = AtomicUsize::new(3);
+    let remaining_ref = &remaining;
+    /// Run one flow at least 40 times and until it has finished at least once,
+    /// stopping at the deadline so a real livelock fails promptly.
+    async fn many_until_finished<F: Future<Output = Option<()>>>(
+        deadline: tokio::time::Instant,
+        remaining: &AtomicUsize,
+        mut one: impl FnMut() -> F,
+    ) -> usize {
         let mut finished = 0;
-        for _ in 0..40 {
-            finished += usize::from(one().await.is_some());
+        let mut attempts = 0;
+        while (attempts < 40 || finished == 0) && tokio::time::Instant::now() < deadline {
+            attempts += 1;
+            if one().await.is_some() {
+                if finished == 0 {
+                    remaining.fetch_sub(1, Ordering::Relaxed);
+                }
+                finished += 1;
+            }
         }
         finished
     }
-    let in_session = many(|| async {
+    /// Run background contention for at least 40 turns and until every main flow
+    /// has finished at least once, stopping at the deadline.
+    async fn keep_running<F: Future<Output = Option<()>>>(
+        deadline: tokio::time::Instant,
+        remaining: &AtomicUsize,
+        mut one: impl FnMut() -> F,
+    ) {
+        let mut attempts = 0;
+        while (attempts < 40 || remaining.load(Ordering::Relaxed) > 0)
+            && tokio::time::Instant::now() < deadline
+        {
+            attempts += 1;
+            let _ = one().await;
+        }
+    }
+    let in_session = many_until_finished(deadline, remaining_ref, || async {
         let purpose = Purpose::PasswordChange;
         let action = Action {
             account,
@@ -1549,7 +1580,7 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
         tx.commit().await.unwrap();
         Some(())
     });
-    let resetting = many(|| async {
+    let resetting = many_until_finished(deadline, remaining_ref, || async {
         let start = fine(accounts.reset_start(stranger(1), address, None).await)?;
         accounts.finish_sending().await;
         let typed = mail.code_for(&Purpose::PasswordReset)?;
@@ -1559,7 +1590,7 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
         tx.commit().await.unwrap();
         Some(())
     });
-    let confirming = many(|| async {
+    let confirming = many_until_finished(deadline, remaining_ref, || async {
         let start = accounts.contact_confirm_start(stranger(2), address, None);
         let attempt = fine(start.await)?.attempt_id;
         accounts.finish_sending().await;
@@ -1567,7 +1598,7 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
         let checked = accounts.contact_confirm_check(me(), attempt, &typed).await;
         fine(confirm(&world, &fine(checked)?).await).map(|_| ())
     });
-    let changing = many(|| async {
+    let changing = keep_running(deadline, remaining_ref, || async {
         let mut tx = pool.begin().await.unwrap();
         security_changed(&mut tx, account, SessionEffect::Keep)
             .await
@@ -1578,7 +1609,7 @@ async fn codes_changes_and_clean_up_at_once_never_deadlock() {
         Some(())
     });
     // As the clean-up jobs delete, but rows still in use too.
-    let cleaning = many(|| async {
+    let cleaning = keep_running(deadline, remaining_ref, || async {
         for table in ["email_code", "verification_session"] {
             exec(
                 &pool,

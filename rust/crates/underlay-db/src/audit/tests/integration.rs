@@ -121,6 +121,9 @@ async fn executor_append_shares_commit_and_rollback_with_the_mutation() {
         .load_fixture("CREATE TABLE invoices (id uuid PRIMARY KEY)")
         .await
         .unwrap();
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let pool = fx.db.pool();
 
     for commit in [false, true] {

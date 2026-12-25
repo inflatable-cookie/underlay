@@ -835,6 +835,9 @@ async fn a_secret_is_never_stored_logged_or_printed_in_the_clear() {
     let (accounts, _) = whole(world.accounts.clone());
     let robin = member(&world, "robin", &["member"]).await;
     let session = world.sign_in(&robin).await.session;
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()
