@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createApiTransport } from "../../src/client/transport";
 import { UnderlayHttpError } from "../../src/client/errors";
+import { createSessionCoordinator } from "../../src/client/session";
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
 	new Response(JSON.stringify(body), {
@@ -37,31 +38,159 @@ describe("API transport", () => {
 		expect(csrf).toHaveBeenCalledTimes(3);
 		expect(new Headers(fetch.mock.calls[1][1].headers).get("x-csrf-token")).toBe("two");
 	});
-	it("does not send CSRF or credentials on omitted calls and skips CSRF on GET", async () => {
+	it("skips CSRF on GET", async () => {
 		const csrf = vi.fn().mockResolvedValue("token");
 		const fetch = vi.fn().mockImplementation(async () => json(200, {}));
 		const transport = createApiTransport({
 			baseUrl: "https://example.test",
 			fetch,
 			csrf: { mode: "cached-with-retry", getToken: csrf },
-			defaultHeaders: { "X-Client": "test", Cookie: "secret", Authorization: "secret" },
 			session: false,
 		});
 		await transport.execute(get);
+		expect(csrf).not.toHaveBeenCalled();
+		const headers = new Headers(fetch.mock.calls[0][1].headers);
+		expect(headers.has("x-csrf-token")).toBe(false);
+	});
+	it("keeps bearer auth, renewal, and CSRF when credentials are omitted", async () => {
+		const session = createSessionCoordinator({
+			refresh: async () => ({ accessToken: "renewed" }),
+		});
+		session.setSession({ accessToken: "initial", refreshToken: "refresh" });
+		const csrf = vi.fn().mockResolvedValue("csrf-token");
+		const fetch = vi
+			.fn()
+			.mockImplementationOnce(async () =>
+				json(401, { error: { code: "auth.token_expired", message: "expired" } }),
+			)
+			.mockImplementationOnce(async () => json(200, { ok: true }));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			csrf: { mode: "cached-with-retry", getToken: csrf },
+			session,
+			defaultHeaders: { Cookie: "session=secret" },
+		});
+		expect(
+			await transport.execute(
+				mutation,
+				{ name: "x" },
+				{ credentials: "omit", headers: { Cookie: "explicit=secret" } },
+			),
+		).toEqual({ ok: true });
+		expect(fetch).toHaveBeenCalledTimes(2);
+		for (const [, init] of fetch.mock.calls) {
+			expect(init.credentials).toBe("omit");
+			const headers = new Headers(init.headers);
+			expect(headers.has("cookie")).toBe(false);
+			expect(headers.get("x-csrf-token")).toBe("csrf-token");
+		}
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("authorization")).toBe("Bearer initial");
+		expect(new Headers(fetch.mock.calls[1][1].headers).get("authorization")).toBe("Bearer renewed");
+	});
+	it.each(["options", "operation"] as const)(
+		"keeps session bearer auth when credentials omit comes from %s",
+		async (source) => {
+			const session = createSessionCoordinator();
+			session.setSession({ accessToken: "session-token" });
+			const fetch = vi.fn(async () => json(200, {}));
+			const operation = {
+				method: "GET",
+				path: "/thing",
+				auth: "required",
+				...(source === "operation" ? { credentials: "omit" as const } : {}),
+			} as const;
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				session,
+				...(source === "options" ? { credentials: "omit" as const } : {}),
+			});
+			await transport.execute(operation);
+			expect(fetch.mock.calls[0][1].credentials).toBe("omit");
+			expect(new Headers(fetch.mock.calls[0][1].headers).get("authorization")).toBe(
+				"Bearer session-token",
+			);
+		},
+	);
+	it("sends explicit bearer auth and CSRF when credentials are omitted", async () => {
+		const csrf = vi.fn().mockResolvedValue("token");
+		const fetch = vi.fn(async () => json(200, {}));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			csrf: { mode: "cached-with-retry", getToken: csrf },
+			session: false,
+		});
+		await transport.execute(mutation, {}, { credentials: "omit", accessToken: "explicit" });
+		expect(fetch.mock.calls[0][1].credentials).toBe("omit");
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("authorization")).toBe(
+			"Bearer explicit",
+		);
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("x-csrf-token")).toBe("token");
+	});
+	it("sends optional bearer auth only when signed in and still omits credentials", async () => {
+		const session = createSessionCoordinator({
+			refresh: async () => ({ accessToken: "renewed" }),
+		});
+		session.setSession({ accessToken: "signed-in-token" });
+		const fetch = vi.fn(async () => json(200, {}));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			session,
+		});
+		const optionalGet = {
+			method: "GET",
+			path: "/thing",
+			auth: "optional",
+			credentials: "omit",
+		} as const;
+		await transport.execute(optionalGet);
+		await session.logout();
+		await transport.execute(optionalGet);
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(fetch.mock.calls[0][1].credentials).toBe("omit");
+		expect(fetch.mock.calls[1][1].credentials).toBe("omit");
+		expect(new Headers(fetch.mock.calls[0][1].headers).get("authorization")).toBe(
+			"Bearer signed-in-token",
+		);
+		expect(new Headers(fetch.mock.calls[1][1].headers).has("authorization")).toBe(false);
+	});
+	it("forces anonymous posture only for auth none and strips auth headers", async () => {
+		const session = createSessionCoordinator();
+		session.setSession({ accessToken: "session-token" });
+		const csrf = vi.fn().mockResolvedValue("token");
+		const fetch = vi.fn(async () => json(200, {}));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			csrf: { mode: "cached-with-retry", getToken: csrf },
+			session,
+			credentials: "include",
+			defaultHeaders: {
+				"X-Client": "test",
+				Cookie: "secret",
+				Authorization: "secret",
+				"x-csrf-token": "secret",
+			},
+		});
 		await transport.execute(
-			mutation,
+			{ method: "POST", path: "/public", auth: "none", credentials: "include" },
 			{},
 			{
-				credentials: "omit",
-				accessToken: "secret",
+				credentials: "include",
+				accessToken: "explicit",
 				headers: { Authorization: "secret", Cookie: "secret", "x-csrf-token": "secret" },
 			},
 		);
 		expect(csrf).not.toHaveBeenCalled();
-		expect(new Headers(fetch.mock.calls[1][1].headers).has("authorization")).toBe(false);
-		expect(new Headers(fetch.mock.calls[1][1].headers).has("cookie")).toBe(false);
-		expect(new Headers(fetch.mock.calls[1][1].headers).get("x-client")).toBe("test");
-		expect(new Headers(fetch.mock.calls[1][1].headers).has("x-csrf-token")).toBe(false);
+		expect(fetch.mock.calls[0][1].credentials).toBe("omit");
+		const headers = new Headers(fetch.mock.calls[0][1].headers);
+		expect(headers.get("x-client")).toBe("test");
+		expect(headers.has("authorization")).toBe(false);
+		expect(headers.has("cookie")).toBe(false);
+		expect(headers.has("x-csrf-token")).toBe(false);
 	});
 	it.each([
 		["7", undefined, 7],

@@ -134,17 +134,18 @@ export function createApiTransport(options: ApiTransportOptions) {
 	): Promise<T> {
 		if (new URL(operation.path, options.baseUrl).origin !== new URL(options.baseUrl).origin)
 			throw new Error("Operation URL must use the transport origin");
-		const credentials =
-			operation.auth === "none"
-				? "omit"
-				: (call.credentials ?? operation.credentials ?? options.credentials ?? "include");
-		const anonymous = credentials === "omit" || operation.auth === "none";
+		const anonymous = operation.auth === "none";
+		const credentials = anonymous
+			? "omit"
+			: (call.credentials ?? operation.credentials ?? options.credentials ?? "include");
 		const baseHeaders = new Headers(options.defaultHeaders);
 		new Headers(call.headers).forEach((value, key) => baseHeaders.set(key, value));
 		if (anonymous) {
 			baseHeaders.delete("authorization");
 			baseHeaders.delete("cookie");
 			baseHeaders.delete("x-csrf-token");
+		} else if (credentials === "omit") {
+			baseHeaders.delete("cookie");
 		}
 		if (options.apiVersion) baseHeaders.set("X-Api-Version", options.apiVersion);
 		if (call.requestId) baseHeaders.set("X-Request-Id", call.requestId);
