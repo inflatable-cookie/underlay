@@ -2553,6 +2553,14 @@ shows their use.
   another action or another passkey is left for the flow that owns it, and only that flow's
   `leave()` or end removes it. Where two actions send a code in one tab, the later code
   replaces the earlier note.
+- **An app's own proof.** A `product.*` proof is `proved` with a `proof_id` that works once,
+  within 5 minutes. Underlay cannot see how the app's own call that takes it ends, so the flow
+  stays at `proved`. Once an app starts that call with the `proof_id`, it treats the proof as
+  spent and calls `leave()` whether the call succeeds or fails. `leave()` returns the flow to
+  its first step and clears `refusal`. Underlay's own flow methods handle a refused proof they
+  send: `auth.sensitive_action.proof_invalid` returns the flow to its first step, and
+  `auth.recent_sign_in_required` to `prove`. An app does not call `leave()` after one of those
+  methods is refused.
 - **Who owns code life.** The server owns how long a code lives: Rust
   `CodeSettings::code_life` defaults to 10 minutes and permits 15 minutes at most (see
   [Settings](#settings)). The browser does not know a product's setting, so it drops a

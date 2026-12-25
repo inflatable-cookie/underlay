@@ -1596,6 +1596,26 @@ second factor, while keeping the note.
 | `ActionProof` | A proof for an action of your own, such as `product.export` |
 | `Methods`, `Sessions` | The two lists |
 
+**Using `ActionProof` for an action of your own.** Your app sends the `proof_id` in its own call, so Underlay cannot see how that call ends and the flow stays at `proved`. Once the call starts, treat the proof as spent and call `leave()`, whether the call succeeds or fails. `leave()` clears `refusal`, so keep your own error in a variable for the page to show:
+
+```ts
+import { ActionProof } from "@inflatable-cookie/underlay/runtime/accounts";
+
+const flow = new ActionProof(accounts, "product.export");
+// … after `flow.proveByPassword(password)` has moved it to `proved`:
+const at = flow.state;
+if (at.step !== "proved") return;
+
+let failure = "";
+try {
+	await startExport({ proof_id: at.proof_id }); // your app's own call
+} catch {
+	failure = "The export did not start. Try again.";
+} finally {
+	flow.leave();
+}
+```
+
 **3. Draw every step.** `state.step` says where the person is and `state` has what that step
 needs:
 
