@@ -39,7 +39,7 @@ pub enum PrivacyError {
     RaiseNumber,
     #[error("privacy.log_entry_bad: an entry in the outside log cannot be opened")]
     LogEntryBad,
-    #[error("privacy.holds_missing: the outside log has holds this database lacks. Run restore")]
+    #[error("privacy.holds_missing: the outside log has holds or deletions this database lacks. Run restore")]
     HoldsMissing,
     /// Its reference is here.
     #[error("privacy.already_asked: a request of this kind is open")]
@@ -60,6 +60,12 @@ pub enum PrivacyError {
     StorageFailed,
     #[error("privacy.not_told: the app could not queue the message")]
     NotTold,
+    /// The plan is out of date, or something new came up. Show it again.
+    #[error("privacy.look_again: look at the plan again before you approve it")]
+    LookAgain,
+    /// The code of a part, or of the product's own code.
+    #[error("privacy.part_failed: {0}")]
+    Part(&'static str),
     /// Such as a hold, a shut door or a database error.
     #[error(transparent)]
     Refused(DeleteRefused),
@@ -89,6 +95,8 @@ impl PrivacyError {
             Self::Invalid(_) => "privacy.invalid",
             Self::StorageFailed => "privacy.storage_failed",
             Self::NotTold => "privacy.not_told",
+            Self::LookAgain => "privacy.look_again",
+            Self::Part(code) => code,
             Self::Refused(refused) => refused.code(),
         }
     }

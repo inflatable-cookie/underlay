@@ -1,8 +1,8 @@
 //! A group's totals, kept when its messages are deleted.
 //!
-//! Whatever deletes a message that belongs to a group calls [`keep`] with the rows the
-//! `DELETE` returned, in the same transaction. That is the timed clean-up in
-//! `retention.rs` and the erasure of in-app messages. Nothing else deletes a message, so
+//! Whatever deletes a message that belongs to a group calls [`keep_totals`] with the rows the
+//! `DELETE` returned, in the same transaction. That is the timed clean-up, which is in
+//! `underlay-privacy`, and the erasure of in-app messages. Nothing else deletes a message, so
 //! this is done here and not in a trigger. A trigger would also count a row an app
 //! deletes by hand, which Underlay cannot tell apart from a mistake.
 //!
@@ -14,14 +14,9 @@
 use sqlx::{FromRow, PgConnection};
 use uuid::Uuid;
 
-/// The columns of a deleted message that the totals need. Select them with
-/// [`RETURNING`].
-pub(crate) const RETURNING: &str = "group_id, status, coalesce(reason, '') AS reason, clicked,
-     read_at IS NOT NULL AS read";
-
-/// One deleted message, as [`RETURNING`] gives it.
+/// One deleted message, as [`GoneMessage::RETURNING`] gives it. For [`keep_totals`].
 #[derive(FromRow)]
-pub(crate) struct Gone {
+pub struct GoneMessage {
     group_id: Option<Uuid>,
     status: String,
     reason: String,
@@ -29,10 +24,16 @@ pub(crate) struct Gone {
     read: bool,
 }
 
+impl GoneMessage {
+    /// What a `DELETE` from `delivery.message` has to return.
+    pub const RETURNING: &'static str = "group_id, status, coalesce(reason, '') AS reason, clicked,
+         read_at IS NOT NULL AS read";
+}
+
 /// Add deleted messages to their groups' totals. A message with no group is not counted.
 /// Call it in the transaction that deleted them.
-pub(crate) async fn keep(conn: &mut PgConnection, gone: &[Gone]) -> Result<(), sqlx::Error> {
-    let gone: Vec<&Gone> = gone.iter().filter(|row| row.group_id.is_some()).collect();
+pub async fn keep_totals(conn: &mut PgConnection, gone: &[GoneMessage]) -> Result<(), sqlx::Error> {
+    let gone: Vec<&GoneMessage> = gone.iter().filter(|row| row.group_id.is_some()).collect();
     if gone.is_empty() {
         return Ok(());
     }

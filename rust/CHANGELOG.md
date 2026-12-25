@@ -19,7 +19,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   See the [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-web-handlers).
 - **Messaging clean-up (breaking).** Set `SendSettings::history_days`, apply
   `DELIVERY_RETENTION_SQL` and `DELIVERY_TOTALS_SQL`, and use the privacy schedule for
-  delivery retention.
+  delivery retention, with `underlay_privacy::messages_by_time` (feature `messages`).
   `Delivery::rehash_addresses` moves address-bearing rows after key promotion and
   reports the references left on old keys. Direct sends use `deliver`.
   `EmailAdapter::send`, `EmailManager::send`, `EmailManager::send_email` and
@@ -303,6 +303,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   store. `BlobAdapter` gains `put_file_create_only` and `get_to_file`, which refuse by default.
   See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-requests-and-exports-step-3).
+- **Deleting a person (additive once step 3 is adopted).** Step 4 of
+  [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+  `Privacy` approves a deletion, warns the person, waits, closes the account, clears every class
+  in the register and finishes after any crash. It deletes people whose time is up, and `restore`
+  repeats every deletion made since the backup. Nothing is deleted until the app calls
+  `allow_deletions`. `Restored` now also lists `deletions` and `waiting`, `PlacedHold` gains
+  `too_late`, and `still_here` refuses late writers. The `messages` and `payments` features add
+  the parts for contracts 061 and 062. `underlay-auth` gains `close_account`, `forget_account` and
+  `remove_shell`, and `underlay-payments` gains `before_forgetting`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-deletion-step-4).
 - **Payment clean-up asks before it deletes.** The `payments.clean_up` job and
   `remove_old_payments` ask `PaymentSettings::delete_guard` before each batch. A hold on
   `payment.link`, even for one person, pauses both. An app that has started `Privacy` must

@@ -572,6 +572,12 @@ and is refused whole if a hold keeps any kind. It runs step 1, then `erase` for 
 one transaction. It has no rules of its own. Consent kept as evidence names nobody, so when
 its date comes, anyone's hold on consent keeps it until the hold ends.
 
+**Rows that come late.** Code that does not check may still write about the person after the
+start. `mark_late` lets those rows join the erasure, by the person alone. `erase` then clears
+them, also those of a kind that it cleared before. A stop or token that a late message caused
+may name nobody, so it is cleared when that message is. A stop
+that support lifted after it was cleared stays lifted. Privacy calls both each time it clears.
+
 An erasure cannot be undone. A product with a cooling-off period waits before starting
 one. Someone who comes back is a new person or contact, with new consent.
 
@@ -635,7 +641,9 @@ that rather than lose it.
 - **What waits for a contact joins late.** An erasure given their address with no time marks
   none of their messages. So before each attempt, and before a message waits again or ends
   unsent, Underlay looks for an erasure given that address since the message was saved. If
-  there is one, the message joins it, does not go, and is cleared with its kinds. What the
+  there is one, the message joins it, does not go, and is cleared with its kinds. If a kind is
+  cleared already, that is at once, unless anyone's hold keeps it: such a message names nobody.
+  Then a sweep clears it once the hold is over. The same goes while the door is shut. What the
   provider has accepted stays as it is. A `busy` answer means that the erasure is being
   cleared at that moment.
 - **Nothing new starts.** `queue`, `send_code` and agreeing to a purpose refuse the
@@ -674,7 +682,7 @@ deletion commit together. It does not keep the row IDs beside the person. A held
 no receipt.
 
 **A repeat is safe.** Calls for one erasure wait for each other. The same ID and kind
-changes nothing and returns empty lists with the time it was first done. The same ID
+returns the time it was first done, and lists only rows that joined since, which it clears. The same ID
 never reaches rows made by someone who came back later. Times are not stored, so a repeat
 does not compare them. If the first call rolled back,
 the repeat does the whole job. The same ID with a different person or addresses is
@@ -985,7 +993,7 @@ locking and removing rows in each batch. Locked rows can wait for another run.
   `delivery.group_total` in the same transaction, by status, reason, whether a link was
   opened and whether it was read. A batch that rolls back adds nothing. The code does this, and
   not a trigger, because only clean-up and the erasure of in-app messages delete messages. An
-  app that deletes message rows itself must add them too, or `group_counts` will fall. The
+  app that deletes message rows itself must add them too, with `keep_totals`, or `group_counts` will fall. The
   totals hold no one, and clean-up never removes them.
 - Forgotten consent evidence goes after `keep_until`. Consent still used for
   an answer has no timed expiry. Marked records stay until their erasure kind
@@ -1507,7 +1515,10 @@ impl Delivery {
     /// Stops all sending and marks the rows. Must come before `erase`.
     pub async fn start_erasure(&self, conn: &mut PgConnection, id: ErasureId,
         subject: &Subject) -> DeliveryResult<ErasureReceipt>;
-    /// Clears one kind.
+    /// Rows about them that were written since join the erasure.
+    pub async fn mark_late(&self, conn: &mut PgConnection, id: ErasureId, person: Uuid)
+        -> DeliveryResult<()>;
+    /// Clears one kind. Again, it clears only rows that joined since.
     pub async fn erase(&self, conn: &mut PgConnection, id: ErasureId,
         kind: EraseKind) -> DeliveryResult<ErasureReceipt>;
     /// `start_erasure`, then `erase` for every kind. `keep_consent_until` is

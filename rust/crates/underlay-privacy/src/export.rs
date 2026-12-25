@@ -20,13 +20,13 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::catalog::Catalog;
-use crate::class::{About, Export, Kind, LeadsTo, Table};
+use crate::class::{Export, Kind};
 use crate::error::{PrivacyError, PrivacyResult};
 use crate::log::within;
 use crate::register::Entry;
 use crate::requests::KnownAs;
-use crate::rows::{condition, quote, target_of};
 use crate::start::PrivacyAlert;
+use crate::whose::{Whom, Whose};
 use crate::Privacy;
 
 /// Whose rows to export.
@@ -88,13 +88,16 @@ impl Privacy {
             .fetch_one(&mut *tx)
             .await?;
         let entries = self.register().entries();
+        let whose = Whose {
+            entries: &entries,
+            catalog: &catalog,
+        };
+        let tables: Vec<_> = entries.iter().map(|entry| entry.table).collect();
+        let who = (subject.request, subject.person);
+        let whom = whose.whom(&mut tx, &tables, who, &subject.known_as);
         let mut reading = Reading {
-            whose: Whose {
-                entries: &entries,
-                catalog: &catalog,
-            },
-            person: subject.person.map(|person| person.to_string()),
-            known_as: Json(subject.known_as.clone()),
+            whom: whom.await?,
+            whose,
             files: BTreeMap::new(),
             names: BTreeSet::new(),
             unlisted: BTreeSet::new(),
@@ -193,8 +196,7 @@ struct Found {
 
 struct Reading<'a> {
     whose: Whose<'a>,
-    person: Option<String>,
-    known_as: Json<Vec<KnownAs>>,
+    whom: Whom,
     /// The files the rows name, and what each is called in the export.
     files: BTreeMap<Stored, String>,
     names: BTreeSet<String>,
@@ -213,11 +215,11 @@ impl Reading<'_> {
         let Some(sql) = self.whose.rows(entry) else {
             return Ok(None);
         };
-        let person = self.person.clone();
-        let known_as = Json(self.known_as.0.clone());
+        let whom = self.whom.clone();
         let mut rows = sqlx::query_scalar::<_, Json<Map<String, Value>>>(AssertSqlSafe(sql))
-            .bind(person)
-            .bind(known_as)
+            .bind(whom.person)
+            .bind(whom.known_as)
+            .bind(whom.request)
             .fetch(conn);
         let mut found: Option<Found> = None;
         while let Some(Json(mut row)) = rows.try_next().await? {
@@ -340,125 +342,6 @@ fn listed(kind: &Kind, value: Value, unlisted: &mut bool) -> Option<Value> {
             None
         }
         (_, value) => Some(value),
-    }
-}
-
-/// The SQL that finds one person's rows. `$1` is their ID and `$2` what they are known as.
-struct Whose<'a> {
-    entries: &'a [Entry<'a>],
-    catalog: &'a Catalog,
-}
-
-impl Whose<'_> {
-    /// Each row as one JSON object. None if the entry exports nothing.
-    fn rows(&self, entry: &Entry<'_>) -> Option<String> {
-        let table = entry.table;
-        let columns = |about: Option<About>| -> Vec<String> {
-            { entry.columns.iter().map(|(_, column)| column) }
-                .filter(|column| column.exported && column.about == about)
-                .map(|column| format!("t.{}", quote(column.name)))
-                .collect()
-        };
-        let object = |columns: Vec<String>| match columns.is_empty() {
-            true => "'{}'::jsonb".to_owned(),
-            false => format!(
-                "(SELECT to_jsonb(it) FROM (SELECT {}) AS it)",
-                columns.join(", ")
-            ),
-        };
-        let [both, first, second] = [None, Some(About::First), Some(About::Second)].map(columns);
-        if both.is_empty() && first.is_empty() && second.is_empty() {
-            return None;
-        }
-        let theirs = self.first(table, "t", &mut vec![table.name]);
-        let (row, theirs) = match table.also {
-            None => (object(both), theirs),
-            Some(also) => {
-                let is_second = self.is_person(table, also.person, "t");
-                let is_second = format!("(({}) AND {is_second})", also.when);
-                // What is about the other person is never read out of the database.
-                let row = format!(
-                    "{} || CASE WHEN {theirs} THEN {} ELSE '{{}}' END
-                         || CASE WHEN {is_second} THEN {} ELSE '{{}}' END",
-                    object(both),
-                    object(first),
-                    object(second),
-                );
-                (row, format!("({theirs} OR {is_second})"))
-            }
-        };
-        // Some tables need only one of the two values, and Postgres must know both types.
-        Some(format!(
-            "WITH given AS (SELECT $1::text, $2::jsonb)
-             SELECT {row} FROM {} t WHERE ({}) AND {theirs}",
-            quote(table.name),
-            condition(table),
-        ))
-    }
-
-    /// Does this row lead to them by the table's first way?
-    fn first<'t>(&self, table: &'t Table, alias: &str, path: &mut Vec<&'t str>) -> String
-    where
-        Self: 't,
-    {
-        match table.leads_to {
-            LeadsTo::Person(column) => self.is_person(table, column, alias),
-            LeadsTo::PersonOrAddress {
-                person,
-                address,
-                written_at,
-            } => {
-                let own = self.is_person(table, person, alias);
-                let [person, address, written_at] =
-                    [person, address, written_at].map(|name| format!("{alias}.{}", quote(name)));
-                // An address counts only where the row names nobody, and only in the time
-                // that staff confirmed.
-                format!(
-                    r#"({own} OR ({person} IS NULL AND EXISTS (
-                        SELECT FROM jsonb_to_recordset($2::jsonb)
-                            AS known (kind text, value text, "from" timestamptz, "to" timestamptz)
-                        WHERE {written_at} >= known."from" AND {written_at} < known."to"
-                            AND CASE known.kind
-                                WHEN 'address' THEN lower({address}::text COLLATE "C")
-                                    = lower(known.value COLLATE "C")
-                                ELSE {address}::text = known.value END)))"#
-                )
-            }
-            LeadsTo::Row { key, table: next } if !path.contains(&next) => {
-                let up = format!("p{}", path.len());
-                path.push(next);
-                let owners = { self.entries.iter() }
-                    .filter(|entry| entry.table.owns_rows && entry.table.name == next)
-                    .map(|entry| {
-                        let theirs = self.first(entry.table, &up, path);
-                        format!("(({}) AND {theirs})", condition(entry.table))
-                    });
-                let owners = owners.collect::<Vec<_>>().join(" OR ");
-                path.pop();
-                if owners.is_empty() {
-                    return "FALSE".to_owned();
-                }
-                let target = target_of(&self.catalog.foreign_keys, table.name, key, next);
-                format!(
-                    "{alias}.{} IN (SELECT {up}.{} FROM {} {up} WHERE {owners})",
-                    quote(key),
-                    quote(target),
-                    quote(next),
-                )
-            }
-            _ => "FALSE".to_owned(),
-        }
-    }
-
-    fn is_person(&self, table: &Table, column: &str, alias: &str) -> String {
-        let is_uuid = self.catalog.type_of(table.name, column) == Some("uuid");
-        let column = format!("{alias}.{}", quote(column));
-        // So that an index can find them.
-        if is_uuid {
-            format!("coalesce({column} = $1::text::uuid, FALSE)")
-        } else {
-            format!("coalesce(lower({column}::text) = $1::text, FALSE)")
-        }
     }
 }
 

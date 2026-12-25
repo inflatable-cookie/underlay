@@ -11,6 +11,11 @@ default = []
 axum = ["dep:axum"]
 # The `underlay-privacy-draft` command.
 cli = ["tokio/macros", "tokio/rt"]
+# `Messages` and `messages_by_time`, which clear contract 061's records in a deletion and
+# on the schedule.
+messages = ["dep:underlay-delivery", "dep:underlay-email"]
+# `PaymentLinks`, which clears contract 062's.
+payments = ["dep:underlay-payments"]
 
 [[bin]]
 name = "underlay-privacy-draft"
@@ -23,6 +28,7 @@ async-trait = { workspace = true }
 axum = { workspace = true, optional = true }
 chrono = { workspace = true }
 futures-util = { workspace = true }
+idna = "1.1"
 rand = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -34,7 +40,10 @@ tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
 underlay-auth = { path = "../underlay-auth", features = ["accounts"] }
 underlay-db = { path = "../underlay-db", features = ["audit"] }
+underlay-delivery = { path = "../underlay-delivery", optional = true }
+underlay-email = { path = "../underlay-email", optional = true }
 underlay-jobs = { path = "../underlay-jobs", features = ["postgres"] }
+underlay-payments = { path = "../underlay-payments", optional = true }
 underlay-storage = { path = "../underlay-storage", features = ["blob"] }
 uuid = { workspace = true, features = ["v4"] }
 zip = { workspace = true }
@@ -42,7 +51,8 @@ zip = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 tower = { workspace = true, features = ["util"] }
-underlay-core = { workspace = true }
+underlay-core = { workspace = true, features = ["secret"] }
+underlay-payments = { path = "../underlay-payments", features = ["subscriptions", "testing"] }
 underlay-testing = { path = "../underlay-testing", features = ["db"] }
 
 [lints]

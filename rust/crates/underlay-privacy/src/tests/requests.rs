@@ -23,7 +23,7 @@ use crate::{
 
 use RequestKind::{Deletion, Export};
 
-struct Members;
+pub(super) struct Members;
 
 #[async_trait]
 impl AccountProduct for Members {
@@ -64,8 +64,8 @@ impl AccountProduct for Members {
 }
 
 /// The app, with Ann, Bob and a colleague who can each sign in.
-struct Desk {
-    bench: Bench,
+pub(super) struct Desk {
+    pub(super) bench: Bench,
     accounts: &'static Accounts<Members>,
 }
 
@@ -74,23 +74,32 @@ async fn desk() -> Desk {
     bench
         .run(format!(
             "INSERT INTO auth.users (id, email, status) VALUES ('{BY}', 'by@example.com', 'active');
-             INSERT INTO auth.credential (id, user_id, type, secret_encrypted, metadata)
-                 SELECT gen_random_uuid(), id, 'password', 'x', '{{}}' FROM auth.users;
              INSERT INTO acme.note (person_id, words, written_at) VALUES
                  ('{ANN}', 'ann-words', now()), ('{BOB}', 'bob-words', now());
              INSERT INTO acme.note (address, words, written_at)
                  VALUES ('desk@example.com', 'desk-words', '2025-02-15Z');"
         ))
         .await;
-    let (config, _) = JwtConfig::generate().unwrap();
-    let jwt = JwtService::new(config).unwrap();
-    let pool = bench.pool().clone();
-    let accounts = Accounts::new(pool, jwt, Members, AccountSettings::new()).unwrap();
-    let accounts = Box::leak(Box::new(accounts));
-    Desk { bench, accounts }
+    Desk::on(bench).await
 }
 
 impl Desk {
+    /// Everyone there has a password.
+    pub(super) async fn on(bench: Bench) -> Self {
+        bench
+            .run(
+                "INSERT INTO auth.credential (id, user_id, type, secret_encrypted, metadata)
+                 SELECT gen_random_uuid(), id, 'password', 'x', '{}' FROM auth.users",
+            )
+            .await;
+        let (config, _) = JwtConfig::generate().unwrap();
+        let jwt = JwtService::new(config).unwrap();
+        let pool = bench.pool().clone();
+        let accounts = Accounts::new(pool, jwt, Members, AccountSettings::new()).unwrap();
+        let accounts = Box::leak(Box::new(accounts));
+        Desk { bench, accounts }
+    }
+
     async fn version(&self, account: Uuid) -> i32 {
         sqlx::query_scalar("SELECT security_version FROM auth.users WHERE id = $1")
             .bind(account)
@@ -99,7 +108,7 @@ impl Desk {
             .unwrap()
     }
 
-    async fn sign_in(&self, account: Uuid) -> Uuid {
+    pub(super) async fn sign_in(&self, account: Uuid) -> Uuid {
         let new = NewSession {
             caller: Caller {
                 request_id: "r".into(),
@@ -119,7 +128,7 @@ impl Desk {
         signed_in.session.into()
     }
 
-    async fn prove(
+    pub(super) async fn prove(
         &self,
         account: Uuid,
         kind: RequestKind,
@@ -147,7 +156,7 @@ impl Desk {
         }
     }
 
-    async fn ask_with(
+    pub(super) async fn ask_with(
         &self,
         kind: RequestKind,
         who: &Proved<'_, Members>,
@@ -158,7 +167,11 @@ impl Desk {
         Ok(asked)
     }
 
-    async fn ask(&self, kind: RequestKind, account: Uuid) -> PrivacyResult<RequestStatus> {
+    pub(super) async fn ask(
+        &self,
+        kind: RequestKind,
+        account: Uuid,
+    ) -> PrivacyResult<RequestStatus> {
         let who = self.prove(account, kind, None).await;
         self.ask_with(kind, &who).await
     }
@@ -202,7 +215,7 @@ impl Desk {
     }
 }
 
-fn code<T>(result: PrivacyResult<T>) -> &'static str {
+pub(super) fn code<T>(result: PrivacyResult<T>) -> &'static str {
     result.err().expect("it is refused").code()
 }
 
@@ -582,7 +595,7 @@ async fn an_upload_that_fails_leaves_nothing_and_is_tried_again() {
 }
 
 /// Run it until it has waited `times` times, then drop it, as a crash would.
-async fn crash_after<F: Future>(times: usize, work: F) -> Option<F::Output> {
+pub(super) async fn crash_after<F: Future>(times: usize, work: F) -> Option<F::Output> {
     let mut work = std::pin::pin!(work);
     let mut waits = 0;
     std::future::poll_fn(|context| match work.as_mut().poll(context) {
@@ -836,6 +849,36 @@ async fn the_watch_makes_a_lost_job_again_and_says_what_is_due() {
         .await;
     desk.bench.privacy.watch().await.unwrap();
     assert_eq!(desk.bench.alerts(), [PrivacyAlert::RequestDue(request)]);
+    desk.bench.done().await;
+}
+
+/// It is withdrawn while the watch waits to lock it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn the_watch_makes_no_job_for_a_request_that_just_closed() {
+    let desk = desk().await;
+    let request = desk.ask(Export, ANN).await.unwrap().id;
+    desk.bench.run("DELETE FROM platform.job").await;
+    let mut tx = desk.bench.pool().begin().await.unwrap();
+    sqlx::query(
+        "UPDATE privacy.request SET state = 'withdrawn', closed_at = now(),
+             close_reason = 'withdrawn' WHERE id = $1",
+    )
+    .bind(request)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let close = async {
+        let waits = "pg_stat_activity WHERE datname = current_database()
+            AND wait_event_type = 'Lock'";
+        while desk.bench.count(waits).await == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        tx.commit().await.unwrap();
+    };
+    let (watched, ()) = tokio::join!(desk.bench.privacy.watch(), close);
+    watched.unwrap();
+    assert_eq!(desk.bench.count("platform.job").await, 0);
     desk.bench.done().await;
 }
 

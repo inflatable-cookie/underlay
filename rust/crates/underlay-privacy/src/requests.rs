@@ -1,6 +1,6 @@
 //! Asking for an export or a deletion, proving who asks, and fetching the file.
 //!
-//! Nothing here approves or starts a deletion yet. Such a request is kept, and waits.
+//! `approve`, `begin` and `carry` take a deletion on from here.
 
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use underlay_db::{lock_named, LockSide, HOLD_LOCK};
 use underlay_storage::blob::DownloadRequest;
 use uuid::Uuid;
 
+use crate::approve::OWN;
 use crate::error::{PrivacyError, PrivacyResult};
 use crate::files::{drop_files, name_file};
 use crate::holds::lock_live_account;
@@ -87,6 +88,14 @@ pub struct RequestDetails {
     #[sqlx(json(nullable))]
     pub known_as: Option<Vec<KnownAs>>,
     pub asked_by: String,
+    /// The rule about people that asked.
+    pub rule: Option<String>,
+    pub approved_at: Option<DateTime<Utc>>,
+    /// When a deletion starts, once the warning was sent.
+    pub start_after: Option<DateTime<Utc>>,
+    /// Since then something outside, such as a subscription, may have been cancelled for
+    /// it. Tell them if you refuse it after all.
+    pub prepared_at: Option<DateTime<Utc>>,
     pub checked_at: Option<DateTime<Utc>>,
     pub check_method: Option<String>,
     pub close_reason: Option<String>,
@@ -128,7 +137,7 @@ impl KnownAs {
         }
     }
 
-    fn is_proved(&self) -> bool {
+    pub(crate) fn is_proved(&self) -> bool {
         let says_how = { self.how.as_deref() }.is_some_and(|how| !how.trim().is_empty());
         self.proved_at.is_some() && says_how
     }
@@ -139,7 +148,31 @@ impl KnownAs {
             (Some(from), Some(to)) => self.is_proved() && from < to && to <= now,
             _ => false,
         };
-        time && !self.value.trim().is_empty()
+        // Compared as it is stored, so it must be written as an account's would be.
+        let value = match self.kind {
+            KnownAsKind::Address => self.value.split_once('@').is_some_and(|(name, host)| {
+                let is_plain = |c: char| c.is_ascii() && !c.is_whitespace() && c != '@';
+                !name.is_empty()
+                    && !name.contains(char::is_whitespace)
+                    && !host.is_empty()
+                    && host.chars().all(is_plain)
+            }),
+            KnownAsKind::OldId => !self.value.trim().is_empty(),
+        };
+        time && value && self.how.as_deref() != Some(OWN)
+    }
+}
+
+/// What staff say someone was known as, ready to save.
+pub(crate) fn tidy(mut known_as: Vec<KnownAs>, now: DateTime<Utc>) -> PrivacyResult<Vec<KnownAs>> {
+    for one in &mut known_as {
+        if one.kind == KnownAsKind::Address {
+            one.value = one.value.trim().to_owned();
+        }
+    }
+    match known_as.iter().all(|one| one.is_sound(now)) {
+        true => Ok(known_as),
+        false => Err(PrivacyError::Invalid("a time or an address is wrong")),
     }
 }
 
@@ -215,7 +248,7 @@ macro_rules! status {
     };
 }
 
-async fn status(conn: &mut PgConnection, id: Uuid) -> PrivacyResult<RequestStatus> {
+pub(crate) async fn status(conn: &mut PgConnection, id: Uuid) -> PrivacyResult<RequestStatus> {
     let found = sqlx::query_as(status!("", "WHERE r.id = $1"));
     let found = found.bind(id).fetch_optional(conn).await?;
     found.ok_or(PrivacyError::NotFound)
@@ -247,12 +280,18 @@ impl Locked {
         use RequestState::{Done, Refused, Withdrawn};
         matches!(self.state, Done | Refused | Withdrawn)
     }
+
+    /// Is it an export that is still to be built?
+    pub(crate) fn is_to_build(&self) -> bool {
+        let open = matches!(self.state, RequestState::Checked | RequestState::Running);
+        self.kind == RequestKind::Export && open
+    }
 }
 
 impl Privacy {
     /// Save a request from someone signed in, in your transaction, and spend their proof.
-    /// Give them the ID as a reference. A job builds an export and says when it is ready. A
-    /// deletion waits until this crate can carry one out.
+    /// Give them the ID as a reference. A job builds an export and says when it is ready, or
+    /// has a deletion approved.
     ///
     /// # Errors
     ///
@@ -267,7 +306,7 @@ impl Privacy {
     ) -> PrivacyResult<RequestStatus> {
         self.check_open(conn).await?;
         let method = who.claim(conn, &kind.purpose(), None).await?;
-        refuse_second(conn, kind, who.account).await?;
+        self.refuse_second(conn, kind, who.account).await?;
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO privacy.request (kind, person_id, asked_by, state, received_at, due_at,
                  checked_at, check_method)
@@ -289,9 +328,7 @@ impl Privacy {
             json!({ "kind": kind.as_str() }),
         )
         .await?;
-        if kind == RequestKind::Export {
-            Self::queue_export(conn, id).await?;
-        }
+        self.queue_request(conn, kind, id).await?;
         status(conn, id).await
     }
 
@@ -309,23 +346,24 @@ impl Privacy {
             if !lock_live_account(&mut tx, person).await? {
                 return Err(PrivacyError::PersonGone);
             }
-            refuse_second(&mut tx, new.kind, person).await?;
+            self.refuse_second(&mut tx, new.kind, person).await?;
         } else if new.known_as.is_empty() {
             return Err(PrivacyError::Invalid("say who it is about"));
         }
         let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
             .fetch_one(&mut *tx)
             .await?;
-        if new.received_at > now || !new.known_as.iter().all(|one| one.is_sound(now)) {
-            return Err(PrivacyError::Invalid("a time or an address is wrong"));
+        if new.received_at > now {
+            return Err(PrivacyError::Invalid("it cannot have come later than now"));
         }
+        let known_as = tidy(new.known_as, now)?;
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO privacy.request (kind, person_id, known_as, asked_by, received_at, due_at)
              VALUES ($1, $2, $3, 'staff', $4, $4 + make_interval(days => $5)) RETURNING id",
         )
         .bind(new.kind)
         .bind(new.person)
-        .bind((!new.known_as.is_empty()).then_some(Json(&new.known_as)))
+        .bind((!known_as.is_empty()).then_some(Json(&known_as)))
         .bind(new.received_at)
         .bind(self.settings().exports.reply_days())
         .fetch_one(&mut *tx)
@@ -365,11 +403,10 @@ impl Privacy {
         let known_as = if identity.known_as.is_empty() {
             before
         } else {
-            identity.known_as
+            tidy(identity.known_as, locked.now)?
         };
-        let sound = known_as.iter().all(|one| one.is_sound(locked.now));
-        if identity.method.trim().is_empty() || !sound {
-            return Err(PrivacyError::Invalid("a method, time or address is wrong"));
+        if identity.method.trim().is_empty() {
+            return Err(PrivacyError::Invalid("say how they were checked"));
         }
         let nameless = locked.person_id.is_none();
         if nameless && !known_as.iter().any(KnownAs::is_proved) {
@@ -397,9 +434,7 @@ impl Privacy {
         let details = json!({ "method": identity.method, "reader": identity.reader });
         self.tell(&mut tx, by.into(), "identity_confirmed", request, details)
             .await?;
-        if is_export {
-            Self::queue_export(&mut tx, request).await?;
-        }
+        self.queue_request(&mut tx, locked.kind, request).await?;
         let status = status(&mut tx, request).await?;
         tx.commit().await?;
         Ok(status)
@@ -453,6 +488,33 @@ impl Privacy {
         let status = status(&mut tx, request).await?;
         tx.commit().await?;
         Ok(status)
+    }
+
+    /// One open request of each kind for a person, whose account is locked. Their own wish
+    /// takes the place of a rule's, which ends when they sign in.
+    async fn refuse_second(
+        &self,
+        conn: &mut PgConnection,
+        kind: RequestKind,
+        person: Uuid,
+    ) -> PrivacyResult<()> {
+        let open: Option<(Uuid, bool)> = sqlx::query_as(
+            "SELECT id, asked_by = 'schedule' AND started_at IS NULL FROM privacy.request
+             WHERE person_id = $1 AND kind = $2 AND closed_at IS NULL FOR UPDATE",
+        )
+        .bind(person)
+        .bind(kind)
+        .fetch_optional(&mut *conn)
+        .await?;
+        match open {
+            None => Ok(()),
+            Some((id, false)) => Err(PrivacyError::AlreadyAsked(id)),
+            Some((id, true)) => {
+                let locked = Locked::read(conn, id).await?;
+                self.close(conn, &locked, RequestState::Withdrawn, "replaced", By::App)
+                    .await
+            }
+        }
     }
 
     /// Refuse or withdraw a locked request, and drop what was built for it.
@@ -521,7 +583,8 @@ impl Privacy {
         let mut tx = self.begin_quick().await?;
         self.check_open(&mut tx).await?;
         let found = sqlx::query_as(status!(
-            ", r.person_id, r.known_as, r.asked_by, r.checked_at, r.check_method, r.close_reason,
+            ", r.person_id, r.known_as, r.asked_by, r.rule, r.approved_at, r.start_after,
+             r.prepared_at, r.checked_at, r.check_method, r.close_reason,
              (SELECT f.reader_id FROM privacy.export_file f WHERE f.request_id = r.id
                  ORDER BY f.created_at DESC LIMIT 1) AS reader_id",
             "WHERE r.id = $1"
@@ -623,22 +686,6 @@ impl Privacy {
     }
 }
 
-/// One open request of each kind for a person whose account is locked.
-async fn refuse_second(
-    conn: &mut PgConnection,
-    kind: RequestKind,
-    person: Uuid,
-) -> PrivacyResult<()> {
-    let open: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM privacy.request WHERE person_id = $1 AND kind = $2 AND closed_at IS NULL",
-    )
-    .bind(person)
-    .bind(kind)
-    .fetch_optional(conn)
-    .await?;
-    open.map_or(Ok(()), |id| Err(PrivacyError::AlreadyAsked(id)))
-}
-
 /// Save the row for a new file under a key nobody can guess, before it is sent. The one
 /// before it goes. The request is locked.
 pub(crate) async fn name_export(
@@ -661,7 +708,10 @@ pub(crate) async fn name_export(
 }
 
 /// Drop the live file of one request, or of all.
-async fn drop_exports(conn: &mut PgConnection, request: Option<Uuid>) -> PrivacyResult<()> {
+pub(crate) async fn drop_exports(
+    conn: &mut PgConnection,
+    request: Option<Uuid>,
+) -> PrivacyResult<()> {
     let keys: Vec<String> = sqlx::query_scalar(
         "UPDATE privacy.export_file SET deleted_at = now()
          WHERE deleted_at IS NULL AND ($1::uuid IS NULL OR request_id = $1) RETURNING storage_key",
@@ -669,7 +719,7 @@ async fn drop_exports(conn: &mut PgConnection, request: Option<Uuid>) -> Privacy
     .bind(request)
     .fetch_all(&mut *conn)
     .await?;
-    drop_files(conn, keys.into_iter().map(export_named).collect()).await
+    drop_files(conn, keys.into_iter().map(export_named).collect(), None).await
 }
 
 pub(crate) fn export_named(key: String) -> (String, String) {

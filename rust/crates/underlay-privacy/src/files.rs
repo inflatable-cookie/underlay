@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use sqlx::{AssertSqlSafe, PgConnection};
 use underlay_db::{lock_named, LockSide};
+use uuid::Uuid;
 
 use crate::class::Kind;
 use crate::error::{PrivacyError, PrivacyResult};
@@ -61,14 +62,15 @@ pub async fn name_file(conn: &mut PgConnection, store: &str, key: &str) -> Priva
 ///
 /// The database refused, or the call is outside a transaction.
 pub async fn drop_file(conn: &mut PgConnection, store: &str, key: &str) -> PrivacyResult<()> {
-    drop_files(conn, vec![(store.to_owned(), key.to_owned())]).await
+    drop_files(conn, vec![(store.to_owned(), key.to_owned())], None).await
 }
 
 /// [`drop_file`] for many. The settling time starts again, unless storage may already
-/// have been called.
+/// have been called. A deletion given as `request` waits until they are gone.
 pub(crate) async fn drop_files(
     conn: &mut PgConnection,
     files: Vec<(String, String)>,
+    request: Option<Uuid>,
 ) -> PrivacyResult<()> {
     if files.is_empty() {
         return Ok(());
@@ -80,15 +82,18 @@ pub(crate) async fn drop_files(
     lock_named(conn, &names, LockSide::Shared).await?;
     let (stores, keys): (Vec<_>, Vec<_>) = files.into_iter().unzip();
     sqlx::query(
-        "INSERT INTO privacy.file_removal (store, storage_key, created_at)
-         SELECT store, key, clock_timestamp()
+        "INSERT INTO privacy.file_removal (store, storage_key, request_id, created_at)
+         SELECT store, key, $3, clock_timestamp()
          FROM (SELECT DISTINCT * FROM unnest($1::text[], $2::text[]) AS all_gone (store, key)
              ) AS gone ORDER BY store, key
-         ON CONFLICT (store, storage_key) DO UPDATE SET created_at = excluded.created_at
-         WHERE file_removal.removing_at IS NULL",
+         ON CONFLICT (store, storage_key) DO UPDATE SET
+             request_id = coalesce(excluded.request_id, file_removal.request_id),
+             created_at = CASE WHEN file_removal.removing_at IS NULL THEN excluded.created_at
+                 ELSE file_removal.created_at END",
     )
     .bind(stores)
     .bind(keys)
+    .bind(request)
     .execute(conn)
     .await?;
     Ok(())

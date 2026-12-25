@@ -220,7 +220,14 @@ impl<P: AccountProduct> Accounts<P> {
         let content = NoticeContent::AddressTaken;
         self.save_notice(&mut trial, owner, asked.address, content)
             .await?;
-        if holder.is_some() {
+        // A closed account can keep its address for a while. Its owner is told nothing.
+        let is_open: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM auth.users WHERE id = $1 AND status <> 'deleted')",
+        )
+        .bind(holder.map(Uuid::into_inner))
+        .fetch_one(&mut *trial)
+        .await?;
+        if is_open {
             trial.commit().await?;
         } else {
             trial.rollback().await?;

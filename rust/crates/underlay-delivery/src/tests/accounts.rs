@@ -837,3 +837,41 @@ async fn updated(bench: &Bench) -> chrono::DateTime<chrono::Utc> {
         .await
         .unwrap()
 }
+
+/// Something else holds Bo's deletion, so his closed account keeps the address after delivery
+/// has forgotten whose erasure it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Postgres"]
+async fn someone_being_deleted_is_never_told_their_address_is_taken() {
+    let bench = with_accounts(bench().await).await;
+    let removed =
+        include_str!("../../../underlay-auth/migrations/0006_create_removed_credential.sql");
+    bench.run(removed).await;
+    let mover = Mover::new(&bench).await;
+    let mut tx = bench.pool().begin().await.unwrap();
+    let closed = underlay_auth::accounts::close_account(&mut tx, BO.into()).await;
+    assert!(closed.unwrap());
+    let id = uuid::Uuid::from_u128(1);
+    let bo = Subject::person(BO);
+    let forget = bench.delivery.forget_person(&mut tx, id, &bo, None);
+    let _ = forget.await.unwrap();
+    tx.commit().await.unwrap();
+    for compacted in [false, true] {
+        if compacted {
+            let old = "UPDATE delivery.erasure SET started_at = now() - interval '40 days';
+                UPDATE delivery.erasure_kind SET cleared_at = now() - interval '40 days'";
+            bench.run(old).await;
+            bench.delivery.sweep().await.unwrap();
+            let done = "delivery.erasure WHERE subject_cleared_at IS NOT NULL";
+            assert_eq!(bench.count(done).await, 1);
+        }
+        let (proof, _) = mover.prove(&bench).await;
+        mover.start(&bench, proof, "bo@example.com").await;
+        mover.accounts.finish_sending().await;
+        bench.work().await;
+        let his = format!("delivery.message WHERE person_id = '{BO}'");
+        let left = (heard(&bench).len(), bench.count(&his).await);
+        assert_eq!(left, (0, 0), "compacted {compacted}");
+    }
+    bench.done().await;
+}

@@ -28,7 +28,7 @@ fn old() -> DateTime<Utc> {
 
 async fn remove(pool: &PgPool, class: &str, held: Held, at_most: i64) -> i64 {
     let mut tx = pool.begin().await.unwrap();
-    let removed = crate::retention::retention_rules(30)[class]
+    let removed = super::retention::rules()[class]
         .remove(&mut tx, cutoff(), &held, at_most)
         .await
         .unwrap();
@@ -395,7 +395,7 @@ async fn a_held_message_stays_and_a_batch_that_rolls_back_keeps_nothing() {
     // Gone with the batch's own transaction, so it goes in neither place.
     let mut tx = pool.begin().await.unwrap();
     let held = Held::People(vec![]);
-    let removed = crate::retention::retention_rules(30)["delivery.messages"]
+    let removed = super::retention::rules()["delivery.messages"]
         .remove(&mut tx, cutoff(), &held, 100)
         .await
         .unwrap();

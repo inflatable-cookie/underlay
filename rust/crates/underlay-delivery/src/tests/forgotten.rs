@@ -11,9 +11,11 @@ use tokio::sync::Notify;
 use underlay_email::DeliveryOutcome;
 use uuid::Uuid;
 
+use super::erasure::Holds;
 use super::groups::{cancel, queue as queue_list, sweep};
+use super::held;
 use super::lists::{forget_erasures, open_bench, ERASURE, READER};
-use super::product::{accepted, address, committed, Act, Bench};
+use super::product::{accepted, address, committed, settings, started_with, Act, Bench};
 use super::send::{code, everything, refused, try_later, unknown};
 use crate::{
     CodeOutcome, DeliveryError, EraseKind, OptionalMessage, Recipient, ServiceMessage, Subject,
@@ -99,6 +101,34 @@ async fn fresh(bench: &Bench) {
     forget_erasures(bench).await;
     bench.run("DELETE FROM delivery.throttle_claim").await;
     bench.acme.changes.lock().unwrap().clear();
+}
+
+/// A hold was placed after the erasure had cleared its kinds. The message names nobody, so it
+/// might be about whoever the hold is for.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn what_joins_late_is_not_sent_and_stays_while_a_hold_keeps_it() {
+    let mut bench = open_bench().await;
+    fresh(&bench).await;
+    let message = queue_offer(&bench, READER).await;
+    forget(&bench).await;
+    let whole = "delivery.message WHERE address IS NOT NULL AND erasure_id IS NOT NULL
+        AND forgotten_at IS NULL";
+    // The second time the hold is on something else, so this one is over.
+    for (class, left) in [("delivery.messages", 1), ("delivery.stops", 0)] {
+        let mut settings = settings(0);
+        settings.delete_guard = Some(Arc::new(Holds(class, Vec::new())));
+        let (acme, provider) = (bench.acme.clone(), bench.provider.clone());
+        let started = started_with(bench.pool(), held(None), acme, provider, settings).await;
+        bench.delivery = started.unwrap();
+        bench.work().await;
+        assert_eq!(ended(&bench, message).await, is("cancelled", "erased"));
+        bench.delivery.sweep().await.unwrap();
+        assert_eq!(bench.count(whole).await, left);
+    }
+    assert_eq!(calls(&bench, READER), 0);
+    nothing_names_them(&bench, "after the hold").await;
+    bench.done().await;
 }
 
 #[tokio::test]
@@ -271,5 +301,137 @@ async fn what_joins_an_erasure_late_is_cleared_with_its_kind() {
         let _ = committed!(bench, |conn| bench.delivery.erase(conn, ERASURE, kind)).unwrap();
     }
     nothing_names_them(&bench, "held").await;
+    bench.done().await;
+}
+
+/// Code that did not check wrote about the person after every kind was cleared.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_row_that_was_written_late_joins_and_is_cleared_once() {
+    let bench = open_bench().await;
+    let person = Uuid::from_u128(7);
+    let who = Subject::person(person);
+    let mark =
+        async |whose| committed!(bench, |conn| bench.delivery.mark_late(conn, ERASURE, whose));
+    let early = mark(person).await;
+    assert!(matches!(early, Err(DeliveryError::ErasureNotStarted)));
+    let first = committed!(bench, |conn| {
+        bench.delivery.forget_person(conn, ERASURE, &who, None)
+    });
+    let _ = first.unwrap();
+    let late = format!(
+        "INSERT INTO delivery.throttle_claim (id, person_id, throttle_key, state, reserved_at)
+         VALUES (gen_random_uuid(), '{person}', 'late', 'released', now());
+         INSERT INTO delivery.consent_record (id, person_id, purpose, decision, decided_at,
+             place, action, evidence, imported)
+         VALUES (gen_random_uuid(), '{person}', 'offers', 'granted', now(), 'x', 'imported',
+             'late', true)"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(late))
+        .execute(bench.pool())
+        .await
+        .unwrap();
+    let another = mark(Uuid::from_u128(8)).await;
+    assert!(matches!(another, Err(DeliveryError::ErasureDiffers)));
+    let kinds = [
+        EraseKind::Throttles,
+        EraseKind::Consent { keep_until: None },
+    ];
+    // Not marked yet, so not cleared. Then once, and nothing the next time.
+    for (marks, rows) in [(false, 0), (true, 1), (true, 0)] {
+        if marks {
+            mark(person).await.unwrap();
+        }
+        for kind in kinds {
+            let again = committed!(bench, |conn| bench.delivery.erase(conn, ERASURE, kind));
+            let again = again.unwrap();
+            assert!(again.repeated);
+            let tables = again.tables.iter();
+            let touched: usize = tables.map(|t| t.cleared.len() + t.deleted.len()).sum();
+            assert_eq!(touched, rows, "{kind:?}");
+        }
+    }
+    // The same stop again and again, before and after it is cleared. One stays, without a name.
+    for clears in [false, false, true, false, true] {
+        let stop = format!(
+            "INSERT INTO delivery.suppression (id, address, address_hash, address_key_id, scope,
+                 reason, source, person_id, stopped_at)
+             VALUES (gen_random_uuid(), 'late@example.com', 'z', (SELECT min(id) FROM
+                 delivery.hash_key WHERE use = 'address'), 'all', 'unsubscribed', 'import',
+                 '{person}', now())"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stop))
+            .execute(bench.pool())
+            .await
+            .unwrap();
+        mark(person).await.unwrap();
+        if clears {
+            let erase = committed!(bench, |conn| {
+                bench.delivery.erase(conn, ERASURE, EraseKind::Stops)
+            });
+            let _ = erase.unwrap();
+            assert_eq!(bench.count("delivery.suppression").await, 1);
+        }
+    }
+    assert!(!everything(&bench).await.contains("late"));
+    bench.done().await;
+}
+
+/// A bounce of a late message names nobody. Whichever kind went first, it loses its address
+/// with the message, and what support lifts after that stays lifted.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_stop_that_a_late_message_caused_goes_with_it() {
+    let bench = open_bench().await;
+    let person = Uuid::from_u128(7);
+    let who = Subject::person(person);
+    let start = committed!(bench, |conn| bench
+        .delivery
+        .start_erasure(conn, ERASURE, &who));
+    let _ = start.unwrap();
+    let erase =
+        async |kind| committed!(bench, |conn| bench.delivery.erase(conn, ERASURE, kind)).unwrap();
+    let _ = erase(EraseKind::Stops).await;
+    for number in 1..=2 {
+        let key = |kind| format!("(SELECT min(id) FROM delivery.hash_key WHERE use = '{kind}')");
+        let (address_key, dedupe_key) = (key("address"), key("dedupe"));
+        let late = format!(
+            "WITH late AS (
+                 INSERT INTO delivery.message (id, dedupe_hash, dedupe_key_id, channel, kind,
+                     purpose, person_id, address, address_hash, address_key_id, expires_at, status,
+                     status_at)
+                 VALUES (gen_random_uuid(), 'x{number}', {dedupe_key}, 'email', 'service',
+                     'offers', '{person}', 'late@example.com', 'h', {address_key}, now(), 'sent',
+                     now())
+                 RETURNING id)
+             INSERT INTO delivery.suppression (id, address, address_hash, address_key_id, scope,
+                 reason, source, message_id, stopped_at)
+             SELECT gen_random_uuid(), 'late@example.com', 'y{number}', {address_key}, 'all',
+                 'hard_bounce', 'provider_event', id, now() FROM late"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(late))
+            .execute(bench.pool())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+        let marked = committed!(bench, |conn| {
+            bench.delivery.mark_late(conn, ERASURE, person)
+        });
+        marked.unwrap();
+        let done = erase(EraseKind::Messages).await;
+        assert_eq!(done.repeated, number == 2);
+        let mut tables = done.tables.iter();
+        assert!(tables.any(|t| t.table == "suppression" && t.cleared.len() == 1));
+        assert!(!everything(&bench).await.contains("late@"), "{number}");
+        // Support lifts it, and that is not forgotten.
+        sqlx::raw_sql(
+            "UPDATE delivery.suppression SET released_at = now(), release_reason = 'mistake'",
+        )
+        .execute(bench.pool())
+        .await
+        .unwrap();
+        bench.delivery.sweep().await.unwrap();
+        let _ = erase(EraseKind::Messages).await;
+        assert_eq!(bench.count("delivery.suppression").await, number);
+    }
     bench.done().await;
 }

@@ -88,8 +88,9 @@ Breaking in the next minor release. Apply migrations 0004 (`DELIVERY_RETENTION_S
 stored. 0005 marks each grouped message that has a click, so it reads `delivery.click` once.
 
 1. Choose `SendSettings::history_days` and set 30 or more. Call
-   `send_settings.privacy_retention(&mut privacy_settings)` to install the
-   schedule rules, and use the returned messages part in the privacy register.
+   `underlay_privacy::messages_by_time(history_days, &mut privacy_settings.own_code)`
+   (feature `messages`) to install the schedule rules, and use the messages part it
+   returns in the privacy register.
    Remove any delivery classes from `deleted_elsewhere`. Pass the started `Privacy`
    as Delivery's `delete_guard`.
 2. Register the privacy jobs and schedule `Privacy::watch_task()` and
@@ -632,6 +633,67 @@ builds a file.
 10. Export a made-up person, and read the file for anyone else's data.
 
 **Way back:** the previous build. Empty the export bucket first, or let its rule do it.
+
+## Adopting deletion, step 4
+
+Additive once step 3 is adopted, and not yet in a release. There is no migration. It needs step 2
+of contracts 061 and 062 where the app has messages or payments. Adopt it alone, and practise a
+restore first. What each part must do is in
+[contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#delete).
+
+**Compile changes if you adopted step 3:** `Restored` and `PlacedHold` have new fields, and
+`PrivacyAlert` new values. An address with a space, or a domain that is not ASCII, is now refused
+in `ask_for` and `confirm_identity`: write such a domain in its `xn--` form. A table of yours that
+leads to a person through a sign-in method is refused too; lead it through the account. A class whose rows lead to a person through a row that is
+blanked must be able to be cleared before it, or the check says that the order loops.
+A blanked column that cannot be null, with a default that differs each time, such as
+`gen_random_uuid()` or `now()`, is refused on a row that still names the person. So is a constant
+behind a call that Postgres does not mark as immutable. Let it be null, or write a plain literal.
+
+1. Turn on the `messages` and `payments` features if you use those crates. Add `Messages` and
+   `PaymentLinks` to your parts. If you keep consent as evidence, call `keep_consent_for`, and
+   register `delivery.consent` as `Blank`.
+2. Write a `Part` of your own. `prepare` cancels subscriptions and closes open checkouts at
+   Stripe. `stop` cancels bookings, invitations and waiting jobs, and returns each provider ID
+   you will need. `clear_outside` deletes one copy, and treats "already gone" as success. Every
+   call may come twice. Give each provider a class with no tables.
+3. Implement `DeletionProduct`. `warn` queues contract 061's messages in the given transaction.
+   Return the IDs of real messages, or nobody is approved. `replaced_addresses` gives those the account gave up since a time, so a thief who changed the
+   address cannot hide the warning.
+4. **Call `still_here` first in every job, webhook or slow request that writes about a person**
+   outside their live session.
+5. If a provider ID can turn up after the start, call `save_outside_id` in the transaction that
+   learns of it. If it answers `false`, that person has no deletion under way. If their account is
+   closed, delete the copy yourself.
+6. If you import people, or let someone claim an old account, keep a list of who was deleted, as
+   [Imports](../knowledge/contracts/063-privacy-requests-retention-and-audit.md#imports) says,
+   and write it in `before_delete`.
+7. Begin with `DeletionSettings::new`, which gives people 7 days to change their mind, and add
+   your parts. Set `cooling_off_days` if you want another number. Call `allow_deletions` with it
+   once at start-up, after messages and payments have started, on every machine that runs jobs.
+   It refuses settings that could not finish a deletion. Register `Privacy`'s jobs again, for the
+   one that deletes.
+8. Build the staff pages for `plan`, `change_known_as` and `approve`. They do not check who calls.
+   Whoever approves must see the plan, its concerns and the other addresses. Send back the plan's
+   `version` and `read_at`.
+9. Send the new alerts to staff: `ApprovalNeeded`, `DeletionStuck`, `ClassNotCleared` and
+   `StartNotLogged`.
+10. Move open requests across with `ask`, then remove your own deletion code. Nothing else may
+    call `start_erasure`, `close_account`, `forget_account` or either `forget_person`. A deletion
+    of an account that something else closed waits until the account is open again.
+11. Add rules about whole people last. The first run of each only counts, like any other rule.
+12. Delete a made-up person, search the database, files, logs and Stripe's test account for them,
+    then restore a backup from before that and look again.
+
+**Watch for:**
+
+- A deletion waits while anyone's live subscription could still charge. The door stays shut after
+  a restore for the same reason, so let payments catch up before you call `restore`.
+- The empty account row stays while anything names it, such as your list of deleted people.
+
+**Way back:** the previous build, with your own deletion code off. A deletion that has started
+waits, with the person closed. Once anyone was deleted, keep imports off in any build that does
+not read your list.
 
 ## Unreleased: account stored shapes
 

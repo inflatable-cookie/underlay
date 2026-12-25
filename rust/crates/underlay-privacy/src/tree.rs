@@ -45,12 +45,12 @@ struct Row<'a> {
 }
 
 /// Two partitions can use the same `ctid`.
-fn place(alias: &str) -> String {
+pub(crate) fn place(alias: &str) -> String {
     format!("{alias}.tableoid::bigint || ':' || {alias}.ctid")
 }
 
 /// Only these rows, by their places in parameter `n`. The first test finds them fast.
-fn only(alias: &str, n: usize) -> String {
+pub(crate) fn only(alias: &str, n: usize) -> String {
     format!(
         "{alias}.ctid = ANY (ARRAY(SELECT split_part(at, ':', 2)::tid FROM unnest(${n}::text[]) AS at))
          AND {} = ANY (${n})",
@@ -150,7 +150,12 @@ impl<'a> Rows<'a> {
                 let old = going.iter().filter(|row| row.due).count();
                 let old = i64::try_from(old).unwrap_or(i64::MAX);
                 if old <= at_most {
-                    self.delete(conn, &going).await?;
+                    let mut places: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+                    for row in going {
+                        places.entry(row.table).or_default().push(row.place.clone());
+                    }
+                    let gone = self.delete(conn, &places).await?;
+                    drop_files(conn, gone.files, None).await?;
                     return Ok(Some(old));
                 }
                 page.truncate(page.len() / 2);
@@ -244,14 +249,16 @@ impl<'a> Rows<'a> {
         Ok(rows)
     }
 
-    /// All in one statement, so rows may point at each other in any way.
-    async fn delete(&self, conn: &mut PgConnection, going: &[&Row<'a>]) -> PrivacyResult<()> {
-        let mut places: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for row in going {
-            places.entry(row.table).or_default().push(&row.place);
-        }
+    /// All in one statement, so rows may point at each other in any way. The caller drops
+    /// the files.
+    pub(crate) async fn delete(
+        &self,
+        conn: &mut PgConnection,
+        places: &BTreeMap<&str, Vec<String>>,
+    ) -> PrivacyResult<Gone> {
+        let mut all = Gone::default();
         if places.is_empty() {
-            return Ok(());
+            return Ok(all);
         }
         let (mut deletes, mut gone, mut stores) = (Vec::new(), Vec::new(), Vec::new());
         for (n, table) in places.keys().enumerate() {
@@ -271,7 +278,7 @@ impl<'a> Rows<'a> {
                 keys.join(", "),
             ));
             gone.push(format!("SELECT {n}::bigint, keys FROM d{n}"));
-            stores.push(ours);
+            stores.push((*table, ours));
         }
         let sql = format!("WITH {} {}", deletes.join(", "), gone.join(" UNION ALL "));
         let mut query = sqlx::query_as(AssertSqlSafe(sql));
@@ -279,15 +286,23 @@ impl<'a> Rows<'a> {
             query = query.bind(places);
         }
         let gone: Vec<(i64, Vec<Option<String>>)> = query.fetch_all(&mut *conn).await?;
-        let mut files = Vec::new();
-        for (table, keys) in gone {
-            let stores = &stores[usize::try_from(table).unwrap_or_default()];
+        for (n, keys) in gone {
+            let (table, stores) = &stores[usize::try_from(n).unwrap_or_default()];
+            *all.rows.entry((*table).to_owned()).or_default() += 1;
             for (store, key) in stores.iter().zip(keys) {
-                files.extend(key.map(|key| ((*store).to_owned(), key)));
+                all.files.extend(key.map(|key| ((*store).to_owned(), key)));
             }
         }
-        drop_files(conn, files).await
+        Ok(all)
     }
+}
+
+/// What a delete or a clearing did: how many rows of each table changed, and the files
+/// they named.
+#[derive(Default)]
+pub(crate) struct Gone {
+    pub rows: BTreeMap<String, i64>,
+    pub files: Vec<(String, String)>,
 }
 
 /// Which rows go. One goes if it is old or hangs on one that goes, and everything that

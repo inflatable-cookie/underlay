@@ -1,9 +1,7 @@
 # Contract: Privacy Requests, Retention and Audit
 
-Status: decided 2026-12-23. Steps 1 to 3 of the [build steps](#build-steps) are built: the
-tables, the register and its check, holds and their outside log, timed deletion, file removal,
-the door, requests and exports. Nothing deletes a person yet. Until a step lands, products keep
-running their own.
+Status: decided 2026-12-23. Steps 1 to 4 of the [build steps](#build-steps) are built. Only the
+clean-up of old proof is left. An app deletes nobody until it calls `allow_deletions`.
 Owner: repo maintainers
 Depends on: `021-database-migration-and-schema-workflow.md`,
 `023-release-and-compatibility-rollout.md`,
@@ -275,13 +273,15 @@ shared. Proof today says nothing about last year.
 - **Staff confirm a time only with recorded evidence** that this person alone held the address
   throughout, never for a shared mailbox, and before approval. `to` is not in the future.
 - An old ID follows the same rule, unless the app's own record ties it to this account.
-- **Every other row is left alone** by clearing, counting, exporting and a restore. The plan
+- **Every other row is left alone** by clearing, counting, exporting and a restore. Only a
+  message that still waits for the address [is cancelled and
+  cleared](061-message-delivery-and-consent.md#while-a-kind-is-held). The plan
   says how many each class has, so staff can look. It is never a leftover, so it cannot keep a
   deletion open. It goes at its class's time limit, or the class says why it has none, and the
   person is told. If no staff member looks at a request, all such rows wait for that limit.
 
-A class with such rows names the column that says when one was written. `known_as` is emptied,
-if there is a `person_id`, once no unfinished class needs it. Messages are marked with the
+A class with such rows names the column that says when one was written. `known_as` is kept until
+the deletion is done, because a new build may bring a class that needs it. Messages are marked with the
 erasure ID at the start and counted by it, never by address.
 
 ### Rows about two people
@@ -308,7 +308,7 @@ Table::new("acme.audit_log", LeadsTo::Person("actor_id"))
   them.
 - **Timed deletion does not change,** apart from those holds. A second way is not part of a
   rule, so adding one needs no new dry run.
-- **Step 4's deletion** will find the row through either, and never delete it. It will clear the
+- **A person's deletion** finds the row through either, and never deletes it. It clears the
   columns about the person being deleted, their ID, and any that do not say whom they are about.
   What is about the other person stays, with the row.
 
@@ -319,6 +319,8 @@ The check refuses a second way if:
 - the table has no first way of its own, or the two are the same column
 - a person's deletion would delete the row, because it is also the other person's
 - another table leads to a person through this one, because nobody could say to which
+
+The key or ID by which a row leads to its first person stays when only the second one goes.
 
 A table about one person needs no change.
 
@@ -363,13 +365,25 @@ It compares the register with the real database. In a product's tests it fails i
   belongs to a class, which refreshes it after clearing
 - a class lacks a rule, or a `Keep` has neither a time limit nor a reason for having none
 - `Blank` would fail: a column with neither null nor a default, or a unique rule that two
-  blanked rows would break. A class with its own code for that column passes
+  blanked rows would break. So does a default that differs each time, such as a random or a
+  current one, on a row that still names the person: nobody could tell a late value from a
+  cleared one. A call or cast that Postgres does not mark as immutable counts too, so write a
+  plain literal, or let the column be null. A class with its own code for that column passes
 - a personal column on a `Blank` row is neither cleared nor said to stay
 - a class that is cleared has a table that leads to nobody, a table in no class has a personal
   column or points at a class, or a type that is never exported is marked for export
 - an exported column holds JSON and is neither `Plain` nor `Json`, or a class that exports marked
   columns has no table that leads to a person
+- a table outside `auth` leads to a person through a sign-in method, because that row moves to
+  another table when the account closes
 - a [second way to a person](#rows-about-two-people) is wrong
+- a class blanks a column that says whose another class's columns on the row are, and does not
+  lead by it itself, or one person's deletion would leave the other's columns to nobody. Give the
+  class that second way
+- a row leads to a person by a key that empties when the row it points at goes: `MayLose`,
+  `SET NULL` or `SET DEFAULT`. It passes only if both always go together: they are in one class,
+  or this one is `WithRow` of that class, and it has no date of its own and is not `untimed`.
+  A row that is only ever blanked empties no key
 - JSON has a file's key inside, where the job that deletes files could not see it
 - a class with a period has a table with no date column that neither hangs on another of its
   rows nor is marked `untimed`. That mark is for rows with no age, such as work still to do,
@@ -378,13 +392,14 @@ It compares the register with the real database. In a product's tests it fails i
 - the order has a loop or names a class nobody has, or two parts claim one column or one
   table's rows
 - a foreign key from a class to another class, or to a table in none, breaks this table. A
-  target that is only ever blanked, such as `auth.users`, always passes:
+  target that is only ever blanked, such as `auth.users`, always passes. The order still counts
+  if rows [lead to a person through it](#delete):
 
 | Key on a row of class A, pointing at B | Rule |
 | --- | --- |
 | `ON DELETE CASCADE` | Refused, because A's held rows would go without asking |
 | `SET NULL`, `SET DEFAULT` | Refused unless the column is `MayLose`, because it edits a held row |
-| Any other, if B deletes rows | B lists A in its order. A deletes its rows or blanks the key, so it is not `Keep`. Both rows lead to one person, or B is `Blank`; otherwise one person's reply stops another's deletion for ever. If A can be held, so can B |
+| Any other, if B deletes rows | B lists A in its order. A deletes its rows or blanks the key, so it is not `Keep`. Both rows lead to one person, or B is `Blank`; otherwise one person's reply stops another's deletion for ever. If A can be held, so can B, and B's order reaches A only through classes whose rows go, or that A leads through |
 
 Within one class, a row may point at another person's, such as a reply to a post. The same
 table applies unless the row hangs on the one it points at, or the key says it is always the
@@ -404,7 +419,7 @@ same person's. It applies even then if the class deletes the target and keeps A'
   and `SET NULL` follow the table as usual.
 
 **A hold on A also covers B** for the same people, and whatever B depends on, unless B's row is
-only blanked. So a hold on sign-in methods or records does not hold the account. The plan and
+only blanked and A's rows do not need it to lead to their person. So a hold on sign-in methods or records does not hold the account. The plan and
 `place_hold` say what is covered.
 
 **At start-up, something unlisted never stops the app,** or a new column would keep the
@@ -426,7 +441,9 @@ People must look for these when they review a register:
 - a `CHECK` that a blanked row would break, or an update trigger that copies the old values.
   Underlay's tests clear a real row in each table it blanks; a product should do the same
 - whether the conditions on a shared table send each row to exactly one class
-- whether a second way's condition is right, and whom each column is about. A misspelt value
+- a key that stays and points at a column that is blanked. That deletion stops, with an alert
+- whether a second way's condition is right, reads no column that is blanked for the other
+  person, and whom each column is about. A misspelt value
   looks like one no row has yet, unless a `CHECK` lists the values
 - a link to a person with no foreign key, and who uses it
 - a delete that does not [ask first](#asking-before-a-delete)
@@ -504,7 +521,7 @@ database. After that it is refused with `privacy.not_asked`.
 - **It reports success only once the outside log has it.** Otherwise it returns
   `privacy.hold_not_logged`, the hold stands, and a job keeps trying.
 - It lists every class it covers: the class, and those whose rows must go before or with it.
-- From step 4 it also says if the class was already cleared, or if a provider call has begun and
+- It also says if the class was already cleared, or if a provider call has begun and
   it may be too late for that copy.
 - **`end_hold`** changes only the hold. A job then wakes the deletions waiting on it. No hold
   ends by itself.
@@ -579,7 +596,14 @@ A stale `If-Match` gets the product's usual 412.
   colleague who may fetch the file.
 - **Someone acting for them:** staff check both people and the authority.
 - The reply is a reference, which shows only state and dates and works after the account is
-  gone. A second open request gets `privacy.already_asked`.
+  gone. A second open request gets `privacy.already_asked`. One that a [rule](#whole-people) made
+  and that has not started is closed instead, as `replaced`.
+- An address is saved without spaces around it. One with a space inside is refused, and so is a
+  domain that is not ASCII: write it in its `xn--` form. An account that spells the domain the
+  other way still counts as using the address. A row that does is found too, in capitals, in
+  any other spelling of the same domain, or with spaces, invisible marks or a last full stop
+  around the address. In the name before the `@` only `A` to `Z` are folded, as in
+  [contract 061](061-message-delivery-and-consent.md): other letters may be another mailbox.
 - An address counts as theirs only if they proved it. Others that
   [`subject_addresses`](061-message-delivery-and-consent.md#whose-rows) finds are shown to
   staff, because one may be a typing mistake that belongs to a stranger. Counting as theirs
@@ -588,8 +612,7 @@ A stale `If-Match` gets the product's usual 412.
 
 ### Approve
 
-Only a deletion needs approval. Its steps are written once identity is checked. Staff can then
-see a plan: each class, how many rows, how many more name nobody but have their address, what
+Only a deletion needs approval. Staff first see a plan: each class, how many rows, how many more name nobody but have their address, what
 happens and why, any concern, and where else to [look](#free-text). Seeing it is audited. The
 product says who approves: nobody, or one person.
 
@@ -599,10 +622,14 @@ approve. There are two:
 - an open dispute or pending refund, because the deletion could clear evidence for the bank
 - a warning that could not be sent, or bounced, because the real person may not know
 
-A person's approval covers only concerns recorded at least a minute before it. If a newer one
+A person's approval covers only concerns recorded at least a minute before they read the plan. If a newer one
 appears before the start, or a class's deletion rule changes, the request goes back to
 `checked` for a new plan and approval. It keeps its warning and waiting time, so frequent
-releases cannot put a deletion off for ever.
+releases cannot put a deletion off for ever. Nor can the app approve what nobody has planned:
+`approve` needs the plan's `version` and `read_at`, and refuses with `privacy.look_again` if a rule changed since. A
+plan read under changed rules has a new `version`, so an older one never passes.
+
+If there is nobody to warn, the first approval only says so. A second one goes ahead without.
 
 #### Cooling-off
 
@@ -610,7 +637,8 @@ A deletion waits [7
 days](../questions.md#q-009--how-long-can-someone-change-their-mind-about-deletion) by default,
 and at least 3 when nobody approves. This is the defence against a stolen session.
 
-- Approval sends a warning with the reference, unless one went already. It goes to the
+- Approval sends a warning with the reference, unless one went already. Each ID the product
+  returns must be a message of contract 061, or it is refused with `privacy.not_told`. It goes to the
   account's address and any it replaced in the last 30 days, since a thief may have just
   changed it.
 - The wait counts from when the provider accepted every warning. If one fails, is skipped or
@@ -673,16 +701,18 @@ open checkouts at Stripe. Then it locks the account and request and checks it al
 | Checked | If not |
 | --- | --- |
 | Approved, cooling-off over, concerns covered, rules unchanged | Waits, or back to `checked` |
-| For `schedule`: the rule still holds, and no session was made or used since the request | Closes as `withdrawn`, reason `no_longer_due`. The hourly sweep tests this too |
+| For `schedule`: the rule still holds, and no session was made or used since the request | Closes as `withdrawn`, reason `no_longer_due`. Every look before the start tests this too |
 | The account, and every proved address, still belong to this person | Back to `checked`, with a new warning |
+| The account was not closed by something else. Only a deletion may close one | Waits until it is open again |
 | No other live account uses one of the addresses | `privacy.address_in_use`. Staff drop the address or refuse |
-| The register matches the database, every key and the log are there, no export is unfinished, and the parts are ready | Tries again, and alerts after a day |
+| The register matches the database, every key and the log are there, no export is unfinished, and the parts are ready | Tries again, and alerts after a day. The whole log is read just before `prepare`, in case a backup was restored since the last look |
 
 **The start** is one transaction, in this order:
 
 1. Close the account: status `deleted`, version raised, sessions and codes ended, methods moved
    to `removed_credential`.
-2. Mark the request `running`, with its `erasure_id`.
+2. Mark the request `running`, with its `erasure_id`, and write a step for each class. A kept
+   class is `done` at once.
 3. Call the app's [deleted-people hook](#imports). If it fails, so does the start.
 4. `start_erasure` for messages, so nothing sends.
 5. The product's `stop`: cancel grading, bookings, invitations and jobs waiting for this
@@ -690,11 +720,10 @@ open checkouts at Stripe. Then it locks the account and request and checks it al
 6. Save in each step's `outside_ids` the provider IDs and storage keys it will need.
 
 From here it cannot be undone, but no data has been deleted. The job then writes the start to
-the outside log, with those IDs, as part 1. **Clearing refuses to run without `logged_at`.** If
-a provider ID turns up later, say from a checkout that finished during the start, saving it
-empties `logged_at`, so nothing more is cleared or called until the log has it too, in the next
+the outside log, with those IDs, as part 1. **Clearing refuses to run without `logged_at`.** If a provider ID turns up later, say from a checkout that finished during the start,
+`save_outside_id` saves it and empties `logged_at`, so nothing more is cleared or called until the log has it too, in the next
 part. Its step goes back to `waiting` if it was `cleared` or `done`. A `done` request takes no
-more IDs.
+more IDs: `save_outside_id` answers `false`, and the caller deletes that copy itself.
 
 **Confirming a part** locks the request and saves `log_parts`. It sets `logged_at` only if the
 parts so far hold every saved ID; otherwise another part follows. If the next part is already
@@ -712,8 +741,16 @@ the request, take the hold lock, read the holds, clear, save the counts, mark th
 4. Sign-in records, methods, challenges, then the account, because everything before finds the
    person by it. None of the four waits for another that is held.
 
+**Rows that lead to a person only through a row that loses that person go before it,** whatever
+the order above says, even if that row is a payment and nobody listed the order. That includes a
+product's own column on a payment, or on any row where another class blanks the column that says
+whose it is, and every class that shares such a table. If more of them came
+late, they are cleared first. While anyone's hold keeps one of them, the row it goes through stays
+too, with whatever that row points at, and those classes are `held`.
+
 [Copies elsewhere](#copies-elsewhere) and files go at any time after the log. They use saved
-IDs, so a provider that is down holds up nothing else. A held class with rows for this person
+IDs, so a provider that is down holds up nothing else, and one ID it refuses keeps out no other.
+**A file that came after the start goes into the log, as a further part, before its row goes.** A held class with rows for this person
 is skipped, and the rest carry on, the account included. Only a hold on the account class keeps
 the address in use.
 
@@ -721,9 +758,9 @@ the address in use.
 cleared and counted again after another settling time. With none, the step is `done`. Leftovers
 three times running alert, because something is still writing.
 
-**Finish.** Once every step is `done` and no file waits for removal, every class in the current
-register is counted once more. One with rows left goes back to `waiting`, and one this request
-never had gets a step. If there are none, the person is cleared from this request, their other
+**Finish.** Once every step is `done`, the log is read again, because a request that is done takes no
+more IDs. With no file waiting for removal, every class in the current
+register is counted once more. One with rows left goes back to `waiting`, and one this request never had gets a step, as it does at the start of each run. A step whose class was renamed or split moves to the new names, and its proof stays. One whose class is now kept is `done`, and one that was kept and is now cleared starts again. It alerts with `was_kept`, and staff look by hand for copies elsewhere, and for rows that led to the person through one that is blank by now. If there are none, the person is cleared from this request, their other
 requests and their ended holds, and it is `done`.
 
 | Crash or failure | What happens |
@@ -735,7 +772,7 @@ requests and their ended holds, and it is `done`.
 
 **Shells.** A separate job calls
 [`remove_shell`](030-auth-and-session-systems.md#forgetting-and-exporting-an-account) once no
-open request names the person and no class has a row for them, kept ones included.
+open request names the person and no class has a row for them, or a kept column on the shell itself.
 
 ### Timed deletion
 
@@ -749,7 +786,7 @@ because of that is alerted.
 | | |
 | --- | --- |
 | Dry run first | A new or changed rule deletes nothing until a dry run of that exact rule is confirmed |
-| Too many | A run that would delete over 20 rows and over 10% of the class stops before deleting. Held and blocked rows do not count as deleted, and the class includes rows with no date. From step 4 the same goes for whole people. Confirming it, or the dry run, allows one run at that cutoff for at most that many rows |
+| Too many | A run that would delete over 20 rows and over 10% of the class stops before deleting. Held and blocked rows do not count as deleted, and the class includes rows with no date. The same goes for whole people. Confirming it, or the dry run, allows one run at that cutoff for at most that many rows |
 | Undated, or still pointed at | Not deleted. Counted as `undated` or `blocked`, and alerted. A row with no date column of its own, or in a `WithRow` class, goes with the row it hangs on, through any number of tables. If anything that points at an old row, or at one going along, is held or must stay, they all stay. Each row is locked before what points at it is looked for, and only a row that was looked at is deleted. It belongs to whoever it led to at that moment |
 | Held | Those rows are skipped. A part that can only delete for everyone at once pauses the whole class |
 | Order that matters | A class may bring its own code. Marks go before the answers they grade, and answers before the attempt |
@@ -760,8 +797,10 @@ because of that is alerted.
 #### Whole people
 
 "Delete members two years after they leave" makes an ordinary deletion request each, with
-`asked_by` set to `schedule`. The product's rule says who is due. Someone who signed in, or
-whose last request was withdrawn or `no_longer_due`, counts from that day if it is later.
+`asked_by` set to `schedule`. The product's rule is SQL that gives each `person_id` and `left_at`. No `left_at` in any row
+means that they have not left. Someone who signed in, or whose last request to be deleted was
+closed, counts from that day if it is later. A sign-in older than any session the app keeps
+cannot be seen, so such an app gives a later `left_at` itself.
 
 ## Imports
 
@@ -856,7 +895,10 @@ restore, however recent. **So does a part numbered above the request's `log_part
 exception is the very next part while `logged_at` is null: that is a write not yet
 [confirmed](#delete), and confirming it adds its IDs before anything is cleared.
 
-The schedule looks again before each class. Between two looks a restore goes unnoticed, so stop
+**A part missing before a request's last one,** which this database never had, alerts, and `restore` stops until it is
+back, because nobody can say what it named.
+
+The schedule looks again before each class, and a deletion before it starts. Between two looks a restore goes unnoticed, so stop
 every machine before you restore a backup.
 
 If the log cannot be listed, deletions wait and it alerts. A `seen_at` over 6 hours old may mean a
@@ -885,7 +927,9 @@ never open it or free a held row. Remove the file to open it again.
 7. **Messages:** run `recover_stops`, look at [what is
    lost](061-message-delivery-and-consent.md#what-is-lost), and release mail.
 
-**`restore`** is one command, safe to repeat after a crash. It:
+**`restore`** is one command, safe to repeat after a crash. It returns what this run put back,
+and which classes still wait. The audit row `restore_began` keeps what each run closed or sent
+back, even if it then crashes. It:
 
 1. reads the whole log, and stops if an entry cannot be opened or the register does not match
 2. adds back each missing hold, and lists them. One that ended since the backup is live until
@@ -896,7 +940,10 @@ never open it or free a held row. Remove the file to open it again.
    a new warning and wait. So one withdrawn since the backup is not simply carried out
 5. runs the start again for each entry the database has not started, with its first
    `erasure_id`, `started_at` and confirmed times, and without the checks it passed the first
-   time. It first closes that person's other open requests as `replaced`. The request and its
+   time. It first closes that person's other open requests as `replaced`. If one of them started
+   already, that one takes over the account and the logged IDs. The logged one then clears only what
+   an address or old ID that it alone knew leads to, or is closed if there is none. That holds
+   too if the other one has already finished. The request and its
    steps are made from the entry if the backup lacks them. Someone missing from the backup has
    no account to close, and the rest of the start still runs
 6. **adds the logged `outside_ids` to each step,** beside any the restored rows give, in that
@@ -944,37 +991,41 @@ its own only when order or a provider matters. An export needs only `Tables`.
 
 | `Part` | |
 | --- | --- |
-| `classes`, `joined` | Its classes, and columns it added to a row its owner deletes |
+| `classes` | Those it clears with its own code. The register clears the rest |
+| `addresses` | Other addresses on their rows, for staff to look at |
 | `concerns` | Why a person must approve, and when each reason was recorded |
 | `prepare` | Outside any transaction: cancel what could still charge. Deletes nothing |
+| `ready` | With the account locked, just before the start: refuse while something could still charge. Reads only |
 | `stop` | In the start: stop what is waiting to happen. Returns the IDs for providers and the storage keys. Someone with no rows is not an error |
 | `clear_outside` | Outside any transaction: delete a provider's copy |
-| `count` | Rows still to clear, rows kept by rule, and rows that name nobody and may be someone else's. Only the first are leftovers |
-| `clear` | One class for one person, on the open transaction |
-| `remove_old` | One batch older than a cutoff, without held rows, as a dry or real run. Built as the trait `RemoveOld` |
+| `clear` | One class for one person, on the open transaction. The register counts what is left |
+
+Sign-in is built in. `Messages` and `PaymentLinks`, each behind a feature, are the parts for
+contracts 061 and 062. The app's own part cancels at Stripe and deletes the customer there. A
+class whose old rows must go in an order brings its own `RemoveOld`. A call that hangs for a
+minute or panics counts as failed, and stops no other class.
 
 The product also supplies `TellReady` (queues the message that an export is ready, in the
 transaction that finishes it), `replaced_addresses` (those an account gave up since a given time),
-`warn` (queues the warning through contract 061 and returns the message IDs), `due` (who is due
-under a whole-people rule, or whether one person still is) and [`before_delete`](#imports),
-which does nothing by default.
+`warn` (queues the warning through contract 061 and returns the message IDs), its rules about
+[whole people](#whole-people) and [`before_delete`](#imports), which does nothing by default.
 
 `Privacy` offers:
 
 - in the caller's transaction: `ask`, `may_delete(conn, class, person)`, where no person means
-  a row that names nobody or rows of everyone, and `still_here(conn, person)`. `name_file` and
-  `drop_file` need no `Privacy`
+  a row that names nobody or rows of everyone, and `save_outside_id`. `still_here(conn,
+  person)`, `name_file` and `drop_file` need no `Privacy`
 - for the person: `request_status`, `withdraw`, `open_export`
 - for staff: `ask_for`, `open_requests`, `open_request`, which is audited because it shows who it
-  is about, `confirm_identity`, `plan`, `approve`, `refuse`, `open_export`, `place_hold`,
+  is about, `confirm_identity`, `plan`, `change_known_as`, `approve`, `refuse`, `open_export`, `place_hold`,
   `end_hold`, `confirm_run`
 - for operators: `run_schedule`, `restore`, `not_restored`, `open_without_log`
-- for the app: `register_jobs`, the two tasks that schedule them, `is_open` and the `door`
+- for the app: `allow_deletions`, once the parts have started, `register_jobs`, the two tasks that schedule them, `is_open` and the `door`
 
 Job handlers and staff list queries come with the crate. A command line and TypeScript types
 wait until an app needs them.
-Types that hold personal data cannot be printed or logged. A `testing` feature stops the
-process between any two steps.
+Types that hold personal data cannot be printed or logged. The tests stop the work between any two
+waits, so no build has a way to.
 
 ## Three Unlike Apps
 
@@ -1019,7 +1070,7 @@ person is told when. Adoption is proved on the local stack, with made-up people.
 | 1. Register (built) | The crate, all tables, `Class`, `Tables`, the draft command, the check | Its register, and the check in its tests | Nothing |
 | 2. Time and holds (built) | Outside log, holds, `may_delete`, schedule, file removal and its lock, the door, and `restore` for holds. 030's `removed_credential` | The log and its secret, the runbook, `may_delete` in every other delete, the file lock wherever a row names a file, then one class at a time | Each clean-up job as its class moves |
 | 3. Export (built) | Requests, identity checks, the file, and [rows about two people](#rows-about-two-people) | The request page, wording, action proof, and the 30-day expiry rule | Its export builder, file job and links |
-| 4. Deletion | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |
+| 4. Deletion (built) | Approval, warning, start, `still_here`, clearing, whole people, and `restore` for deletions. 030's close, forget and shell removal | `stop`, `prepare`, provider steps, and `still_here` in late writers. If it imports people, the hook, the list and the locks | Its deletion runner and list of tables |
 | 5. Clean up | Clean-up of old proof | A last comparison | Its old request tables |
 
 Each needs only the ones above it, except that 3 needs step 3 of contract 030, and 4 needs step

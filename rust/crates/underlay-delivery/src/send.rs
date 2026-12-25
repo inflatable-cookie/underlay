@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection};
+use underlay_db::DeleteGuard;
 use underlay_email::{
     DeliveryOutcome, EmailAddress, EmailContent, MessageKind, MessageLookup, OutcomeReason,
     OutgoingEmail, UnsubscribeUrl, PROVIDER_CALL_TIME,
@@ -116,9 +117,10 @@ impl Stored {
     async fn unless_erased(
         self,
         conn: &mut PgConnection,
+        guard: Option<&dyn DeleteGuard>,
         keys: &LiveKeys<'_>,
     ) -> DeliveryResult<Self> {
-        if self.person_id.is_some() || !join_erased(conn, keys, &[self.id]).await? {
+        if self.person_id.is_some() || !join_erased(conn, guard, keys, &[self.id]).await? {
             return Ok(self);
         }
         Ok(Self::read(conn, self.id).await?.unwrap_or(self))
@@ -367,7 +369,9 @@ impl Delivery {
         if !message.is_waiting() || open {
             return Ok(Looked::Done(None));
         }
-        let message = message.unless_erased(conn, &keys).await?;
+        let message = message
+            .unless_erased(conn, self.settings.delete_guard.as_deref(), &keys)
+            .await?;
 
         let purposes = StoredPurposes::read(conn).await?;
         let kind = message_kind(&message.kind);
@@ -773,7 +777,9 @@ impl Delivery {
             let message = if matches!(outcome, DeliveryOutcome::Accepted { .. }) {
                 message
             } else {
-                message.unless_erased(conn, &keys).await?
+                message
+                    .unless_erased(conn, self.settings.delete_guard.as_deref(), &keys)
+                    .await?
             };
             self.follow(conn, &message, outcome, next).await?;
         } else if ["unknown", "queued", "sending"].contains(&message.status.as_str())
@@ -921,7 +927,9 @@ impl Delivery {
         if open || !waits || !over || held {
             return Ok(Looked::Done(()));
         }
-        let message = message.unless_erased(conn, &keys).await?;
+        let message = message
+            .unless_erased(conn, self.settings.delete_guard.as_deref(), &keys)
+            .await?;
         let erased = message.erasure_id.is_some();
         let status = if doubt {
             MessageStatus::Unknown

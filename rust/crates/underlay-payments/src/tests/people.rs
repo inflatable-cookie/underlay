@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
 use underlay_db::{DeleteGuard, DeleteRefused};
 use uuid::Uuid;
@@ -328,5 +329,112 @@ async fn a_hold_keeps_who_paid() {
             .await
             .unwrap();
     assert_eq!(named, [ann]);
+    shop.close().await;
+}
+
+/// What contract 063 looks at before it deletes someone.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn what_a_deletion_should_wait_for() {
+    let shop = Shop::open().await;
+    let (person, other) = (shop.new_person().await, shop.new_person().await);
+    for (person, order, checkout, payment) in [
+        (person, "o1", "cs_1", "pi_1"),
+        (other, "o2", "cs_2", "pi_2"),
+    ] {
+        let mut new = expected(order, 5000);
+        new.person = Some(person);
+        let id = shop.try_expect(new).await.unwrap();
+        shop.payments.may_ask(id).await.unwrap();
+        shop.stripe.put(session(checkout, Some(&id.to_string())));
+        shop.pay(id, checkout, payment).await;
+    }
+    let look = async |person| {
+        let mut conn = shop.pool().acquire().await.unwrap();
+        let found = shop.payments.before_forgetting(&mut conn, person).await;
+        let found = found.unwrap();
+        let waits = (found.open_dispute.is_some(), found.pending_refund.is_some());
+        (found.can_still_charge, waits)
+    };
+    assert_eq!(look(person).await, (false, (false, false)));
+    shop.happen("refund.created", refund("re_1", "pi_1", 5, "pending"))
+        .await;
+    shop.run_jobs().await;
+    assert_eq!(look(person).await, (false, (false, true)));
+    let dispute = super::objects::dispute("dp_1", "pi_1", 1, "needs_response");
+    shop.happen("charge.dispute.created", dispute).await;
+    shop.run_jobs().await;
+    assert_eq!(look(person).await, (false, (true, true)));
+    assert_eq!(look(other).await, (false, (false, false)));
+    shop.sql("UPDATE payment.refund SET status = 'succeeded'")
+        .await;
+    shop.sql("UPDATE payment.dispute SET status = 'won'").await;
+    assert_eq!(look(person).await, (false, (false, false)));
+
+    #[cfg(feature = "subscriptions")]
+    for (status, charges) in [("active", true), ("canceled", false)] {
+        sqlx::query(
+            "INSERT INTO payment.subscription (id, account_id, source, status, person_id,
+                 provider_subscription_id)
+             SELECT gen_random_uuid(), id, 'found', $2, $1, $2 FROM payment.account",
+        )
+        .bind(if charges { other } else { person })
+        .bind(status)
+        .execute(shop.pool())
+        .await
+        .unwrap();
+        let who = if charges { other } else { person };
+        assert_eq!(look(who).await.0, charges, "{status}");
+    }
+    shop.close().await;
+}
+
+/// Whoever approves a deletion sees a concern only once, so its time is when it last changed
+/// or became theirs, and not when it was last read.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_dispute_is_as_new_as_its_last_change_or_its_person() {
+    let shop = Shop::open().await;
+    let person = shop.new_person().await;
+    let id = shop.try_expect(expected("o1", 5000)).await.unwrap();
+    shop.payments.may_ask(id).await.unwrap();
+    shop.stripe.put(session("cs_1", Some(&id.to_string())));
+    shop.pay(id, "cs_1", "pi_1").await;
+    let status = async |status: &str| {
+        let dispute = super::objects::dispute("dp_1", "pi_1", 1, status);
+        shop.happen("charge.dispute.updated", dispute).await;
+        shop.run_jobs().await;
+    };
+    let since = async || {
+        let mut conn = shop.pool().acquire().await.unwrap();
+        let found = shop.payments.before_forgetting(&mut conn, person).await;
+        found.unwrap().open_dispute
+    };
+    let age = async || {
+        shop.sql("UPDATE payment.dispute SET updated_at = now() - interval '20 days'")
+            .await;
+    };
+    let is_new =
+        |since: Option<DateTime<Utc>>| since.unwrap() > Utc::now() - chrono::Duration::days(1);
+    status("needs_response").await;
+    age().await;
+    assert_eq!(since().await, None);
+    // It becomes theirs.
+    let mut conn = shop.pool().acquire().await.unwrap();
+    let mut row = crate::rows::find(&mut conn, id).await.unwrap();
+    row.view.person = Some(person);
+    crate::rows::save(&mut conn, &row).await.unwrap();
+    drop(conn);
+    assert!(is_new(since().await));
+    // Read again, with nothing new.
+    age().await;
+    status("needs_response").await;
+    assert!(!is_new(since().await));
+    // Closed, then open again.
+    status("warning_closed").await;
+    assert_eq!(since().await, None);
+    age().await;
+    status("needs_response").await;
+    assert!(is_new(since().await));
     shop.close().await;
 }

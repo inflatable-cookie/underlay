@@ -38,11 +38,21 @@ const COLUMNS: &str = from_tables!(
                 THEN 'always_new'
             WHEN d.oid IS NOT NULL OR y.typdefault IS NOT NULL THEN 'fixed'
             ELSE 'none'
-        END AS default_kind
+        END AS default_kind,
+        coalesce(pg_get_expr(d.adbin, d.adrelid), y.typdefault) AS default_sql,
+        a.attidentity <> '' OR coalesce(
+            -- The time, who asks, and a text that is read, such as 'now'.
+            tree.default_tree ~ '(SQLVALUEFUNCTION|COERCEVIAIO|NEXTVALUEEXPR)'
+            OR EXISTS (
+                SELECT FROM regexp_matches(tree.default_tree, 'funcid ([0-9]+)', 'g') AS f (id)
+                JOIN pg_catalog.pg_proc p ON p.oid = f.id[1]::oid
+                WHERE p.provolatile <> 'i'), FALSE) AS default_changes
     FROM named t
     JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid
     JOIN pg_catalog.pg_type y ON y.oid = a.atttypid
     LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    CROSS JOIN LATERAL (
+        SELECT coalesce(d.adbin, y.typdefaultbin)::text AS default_tree) AS tree
     WHERE t.oid = t.root AND t.relkind <> 'm' AND a.attnum > 0 AND NOT a.attisdropped
     ORDER BY t.name, a.attnum"
 );
@@ -118,6 +128,10 @@ pub(crate) struct FoundColumn {
     pub nullable: bool,
     pub type_name: String,
     pub default_kind: String,
+    /// As Postgres would write it.
+    pub default_sql: Option<String>,
+    /// It may be another value the next time.
+    pub default_changes: bool,
 }
 
 #[derive(Debug, FromRow)]
@@ -173,6 +187,12 @@ impl Catalog {
 
     pub fn has_column(&self, table: &str, column: &str) -> bool {
         self.type_of(table, column).is_some()
+    }
+
+    pub fn column(&self, table: &str, column: &str) -> Option<&FoundColumn> {
+        self.columns
+            .iter()
+            .find(|found| found.table_name == table && found.name == column)
     }
 
     pub fn type_of<'a>(&'a self, table: &'a str, column: &str) -> Option<&'a str> {

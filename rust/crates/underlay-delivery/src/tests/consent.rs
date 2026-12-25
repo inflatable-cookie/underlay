@@ -571,7 +571,7 @@ async fn a_record_kept_as_evidence_names_nobody_answers_nothing_and_goes_on_its_
     let check = bench.check(None, INBOX, "newsletter").await;
     assert_eq!(check, StopCheck::NoConsent);
 
-    let rules = crate::retention::retention_rules(30);
+    let rules = super::retention::rules();
     let rule = &rules["delivery.consent"];
     for (at, held, gone) in [
         (until - TimeDelta::seconds(1), vec![], 0),

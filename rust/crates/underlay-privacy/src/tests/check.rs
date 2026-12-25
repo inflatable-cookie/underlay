@@ -21,7 +21,12 @@ impl Bench {
         let sql = format!("DROP SCHEMA IF EXISTS acme CASCADE; CREATE SCHEMA acme; {sql}");
         run(self.0.pool(), &sql).await;
         let mut conn = self.0.pool().acquire().await.unwrap();
-        let found = findings(&mut conn, register).await;
+        // A test may have changed it since the last check.
+        let register = Register {
+            led_through: Default::default(),
+            ..register.clone()
+        };
+        let found = findings(&mut conn, &register).await;
         let found: Vec<_> = found.iter().map(|(at, p)| (at.as_str(), *p)).collect();
         assert_eq!(found, expected, "{sql}");
     }
@@ -234,9 +239,13 @@ async fn a_personal_column_nobody_blanked_is_named() {
 
 /// `acme.a` as a blanked class whose `value` column is marked as `value` says.
 fn blanked(value: crate::Column) -> Register {
+    blanked_with(Kind::Person.stays(), value)
+}
+
+fn blanked_with(person: crate::Column, value: crate::Column) -> Register {
     let table = Table::new("acme.a", LeadsTo::Person("person_id"))
         .columns("id centre", Kind::Plain)
-        .columns("person_id", Kind::Person.stays())
+        .columns("person_id", person)
         .columns("value", value);
     let mut class = decided("a", table);
     class.on_delete = OnDelete::Blank;
@@ -259,6 +268,13 @@ async fn a_column_that_cannot_be_blanked_is_named() {
         "TEXT NOT NULL",
         "acme.needed",
         "TEXT GENERATED ALWAYS AS (centre || 'x') STORED",
+        // Nobody could tell a late value from a cleared one.
+        "UUID NOT NULL DEFAULT gen_random_uuid()",
+        "TEXT NOT NULL DEFAULT md5(random()::text)",
+        "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "BIGINT GENERATED ALWAYS AS IDENTITY",
+        "TIMESTAMPTZ NOT NULL DEFAULT 'now'::text::timestamptz",
+        "TEXT NOT NULL DEFAULT SESSION_USER",
     ] {
         let sql = sql(value);
         bench.expect(&sql, &blanked(mark.clone()), &no_value).await;
@@ -268,15 +284,43 @@ async fn a_column_that_cannot_be_blanked_is_named() {
     for value in [
         "TEXT",
         "TEXT NOT NULL DEFAULT ''",
-        "BIGINT GENERATED ALWAYS AS IDENTITY",
+        "TEXT NOT NULL DEFAULT '(none)'",
+        "VARCHAR(20) NOT NULL DEFAULT ''::varchar(20)",
+        "TIMESTAMPTZ NOT NULL DEFAULT to_timestamp(0)",
+        "TEXT NOT NULL DEFAULT lower('X' || 'now()')",
     ] {
         bench.expect(&sql(value), &blanked(mark.clone()), &[]).await;
     }
     // Blanked JSON keeps an object, so it needs neither.
     let json = crate::Column::from(Kind::Json(vec![("size", Kind::Plain)])).blanked();
-    bench
-        .expect(&sql("JSONB NOT NULL"), &blanked(json), &[])
-        .await;
+    let json = blanked(json);
+    bench.expect(&sql("JSONB NOT NULL"), &json, &[]).await;
+    let new = "JSONB NOT NULL DEFAULT jsonb_build_object('at', now())";
+    bench.expect(&sql(new), &json, &no_value).await;
+
+    // The row still leads to the second person.
+    let with_second = |about: fn(crate::Column) -> crate::Column| {
+        let table = Table::new("acme.a", LeadsTo::Person("person_id"))
+            .also("second_id", "TRUE")
+            .columns("id centre", Kind::Plain)
+            .columns("person_id", Kind::Person.blanked())
+            .columns("second_id", Kind::Person.stays())
+            .columns("value", about(Kind::Personal.blanked()));
+        let mut class = decided("a", table);
+        class.on_delete = OnDelete::Blank;
+        register(vec![class])
+    };
+    let sql = sql("TEXT NOT NULL DEFAULT md5(random()::text)")
+        + "ALTER TABLE acme.a ADD COLUMN second_id UUID;";
+    let theirs = with_second(crate::Column::about_second);
+    bench.expect(&sql, &theirs, &no_value).await;
+    // The first person's own ID may be new each time too: it ends what leads to them.
+    let firsts = with_second(crate::Column::about_first);
+    let sql = sql.replace(
+        "person_id UUID",
+        "person_id UUID NOT NULL DEFAULT gen_random_uuid()",
+    );
+    bench.expect(&sql, &firsts, &[]).await;
     bench.done().await;
 }
 
@@ -313,11 +357,17 @@ async fn a_unique_rule_two_blanked_rows_would_break_is_named() {
         ("TEXT", "(value)"),
         ("TEXT", "(centre, value)"),
         (empty, "(id, value)"),
-        ("UUID NOT NULL DEFAULT gen_random_uuid()", "(value)"),
         (empty, "(centre)"),
     ] {
         bench.expect(&sql(value, &unique(on)), &register, &[]).await;
     }
+    // Always new, so no two are alike. A row that names nobody any more may have it.
+    let new = "UUID NOT NULL DEFAULT gen_random_uuid()";
+    let mark = Kind::Personal.blanked();
+    let nameless = blanked_with(Kind::Person.blanked(), mark);
+    bench
+        .expect(&sql(new, &unique("(value)")), &nameless, &[])
+        .await;
     bench.done().await;
 }
 
@@ -475,6 +525,13 @@ async fn two_owners_of_a_table_column_or_name_are_named() {
         ("acme", vec![ours(mark.clone())]),
     ]);
     bench.expect(sql, &own, &[]).await;
+    // Whose our column is goes with the owner's person, who may be another.
+    let mut other_way = own.clone();
+    other_way.parts[0].classes[0].tables[0].leads_to = LeadsTo::Person("id");
+    other_way.parts[1].classes[0].tables[0].leads_to = LeadsTo::Person("person_id");
+    bench
+        .expect(sql, &other_way, &[("acme.a.person_id", TakesAnothersWay)])
+        .await;
     let wrong_place = [("acme.a", WrongPlace)];
     let joined = with_joined(vec![kept.clone()], theme());
     let mut expected = wrong_place.to_vec();
@@ -586,6 +643,48 @@ async fn a_key_that_deletes_or_edits_a_row_is_refused() {
     bench
         .expect(&cascade, &key(|a, _| hangs(a)), &deletes)
         .await;
+    // Once the key is empty, nobody could say whose the row is.
+    let lost = key(|a, _| {
+        hangs(a);
+        a.tables[0].columns[2] = Kind::MayLose.named("b_id");
+    });
+    let nobodys = [("acme.a.b_id", LeadsToNobody)];
+    bench.expect(&set_null, &lost, &nobodys).await;
+    // The same inside one class, unless the row has no date of its own and goes along.
+    let inside = |date: Option<&'static str>| {
+        let mut all = key(|a, b| {
+            hangs(a);
+            b.after.clear();
+            b.limit = Limit::After(Period::Days(30));
+            b.tables[0].counts_from = Some("id");
+        });
+        let mut memo = all.parts[0].classes.remove(0).tables.remove(0);
+        memo.counts_from = date;
+        all.parts[0].classes[0].tables.push(memo);
+        all
+    };
+    bench.expect(&set_null, &inside(Some("id")), &nobodys).await;
+    bench.expect(&set_null, &inside(None), &[]).await;
+    // Another class's columns on that row go with the row.
+    let mut shared = inside(None);
+    only_blanked(&mut shared.parts[0].classes[0]);
+    shared.parts[0].classes[0].tables[1].columns[1].on_blank = Some(crate::OnBlank::Cleared);
+    let row = shared.parts[0].classes[0].tables[1].leads_to;
+    let note = Table::new("acme.a", row).columns("note", Kind::Personal);
+    let mut note = decided("note", note.columns_only());
+    note.limit = Limit::WithRow("b");
+    note.on_delete = OnDelete::Blank;
+    note.tables[0].columns[0].on_blank = Some(crate::OnBlank::Cleared);
+    shared.parts[0].classes[0].after = vec!["note"];
+    shared.parts[0].classes.push(note);
+    let noted = format!("{set_null} ALTER TABLE acme.a ADD note TEXT");
+    bench.expect(&noted, &shared, &[]).await;
+    // What is only ever blanked empties no key.
+    let blanked = key(|a, b| {
+        hangs(a);
+        only_blanked(b);
+    });
+    bench.expect(&set_null, &blanked, &[]).await;
     // One that is only ever blanked never triggers it.
     let account = key(|_, b| only_blanked(b));
     bench.expect(&cascade, &account, &[]).await;
@@ -703,6 +802,16 @@ async fn a_key_that_would_block_a_deletion_is_refused() {
     through.parts[0].classes.push(c);
     let sql = format!("{sql} CREATE TABLE acme.c (id UUID, person_id UUID);");
     bench.expect(&sql, &through, &[]).await;
+    // Its rows stay, so a hold on `a` stops there and would not keep what `a` points at.
+    for class in &mut through.parts[0].classes {
+        class.hold = CanHold::Yes;
+        if class.name == "c" {
+            only_blanked(class);
+        }
+    }
+    bench
+        .expect(&sql, &through, &[(at, KeyHoldNotShared)])
+        .await;
     bench.done().await;
 }
 

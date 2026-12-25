@@ -184,7 +184,7 @@ struct Entries {
 
 /// Where a group's messages have got to. Each message has one status, so these add up.
 ///
-/// The counts include the messages that [clean-up](crate::SendSettings::privacy_retention)
+/// The counts include the messages that [clean-up](crate::SendSettings::history_days)
 /// has deleted, so the answer is the same before and after. They name nobody, so they
 /// outlive the people they count: erasing someone changes no count.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,7 +462,7 @@ impl Delivery {
         .bind(group)
         .fetch_all(&mut *conn)
         .await?;
-        join_erased(conn, &keys, &waiting).await?;
+        join_erased(conn, self.settings.delete_guard.as_deref(), &keys, &waiting).await?;
         let cancelled: Vec<Cancelled> = sqlx::query_as(
             "WITH waiting AS (
                  SELECT m.id, EXISTS (
@@ -573,7 +573,7 @@ impl Delivery {
     /// `after` for the next. Read it once nothing is `Listed`, `Queued` or `Sending`, or
     /// some may be added behind you.
     ///
-    /// It lists people, so it returns fewer once [clean-up](crate::SendSettings::privacy_retention)
+    /// It lists people, so it returns fewer once [clean-up](crate::SendSettings::history_days)
     /// has deleted old messages, and nobody after an erasure. The counts in
     /// [`group_counts`](Self::group_counts) keep the totals; this list does not.
     pub async fn group_left_out(
@@ -709,7 +709,7 @@ impl Delivery {
         if own.is_none() {
             return Ok(());
         }
-        join_erased(&mut tx, &keys, &[id]).await?;
+        join_erased(&mut tx, self.settings.delete_guard.as_deref(), &keys, &[id]).await?;
         if let Some(entry) = Stored::read(&mut tx, id).await? {
             self.end(&mut tx, &entry, status, reason).await?;
         }

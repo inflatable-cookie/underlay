@@ -44,7 +44,6 @@ mod queue;
 mod recover;
 mod rehash;
 mod restore;
-mod retention;
 mod schema;
 mod send;
 mod stops;
@@ -71,6 +70,7 @@ pub use keys::{check_keys, HashKey, HashKeys, KeyCheckError, KeyError, KeyProble
 pub use lift::{OptionalMail, StopLift};
 pub use limits::{QuietHours, Throttle};
 pub use links::{UnsubscribeLink, UnsubscribeSettings, UnsubscribeSettingsError, Unsubscribed};
+pub use locks::lock_keys_shared;
 pub use product::{Check, DeliveryAlert, DeliveryProduct, MessageChange, MessageRef, Template};
 pub use purposes::{Purpose, PurposeList, PurposeListError, PurposeShape};
 pub use queue::{Queued, ServiceMessage};
@@ -81,6 +81,7 @@ pub use schema::{
     DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
 };
 pub use stops::{AddressProof, HeldStop, ReleaseReason, Released, Stop, StopCheck, StopOwner};
+pub use totals::{keep_totals, GoneMessage};
 pub use underlay_db::RestoreNumber;
 pub use underlay_email::{EventKind, MessageKind};
 pub use underlay_jobs::ShutdownReceiver;
