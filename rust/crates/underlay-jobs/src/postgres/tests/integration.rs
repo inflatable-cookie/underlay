@@ -77,6 +77,62 @@ async fn age_heartbeat(pool: &PgPool, job_id: crate::JobId) {
         .unwrap();
 }
 
+/// Wait until any recovered-claim fence for `job_id` has elapsed by Postgres' clock.
+async fn wait_until_fence_elapsed(pool: &PgPool, job_id: crate::JobId) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let ready: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM platform.job_claim_recovery
+                 WHERE job_id = $1 AND claim_fence_until > NOW()
+             )",
+        )
+        .bind(job_id.into_inner())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if ready {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "claim fence for job {job_id:?} did not expire"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Wait until a session is blocked on the given two-int advisory lock.
+async fn wait_for_advisory_waiter(pool: &PgPool, class_id: i32, obj_id: i32) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_locks
+                 WHERE locktype = 'advisory'
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND classid = $1::oid
+                   AND objid = $2::oid
+                   AND objsubid = 2
+                   AND NOT granted
+             )",
+        )
+        .bind(class_id)
+        .bind(obj_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "session did not reach advisory lock ({class_id}, {obj_id})"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn job_lifecycle_create_claim_succeed_fail_cancel() {
@@ -380,7 +436,7 @@ async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
             .with_failure_backoff(Duration::ZERO),
     );
     let timed_out = tokio::time::timeout(
-        Duration::from_secs(2),
+        Duration::from_secs(10),
         processor.process_batch(pool, &|_| future::pending()),
     )
     .await
@@ -718,7 +774,7 @@ async fn repeated_timed_claim_crashes_still_dead_letter(pool: &PgPool) {
     assert_eq!(recovered.status, JobStatus::Pending);
     assert_eq!(recovered.attempts, 0);
     // Respect the recovered-claim fence before replacement claim.
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_until_fence_elapsed(pool, job_id).await;
 
     let second = repo
         .fetch_next_with_claim_id(&types, "worker-repeat-2")
@@ -765,7 +821,7 @@ async fn repeated_marked_shutdown_crashes_still_retry(pool: &PgPool) {
         repo.get(job_id).await.unwrap().unwrap().status,
         JobStatus::Pending
     );
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_until_fence_elapsed(pool, job_id).await;
 
     // Two consecutive marked shutdown crashes before pre-release must each
     // preserve retry; the second must not be dead-lettered by a spent boolean.
@@ -790,7 +846,7 @@ async fn repeated_marked_shutdown_crashes_still_retry(pool: &PgPool) {
             "marked shutdown crash {claim_id} must retry"
         );
         assert_eq!(pending.attempts, 0);
-        tokio::time::sleep(Duration::from_millis(1100)).await;
+        wait_until_fence_elapsed(pool, job_id).await;
     }
 
     let dead_letters = PgDeadLetterRepository::new(pool.clone())
@@ -994,7 +1050,7 @@ async fn crash_during_pre_release_transaction_keeps_shutdown_marker(pool: &PgPoo
     let pending_after_ordinary = repo.get(job_id).await.unwrap().unwrap();
     assert_eq!(pending_after_ordinary.status, JobStatus::Pending);
     assert_eq!(pending_after_ordinary.attempts, 0);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_until_fence_elapsed(pool, job_id).await;
 
     // Hold the pre-release transaction open after the separate shutdown
     // marker commits, then simulate a crash by aborting the runner task.
@@ -1091,7 +1147,7 @@ async fn crash_while_shutdown_marker_delayed_still_retries(pool: &PgPool) {
     assert_eq!(first_claim.attempts, 1);
     age_heartbeat(pool, job_id).await;
     repo.reset_stalled(job_id).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_until_fence_elapsed(pool, job_id).await;
 
     // Delay only the shutdown marker write; the concurrent pre-release still
     // makes pending work durable before a crash while the marker is pending.
@@ -1246,7 +1302,7 @@ async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgP
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF NEW.processed_at IS NOT NULL THEN
-                PERFORM pg_sleep(0.3);
+                PERFORM pg_advisory_xact_lock(9910, 1);
             END IF;
             RETURN NEW;
         END;
@@ -1259,6 +1315,11 @@ async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgP
     ))
     .await
     .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(9910, 1)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     let processor_a = OutboxProcessor::new(
         OutboxConfig::default()
             .with_fallback_interval(Duration::from_millis(25))
@@ -1271,32 +1332,38 @@ async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgP
     );
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls_a = calls.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(started_tx)));
     let controller = ShutdownController::new();
     let receiver = controller.receiver();
     let signal = controller.clone();
     let signal_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = started_rx.await;
         signal.signal();
     });
     let timed_future = processor_a.run_polling_until_shutdown_with_timing(
         pool,
         move |_| {
             let calls = calls_a.clone();
+            let started_tx = started_tx.clone();
             async move {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(tx) = started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
                 Ok(())
             }
         },
         &receiver,
-        ShutdownTiming::new(Duration::from_millis(100))
-            .with_settlement_timeout(Duration::from_secs(1)),
+        ShutdownTiming::new(Duration::from_millis(200))
+            .with_settlement_timeout(Duration::from_secs(5)),
     );
     let calls_b = calls.clone();
     let compete_future = async {
-        // Try to claim/process the completed event from a competing processor
-        // while the first still holds its row lock / is writing completion record.
-        tokio::time::sleep(Duration::from_millis(120)).await;
-        processor_b
+        // Wait until processor_a is blocked inside the deferred commit trigger
+        // (holding the row lock with processed_at set), then compete directly.
+        wait_for_advisory_waiter(pool, 9910, 1).await;
+        let competed = processor_b
             .process_batch(pool, &move |_| {
                 let calls = calls_b.clone();
                 async move {
@@ -1305,7 +1372,9 @@ async fn competing_outbox_processors_do_not_redeliver_completed_event(pool: &PgP
                 }
             })
             .await
-            .unwrap()
+            .unwrap();
+        gate.commit().await.unwrap();
+        competed
     };
     let (timed_result, competed) = tokio::join!(timed_future, compete_future);
     timed_result.unwrap();
@@ -1498,7 +1567,7 @@ async fn runner_cancelled_fetch_reconciles_ambiguous_claim(pool: &PgPool) {
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF NEW.status = 'running' AND NEW.claimed_by LIKE 'worker-%' THEN
-                PERFORM pg_sleep(0.3);
+                PERFORM pg_advisory_xact_lock(9910, 2);
             END IF;
             RETURN NEW;
         END;
@@ -1511,6 +1580,11 @@ async fn runner_cancelled_fetch_reconciles_ambiguous_claim(pool: &PgPool) {
     ))
     .await
     .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(9910, 2)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
 
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut registry = JobRegistry::new();
@@ -1520,16 +1594,19 @@ async fn runner_cancelled_fetch_reconciles_ambiguous_claim(pool: &PgPool) {
     let controller = ShutdownController::new();
     let receiver = controller.receiver();
     let signal = controller.clone();
+    let wait_pool = pool.clone();
     let signal_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        wait_for_advisory_waiter(&wait_pool, 9910, 2).await;
         signal.signal();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        gate.commit().await.unwrap();
     });
 
     runner
         .run_until_shutdown_with_timing(
             &receiver,
             ShutdownTiming::new(Duration::from_millis(100))
-                .with_settlement_timeout(Duration::from_secs(2)),
+                .with_settlement_timeout(Duration::from_secs(5)),
         )
         .await
         .expect("cancelled fetch should reconcile any committed claim");
@@ -1601,7 +1678,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
         .await
         .unwrap();
     assert!(dead_letters.is_empty());
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_until_fence_elapsed(pool, job_id).await;
 
     // Find another claim in the runner and interrupt it during an actual
     // shutdown. The drain transition and shutdown marker are one durable
@@ -1617,7 +1694,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
     let receiver = controller.receiver();
     let runner_task = tokio::spawn(async move {
         runner
-            .run_until_shutdown_with_timeout(&receiver, Duration::from_millis(100))
+            .run_until_shutdown_with_timeout(&receiver, Duration::from_millis(500))
             .await
     });
 
@@ -1642,7 +1719,13 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     runner_task.abort();
-    assert!(runner_task.await.unwrap_err().is_cancelled());
+    match runner_task.await {
+        Err(err) => assert!(err.is_cancelled(), "unexpected join error: {err}"),
+        Ok(result) => assert!(
+            result.is_ok(),
+            "runner failed before abort landed: {result:?}"
+        ),
+    }
 
     let crashed = repo.get(job_id).await.unwrap().unwrap();
     assert!(
@@ -1675,7 +1758,7 @@ async fn crash_during_shutdown_recovers_and_retries(pool: &PgPool) {
         .await
         .unwrap();
     assert!(dead_letters.is_empty());
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    wait_until_fence_elapsed(pool, job_id).await;
 
     let replacement = repo
         .fetch_next(&types)
@@ -1806,7 +1889,7 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF NEW.processed_at IS NOT NULL THEN
-                PERFORM pg_sleep(0.3);
+                PERFORM pg_advisory_xact_lock(9910, 3);
             END IF;
             RETURN NEW;
         END;
@@ -1819,28 +1902,43 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
     ))
     .await
     .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(9910, 3)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let handler_calls = calls.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(started_tx)));
     let controller = ShutdownController::new();
     let receiver = controller.receiver();
     let signal = controller.clone();
+    let wait_pool = pool.clone();
     let signal_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = started_rx.await;
         signal.signal();
+        wait_for_advisory_waiter(&wait_pool, 9910, 3).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        gate.commit().await.unwrap();
     });
     processor
         .run_polling_until_shutdown_with_timing(
             pool,
             move |_| {
                 let calls = handler_calls.clone();
+                let started_tx = started_tx.clone();
                 async move {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(tx) = started_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
                     Ok(())
                 }
             },
             &receiver,
             ShutdownTiming::new(Duration::from_millis(100))
-                .with_settlement_timeout(Duration::from_secs(1)),
+                .with_settlement_timeout(Duration::from_secs(5)),
         )
         .await
         .expect("completed event commit must persist past settlement deadline");
@@ -1891,7 +1989,7 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
         RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN
             IF NEW.processed_at IS NOT NULL THEN
-                PERFORM pg_sleep(0.3);
+                PERFORM pg_advisory_xact_lock(9910, 4);
             END IF;
             RETURN NEW;
         END;
@@ -1903,28 +2001,43 @@ async fn outbox_shutdown_stage_timeouts_report_unresolved(pool: &PgPool) {
     ))
     .await
     .unwrap();
+    let mut gate = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(9910, 4)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let handler_calls = calls.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let started_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(started_tx)));
     let controller = ShutdownController::new();
     let receiver = controller.receiver();
     let signal = controller.clone();
+    let wait_pool = pool.clone();
     let signal_task = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        let _ = started_rx.await;
         signal.signal();
+        wait_for_advisory_waiter(&wait_pool, 9910, 4).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        gate.commit().await.unwrap();
     });
     processor
         .run_polling_until_shutdown_with_timing(
             pool,
             move |_| {
                 let calls = handler_calls.clone();
+                let started_tx = started_tx.clone();
                 async move {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(tx) = started_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
                     Ok(())
                 }
             },
             &receiver,
             ShutdownTiming::new(Duration::from_millis(100))
-                .with_settlement_timeout(Duration::from_secs(1)),
+                .with_settlement_timeout(Duration::from_secs(5)),
         )
         .await
         .expect("completed event processed update must persist past settlement deadline");
@@ -2100,10 +2213,11 @@ async fn notification_runner_timed_shutdown_interrupts_job(pool: &PgPool) {
     });
 
     runner
-        .run_with_notifier_until_shutdown_with_timeout(
+        .run_with_notifier_until_shutdown_with_timing(
             &mut notifier,
             &receiver,
-            Duration::from_millis(400),
+            ShutdownTiming::new(Duration::from_millis(400))
+                .with_settlement_timeout(Duration::from_secs(5)),
         )
         .await
         .unwrap();

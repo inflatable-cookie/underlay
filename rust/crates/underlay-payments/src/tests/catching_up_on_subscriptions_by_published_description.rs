@@ -28,18 +28,33 @@ async fn a_restore_finds_every_subscription() {
         let cat = shop.sign_up(expected("cat", None)).await.unwrap();
         shop.back_up().await;
 
-        // None of this is in the backup.
-        shop.miss("customer.subscription.deleted", ann.plan("canceled", 0), 0);
+        // None of this is in the backup. Anchor timestamps to Postgres' clock minus
+        // a small margin so host/VM skew cannot push them past catch-up's `until`.
+        let at: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM now()))::bigint - 2")
+            .fetch_one(shop.pool())
+            .await
+            .unwrap();
+        let ago = (chrono::Utc::now().timestamp() - at).max(2);
+        let stamped = |object: serde_json::Value| with(object, json!({ "created": at }));
+        shop.miss(
+            "customer.subscription.deleted",
+            stamped(ann.plan("canceled", 0)),
+            ago,
+        );
         ben.pays(&shop, 1);
-        shop.miss("invoice.paid", ben.bill("paid", 1), 0);
+        shop.miss("invoice.paid", ben.bill("paid", 1), ago);
         let cat = member("cat", cat.0);
         let dan = member("dan", Uuid::now_v7());
         let eve = member("eve", Uuid::now_v7());
-        shop.stripe.put(cat.checkout());
-        shop.stripe.put(dan.checkout());
-        shop.stripe.put(eve.checked_out());
+        shop.stripe.put(stamped(cat.checkout()));
+        shop.stripe.put(stamped(dan.checkout()));
+        shop.stripe.put(stamped(eve.checked_out()));
         eve.pays(&shop, 0);
-        shop.miss("customer.subscription.created", eve.plan("active", 0), 0);
+        shop.miss(
+            "customer.subscription.created",
+            stamped(eve.plan("active", 0)),
+            ago,
+        );
 
         shop.put_back(raised, minutes).await;
         shop.sql("DELETE FROM product.person").await;

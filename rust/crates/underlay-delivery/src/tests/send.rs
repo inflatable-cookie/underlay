@@ -699,7 +699,13 @@ async fn a_code_says_plainly_whether_it_went_and_is_kept_nowhere() {
     // One that has ended, and one for somebody with no account.
     clear(&bench).await;
     let content = EmailContent::new("Your code", CODE).unwrap();
-    let ended = CodeMessage::new("sign_in", None, address(TO), content.clone(), Utc::now());
+    let ended = CodeMessage::new(
+        "sign_in",
+        None,
+        address(TO),
+        content.clone(),
+        Utc::now() - TimeDelta::seconds(2),
+    );
     assert_eq!(bench.delivery.send_code(ended).await.unwrap(), NotSent);
     let new = bench.delivery.send_code(code(None, "new@example.com"));
     assert_eq!(new.await.unwrap(), Accepted);
@@ -1090,8 +1096,18 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
     assert_eq!(check, crate::StopCheck::Held);
     assert_eq!(bench.provider.sent(), 0);
 
+    let receipt_at = |key: &str, at: chrono::DateTime<Utc>| {
+        let template = Template::new("receipt", "1", json!({ "order": "A-1" }));
+        ServiceMessage::new(key, "sign_in", Recipient::person(ANN, None), at, template)
+    };
+    let db_now = || async {
+        sqlx::query_scalar::<_, chrono::DateTime<Utc>>("SELECT now()")
+            .fetch_one(bench.pool())
+            .await
+            .unwrap()
+    };
     // A replay that meets the release is refused, or closed by it.
-    let old = receipt("replayed");
+    let old = receipt_at("replayed", db_now().await);
     let (released, replayed) = tokio::join!(
         async { committed!(bench, |conn| release(conn, &restored)) },
         queue_with(&bench, &restored, &old),
@@ -1106,7 +1122,7 @@ async fn nothing_goes_after_a_restore_until_it_is_released_and_old_events_never_
     }
     let again = committed!(bench, |conn| release(conn, &restored)).unwrap();
     assert_eq!(again, 0);
-    let late = receipt("in between");
+    let late = receipt_at("in between", db_now().await);
     let error = queue_with(
         &bench,
         &restored,

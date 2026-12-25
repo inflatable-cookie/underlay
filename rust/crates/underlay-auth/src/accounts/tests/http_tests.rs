@@ -821,7 +821,13 @@ fn shape(value: &Value) -> Value {
             Value::Object(blank.collect())
         }
         Value::Array(items) => items.iter().map(shape).collect(),
-        Value::String(text) => json!(format!("{} characters", text.len())),
+        Value::String(text) => {
+            if chrono::DateTime::parse_from_rfc3339(text).is_ok() {
+                json!("timestamp")
+            } else {
+                json!(format!("{} characters", text.len()))
+            }
+        }
         Value::Number(_) => json!(0),
         other => other.clone(),
     }
@@ -848,6 +854,9 @@ async fn replies_do_not_say_who_has_an_account() {
     for sending in [Ok(()), Err(MailError::NotSent), Err(MailError::Unknown)] {
         *mail.answer.lock().unwrap() = sending;
         next_hour(&world).await;
+        // Clear codes from the previous sending mode so /entry and /reset test the
+        // send reply itself rather than hitting the live-code cap with ticking retry-after.
+        exec(world.pool(), "DELETE FROM auth.email_code".into()).await;
         let attempt = Uuid::new_v7();
         for (path, body) in [
             ("/entry", json!({})),

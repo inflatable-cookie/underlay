@@ -664,12 +664,13 @@ async fn a_list_that_cannot_be_sent_is_refused_whole() {
     let template = || Template::new("receipt", "1", json!({}));
     let made = |purpose: &str, at: DateTime<Utc>| GroupMessage::new(purpose, at, template());
     let now = Utc::now();
+    let past = now - TimeDelta::seconds(2);
     let lost = Template::new("lost", "1", json!({}));
     for (bad, code) in [
         (made("sign_in", now), "delivery.not_optional"),
         (made("nothing", now), "delivery.purpose_unknown"),
         (made(NEWS, now - TimeDelta::days(31)), "delivery.expired"),
-        (made(NEWS, now).until(now), "delivery.expired"),
+        (made(NEWS, past).until(past), "delivery.expired"),
         (
             GroupMessage::new(NEWS, now, lost),
             "delivery.template_unknown",
