@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use toml::Value;
 
 use crate::merge::{merge_values, select_namespaced_or_legacy, set_dotted_value};
+use crate::retired::strip_retired_auth_argon2_keys;
 use crate::{ConfigError, DEFAULT_CONFIG_DIR, DEFAULT_ENVIRONMENT, DEFAULT_ENV_VAR};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +91,10 @@ impl ConfigStack {
 
         for (key, value) in &self.env_overrides {
             set_dotted_value(&mut merged, key, value.clone())?;
+        }
+
+        for key in strip_retired_auth_argon2_keys(&mut merged) {
+            eprintln!("warning: config: auth.{key} is retired and ignored");
         }
 
         Ok(merged)

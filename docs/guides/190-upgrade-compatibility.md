@@ -2735,4 +2735,7 @@ After upgrades that change conventions, update:
 
 `contact_confirm` names no account: whoever holds the attempt ID and code can finish it. It is for optional mail. An app using it for an account-owned action must bind the attempt ID to the account and session that started it, verify that binding at finish, and consume it in the same transaction.
 
-Before upgrading, delete `auth.argon2_memory_kb`, `auth.argon2_iterations`, and `auth.argon2_parallelism` from configuration; unknown keys are rejected.
+The retired `auth.argon2_memory_kb`, `auth.argon2_iterations`, and
+`auth.argon2_parallelism` keys are ignored with a deprecation warning by Rust
+config loading. Remove them from configuration when convenient. All other
+unknown configuration keys remain errors.

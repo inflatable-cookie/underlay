@@ -22,6 +22,7 @@ mod loader;
 mod merge;
 mod profile;
 mod report;
+mod retired;
 mod secret;
 mod section_error;
 mod sections;
