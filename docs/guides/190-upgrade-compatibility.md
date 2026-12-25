@@ -740,6 +740,33 @@ that `privacy.requests` keeps proof longer than the outside log, matching `priva
 Check with `effigy rust:test:db -- -p underlay-privacy`.
 [Contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md)
 
+## Unreleased: exporting formatted text inside JSON whole (`Kind::OwnDocument`)
+
+Additive, with no migration. One compile note: `Kind` gains the `OwnDocument` variant, so an
+app that writes out an exhaustive `match` on `Kind` may need one more arm.
+
+Use `Kind::OwnDocument` for JSON that is wholly the person's own writing, such as formatted
+text with nested lists and mixed strings and objects, in a format the app already validates on
+save.
+
+- It works as a whole column (`json` or `jsonb`) and as a key inside `Kind::Json`.
+- An export writes it exactly as stored, never treats it as unlisted, and never alerts. Sibling
+  keys inside `Kind::Json` keep their own rules, and a mixed list under `Kind::Json` still
+  drops unlisted items and alerts.
+- Everywhere else it behaves like `Kind::OwnText`: it is personal, a `Blank` class must clear
+  it or mark it `stays()`, clearing a `Kind::Json` column keeps only `Plain` keys and drops
+  it, and the check, draft tool, plan and export page treat it as `OwnText`.
+- **When not to use it:** nothing inside is checked on export. Never use it for JSON that can
+  hold someone else's words or details, a staff note, a secret, or a storage key. Any file
+  named inside needs its own row and `Kind::File` column.
+- **Depth limit:** the JSON reader (`serde_json`) allows 127 entered containers (limit 128).
+  Because each exported row is wrapped in an object, a whole-column `OwnDocument` may nest up
+  to 126 levels and one inside a `Kind::Json` key up to 125 (the exported `.json` file adds
+  one outer array around the rows). A deeper document fails that export with an ordinary error
+  and raises `PrivacyAlert::ExportFailed`, never a silent gap.
+
+[Contract 063](../knowledge/contracts/063-privacy-requests-retention-and-audit.md)
+
 ## Unreleased: account stored shapes
 
 Additive for Rust code. `underlay-auth` migration `0004` is the exception: it renames

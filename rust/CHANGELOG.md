@@ -34,6 +34,20 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **`Kind::OwnDocument` in `underlay-privacy` (additive; one `match` arm if exhaustive).**
+  Marks JSON that is wholly the person's own writing, such as formatted text with mixed lists
+  and nested blocks. An export writes it exactly as stored, as a whole column or as a key
+  inside `Kind::Json`, never counting it as unlisted or alerting; sibling keys keep their own
+  rules, and `Kind::Json`, `Kind::OwnText` and `Kind::Plain` are unchanged. Elsewhere it is
+  treated as `Kind::OwnText` (blanking clears it or drops it beside `Plain` keys). Nothing
+  inside is checked, so never use it for another person's words or details, a staff note, a
+  secret, or a storage key; files named inside need their own row and `Kind::File` column.
+  Documents deeper than the `serde_json` reader allows (126 levels as a column, 125 inside a
+  `Json` key, including the row wrapper) fail that export with an error and `ExportFailed`.
+  No migration is needed; an app that matches exhaustively on `Kind` may need one more arm.
+  See [contract 063](../docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md)
+  and the
+  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-exporting-formatted-text-inside-json-whole-kindowndocument).
 - **Privacy step 5: proof clean-up, staff and person reads, and export table notes (additive,
   apart from one compile change on `Table`).** `underlay-privacy`'s schedule now cleans up old
   proof (`privacy.requests`, `privacy.holds` and `privacy.runs`), obeying dry-run-first, the

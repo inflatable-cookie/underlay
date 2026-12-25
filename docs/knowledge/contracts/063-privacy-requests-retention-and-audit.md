@@ -342,6 +342,7 @@ product lists the columns it adds:
 | --- | --- |
 | `Person`, `Personal` | Leads to a person, or is about them |
 | `OwnText`, `OthersText` | Text about themselves or written for them, and text that may be about someone else |
+| `OwnDocument` | JSON that is wholly the person's own writing, exported exactly as stored (works whole or as a key inside `Json`). Nothing inside is checked, so never use it for JSON that can hold someone else's words or details, a staff note, a secret, or a storage key. A file named inside must have its own row and `File` column. The app's own validation on save is what makes it safe |
 | `Secret` | Personal. Like `OthersText`, never exported |
 | `File` | A storage key, with its store |
 | `Json` | Its keys are listed, each with a type |
@@ -354,7 +355,13 @@ same person's or, where classes share a table, always in the same class. Where t
 ties a cleared column to another, such as a date that says it was cleared, both are marked.
 
 **The check cannot see inside JSON or text.** Blanking a JSON column keeps only keys listed as
-`Plain`, an export writes only listed keys, and a daily run alerts on unlisted ones.
+`Plain` (dropping `OwnDocument` keys as it drops `OwnText` keys), and blanking a whole
+`OwnDocument` column clears it to null or its default. An export writes only listed keys of
+`Json` and alerts on unlisted ones, whereas an `OwnDocument` is written exactly as stored with
+no key filtering and no unlisted alert. Never mark a column or key `OwnDocument` if it can
+hold someone else's words or details, a staff note, a secret, or a storage key; a file named
+inside needs its own row and `File` column, and the app's validation on save is what makes it
+safe.
 
 ### The check
 
@@ -372,7 +379,7 @@ It compares the register with the real database. In a product's tests it fails i
 - a personal column on a `Blank` row is neither cleared nor said to stay
 - a class that is cleared has a table that leads to nobody, a table in no class has a personal
   column or points at a class, or a type that is never exported is marked for export
-- an exported column holds JSON and is neither `Plain` nor `Json`, or a class that exports marked
+- an exported column holds JSON and is none of `Plain`, `Json` or `OwnDocument`, or a class that exports marked
   columns has no table that leads to a person
 - a table outside `auth` leads to a person through a sign-in method, because that row moves to
   another table when the account closes
@@ -665,7 +672,18 @@ why. The person is told it is ready, with no link in the mail.
 
 - **Whose rows.** Those that lead to the person, by [either way](#rows-about-two-people), and
   those written to an address or old ID inside a time staff confirmed. Nothing else.
-- **JSON** gives only its listed keys. The page says which columns had others, and it alerts.
+- **JSON** gives only its listed keys. A mixed list under `Json` still drops anything not
+  listed, because it may be about someone else. The page says which columns had unlisted keys,
+  and it alerts.
+- **`OwnDocument`**, whether a whole column or a key inside `Json`, is written exactly as
+  stored: every key, list, order, number and null, at any depth the JSON reader allows. It never
+  counts as unlisted and never alerts; the keys around it in a `Json` column keep their own
+  rules. The reader (`serde_json`) allows 127 entered containers (limit 128). Because every
+  exported row is wrapped in one JSON object, a whole-column `OwnDocument` may nest up to 126
+  levels, and one inside a `Json` key up to 125 (the exported `.json` file wraps rows in one
+  more array, so a whole-file `serde_json` reader allows one level fewer). A deeper document
+  fails that export with an ordinary error and raises `ExportFailed`, never a crash or silent
+  gap.
 - **A stored file** named by an exported `File` column goes in too, read after the transaction
   ends. One dropped since then is still there for the [settling time](#settings). One that is
   missing, or storage that fails, fails the export.
