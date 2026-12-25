@@ -287,7 +287,8 @@ Rules:
 The current runtime domains are:
 
 - `runtime/accounts`: the state of each account flow over `client/accounts`, including
-  the saved emailed-code notes and `resume()` of `SignIn` and `PasswordReset`, owned by
+  the saved emailed-code notes and `resume()` of every flow that waits for an emailed code,
+  owned by
   [contract 030](030-auth-and-session-systems.md#web)
 - `runtime/ai`: AI routing ops controller re-export
 - `runtime/auth`: auth configuration, auth-state helpers, passkey/authenticated

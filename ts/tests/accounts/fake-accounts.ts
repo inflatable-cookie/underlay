@@ -10,7 +10,12 @@ export type FakeAccounts = AccountsClient<any, any> & Record<keyof AccountCalls,
 
 /** A client whose calls give these replies, or throw the ones that are errors. */
 export function fakeAccounts(replies: Replies = {}): FakeAccounts {
-	const session = { getAccessToken: () => null as string | null, initialize: vi.fn() };
+	const session = {
+		getAccessToken: () => null as string | null,
+		// The ID of the session a person is signed in with; null while it is not restored.
+		getSessionId: vi.fn((): string | null => "session-1"),
+		initialize: vi.fn(),
+	};
 	const calls: Record<string, unknown> = { session };
 	return new Proxy(calls, {
 		get: (_, name: string) =>

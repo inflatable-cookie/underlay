@@ -206,6 +206,24 @@ describe("client/accounts", () => {
 		expect(accounts.session.getSessionGeneration()).toBe(generation);
 	});
 
+	it("keeps the session ID across a refresh and a raise, so a note tied to it stays valid", async () => {
+		const { client } = server({
+			"/auth/csrf": csrf,
+			"/auth/in": { data: { status: "signed_in", ...signedIn("access-1") } },
+			"/auth/refresh": { data: signedIn("access-2") },
+			"/auth/raise": { data: signedIn("access-3") },
+		});
+		const accounts = client();
+		await accounts.passwordSignIn(PASSWORD);
+		expect(accounts.session.getSessionId()).toBe("session-1");
+		expect((await accounts.session.refresh()).status).toBe("success");
+		expect(accounts.session.getAccessToken()).toBe("access-2");
+		expect(accounts.session.getSessionId()).toBe("session-1");
+		await accounts.raiseByAuthenticator({ code: "123456" });
+		expect(accounts.session.getAccessToken()).toBe("access-3");
+		expect(accounts.session.getSessionId()).toBe("session-1");
+	});
+
 	it("forgets the session after what ends it on the server", async () => {
 		const { client, asked } = server({
 			"/auth/in": { data: { status: "signed_in", ...signedIn("access-1") } },

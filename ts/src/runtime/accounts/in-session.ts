@@ -8,7 +8,15 @@ import type {
 } from "../../client/account-types";
 import type { AccountsClient } from "../../client/accounts";
 import { Flow, sent, type FlowOptions } from "./flow.svelte";
-import { dropCodeNote, PASSWORD_RESET_NOTE, readCodeNote, saveCodeNote } from "./code-note";
+import {
+	ACTION_PROOF_NOTE,
+	CodeKeeper,
+	PASSWORD_RESET_NOTE,
+	RAISE_NOTE,
+	VERIFY_EMAIL_NOTE,
+	type CodeNote,
+	type CodeNoteFields,
+} from "./code-note";
 import { goToGoogle, type GoTo } from "./google";
 import { makePasskey, usePasskey } from "./passkey";
 
@@ -28,11 +36,7 @@ export class PasswordReset extends Flow<PasswordResetStep> {
 		const attempt_id = options?.attempt_id;
 		super(attempt_id ? { step: "code", attempt_id } : { step: "start" }, options);
 		this.#accounts = accounts;
-	}
-
-	override leave(): void {
-		dropCodeNote(PASSWORD_RESET_NOTE);
-		super.leave();
+		this.notes = new CodeKeeper(PASSWORD_RESET_NOTE);
 	}
 
 	/**
@@ -40,19 +44,17 @@ export class PasswordReset extends Flow<PasswordResetStep> {
 	 * note. It sends no request; a stale or malformed note is dropped.
 	 */
 	resume(): void {
-		if (this.busy || this.state.step !== "start") return;
-		const note = readCodeNote(PASSWORD_RESET_NOTE);
+		// A flow made from a link already has its code.
+		if (this.state.step !== "start") return;
+		const note = this.recall();
 		if (!note) return;
 		if (note.by !== "email") {
-			dropCodeNote(PASSWORD_RESET_NOTE);
+			this.notes?.drop();
 			return;
 		}
+		const { email, attempt_id } = note;
 		this.restore(
-			{
-				step: "code",
-				...(note.email !== undefined ? { email: note.email } : {}),
-				attempt_id: note.attempt_id,
-			},
+			{ step: "code", ...(email !== undefined ? { email } : {}), attempt_id: attempt_id! },
 			note.sent_at,
 		);
 	}
@@ -98,25 +100,14 @@ export class PasswordReset extends Flow<PasswordResetStep> {
 		return { step: "code", email: ask.email, attempt_id };
 	}
 
-	protected override entered(next: PasswordResetStep): void {
-		if (next.step === "code") {
-			saveCodeNote(PASSWORD_RESET_NOTE, {
-				by: "email",
-				...(next.email !== undefined ? { email: next.email } : {}),
-				attempt_id: next.attempt_id,
-				sent_at: Date.now(),
-			});
-		} else if (next.step === "password" || next.step === "done") {
-			// Verification consumes the code; the proof that lets a new password be set is
-			// only in memory, so a reload cannot finish from here.
-			dropCodeNote(PASSWORD_RESET_NOTE);
-		}
-	}
-
-	protected override after(code: string): PasswordResetStep | undefined {
-		const next = super.after(code);
-		if (next !== undefined) dropCodeNote(PASSWORD_RESET_NOTE);
-		return next;
+	/**
+	 * Verification consumes the code and the proof that lets a new password be set is only in
+	 * memory, so a note stays only while the step is `code`.
+	 */
+	protected override noted(next: PasswordResetStep): CodeNoteFields | null {
+		if (next.step !== "code") return null;
+		const { email, attempt_id } = next;
+		return { by: "email", attempt_id, ...(email !== undefined ? { email } : {}) };
 	}
 }
 
@@ -130,6 +121,21 @@ export class Raise<Fields = object> extends Flow<RaiseStep<Fields>> {
 	constructor(accounts: AccountsClient<Fields, any>, options?: FlowOptions) {
 		super({ step: "start" }, options);
 		this.#accounts = accounts;
+		this.notes = new CodeKeeper(RAISE_NOTE, () => accounts.session.getSessionId());
+	}
+
+	/**
+	 * Put a fresh flow back at its `code` step when this tab saved a live emailed-code note
+	 * for the session that is signed in. It sends no request. With no session yet restored it
+	 * does nothing and keeps the note: call it again once the session is there.
+	 */
+	resume(): void {
+		const note = this.recall();
+		if (note) this.restore({ step: "code" }, note.sent_at);
+	}
+
+	protected override noted(next: RaiseStep<Fields>): CodeNoteFields | null {
+		return next.step === "code" ? {} : null;
 	}
 
 	/** A code from the authenticator, or a recovery code. */
@@ -173,6 +179,17 @@ export class VerifyEmail extends Flow<VerifyEmailStep> {
 	constructor(accounts: AccountsClient<any, any>, options?: FlowOptions) {
 		super({ step: "start" }, options);
 		this.#accounts = accounts;
+		this.notes = new CodeKeeper(VERIFY_EMAIL_NOTE, () => accounts.session.getSessionId());
+	}
+
+	/** As `Raise.resume`. */
+	resume(): void {
+		const note = this.recall();
+		if (note) this.restore({ step: "code" }, note.sent_at);
+	}
+
+	protected override noted(next: VerifyEmailStep): CodeNoteFields | null {
+		return next.step === "code" ? {} : null;
 	}
 
 	/** Email a code, or another one. */
@@ -218,6 +235,33 @@ export class ActionProof<Step extends { step: string } = never> extends Flow<Pro
 		super({ step: first }, options);
 		this.accounts = accounts;
 		this.#action = { purpose, target };
+		this.notes = new CodeKeeper(
+			ACTION_PROOF_NOTE,
+			() => accounts.session.getSessionId(),
+			(note) => note.purpose === purpose && note.target === target,
+		);
+	}
+
+	/**
+	 * Put a fresh flow back at `prove_code` when this tab saved a live emailed-code note for
+	 * this purpose and target in the session that is signed in. It sends no request, and does
+	 * nothing for another action or passkey. With no session yet restored it does nothing and
+	 * keeps the note: call it again once the session is there. `proved` is never resumed.
+	 */
+	resume(): void {
+		const note = this.recall();
+		if (note) this.revive(note);
+	}
+
+	/** Where a note for this action leads. */
+	protected revive(note: CodeNote): void {
+		this.restore({ step: "prove_code" } as ProofStep, note.sent_at);
+	}
+
+	protected override noted(next: ProofStep | Step): CodeNoteFields | null {
+		if ((next as ProofStep).step !== "prove_code") return null;
+		const { purpose, target } = this.#action;
+		return { purpose, ...(target !== undefined ? { target } : {}) };
 	}
 
 	/** Email a code to the account's address, or another one. */
@@ -403,12 +447,30 @@ export class ChangePassword extends ActionProof<Done> {
 	}
 }
 
+type ChangeEmailStep = { step: "code"; email: string; challenge_id: string } | Done;
+
 /** The code in the step `code` went to the new address. */
-export class ChangeEmail extends ActionProof<
-	{ step: "code"; email: string; challenge_id: string } | Done
-> {
+export class ChangeEmail extends ActionProof<ChangeEmailStep> {
 	constructor(accounts: AccountsClient<any, any>, options?: FlowOptions) {
 		super(accounts, "email_change", options);
+	}
+
+	/** At `code` the note holds the new address and `challenge_id`; before it, the proof step's. */
+	protected override revive(note: CodeNote): void {
+		const { email, challenge_id } = note;
+		if (email === undefined && challenge_id === undefined) {
+			super.revive(note);
+		} else if (email === undefined || challenge_id === undefined) {
+			this.notes?.drop();
+		} else {
+			// The code went out when `change` finished, and nothing waits after it.
+			this.restore({ step: "code", email, challenge_id }, note.sent_at, false);
+		}
+	}
+
+	protected override noted(next: ProofStep | ChangeEmailStep): CodeNoteFields | null {
+		if (next.step !== "code") return super.noted(next);
+		return { purpose: "email_change", email: next.email, challenge_id: next.challenge_id };
 	}
 
 	/** `etag` is from the methods list the person was looking at. */

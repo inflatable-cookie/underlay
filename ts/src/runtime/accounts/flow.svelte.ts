@@ -1,6 +1,7 @@
 import { onDestroy } from "svelte";
 import { UnderlayHttpError } from "../../client/errors";
 import type { PasskeyError } from "../../utils/webauthn";
+import type { CodeKeeper, CodeNote, CodeNoteFields } from "./code-note";
 
 /** Why a step did not go through. Words for it are the page's. */
 export interface Refusal {
@@ -57,6 +58,8 @@ export class Flow<Step extends { step: string }> {
 	#resendIn = $state(0);
 	#attempt = new AbortController();
 	#timer: ReturnType<typeof setInterval> | undefined;
+	/** A flow that emails a code sets this in its constructor, to keep a note for `resume()`. */
+	protected notes: CodeKeeper | undefined;
 
 	constructor(first: Step, { resendAfter = 30 }: FlowOptions = {}) {
 		this.#first = first;
@@ -90,22 +93,50 @@ export class Flow<Step extends { step: string }> {
 
 	/** Go back to the first step and forget the rest. */
 	leave(): void {
+		this.notes?.drop();
 		this.#discard();
 	}
 
 	/**
-	 * Called after a run moved the flow to `next`, before its resend wait starts.
-	 * A flow that keeps a note of a sent code saves it here.
+	 * Called after a run moved the flow to `next`, before its resend wait starts. It keeps a
+	 * note while `next` waits for an emailed code, and removes it at any other step.
 	 */
-	protected entered(_next: Step): void {}
+	protected entered(next: Step): void {
+		const fields = this.noted(next);
+		if (fields) this.notes?.save(fields);
+		else this.notes?.drop();
+	}
 
-	/** Put a fresh flow on `next` from a saved note, waiting out the rest of `resendAfter`. */
-	protected restore(next: Step, sentAt: number): void {
+	/** What a note holds while `next` waits for an emailed code. Null at any other step. */
+	protected noted(_next: Step): CodeNoteFields | null {
+		return null;
+	}
+
+	/**
+	 * Called when the attempt is dropped, by `leave` or because its component is gone. A flow
+	 * that holds what a person typed clears it here.
+	 */
+	protected discarded(): void {}
+
+	/**
+	 * The saved note to resume from: only for a fresh flow, and only one that is its own and
+	 * for this session. A flow's `resume()` gives it back its step with `restore`.
+	 */
+	protected recall(): CodeNote | null {
+		if (this.#busy || this.#state.step !== this.#first.step) return null;
+		return this.notes?.recall() ?? null;
+	}
+
+	/**
+	 * Put a fresh flow on `next` from a saved note, waiting out the rest of `resendAfter`
+	 * unless the flow never waits after the code.
+	 */
+	protected restore(next: Step, sentAt: number, waits = true): void {
 		this.#state = next;
 		this.#busy = false;
 		this.#refusal = null;
 		const left = (this.#resendAfter * 1000 - (Date.now() - sentAt)) / 1000;
-		this.#wait(Math.max(0, left));
+		this.#wait(waits ? Math.max(0, left) : 0);
 	}
 
 	/**
@@ -130,7 +161,10 @@ export class Flow<Step extends { step: string }> {
 		} catch (error) {
 			if (signal.aborted) return;
 			const refusal = toRefusal(error);
-			this.#state = this.after(refusal.code) ?? this.#state;
+			const ended = this.after(refusal.code);
+			// A refusal that moves the flow on has used the attempt up.
+			if (ended !== undefined) this.notes?.drop();
+			this.#state = ended ?? this.#state;
 			this.#refusal = refusal;
 			if (sends && codeRequested && refusal.retryAfter) this.#wait(refusal.retryAfter);
 		}
@@ -160,6 +194,7 @@ export class Flow<Step extends { step: string }> {
 		this.#busy = false;
 		this.#refusal = null;
 		this.#wait(0);
+		this.discarded();
 	}
 
 	#wait(seconds: number): void {

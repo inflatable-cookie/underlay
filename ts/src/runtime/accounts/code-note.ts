@@ -1,22 +1,48 @@
 /**
  * One sessionStorage note for each emailed-code flow. It holds only what `resume()`
- * needs: the method, the address if known, the attempt ID and when the code was sent.
+ * needs: who it is for, what the code was sent for and when it was sent. Never a code,
+ * password, proof, token or secret.
  */
 
 export const SIGN_IN_NOTE = "underlay.sign-in.code";
 export const PASSWORD_RESET_NOTE = "underlay.password-reset.code";
+export const VERIFY_EMAIL_NOTE = "underlay.verify-email.code";
+export const RAISE_NOTE = "underlay.raise.code";
+/** `ActionProof` and `ChangeEmail`: one key, with the purpose and target inside. */
+export const ACTION_PROOF_NOTE = "underlay.action-proof.code";
 
 /** The longest a server lets an emailed code live: CodeSettings::code_life, 15 minutes. */
 export const CODE_LIFE_MS = 15 * 60 * 1000;
 
-export type CodeNoteBy = "email" | "google";
-
 export interface CodeNote {
-	by: CodeNoteBy;
+	/** `SignIn` and `PasswordReset`: how the code was sent. */
+	by?: "email" | "google";
 	email?: string;
-	attempt_id: string;
+	attempt_id?: string;
+	/** `ChangeEmail` at `code`. */
+	challenge_id?: string;
+	/** In-session flows: the session the code was asked for in. */
+	session_id?: string;
+	/** `ActionProof`: what it proves, and for which passkey. */
+	purpose?: string;
+	target?: string;
 	sent_at: number;
 }
+
+export type CodeNoteFields = Omit<CodeNote, "sent_at" | "session_id">;
+
+/** What a note under each key may hold. Anything else is dropped. */
+const SHAPES: Record<string, { required: string[]; optional: string[] }> = {
+	[SIGN_IN_NOTE]: { required: ["by", "attempt_id"], optional: ["email"] },
+	[PASSWORD_RESET_NOTE]: { required: ["by", "attempt_id"], optional: ["email"] },
+	[VERIFY_EMAIL_NOTE]: { required: ["session_id"], optional: [] },
+	[RAISE_NOTE]: { required: ["session_id"], optional: [] },
+	[ACTION_PROOF_NOTE]: {
+		required: ["session_id", "purpose"],
+		optional: ["target", "email", "challenge_id"],
+	},
+};
+const TEXT = ["email", "attempt_id", "challenge_id", "session_id", "purpose", "target"];
 
 function storage(): Storage | null {
 	try {
@@ -56,6 +82,8 @@ export function readCodeNote(key: string, now = Date.now()): CodeNote | null {
 		dropCodeNote(key);
 		return null;
 	};
+	const shape = SHAPES[key];
+	if (shape === undefined) return drop();
 	let found: unknown;
 	try {
 		found = JSON.parse(text);
@@ -65,24 +93,79 @@ export function readCodeNote(key: string, now = Date.now()): CodeNote | null {
 	if (typeof found !== "object" || found === null || Array.isArray(found)) return drop();
 
 	const note = found as Record<string, unknown>;
-	const keys = Object.keys(note);
+	const allowed = [...shape.required, ...shape.optional, "sent_at"];
 	if (
-		keys.some((name) => !["by", "email", "attempt_id", "sent_at"].includes(name)) ||
-		(note.by !== "email" && note.by !== "google") ||
-		typeof note.attempt_id !== "string" ||
-		note.attempt_id === "" ||
+		Object.keys(note).some((name) => !allowed.includes(name)) ||
+		shape.required.some((name) => note[name] === undefined) ||
+		TEXT.some(
+			(name) => note[name] !== undefined && (typeof note[name] !== "string" || note[name] === ""),
+		) ||
+		(note.by !== undefined && note.by !== "email" && note.by !== "google") ||
 		typeof note.sent_at !== "number" ||
-		!Number.isFinite(note.sent_at) ||
-		(note.email !== undefined && (typeof note.email !== "string" || note.email === ""))
+		!Number.isFinite(note.sent_at)
 	) {
 		return drop();
 	}
 	const age = now - note.sent_at;
 	if (!Number.isFinite(age) || age < 0 || age >= CODE_LIFE_MS) return drop();
-	return {
-		by: note.by,
-		...(typeof note.email === "string" ? { email: note.email } : {}),
-		attempt_id: note.attempt_id,
-		sent_at: note.sent_at,
-	};
+	return note as unknown as CodeNote;
+}
+
+/**
+ * What a flow does with its note. A flow made for a session ties the note to that
+ * session's ID, and a note that belongs to another session is dropped.
+ */
+export class CodeKeeper {
+	readonly #key: string;
+	readonly #session: (() => string | null) | undefined;
+	readonly #mine: ((note: CodeNote) => boolean) | undefined;
+
+	/**
+	 * `session` gives the ID of the session now, or null before it is restored. `mine` says
+	 * whether a note is this flow's, where flows share a key.
+	 */
+	constructor(key: string, session?: () => string | null, mine?: (note: CodeNote) => boolean) {
+		this.#key = key;
+		this.#session = session;
+		this.#mine = mine;
+	}
+
+	/** Keep a note of a code sent now. Without a session ID a session flow keeps none. */
+	save(fields: CodeNoteFields): void {
+		const session_id = this.#session?.() ?? undefined;
+		if (this.#session && session_id === undefined) return;
+		saveCodeNote(this.#key, {
+			...fields,
+			...(session_id === undefined ? {} : { session_id }),
+			sent_at: Date.now(),
+		});
+	}
+
+	/** Remove the note, unless it is another flow's. */
+	drop(): void {
+		if (this.#mine) {
+			const note = readCodeNote(this.#key);
+			if (note && !this.#mine(note)) return;
+		}
+		dropCodeNote(this.#key);
+	}
+
+	/**
+	 * The note to resume from. None while the session is not restored yet, and the note
+	 * stays for a later call. One for another session is dropped; one for another action
+	 * is left for the flow that owns it.
+	 */
+	recall(): CodeNote | null {
+		const note = readCodeNote(this.#key);
+		if (note === null) return null;
+		if (this.#session) {
+			const id = this.#session();
+			if (id === null) return null;
+			if (note.session_id !== id) {
+				dropCodeNote(this.#key);
+				return null;
+			}
+		}
+		return !this.#mine || this.#mine(note) ? note : null;
+	}
 }
