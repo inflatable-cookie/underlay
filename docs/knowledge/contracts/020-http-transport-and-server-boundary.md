@@ -281,6 +281,21 @@ responses surface immediately by default, with parsed retry delay and request ID
 explicit bounded retries apply only to GET requests. The transport has no
 framework dependency and must be instantiated per request when used in SSR.
 
+The optional instance-scoped `client/cache` response cache is strictly opt-in:
+with no cache instance, or an operation/call that does not enable `cache`, GET
+requests are not cached. Keys are scoped by the bound session coordinator's
+generation/identity or a supplied owner scope; a bound `SessionCoordinator`
+automatically clears the cache on logout, revocation, and session replacement,
+and explicit per-call bearer tokens bypass it. Request and response
+`Cache-Control: no-store` are never stored or served. Cached GET responses
+support concurrent single-flight deduplication, stored-ETag `If-None-Match` to
+`304 Not Modified` revalidation, TTL with stale-while-revalidate and an
+injectable clock, `invalidateKey`, `invalidatePrefix`, `invalidateTags`, and
+`clear`. Calls that supply an `AbortSignal` bypass the cache so one caller's
+cancellation cannot reject a shared single-flight request. Successful mutations
+invalidate their declared `invalidatesTags`. The cache has no framework
+dependency and is instance-scoped for SSR safety.
+
 The Rust `underlay_core::client` contract is narrower:
 
 - shared `reqwest::Client` setup
