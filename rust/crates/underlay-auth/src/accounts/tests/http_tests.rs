@@ -1039,7 +1039,14 @@ const OLD_CODES: Renames = Renames(&[
 ]);
 
 /// Everything logged on this thread until the guard goes.
-fn listen() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+fn listen() -> (
+    Arc<Mutex<Vec<u8>>>,
+    tracing::Dispatch,
+    tracing::subscriber::DefaultGuard,
+) {
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -1047,7 +1054,11 @@ fn listen() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    (logged.0, tracing::subscriber::set_default(subscriber))
+    (
+        logged.0,
+        second,
+        tracing::subscriber::set_default(subscriber),
+    )
 }
 
 #[tokio::test]
@@ -1069,7 +1080,7 @@ async fn a_route_can_rename_its_refusals() {
     browser.access = access;
 
     // One code, two reasons, and a third the table does not name.
-    let (logged, listening) = listen();
+    let (logged, _second, listening) = listen();
     for (body, renamed, reason) in [
         (
             json!({ "purpose": "nonsense" }),
@@ -1127,7 +1138,7 @@ async fn nothing_secret_is_logged() {
     let world = World::new().await;
     let (accounts, mail, google, router) = shop(&world).await;
     let robin = member(&world, "robin", &["learner"]).await;
-    let (logged, listening) = listen();
+    let (logged, _second, listening) = listen();
     let mut secrets = vec![PASSWORD.to_string()];
     let mut browser = Client::browser(router.clone());
     browser.post("/login", login(ROBIN)).await.ok();

@@ -468,6 +468,15 @@ impl Bench {
         self.db.pool()
     }
 
+    /// The database's clock. Stops and answers are dated by it, so a test that
+    /// compares them with a time of its own must ask it, not this machine.
+    pub(super) async fn now(&self) -> DateTime<Utc> {
+        sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(self.pool())
+            .await
+            .unwrap()
+    }
+
     /// Nothing the previous build owns may change. Then drop the database.
     pub(super) async fn done(self) {
         assert_eq!(self.count("auth.users").await, 2);

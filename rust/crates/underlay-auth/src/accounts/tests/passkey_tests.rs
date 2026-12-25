@@ -724,6 +724,9 @@ async fn every_failure_before_a_signature_looks_the_same_and_is_as_much_work() {
     let before = world.live(robin.who.id).await;
     let shop = at(SHOP);
 
+    // With one subscriber alive, tracing asks only the thread that reaches a log
+    // call first, and another test's thread would switch it off for good.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let logged = Logged::default();
     let writer = logged.clone();
     let subscriber = tracing_subscriber::fmt()

@@ -130,7 +130,7 @@ async fn an_import_never_restarts_mail_whatever_order_it_comes_in() {
     // Two noes here with a yes between them that is imported after both.
     let no = || withdraw(&bench, Some(ANN), INBOX, "newsletter");
     no().await.unwrap();
-    let between = choice_at("yes", Some(ANN), "newsletter", Granted, Utc::now());
+    let between = choice_at("yes", Some(ANN), "newsletter", Granted, bench.now().await);
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     no().await.unwrap();
     assert!(import(&bench, &between).await.unwrap());
