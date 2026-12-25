@@ -84,6 +84,24 @@ describe("resuming an emailed code after a reload", () => {
 			expect(await robin.page.evaluate(() => Object.keys(sessionStorage))).toEqual([]);
 		}));
 
+	it("does not resume a code used when the page closed the sign-in form on success", () =>
+		visit(async (robin) => {
+			const who = await person("learner");
+			await robin.page.evaluate(() => app.showClosing("SignIn"));
+			await robin.does("sendCode", who.address);
+			await robin.sees("code");
+			const code = await mailed(who.address);
+			await robin.does("finishCode", code);
+			await robin.page.locator(`output[data-who="${who.address}"]`).waitFor({ state: "attached" });
+
+			await robin.page.evaluate(() => app.accounts.signOut());
+			await robin.page.locator('output[data-who=""]').waitFor({ state: "attached" });
+			await robin.show("SignIn");
+			await robin.does("resume");
+			await robin.sees("start");
+			expect(await robin.page.evaluate(() => Object.keys(sessionStorage))).toEqual([]);
+		}));
+
 	it("types the emailed code again after a reload when an authenticator is also needed", () =>
 		visit(async (robin) => {
 			const who = await person("learner", { authenticator: true });

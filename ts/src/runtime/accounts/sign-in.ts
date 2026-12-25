@@ -204,9 +204,8 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 	}
 
 	/** An emailed code that asks for a second factor keeps its note: its code can be typed again. */
-	protected override entered(next: SignInStep<Fields>): void {
-		if (next.step === "code") super.entered(next);
-		else if (next.step === "done" || next.step === "linked") this.notes?.drop();
+	protected override discards(next: SignInStep<Fields>): boolean {
+		return next.step === "done" || next.step === "linked";
 	}
 
 	protected override noted(next: SignInStep<Fields>): CodeNoteFields | null {
@@ -215,10 +214,13 @@ export class SignIn<Fields = object, Answers = unknown> extends Flow<SignInStep<
 		return { by, attempt_id, ...(next.by === "email" ? { email: next.email } : {}) };
 	}
 
-	protected override after(code: string): SignInStep<Fields> | undefined {
+	protected override after(
+		code: string,
+		from: SignInStep<Fields> = this.state,
+	): SignInStep<Fields> | undefined {
 		// The emailed code ran out while the second factor was looked for.
-		const over = this.state.step === "second_factor" && code === "auth.email_entry.invalid";
-		return over ? { step: "start" } : super.after(code);
+		const over = from.step === "second_factor" && code === "auth.email_entry.invalid";
+		return over ? { step: "start" } : super.after(code, from);
 	}
 
 	async #sendCode(

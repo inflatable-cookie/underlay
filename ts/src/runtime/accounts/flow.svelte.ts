@@ -1,7 +1,7 @@
 import { onDestroy } from "svelte";
 import { UnderlayHttpError } from "../../client/errors";
 import type { PasskeyError } from "../../utils/webauthn";
-import type { CodeKeeper, CodeNote, CodeNoteFields } from "./code-note";
+import type { CodeKeeper, CodeNote, CodeNoteFields, HeldNote } from "./code-note";
 
 /** Why a step did not go through. Words for it are the page's. */
 export interface Refusal {
@@ -99,17 +99,26 @@ export class Flow<Step extends { step: string }> {
 
 	/**
 	 * Called after a run moved the flow to `next`, before its resend wait starts. It keeps a
-	 * note while `next` waits for an emailed code, and removes it at any other step.
+	 * note while `next` waits for an emailed code, and removes the one its run started with
+	 * at a step that removes it.
 	 */
-	protected entered(next: Step): void {
+	protected entered(next: Step, held?: HeldNote | null): void {
 		const fields = this.noted(next);
 		if (fields) this.notes?.save(fields);
-		else this.notes?.drop();
+		else if (this.discards(next)) {
+			if (held === undefined) this.notes?.drop();
+			else this.notes?.dropHeld(held);
+		}
 	}
 
 	/** What a note holds while `next` waits for an emailed code. Null at any other step. */
 	protected noted(_next: Step): CodeNoteFields | null {
 		return null;
+	}
+
+	/** Whether reaching `next` removes the note rather than keeping or replacing it. */
+	protected discards(next: Step): boolean {
+		return this.noted(next) === null;
 	}
 
 	/**
@@ -150,20 +159,29 @@ export class Flow<Step extends { step: string }> {
 	): Promise<void> {
 		if (this.#busy) return;
 		const { signal } = this.#attempt;
+		const from = this.#state;
+		const held = this.notes?.hold() ?? null;
 		this.#busy = true;
 		this.#refusal = null;
 		try {
 			const next = await work(signal);
-			if (signal.aborted) return;
+			if (signal.aborted) {
+				if (this.discards(next)) this.notes?.dropHeld(held);
+				return;
+			}
 			this.#state = next;
-			this.entered(next);
+			this.entered(next, held);
 			if (sends?.(next)) this.#wait(this.#resendAfter);
 		} catch (error) {
-			if (signal.aborted) return;
+			if (signal.aborted) {
+				const refusal = toRefusal(error);
+				if (this.after(refusal.code, from) !== undefined) this.notes?.dropHeld(held);
+				return;
+			}
 			const refusal = toRefusal(error);
 			const ended = this.after(refusal.code);
 			// A refusal that moves the flow on has used the attempt up.
-			if (ended !== undefined) this.notes?.drop();
+			if (ended !== undefined) this.notes?.dropHeld(held);
 			this.#state = ended ?? this.#state;
 			this.#refusal = refusal;
 			if (sends && codeRequested && refusal.retryAfter) this.#wait(refusal.retryAfter);
@@ -177,7 +195,7 @@ export class Flow<Step extends { step: string }> {
 	}
 
 	/** The step a refusal leads to, if not the one it came from. */
-	protected after(code: string): Step | undefined {
+	protected after(code: string, _from?: Step): Step | undefined {
 		const over = ["auth.challenge_invalid", "auth.sensitive_action.proof_invalid"];
 		return over.includes(code) ? this.#first : undefined;
 	}

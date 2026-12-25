@@ -66,6 +66,16 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Fixed
 
+- **A used emailed-code note is cleared when the page closes the form on success.**
+  When the component that made a flow is destroyed while its request is in flight, a reply
+  that succeeds or a refusal that ends the attempt still removes the note its run started
+  with, including after the session was replaced or ended. A newer note saved in the tab for
+  a new code or another action survives, a torn-down reply reaching `SignIn`'s
+  `second_factor` keeps its note, and a request aborted with an unknown result keeps its
+  note. A torn-down flow changes no step, refusal, timer or note otherwise. Impact class:
+  `additive`. See
+  [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#web) and the
+  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).
 - The job runs page number on `SystemScheduledTaskDetailPage` now changes only
   when that page's rows arrive. While a page was loading, or after it failed, the
   old rows were shown under the new page number. Retry still asks for the page
