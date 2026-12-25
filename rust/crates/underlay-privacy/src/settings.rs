@@ -78,17 +78,21 @@ impl PrivacySettings {
         if { entries.iter().flat_map(|e| &e.columns) }.any(|(_, column)| no_store(&column.kind)) {
             return wrong("the register names a file store that settings do not have");
         }
-        // Or a logged hold whose row was cleaned up would look like a restore.
-        let proof = register.class("privacy.holds").map(|class| class.limit);
-        let proof_days = match proof {
-            Some(Limit::After(Period::Days(days))) => days,
-            Some(Limit::After(Period::Months(months))) => months.saturating_mul(28),
-            _ => {
-                return wrong("the register needs parts::privacy, with a period to keep proof for")
+        // Or a logged hold or deletion whose row was cleaned up would look like a restore.
+        for name in ["privacy.holds", "privacy.requests"] {
+            let proof = register.class(name).map(|class| class.limit);
+            let proof_days = match proof {
+                Some(Limit::After(Period::Days(days))) => days,
+                Some(Limit::After(Period::Months(months))) => months.saturating_mul(28),
+                _ => {
+                    return wrong(
+                        "the register needs parts::privacy, with a period to keep proof for",
+                    )
+                }
+            };
+            if proof_days <= self.oldest_backup_days.saturating_add(EXTRA_DAYS) {
+                return wrong("proof must be kept for longer than the outside log");
             }
-        };
-        if proof_days <= self.oldest_backup_days.saturating_add(EXTRA_DAYS) {
-            return wrong("proof must be kept for longer than the outside log");
         }
         Ok(())
     }

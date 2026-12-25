@@ -18,8 +18,7 @@
 //! `underlay-privacy-draft`, or [`draft`], writes the first version of a
 //! product's own part.
 //!
-//! Only the clean-up of old proof, step 5, is not built yet. See
-//! [contract 063](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
+//! See [contract 063](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/063-privacy-requests-retention-and-audit.md).
 
 mod approve;
 mod begin;
@@ -74,7 +73,7 @@ pub use draft::draft;
 pub use error::{PrivacyError, PrivacyResult};
 pub use export::{ExportSettings, ReadyExport, TellReady};
 pub use files::{drop_file, name_file};
-pub use holds::{still_here, Held, LiveHold, NewHold, PlacedHold};
+pub use holds::{still_here, Held, Hold, HoldPage, LiveHold, NewHold, PlacedHold};
 pub use log::OutsideLog;
 #[cfg(feature = "messages")]
 pub use message_rules::messages_by_time;
@@ -85,8 +84,9 @@ pub use parts::EXPORTS;
 pub use payments::PaymentLinks;
 pub use register::Register;
 pub use requests::{
-    ExportLink, Identity, KnownAs, KnownAsKind, NewRequest, Proved, RequestDetails, RequestKind,
-    RequestState, RequestStatus,
+    ExportAccess, ExportLink, Identity, KnownAs, KnownAsKind, NewRequest, Proved, RequestDetails,
+    RequestFilter, RequestGroup, RequestKind, RequestPage, RequestState, RequestStatus,
+    StaffRequest,
 };
 pub use restore::Restored;
 pub use rows::OldRows;

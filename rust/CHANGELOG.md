@@ -28,6 +28,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- **Privacy step 5: proof clean-up, staff and person reads, and export table notes (additive,
+  apart from one compile change on `Table`).** `underlay-privacy`'s schedule now cleans up old
+  proof (`privacy.requests`, `privacy.holds` and `privacy.runs`), obeying dry-run-first, the
+  20-row and 10% stop, holds and the shut door, while keeping live holds, unfinished deletions,
+  requests with pending file removals, and anything a restore may still need. `Privacy` gains
+  `list_requests`, `person_requests`, `export_access` (sharing `open_export`'s check),
+  `ended_holds` and `hold` (`RequestFilter`, `RequestGroup`, `StaffRequest`, `RequestPage`,
+  `ExportAccess`, `Hold`, `HoldPage`), all refused while the door is shut. `Table` gains
+  `export_note` (a builder method and `pub export_note: Option<&'static str>`, shown escaped
+  beside that table's file in `index.html`), set on `delivery.consent_record` in
+  `parts::messages`. No migration is needed. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#adopting-proof-clean-up-and-privacy-reads-step-5).
 - **A scripted Google for app tests.** `underlay-auth`'s `testing` feature (off by default)
   adds `underlay_auth::testing::ScriptedGoogle`, with a `GoogleOAuthService` to pass to
   `with_google`, `agree` and `deny` from a start's authorization URL, Gmail, Workspace and

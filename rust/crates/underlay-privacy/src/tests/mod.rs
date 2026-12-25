@@ -35,6 +35,8 @@ mod requests;
 mod shapes;
 mod sign_in;
 mod start;
+#[cfg(all(feature = "messages", feature = "payments"))]
+mod step5;
 mod timed;
 mod together;
 mod two_people;

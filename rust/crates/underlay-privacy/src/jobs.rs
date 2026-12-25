@@ -117,7 +117,7 @@ impl Privacy {
     /// The first thing that failed. The rest was still tried.
     pub async fn watch(&self) -> PrivacyResult<()> {
         let holds = self.watch_holds().await;
-        let log = self.check_log().await;
+        let log = self.check_log().await.map(|_| ());
         let requests = self.watch_requests().await;
         let deletions = self.watch_deletions().await;
         let files = self.remove_files().await;

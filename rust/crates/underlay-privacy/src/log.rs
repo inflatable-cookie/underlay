@@ -1,7 +1,7 @@
 //! The outside log: one sealed file for each hold, and one or more for each deletion that
 //! started, kept away from the database, so that a restored backup cannot forget one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -241,6 +241,13 @@ pub(crate) struct LoggedStart {
     pub outside: AllOutside,
 }
 
+/// IDs of holds and deletions that still have an entry in the outside log.
+#[derive(Default)]
+pub(crate) struct InLog {
+    pub holds: Vec<Uuid>,
+    pub starts: Vec<Uuid>,
+}
+
 /// What the log says about this database.
 pub(crate) struct Compared {
     /// Holds that can be opened, and are not in the database.
@@ -256,6 +263,8 @@ pub(crate) struct Compared {
     lost: Vec<(Uuid, i32)>,
     /// Names of entries old enough to go.
     expired: Vec<String>,
+    /// Every entry seen in the log, with its file name.
+    seen: Vec<(String, Logged)>,
 }
 
 impl Compared {
@@ -411,6 +420,10 @@ impl Privacy {
             lacking: Vec::new(),
             lost: Vec::new(),
             expired: Vec::new(),
+            seen: entries
+                .iter()
+                .filter_map(|entry| Some((entry.name.clone(), entry.of?)))
+                .collect(),
         };
         for entry in &entries {
             if entry.of.is_none() || entry.body.is_none() {
@@ -573,8 +586,9 @@ impl Privacy {
     }
 
     /// Compare the log, shut the door if a hold or a deletion is missing, note that the log
-    /// was read and clear entries no backup needs.
-    pub(crate) async fn check_log(&self) -> PrivacyResult<()> {
+    /// was read and clear entries no backup needs. Returns the holds and deletions that
+    /// still have an entry in the log.
+    pub(crate) async fn check_log(&self) -> PrivacyResult<InLog> {
         let found = self.compare_log().await?;
         let mut tx = self.pool().begin().await?;
         // `restore` takes this lock alone, and may have put them back since.
@@ -592,26 +606,48 @@ impl Privacy {
         if forgotten {
             self.alert(PrivacyAlert::DoorShut(ShutBecause::HoldsMissing));
         }
-        if shut || !self.settings().restore.is_released(number) {
-            return Ok(());
-        }
-        for (request, part) in found.lost {
-            // All it needs today, under the lost part's own number.
-            let body: Option<Json<Value>> = sqlx::query_scalar(START_BODY)
-                .bind(request)
-                .fetch_optional(self.pool())
-                .await?;
-            if let Some(Json(body)) = body {
-                let of = Logged::Start(request, part);
-                self.settings().log.write(of, &body).await?;
+        let mut removed = BTreeSet::new();
+        if !shut && self.settings().restore.is_released(number) {
+            for (request, part) in found.lost {
+                // All it needs today, under the lost part's own number.
+                let body: Option<Json<Value>> = sqlx::query_scalar(START_BODY)
+                    .bind(request)
+                    .fetch_optional(self.pool())
+                    .await?;
+                if let Some(Json(body)) = body {
+                    let of = Logged::Start(request, part);
+                    self.settings().log.write(of, &body).await?;
+                }
+            }
+            for name in found.expired {
+                match in_time(self.settings().log.store.delete(&name)).await {
+                    Ok(()) => {
+                        removed.insert(name);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "an old entry in the outside log was not deleted");
+                    }
+                }
             }
         }
-        for name in found.expired {
-            if let Err(error) = in_time(self.settings().log.store.delete(&name)).await {
-                tracing::warn!(%error, "an old entry in the outside log was not deleted");
+        let mut holds = BTreeSet::new();
+        let mut starts = BTreeSet::new();
+        for (name, of) in found.seen {
+            if !removed.contains(&name) {
+                match of {
+                    Logged::Hold(id) => {
+                        holds.insert(id);
+                    }
+                    Logged::Start(id, _) => {
+                        starts.insert(id);
+                    }
+                }
             }
         }
-        Ok(())
+        Ok(InLog {
+            holds: holds.into_iter().collect(),
+            starts: starts.into_iter().collect(),
+        })
     }
 }
 

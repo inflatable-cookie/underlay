@@ -13,6 +13,7 @@ use crate::catalog::Catalog;
 use crate::class::{CanHold, Class, Limit, OnDelete, Table};
 use crate::error::{PrivacyError, PrivacyResult};
 use crate::register::Register;
+use crate::requests::MAX_PAGE;
 use crate::rows::Rows;
 use crate::Privacy;
 
@@ -66,6 +67,37 @@ pub struct LiveHold {
     pub logged_at: Option<DateTime<Utc>>,
 }
 
+/// A hold, live or ended, for staff. It cannot be printed.
+#[derive(FromRow)]
+pub struct Hold {
+    pub id: Uuid,
+    pub class: String,
+    pub tables: Vec<String>,
+    /// `"class"` or `"person"`. When a person hold's person was deleted, `person_id`
+    /// is `None` and `person_cleared_at` is set.
+    pub scope: String,
+    /// Everyone if `scope` is `"class"`, or gone if `person_cleared_at` is set.
+    pub person_id: Option<Uuid>,
+    pub reason: String,
+    pub case_ref: Option<String>,
+    pub review_on: NaiveDate,
+    pub placed_by: Uuid,
+    pub placed_at: DateTime<Utc>,
+    pub ended_by: Option<Uuid>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub end_reason: Option<String>,
+    /// `None` until the outside log has it.
+    pub logged_at: Option<DateTime<Utc>>,
+    pub person_cleared_at: Option<DateTime<Utc>>,
+}
+
+/// A page of holds that have ended, newest ended first. It cannot be printed.
+pub struct HoldPage {
+    pub holds: Vec<Hold>,
+    /// How many ended holds there are in all.
+    pub total: u64,
+}
+
 /// Whose rows of one class are kept.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Held {
@@ -87,6 +119,11 @@ impl Held {
 const LIVE: &str = "SELECT id, class, tables, person_id, reason, case_ref, review_on, placed_by,
         placed_at, logged_at
     FROM privacy.hold WHERE ended_at IS NULL ORDER BY placed_at, id";
+
+const HOLD_COLUMNS: &str = "SELECT id, class, tables, scope, person_id, reason, case_ref,
+        review_on, placed_by, placed_at, ended_by, ended_at, end_reason, logged_at,
+        person_cleared_at
+    FROM privacy.hold";
 
 async fn live(conn: &mut PgConnection) -> Result<Vec<LiveHold>, sqlx::Error> {
     sqlx::query_as(LIVE).fetch_all(conn).await
@@ -338,11 +375,61 @@ impl Privacy {
 
     /// Every live hold, oldest first.
     ///
+    /// This does not check who is asking; the product decides who may see holds.
+    ///
     /// # Errors
     ///
     /// The database did not answer.
     pub async fn live_holds(&self) -> PrivacyResult<Vec<LiveHold>> {
         Ok(live(&mut *self.pool().acquire().await?).await?)
+    }
+
+    /// A page of holds that have ended, newest ended first, with a total. A page holds at
+    /// most 200.
+    ///
+    /// This does not check who is asking; the product decides who may see holds.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer, or the door is shut.
+    pub async fn ended_holds(&self, limit: u32, offset: u64) -> PrivacyResult<HoldPage> {
+        let mut conn = self.pool().acquire().await?;
+        self.check_open(&mut conn).await?;
+        let total: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM privacy.hold WHERE ended_at IS NOT NULL")
+                .fetch_one(&mut *conn)
+                .await?;
+        let sql = format!(
+            "{HOLD_COLUMNS} WHERE ended_at IS NOT NULL
+             ORDER BY ended_at DESC, id DESC LIMIT $1 OFFSET $2"
+        );
+        let holds = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(i64::from(limit.min(MAX_PAGE)))
+            .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+            .fetch_all(&mut *conn)
+            .await?;
+        Ok(HoldPage {
+            holds,
+            total: u64::try_from(total).unwrap_or_default(),
+        })
+    }
+
+    /// One hold, live or ended, by its ID.
+    ///
+    /// This does not check who is asking; the product decides who may see holds.
+    ///
+    /// # Errors
+    ///
+    /// [`PrivacyError::NotFound`] if there is no such hold, or the door is shut.
+    pub async fn hold(&self, hold: Uuid) -> PrivacyResult<Hold> {
+        let mut conn = self.pool().acquire().await?;
+        self.check_open(&mut conn).await?;
+        let sql = format!("{HOLD_COLUMNS} WHERE id = $1");
+        let found = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .bind(hold)
+            .fetch_optional(&mut *conn)
+            .await?;
+        found.ok_or(PrivacyError::NotFound)
     }
 }
 

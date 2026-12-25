@@ -25,6 +25,8 @@ use crate::Privacy;
 
 /// The longest a link to a file works.
 const LINK: Duration = Duration::from_secs(300);
+/// The most rows one page of requests or holds returns.
+pub(crate) const MAX_PAGE: u32 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
@@ -77,6 +79,52 @@ pub struct RequestStatus {
     pub closed_at: Option<DateTime<Utc>>,
     /// When the file goes, while there is one to fetch.
     pub file_until: Option<DateTime<Utc>>,
+}
+
+/// Whether a staff request page shows open requests, finished ones, or both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RequestGroup {
+    /// Not yet finished, soonest due first.
+    Open,
+    /// Finished (`done`, `refused`, or `withdrawn`), newest closed first.
+    Closed,
+    /// Both open and finished, newest received first.
+    #[default]
+    All,
+}
+
+/// Which requests to list on a staff page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestFilter {
+    pub group: RequestGroup,
+    pub kind: Option<RequestKind>,
+}
+
+/// One request in a staff page. It names nobody: call [`Privacy::open_request`] to see
+/// whom it is about.
+#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+pub struct StaffRequest {
+    #[sqlx(flatten)]
+    pub status: RequestStatus,
+    /// A finished export file is waiting for this staff member as its named reader.
+    pub waits_for_me: bool,
+}
+
+/// A page of requests for staff.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestPage {
+    pub requests: Vec<StaffRequest>,
+    /// How many requests match the filter in all.
+    pub total: u64,
+}
+
+/// How an account may open one finished export file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportAccess {
+    /// Their own export.
+    Own,
+    /// An export for someone with no account, which they were named to review.
+    NamedReader,
 }
 
 /// All of a request, for staff. It cannot be printed.
@@ -252,6 +300,41 @@ pub(crate) async fn status(conn: &mut PgConnection, id: Uuid) -> PrivacyResult<R
     let found = sqlx::query_as(status!("", "WHERE r.id = $1"));
     let found = found.bind(id).fetch_optional(conn).await?;
     found.ok_or(PrivacyError::NotFound)
+}
+
+#[derive(FromRow)]
+struct OpenableExport {
+    storage_key: String,
+    is_own: bool,
+    seconds_left: f64,
+}
+
+/// The one check for whether `account` may open `request`'s finished export file.
+/// Shared by [`Privacy::export_access`] and [`Privacy::open_export`] so they cannot disagree.
+async fn openable_export(
+    conn: &mut PgConnection,
+    request: Uuid,
+    account: Uuid,
+    lock: bool,
+) -> Result<Option<OpenableExport>, sqlx::Error> {
+    // Once a request has no person, only a reader named for it counts.
+    const QUERY: &str = "SELECT f.storage_key, r.person_id IS NOT NULL AS is_own,
+             extract(epoch FROM f.expires_at - clock_timestamp())::float8 AS seconds_left
+         FROM privacy.request r JOIN privacy.export_file f ON f.request_id = r.id
+         WHERE r.id = $1 AND r.kind = 'export' AND r.state = 'done'
+             AND f.deleted_at IS NULL AND f.ready_at IS NOT NULL
+             AND f.expires_at > clock_timestamp()
+             AND CASE WHEN r.person_id IS NULL THEN f.reader_id ELSE r.person_id END = $2";
+    let sql = if lock {
+        format!("{QUERY} FOR SHARE OF r")
+    } else {
+        QUERY.to_owned()
+    };
+    sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(request)
+        .bind(account)
+        .fetch_optional(conn)
+        .await
 }
 
 /// A request whose row is locked.
@@ -564,6 +647,8 @@ impl Privacy {
 
     /// Every request that is not over, soonest due first.
     ///
+    /// This does not check who is asking; the product decides who may see staff pages.
+    ///
     /// # Errors
     ///
     /// The database did not answer, or the door is shut.
@@ -574,7 +659,126 @@ impl Privacy {
         Ok(sqlx::query_as(open).fetch_all(&mut *conn).await?)
     }
 
+    /// A page of requests for staff, open or over, by kind, with a total. Open requests
+    /// come soonest due first; closed ones come newest closed first; all come newest
+    /// received first. A page holds at most 200.
+    ///
+    /// Each entry says whether a finished export file waits for `staff` as its named
+    /// reader, and until when. It names nobody: call [`open_request`](Self::open_request)
+    /// to see whom a request is about.
+    ///
+    /// This does not check whether `staff` is allowed to see requests; the product decides
+    /// who may see staff pages.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer, or the door is shut.
+    pub async fn list_requests(
+        &self,
+        staff: Uuid,
+        filter: &RequestFilter,
+        limit: u32,
+        offset: u64,
+    ) -> PrivacyResult<RequestPage> {
+        let mut conn = self.pool().acquire().await?;
+        self.check_open(&mut conn).await?;
+        let (group_where, order) = match filter.group {
+            RequestGroup::Open => ("r.closed_at IS NULL", "r.due_at ASC, r.id ASC"),
+            RequestGroup::Closed => ("r.closed_at IS NOT NULL", "r.closed_at DESC, r.id DESC"),
+            RequestGroup::All => ("TRUE", "r.received_at DESC, r.id DESC"),
+        };
+        let count_sql = format!(
+            "SELECT count(*) FROM privacy.request r
+             WHERE {group_where} AND ($1::text IS NULL OR r.kind = $1)"
+        );
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql))
+            .bind(filter.kind.map(RequestKind::as_str))
+            .fetch_one(&mut *conn)
+            .await?;
+        let page_sql = format!(
+            "{} WHERE {group_where} AND ($2::text IS NULL OR r.kind = $2)
+             ORDER BY {order} LIMIT $3 OFFSET $4",
+            status!(
+                ", EXISTS (SELECT FROM privacy.export_file f
+                     WHERE f.request_id = r.id AND r.kind = 'export' AND r.state = 'done'
+                         AND r.person_id IS NULL AND f.deleted_at IS NULL
+                         AND f.ready_at IS NOT NULL AND f.expires_at > now()
+                         AND f.reader_id = $1) AS waits_for_me",
+                ""
+            ),
+        );
+        let requests = sqlx::query_as(sqlx::AssertSqlSafe(page_sql))
+            .bind(staff)
+            .bind(filter.kind.map(RequestKind::as_str))
+            .bind(i64::from(limit.min(MAX_PAGE)))
+            .bind(i64::try_from(offset).unwrap_or(i64::MAX))
+            .fetch_all(&mut *conn)
+            .await?;
+        Ok(RequestPage {
+            requests,
+            total: u64::try_from(total).unwrap_or_default(),
+        })
+    }
+
+    /// One person's own requests, newest first, up to `limit` (at most 200), with when each
+    /// live export file expires.
+    ///
+    /// This does not check who is signed in: pass the signed-in account's ID, never one
+    /// from a request parameter.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer, or the door is shut.
+    pub async fn person_requests(
+        &self,
+        person: Uuid,
+        limit: u32,
+    ) -> PrivacyResult<Vec<RequestStatus>> {
+        let mut conn = self.pool().acquire().await?;
+        self.check_open(&mut conn).await?;
+        let own = status!(
+            "",
+            "WHERE r.person_id = $1 ORDER BY r.received_at DESC, r.id DESC LIMIT $2"
+        );
+        Ok(sqlx::query_as(own)
+            .bind(person)
+            .bind(i64::from(limit.min(MAX_PAGE)))
+            .fetch_all(&mut *conn)
+            .await?)
+    }
+
+    /// Whether `account` may open the finished export file of `request`, and whether it is
+    /// their own or one they were named to review.
+    ///
+    /// Returns `Ok(None)` when the request does not exist, is not a finished export, has
+    /// no live file, or belongs to someone else. This does not check who is signed in,
+    /// spend a proof, or audit anything: [`open_export`](Self::open_export) shares the
+    /// same test and makes the real check again.
+    ///
+    /// # Errors
+    ///
+    /// The database did not answer, or the door is shut.
+    pub async fn export_access(
+        &self,
+        request: Uuid,
+        account: Uuid,
+    ) -> PrivacyResult<Option<ExportAccess>> {
+        let mut conn = self.pool().acquire().await?;
+        self.check_open(&mut conn).await?;
+        let found = openable_export(&mut conn, request, account, false).await?;
+        Ok(found.map(|export| {
+            if export.is_own {
+                ExportAccess::Own
+            } else {
+                ExportAccess::NamedReader
+            }
+        }))
+    }
+
     /// All of a request, for staff. It is audited, because it says whom it is about.
+    ///
+    /// This does not check whether `by` is allowed to view requests; the product decides
+    /// who may see staff pages.
     ///
     /// # Errors
     ///
@@ -616,23 +820,14 @@ impl Privacy {
         let target = request.to_string();
         who.claim(&mut tx, &RequestKind::Export.purpose(), Some(&target))
             .await?;
-        // Once a request has no person, only a reader named for it counts.
-        let found: Option<(String, bool, f64)> = sqlx::query_as(
-            "SELECT f.storage_key, r.person_id IS NOT NULL,
-                 extract(epoch FROM f.expires_at - clock_timestamp())::float8
-             FROM privacy.request r JOIN privacy.export_file f ON f.request_id = r.id
-             WHERE r.id = $1 AND r.kind = 'export' AND r.state = 'done'
-                 AND f.deleted_at IS NULL AND f.ready_at IS NOT NULL
-                 AND f.expires_at > clock_timestamp()
-                 AND CASE WHEN r.person_id IS NULL THEN f.reader_id ELSE r.person_id END = $2
-             FOR SHARE OF r",
-        )
-        .bind(request)
-        .bind(who.account)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let (key, own, seconds_left) = found.ok_or(PrivacyError::NotFound)?;
-        let by = if own { By::Person } else { who.account.into() };
+        let found = openable_export(&mut tx, request, who.account, true)
+            .await?
+            .ok_or(PrivacyError::NotFound)?;
+        let by = if found.is_own {
+            By::Person
+        } else {
+            who.account.into()
+        };
         self.tell(&mut tx, by, "export_opened", request, json!({}))
             .await?;
         tx.commit().await?;
@@ -641,8 +836,8 @@ impl Privacy {
             tracing::warn!(%request, %error, "no link to an export was made");
             PrivacyError::StorageFailed
         };
-        let left = Duration::from_secs_f64(seconds_left.max(1.0));
-        let mut wanted = DownloadRequest::parse_key(&key)
+        let left = Duration::from_secs_f64(found.seconds_left.max(1.0));
+        let mut wanted = DownloadRequest::parse_key(&found.storage_key)
             .map_err(|error| failed(&error))?
             .expires_in(left.min(LINK));
         wanted.filename = Some("your-data.zip".to_owned());

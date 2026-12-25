@@ -69,7 +69,7 @@ pub(super) struct Desk {
     accounts: &'static Accounts<Members>,
 }
 
-async fn desk() -> Desk {
+pub(super) async fn desk() -> Desk {
     let bench = super::exports::bench().await;
     bench
         .run(format!(
@@ -177,23 +177,23 @@ impl Desk {
     }
 
     /// Ann asks, and her file is built.
-    async fn ready(&self) -> Uuid {
+    pub(super) async fn ready(&self) -> Uuid {
         let request = self.ask(Export, ANN).await.unwrap().id;
         self.bench.privacy.build_export(request).await.unwrap();
         request
     }
 
-    async fn open(&self, account: Uuid, request: Uuid) -> PrivacyResult<ExportLink> {
+    pub(super) async fn open(&self, account: Uuid, request: Uuid) -> PrivacyResult<ExportLink> {
         let who = self.prove(account, Export, Some(request)).await;
         self.bench.privacy.open_export(&who, request).await
     }
 
-    async fn state(&self, request: Uuid) -> RequestStatus {
+    pub(super) async fn state(&self, request: Uuid) -> RequestStatus {
         self.bench.privacy.request_status(request).await.unwrap()
     }
 
     /// The watch, once every dropped file has waited out the settling time.
-    async fn settle(&self) {
+    pub(super) async fn settle(&self) {
         self.bench.privacy.watch().await.unwrap();
         let wait = "UPDATE privacy.file_removal SET created_at = created_at - interval '2 hours'";
         self.bench.run(wait).await;
@@ -222,7 +222,7 @@ pub(super) fn code<T>(result: PrivacyResult<T>) -> &'static str {
 const BAD_PROOF: &str = "auth.sensitive_action.proof_invalid";
 
 /// Staff save a request for the owner of an old mailbox, who has no account.
-fn nameless(known_as: Vec<KnownAs>) -> NewRequest {
+pub(super) fn nameless(known_as: Vec<KnownAs>) -> NewRequest {
     NewRequest {
         kind: Export,
         person: None,
