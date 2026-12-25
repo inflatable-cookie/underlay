@@ -34,6 +34,8 @@ export interface HttpClientOptions {
 	retryStatuses?: number[];
 	debug?: boolean;
 	credentials?: RequestCredentials;
+	/** Called when an HTTP response is unauthorized, before any session refresh. */
+	onUnauthorized?: () => void;
 }
 
 export interface HttpAuthOptions {

@@ -1,8 +1,8 @@
 {
 	"wire": {
 		"epoch": 1,
-		"revision": 0,
-		"sha256": "883adfd454d047f6a59adce1a0ceb9be2e88046cb5e226c60dcb47d5bf7d90b6"
+		"revision": 1,
+		"sha256": "81fd5d211697d3bea5d158aef1ca1c200972de8b825be25786e158e1bd7589b6"
 	},
 	"config": {
 		"epoch": 3,

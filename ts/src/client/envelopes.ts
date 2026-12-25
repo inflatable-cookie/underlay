@@ -18,6 +18,7 @@ export interface ErrorBody {
 	code: string;
 	message: string;
 	fieldErrors?: Record<string, string>;
+	retry_after_secs?: number;
 }
 
 export interface ErrorEnvelope {

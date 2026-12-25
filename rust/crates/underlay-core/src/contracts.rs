@@ -18,7 +18,7 @@ impl ContractVersion {
 /// Wire contract provided by the Rust workspace.
 pub const WIRE: ContractVersion = ContractVersion {
     epoch: 1,
-    revision: 0,
+    revision: 1,
 };
 
 /// Config contract provided by the Rust workspace.

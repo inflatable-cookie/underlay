@@ -13,3 +13,4 @@ export * from "./suggestions";
 export * from "./sveltekit";
 export * from "./types";
 export * from "./useAuth";
+export { isCsrfInvalidError } from "./refresh-errors";
