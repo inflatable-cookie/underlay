@@ -73,7 +73,7 @@ visible UI.
 | [Live Validation Endpoint](./live-validation-endpoint.md) | Real-time field validation | API contract and validation result behavior are the main reusable value |
 | [Context-Preserving Navigation](./context-preserving-navigation.md) | Preserving list/detail/edit context | Navigation/runtime contract is the main reusable value |
 | [Delete Batch Cascades](./delete-batch-cascades.md) | Cascading soft deletes under one batch ID | DB and lifecycle semantics are the main reusable value |
-| [Nightfire Integration](./nightfire-integration.md) | Wiring Nightfire strategies, renderers, and validation | Structured-content runtime and integration remain Underlay-led |
+| [Nightfire Integration](./nightfire-integration.md) | Wiring Nightfire 1.0 strategies, renderers, and validation | Apps integrate Nightfire 1.0 directly (no Underlay wrapper) |
 
 ## Prompts
 

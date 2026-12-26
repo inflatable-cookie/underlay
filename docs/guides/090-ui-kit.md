@@ -41,13 +41,12 @@ Use:
 - treat only direct presentation helpers as Poodle candidates: things like
   file-size and simple display-date labels, not broader app formatting policy
 - `@inflatable-cookie/underlay/client/*` for transport and framework-facing helpers
-- `@inflatable-cookie/underlay/nightfire/*` for structured content editor/runtime
 
 ## Import Rules
 
 - do not deep-import internal Underlay Svelte files
 - use Poodle packages directly for primitives and generic composites
-- use the narrow `runtime/*`, `client/*`, `utils/*`, and `nightfire/*`
+- use the narrow `runtime/*`, `client/*`, and `utils/*`
   subpaths when they match the feature area
 
 ## Reference Surface
@@ -66,7 +65,7 @@ primitives and generic composites.
 ## Decision
 
 - Poodle is the implementation home for generic UI
-- Underlay is the retained home for workflow/runtime/client/nightfire concerns
+- Underlay is the retained home for workflow/runtime/client concerns
 - new generic UI recipes should be added in Poodle, not here
 
 ## Next Task

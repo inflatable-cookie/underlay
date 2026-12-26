@@ -76,7 +76,6 @@ should target explicit subpaths such as:
 - `@inflatable-cookie/underlay/client/*`
 - `@inflatable-cookie/underlay/runtime/*`
 - `@inflatable-cookie/underlay/patterns`
-- `@inflatable-cookie/underlay/nightfire/*`
 - `@inflatable-cookie/underlay/utils/*`
 
 Depend on a released tag from each consuming package's manifest:
@@ -319,7 +318,6 @@ Fix: move the import onto the real package surface:
 - `@inflatable-cookie/underlay/client/*`
 - `@inflatable-cookie/underlay/runtime/*`
 - `@inflatable-cookie/underlay/patterns`
-- `@inflatable-cookie/underlay/nightfire/*`
 - `@inflatable-cookie/underlay/utils/*`
 
 ## Next Steps

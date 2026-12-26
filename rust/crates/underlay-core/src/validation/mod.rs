@@ -125,12 +125,6 @@ mod validator_compat;
 #[cfg(feature = "validation-validator")]
 pub use validator_compat::validation_to_app_error;
 
-#[cfg(feature = "validation-nightfire")]
-mod nightfire_compat;
-
-#[cfg(feature = "validation-nightfire")]
-pub use nightfire_compat::nightfire_validation_to_app_error;
-
 #[cfg(feature = "validation-uuid")]
 pub mod field_validation;
 

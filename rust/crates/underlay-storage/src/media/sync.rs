@@ -51,8 +51,8 @@ pub trait MigrationAttachmentBindingRepository: Send + Sync {
 /// Generic structured-content extractor.
 ///
 /// This is the stable shared seam for media-reference extraction from any
-/// structured content family. Specific formats like Nightfire should satisfy
-/// this contract directly or by delegating to a narrower generic walker.
+/// structured content family. Specific formats satisfy this contract directly
+/// or by delegating to a narrower generic walker.
 pub trait StructuredContentMediaExtractor<T>: Send + Sync {
     fn extract_media_usages(
         &self,

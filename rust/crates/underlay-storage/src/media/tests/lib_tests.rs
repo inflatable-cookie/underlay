@@ -1,6 +1,4 @@
 use super::*;
-#[cfg(feature = "nightfire")]
-use crate::media::nightfire::NightfireBlockMediaRegistration;
 use crate::media::storage::{
     mime_to_extension, rendition_object_key, version_filename, version_object_key,
     StorageKeyConfig, StorageKeyGenerator,
@@ -15,8 +13,6 @@ fn test_root_contract_exports() {
     let _rendition_id = MediaRenditionId::new();
     let _kind = MediaContentKind::RecordField;
     let _role = MediaUsageRole::Embedded;
-    #[cfg(feature = "nightfire")]
-    let _registration: Option<NightfireBlockMediaRegistration> = None;
 }
 
 #[test]

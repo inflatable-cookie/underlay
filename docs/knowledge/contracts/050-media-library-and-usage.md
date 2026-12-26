@@ -259,50 +259,31 @@ Expected model:
 
 Integration rule for shared-walker work:
 
-- keep `StructuredContentWalker` as the stable seam
-- format-specific implementations like Nightfire may own temporary traversal
-  code, but a later shared JSON walker should plug in underneath that seam
-- that refactor must not change `MediaUsageEdgeInput`, locator semantics, or
-  the `sync_media_usages_for_record(...)` contract
+- keep `StructuredContentWalker` as the stable seam in `underlay-storage`
+- Underlay no longer ships a Nightfire media walker or depends on `nightfire`:
+  consumer apps using Nightfire 1.0 walk documents directly via
+  `Opened::walk` / `Checked::walk`, emit `MediaUsageEdgeInput` values with
+  the locator rules below, and reconcile them through
+  `sync_media_usages_for_record(...)`
+- changing a consumer's walker must not change `MediaUsageEdgeInput`, locator
+  semantics, or the `sync_media_usages_for_record(...)` contract
 
-Current shared Nightfire base:
+Shared lifecycle for Nightfire 1.0 consumers:
 
-- `underlay-storage` enables Nightfire helpers with its `nightfire` feature:
-  - `NightfireBlockMediaUsageExtractor`
-  - `NightfireBlockMediaHandler`
-  - `NightfireBlockMediaRegistration`
-  - `NightfireBlockMediaHandlerRegistry`
-  - `NightfireBlockMediaHandlerMap`
-  - `resolve_nightfire_media_usage(...)`
-- that shared base owns the generic traversal and canonical locator emission
-- consumer apps should implement block-specific media handlers alongside their
-  block definitions, export one registration per block module, and assemble the
-  shared walker from those registrations
-- `NightfireMediaUsageExtractor`
-  - `NightfireMediaReferenceMatcher`
-  - `NightfireFieldNameMatcher`
-  remain as a compatibility seam for older field-name-matching consumers
-
-Shared lifecycle:
-
-1. persist a `NightfireValue` with stable block ids
-2. use `NightfireBlockMediaUsageExtractor` to emit `MediaUsageEdgeInput`
-3. reconcile those edges with `sync_media_usages_for_record(...)` or
-   `extract_and_sync(...)`
-4. later resolve a stored `locator_kind + locator_key` pair back into the
-   current Nightfire JSON with `resolve_nightfire_media_usage(...)`
+1. persist a Nightfire document with stable block ids
+2. walk the document with Nightfire 1.0's `Opened::walk` / `Checked::walk` to
+   emit `MediaUsageEdgeInput`
+3. reconcile those edges with `sync_media_usages_for_record(...)`
+4. resolve a stored `locator_kind + locator_key` pair back into the current
+   document in app code (using Nightfire's block lookup and JSON Pointer rules)
 
 Handler rule:
 
-- the generic walker owns traversal
-- block handlers own semantic extraction for one block payload type
-- handlers may declare nested Nightfire child values when a block embeds inner
-  Nightfire documents
-- when a nested child Nightfire document has no local block ids yet, locator
-  fallback should inherit the nearest stable outer anchor instead of inventing
-  a fake child root
-- consumer apps should test handler behavior beside the block definition rather
-  than burying media extraction in API-route JSON heuristics
+- Nightfire's walker owns traversal
+- app-owned block handlers or visitor callbacks own semantic extraction for
+  each block payload type
+- consumer apps should test extraction behavior beside the block definition
+  rather than burying media extraction in API-route JSON heuristics
 
 Locator rule:
 
@@ -394,8 +375,6 @@ Copyable artifact:
 - [`docs/guides/code/077-media-library/media-usage-template.sql`](../../guides/code/077-media-library/media-usage-template.sql)
 - [`docs/guides/code/077-media-library/migrated-attachment-binding-template.sql`](../../guides/code/077-media-library/migrated-attachment-binding-template.sql)
 - [`docs/guides/code/077-media-library/locator-aware-rollout-recipe.md`](../../guides/code/077-media-library/locator-aware-rollout-recipe.md)
-- [`docs/guides/code/077-media-library/media-usage-vocabulary.md`](../../guides/code/077-media-library/media-usage-vocabulary.md)
-- [`docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md`](../../guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md)
 - [`docs/guides/code/077-media-library/media-usage-vocabulary.md`](../../guides/code/077-media-library/media-usage-vocabulary.md)
 
 ## Migration replay contract

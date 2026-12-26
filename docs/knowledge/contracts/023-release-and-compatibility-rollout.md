@@ -199,27 +199,12 @@ Rules:
 
 - every entry in `package.json` `dependencies` is a semver range; no exact
   versions
-- the Poodle range is `>=0.6.2 <0.9` and the Nightfire range is
-  `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`; both floors are breaking. Only the
-  `@inflatable-cookie/underlay/nightfire/*` subpaths require Nightfire 0.7:
-  an app that uses none of them may install Nightfire 1.x, including
-  `1.0.0-rc.1`, which drops the `/utils` and `/editor-registry` exports those
-  subpaths use. The 1.x arm of the range lets installers resolve; it does not
-  make `underlay/nightfire/*` work on Nightfire 1.0. Earlier Poodle versions can load
+- the Poodle range is `>=0.6.2 <0.9` (floor is breaking). Underlay carries no
+  Nightfire dependency or peer range; consumer apps depend on Nightfire 1.0
+  directly. Earlier Poodle versions can load
   an embed host outside its allow-list, and Poodle 0.6.2 adds the interactive
   menu trigger state and returns focus from menus and their dialogs.
-  Nightfire 0.7.1 supports Poodle 0.6 and validates embed hosts. Underlay
-  develops against the Nightfire 0.7.8 npm package, whose Poodle peer range
-  `>=0.4.4 <0.9` accepts Poodle 0.8.3. Nightfire 0.7.8 restyles the editors
-  with framed blocks, tinted toolbars and a focus ring that matches Poodle's
-  inputs, with no API change; Poodle 0.8.3 is a small fix. Nightfire 0.7.3
-  fixes dark text in dark themes;
-  0.7.4 closes the slash command palette on an outside press and returns focus
-  after a table confirmation is cancelled. The package styles its editor colours
-  from the surrounding Poodle theme, so apps import no Nightfire stylesheet.
-  The Rust `nightfire` tag stays at `v0.7.2`. Underlay shares Nightfire types
-  with its consumers, so a direct Rust `nightfire` dependency must use the same
-  tag as Underlay; moving the tag is breaking. Underlay develops against Poodle
+  Underlay develops against Poodle
   0.8.3, which makes `IconButton` with no `variant` ghost instead of primary and
   flattens buttons, pills, switches, checkboxes, radios, tabs and toggle groups.
   Poodle 0.8.0 removes no props or recipe hooks. Underlay sets an explicit
@@ -348,10 +333,8 @@ The committed standalone Nightfire Cargo form for consumers is:
 nightfire = { git = "ssh://git@github.com/inflatable-cookie/nightfire.git", tag = "vX.Y.Z" }
 ```
 
-Underlay's own root [`Cargo.toml`](../../../Cargo.toml) intentionally uses the
-public HTTPS URL (`https://github.com/inflatable-cookie/nightfire.git`,
-allow-listed in [`deny.toml`](../../../deny.toml)) so hosted GitHub Actions CI
-can fetch `nightfire` without SSH deploy keys.
+Underlay carries no Rust or TypeScript Nightfire dependency, peer dependency,
+feature, or subpath export; consumer apps depend on Nightfire 1.0 directly.
 
 Consumers with a local package also named `nightfire` use an explicit key such
 as `nightfire-core` plus `package = "nightfire"`.
@@ -392,16 +375,15 @@ Rules:
 - sibling Underlay checkouts remain read-only QA or tooling inputs, or
   untracked local Cargo `[patch]` links. They must never become the committed
   dependency shape
-- standalone Nightfire consumers pin a validated Nightfire release directly,
-  npm version for TypeScript and Git tag for Rust; they do not depend on
-  Underlay merely to reach Nightfire
-- the 14 `@inflatable-cookie/underlay/nightfire/*` shims are retired and are no
-  longer an active `g12` facade; only `@inflatable-cookie/underlay/nightfire/editor`,
-  `@inflatable-cookie/underlay/nightfire/media`, and
-  `@inflatable-cookie/underlay/nightfire/content-card` remain exported. They resolve to
-  the same released Nightfire implementation and cannot become a fork
-- the historical Rust `underlay-nightfire` facade is retired; consumers import
-  `nightfire` directly
+- standalone Nightfire consumers pin a validated Nightfire 1.0 release directly,
+  npm version for TypeScript and Git tag for Rust; Underlay carries no
+  Nightfire dependency, peer dependency, feature, or wrapper
+- the historical Rust `underlay-nightfire` facade,
+  `underlay_storage::media::nightfire`,
+  `underlay_core::validation::nightfire_validation_to_app_error`, and all
+  `@inflatable-cookie/underlay/nightfire/*` subpaths (including `editor`,
+  `media`, and `content-card`) are retired; consumers import `nightfire` and
+  `@inflatable-cookie/nightfire/*` directly
 
 ### Temporary commit pin
 

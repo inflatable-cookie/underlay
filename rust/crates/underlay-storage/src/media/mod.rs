@@ -55,8 +55,6 @@ pub mod domain;
 pub mod error;
 #[cfg(feature = "renditions")]
 pub mod image;
-#[cfg(feature = "nightfire")]
-pub mod nightfire;
 pub mod repository;
 pub mod storage;
 pub mod sync;

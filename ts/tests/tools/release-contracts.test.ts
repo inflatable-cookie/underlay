@@ -239,7 +239,7 @@ it("rejects Svelte peers and internal Svelte imports in core files", () => {
 			'// import "vite";',
 			'import type { Readable } from "svelte/store";',
 			'export * from "../runtime/navigation";',
-			'const editor = import("@inflatable-cookie/underlay/nightfire/editor");',
+			'const templates = import("@inflatable-cookie/underlay/templates");',
 			'type Schema = import("zod").ZodType;',
 			'import { goto } from "$app/navigation";',
 			'import { query } from "./query";',
@@ -251,7 +251,7 @@ it("rejects Svelte peers and internal Svelte imports in core files", () => {
 		[
 			"svelte/store",
 			"../runtime/navigation",
-			"@inflatable-cookie/underlay/nightfire/editor",
+			"@inflatable-cookie/underlay/templates",
 			"zod",
 			"$app/navigation",
 		].map(

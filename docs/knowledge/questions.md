@@ -5,9 +5,10 @@ briefs. An answered question keeps only its pointer to where the answer lives.
 
 ## Q-001 — Where does each consumer stand on the Nightfire repoint?
 
-[Nightfire compatibility posture](../guides/076-nightfire.md#compatibility-posture)
-documents the direct dependency paths and retained Underlay exports used by
-the active consumers.
+Answer: resolved. Consumer apps use Nightfire 1.0 directly, and Underlay has
+removed its Nightfire dependency, Rust wrappers, and TypeScript
+`underlay/nightfire/*` exports. See
+[Nightfire compatibility posture](../guides/076-nightfire.md#compatibility-posture).
 
 ## Q-002 — Which consumers still need verified media adoption?
 

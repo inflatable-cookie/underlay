@@ -16,7 +16,6 @@ here:
 - `@inflatable-cookie/underlay/runtime/*` for shared app/runtime helpers and controllers
 - `@inflatable-cookie/underlay/utils/*` for small standalone helpers
 - `@inflatable-cookie/underlay/client/*` for transport and SvelteKit-facing client helpers
-- `@inflatable-cookie/underlay/nightfire/*` for structured content editor/runtime
 
 UI guide translation status:
 

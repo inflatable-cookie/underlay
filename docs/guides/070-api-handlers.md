@@ -310,21 +310,22 @@ pub fn build_router(state: AppState) -> Router {
 When a route accepts Nightfire JSON and also maintains `media_usage`, keep the
 server-side order explicit:
 
-1. ensure stable block ids on the Rust side
+1. validate and assign stable block ids using Nightfire 1.0 directly
 2. persist the exact Nightfire JSON
-3. run the shared media extractor and sync path against that same value
+3. walk that same value with Nightfire 1.0's `Opened::walk` / `Checked::walk`,
+   emit `MediaUsageEdgeInput` entries, and reconcile them via
+   `underlay_storage::media::sync::sync_media_usages_for_record(...)`
 
-Copyable example:
-
-- [`code/070-api-handlers/nightfire-persist-and-media-sync.rs`](./code/070-api-handlers/nightfire-persist-and-media-sync.rs)
+Underlay no longer wraps Nightfire or ships a Nightfire media walker; see
+[`076-nightfire.md`](./076-nightfire.md) and
+[`050-media-library-and-usage.md`](../knowledge/contracts/050-media-library-and-usage.md).
 
 Important boundary rule:
 
 - API DTO field names may still be `snake_case`
 - inner Nightfire block `data` keys must already be in their final form
 - do not rename keys like `image_id` during server-side mapping before
-  extraction, or shared locator and media-field matching will drift from the
-  stored JSON
+  extraction, or locator extraction will drift from the stored JSON
 
 ## Production Patterns
 
@@ -951,33 +952,11 @@ underlay-core = { path = "...", features = ["validation-validator"] }
 
 ### Nightfire Content Validation
 
-Convert Nightfire validation errors to HTTP error responses:
-
-```rust
-use underlay_core::validation::nightfire_validation_to_app_error;
-use underlay_http::{ApiError, ApiResult};
-use nightfire::{validate_nightfire_value_by_schema, NightfireValue};
-use axum::http::StatusCode;
-
-async fn create_content(body: NightfireValue) -> ApiResult<SingleResponse<ContentDto>> {
-    if let Err(validation_err) = validate_nightfire_value_by_schema(&body) {
-        let err = nightfire_validation_to_app_error(
-            validation_err,
-            "content.invalid",
-            "body",
-            "Content body failed schema validation.",
-        );
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, err));
-    }
-    // ... rest of handler
-}
-```
-
-Enable `validation-nightfire` on `underlay-core`.
-
-```toml
-underlay-core = { path = "...", features = ["validation-nightfire"] }
-```
+Underlay no longer wraps Nightfire or ships `validation-nightfire` /
+`nightfire_validation_to_app_error`. Consumer apps depend on Nightfire 1.0
+directly and map Nightfire validation errors into `AppError` / HTTP
+field-validation responses at their API boundary. See
+[076 - Nightfire Integration](./076-nightfire.md).
 
 ### Query Field Mapping
 

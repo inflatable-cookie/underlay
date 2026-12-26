@@ -384,27 +384,15 @@ async fn validate_slug(Json(payload): Json<ValidatePayload>) -> impl IntoRespons
 
 ### Nightfire Content Validation
 
-For Nightfire structured content validation:
-
-```rust
-use underlay_http::nightfire_validation_to_app_error;
-use nightfire::validate_nightfire_value_by_schema;
-
-if let Err(validation_err) = validate_nightfire_value_by_schema(&body) {
-    let err = nightfire_validation_to_app_error(
-        validation_err,
-        "content.invalid",
-        "body",
-        "Content body failed schema validation.",
-    );
-    return Err(ApiError::new(StatusCode::BAD_REQUEST, err));
-}
-```
+Underlay no longer wraps Nightfire or provides a Nightfire error converter or
+feature. Consumer apps depend on Nightfire 1.0 directly and map Nightfire
+validation errors to `AppError` / HTTP field-validation responses at their API
+boundary. See [076 - Nightfire Integration](./076-nightfire.md).
 
 **Checklist:**
 - [ ] Migrate validator crate errors to `validation_to_app_error()`
 - [ ] Migrate live validation endpoints to `ValidationResult`
-- [ ] Migrate Nightfire validation to `nightfire_validation_to_app_error()`
+- [ ] Map Nightfire 1.0 validation errors directly at the API boundary
 
 ---
 
@@ -573,7 +561,6 @@ Use this section as the required closeout checklist after implementing or updati
 | Feature | Enables |
 |---------|---------|
 | `validation` | `validation_to_app_error()`, `ValidateExt` |
-| `nightfire` | `nightfire_validation_to_app_error()` |
 | `error-logging` | middleware + DB logging for `ApiError` and legacy context headers |
 | `tracing` | Request span helpers |
 
@@ -593,9 +580,6 @@ use underlay_http::{
 
 // Database utilities
 use underlay_db::{TypedExistsCheck, map_db_error, map_db_error_ref};
-
-// Optional: Nightfire
-use underlay_http::nightfire_validation_to_app_error;
 ```
 
 ---

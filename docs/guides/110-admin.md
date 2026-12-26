@@ -143,7 +143,7 @@ section is only about the retained runtime services that belong in the layout.
 ```svelte
 <script lang="ts">
   import { configureAuth } from "@inflatable-cookie/underlay/runtime/auth";
-  import { configureNightfireStrategies } from "@inflatable-cookie/underlay/nightfire/strategies";
+  import { configureNightfireStrategies } from "@inflatable-cookie/nightfire/strategies";
   import { nightfireCommands } from "@acme-client";
   import { auth } from "$lib/stores/auth";
 
