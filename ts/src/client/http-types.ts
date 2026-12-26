@@ -30,6 +30,16 @@ export interface HttpClientOptions {
 	 */
 	session?: SessionCoordinator<any> | false;
 	timeoutMs?: number;
+	/**
+	 * Optional per-method timeout policy, resolved for each request.
+	 *
+	 * A positive finite number sets that method's per-attempt timeout in
+	 * milliseconds. `null` disables the per-attempt client timeout for that
+	 * method; a caller-supplied `AbortSignal` still cancels the request.
+	 * `undefined` (and omitting the policy entirely) falls back to
+	 * `timeoutMs` for every method.
+	 */
+	timeoutForMethod?: (method: HttpMethod) => number | null | undefined;
 	maxRetries?: number;
 	retryStatuses?: number[];
 	debug?: boolean;

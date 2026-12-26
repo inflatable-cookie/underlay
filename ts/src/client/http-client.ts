@@ -5,6 +5,7 @@ import { getSessionCoordinator, type SessionCoordinator } from "./session.js";
 import type {
 	HttpClient,
 	HttpClientOptions,
+	HttpMethod,
 	HttpRequest,
 	HttpRequestOptions,
 	HttpResponse,
@@ -104,6 +105,13 @@ function waitForRefresh<T>(refresh: Promise<T>, signal: AbortSignal | undefined)
 	});
 }
 
+function assertValidTimeoutMs(value: number, label: string): number {
+	if (!Number.isFinite(value) || value <= 0) {
+		throw new RangeError(`${label} must be a positive finite number of milliseconds, got ${value}`);
+	}
+	return value;
+}
+
 function waitForRetry(backoffMs: number, signal: AbortSignal | undefined): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const abort = () => {
@@ -154,7 +162,7 @@ export function createHttpClientInternal(
 	hooks: HttpClientHooks = {},
 ): HttpClient {
 	const fetchImpl = options.fetch ?? globalThis.fetch;
-	const timeoutMs = options.timeoutMs ?? 8000;
+	const timeoutMs = assertValidTimeoutMs(options.timeoutMs ?? 8000, "timeoutMs");
 	const maxRetries = options.maxRetries ?? 3;
 	const retryStatuses = new Set([502, 503, 504, ...(options.retryStatuses ?? [])]);
 	const debug = options.debug ?? false;
@@ -195,6 +203,21 @@ export function createHttpClientInternal(
 
 	let refreshInFlight: Promise<RefreshResult> | null = null;
 
+	/**
+	 * Resolve the per-attempt timeout for one method: a numeric
+	 * `timeoutForMethod` result wins, `null` disables the client deadline
+	 * (caller `AbortSignal` cancellation still applies), and `undefined`
+	 * falls back to `timeoutMs`.
+	 */
+	function resolveTimeoutMsForMethod(method: HttpMethod): number | null {
+		const perMethod = options.timeoutForMethod?.(method);
+		if (perMethod === null) return null;
+		if (perMethod !== undefined) {
+			return assertValidTimeoutMs(perMethod, `timeoutForMethod(${method})`);
+		}
+		return timeoutMs;
+	}
+
 	async function rawRequest<T>(
 		req: HttpRequest,
 		opts?: HttpRequestOptions,
@@ -218,6 +241,7 @@ export function createHttpClientInternal(
 		// Determine if this request is idempotent (can be retried)
 		const isIdempotent = req.method === "GET" || req.method === "DELETE";
 		const callerSignal = opts?.signal;
+		const effectiveTimeoutMs = resolveTimeoutMsForMethod(req.method);
 
 		let retries = 0;
 
@@ -235,7 +259,9 @@ export function createHttpClientInternal(
 			callerSignal?.addEventListener("abort", abort, { once: true });
 
 			const timeout =
-				controller != null ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+				controller != null && effectiveTimeoutMs != null
+					? setTimeout(() => controller.abort(), effectiveTimeoutMs)
+					: undefined;
 
 			let retryStatus: number | undefined;
 

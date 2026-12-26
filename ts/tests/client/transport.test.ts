@@ -506,4 +506,89 @@ describe("API transport", () => {
 			headers.get("idempotency-key"),
 		]).toEqual(["v1", "req", "a", "b", "key"]);
 	});
+
+	it("applies timeoutForMethod: GET times out, a slow PUT settles, caller abort still cancels", async () => {
+		vi.useFakeTimers();
+		try {
+			const hanging = (onSignal?: (signal: AbortSignal | null | undefined) => void) =>
+				vi.fn(
+					(_url: string, init?: RequestInit) =>
+						new Promise<Response>((_resolve, reject) => {
+							const signal = init?.signal;
+							onSignal?.(signal);
+							signal?.addEventListener(
+								"abort",
+								() => reject(signal.reason ?? new DOMException("Aborted", "AbortError")),
+								{ once: true },
+							);
+						}),
+				);
+			const slowOk = (delayMs: number) =>
+				vi.fn(
+					(_url: string, init?: RequestInit) =>
+						new Promise<Response>((resolve, reject) => {
+							const signal = init?.signal;
+							const timer = setTimeout(() => resolve(json(200, { ok: true })), delayMs);
+							signal?.addEventListener(
+								"abort",
+								() => {
+									clearTimeout(timer);
+									reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+								},
+								{ once: true },
+							);
+						}),
+				);
+			const put = { method: "PUT", path: "/thing", auth: "required" } as const;
+			const options = {
+				baseUrl: "https://example.test",
+				session: false,
+				timeoutMs: 5000,
+				timeoutForMethod: (method: string) => (method === "GET" || method === "DELETE" ? 50 : null),
+			} as const;
+
+			// GET uses the numeric 50 ms timeout.
+			const getTransport = createApiTransport({ ...options, fetch: hanging() });
+			const getRejection = expect(getTransport.execute(get)).rejects.toMatchObject({
+				status: 0,
+				envelope: { error: { code: "timeout" } },
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(50);
+			await getRejection;
+
+			// PUT has no client deadline: with timeoutMs at 50, a response at
+			// 100 ms still succeeds (it would time out if null fell back).
+			const putTransport = createApiTransport({
+				...options,
+				timeoutMs: 50,
+				fetch: slowOk(100),
+			});
+			const putPending = putTransport.execute(put, {});
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(100);
+			await expect(putPending).resolves.toEqual({ ok: true });
+
+			// Caller cancellation still aborts a deadline-free PUT immediately.
+			const caller = new AbortController();
+			let fetchSignal: AbortSignal | null | undefined;
+			const abortTransport = createApiTransport({
+				...options,
+				fetch: hanging((signal) => {
+					fetchSignal = signal;
+				}),
+			});
+			const abortPending = abortTransport.execute(put, {}, { signal: caller.signal });
+			const abortRejection = expect(abortPending).rejects.toMatchObject({
+				status: 0,
+				envelope: { error: { code: "aborted" } },
+			});
+			await vi.advanceTimersByTimeAsync(0);
+			caller.abort();
+			await abortRejection;
+			expect(fetchSignal?.aborted).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
