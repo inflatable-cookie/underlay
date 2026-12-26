@@ -162,8 +162,6 @@ Copyable template artifact:
 - [`docs/guides/code/077-media-library/migrated-attachment-binding-template.sql`](code/077-media-library/migrated-attachment-binding-template.sql)
 - [`docs/guides/code/077-media-library/locator-aware-rollout-recipe.md`](code/077-media-library/locator-aware-rollout-recipe.md)
 - [`docs/guides/code/077-media-library/media-usage-vocabulary.md`](code/077-media-library/media-usage-vocabulary.md)
-- [`docs/guides/code/077-media-library/nightfire-save-sync-resolve-recipe.md`](code/077-media-library/nightfire-save-sync-resolve-recipe.md)
-- [`docs/guides/code/077-media-library/nightfire-block-media-handler-recipe.md`](code/077-media-library/nightfire-block-media-handler-recipe.md)
 
 ```sql
 -- Media items (images, PDFs, etc.)

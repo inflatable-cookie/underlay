@@ -82,9 +82,9 @@ Do not:
 - keep coarse field-only usage rows once exact structured locators are
   available
 
-End-to-end Nightfire recipe:
+Direct Nightfire 1.0 integration (`Opened::walk` / `Checked::walk` into `sync_media_usages_for_record(...)`):
 
-- [nightfire-save-sync-resolve-recipe.md](nightfire-save-sync-resolve-recipe.md)
+- [076-nightfire.md](../../076-nightfire.md)
 
 ## Template artifacts
 
