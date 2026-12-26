@@ -19,20 +19,35 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
-## Unreleased: ContentCard moves to nightfire/content-card
+## Unreleased: Nightfire 0.7 removed from Underlay
 
-Breaking for apps importing `ContentCard` from `templates`; additive otherwise,
-and not yet in a release. Change the one import:
+Impact class: `breaking` for any caller still importing Underlay's retired
+Nightfire wrappers or features.
 
-```ts
-import ContentCard from "@inflatable-cookie/underlay/nightfire/content-card";
-```
+Underlay no longer depends on or wraps Nightfire in either Rust or TypeScript:
 
-Behaviour is unchanged on Nightfire 0.7. Afterwards nothing outside
-`underlay/nightfire/*` needs Nightfire, so an app that uses none of
-`underlay/nightfire/*` may install Nightfire `1.0.0-rc.1` (peer range
-`>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`). That does not make `underlay/nightfire/*`
-work on Nightfire 1.0.
+- Removed `@inflatable-cookie/underlay/nightfire/editor`,
+  `./nightfire/media`, and `./nightfire/content-card`, and removed the
+  `@inflatable-cookie/nightfire` peer and dev dependency from `package.json`.
+- Removed `underlay-storage`'s `nightfire` feature and
+  `underlay_storage::media::nightfire`, removed `underlay-core`'s
+  `validation-nightfire` feature and `nightfire_validation_to_app_error`, and
+  removed `nightfire` from `Cargo.toml` / `Cargo.lock`.
+- `underlay-storage`'s `full` feature now enables only `renditions`.
+
+Required app actions:
+
+1. Depend on Nightfire 1.0 directly (`nightfire` and
+   `@inflatable-cookie/nightfire/*`).
+2. Replace `underlay_storage::media::nightfire` with Nightfire 1.0's
+   `Opened::walk` / `Checked::walk`, emitting `MediaUsageEdgeInput` values into
+   `sync_media_usages_for_record(...)`.
+3. Map Nightfire validation errors to `AppError` directly at your API boundary.
+4. Own your media-picker context, media block editor registration, and
+   `ContentCard`-style wrapper in app code.
+
+See [076 - Nightfire Integration](./076-nightfire.md) and
+[070-nightfire-and-migration-systems.md](../knowledge/contracts/070-nightfire-and-migration-systems.md).
 
 ## Adopting message delivery
 

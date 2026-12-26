@@ -39,7 +39,7 @@ Remaining pressure:
 | Data and storage | DB bootstrap, soft delete, blob storage, AWS integration, media orchestration | `rust/crates/underlay-db` (including `soft_delete`), `underlay-storage`, `underlay_core::aws` | storage, media, and deletion contracts |
 | Async infrastructure | jobs, scheduled tasks, events, email, payment events and payments, privacy register, audit, security alerts, rate limiting | `rust/crates/underlay-jobs`, `underlay-email`, `underlay-delivery`, `underlay-payments`, `underlay-privacy`, `underlay_db::audit`, `underlay_db::security_alerts`, `underlay_auth::ratelimit` | operator and infrastructure contracts with typed table/config boundaries where SQL identifiers are dynamic |
 | AI and suggestion systems | provider-agnostic AI runtime, routing candidates, generic relation suggestions | `rust/crates/underlay-ai-runtime`, `underlay_core::query::suggestions`, `ts/src/client/suggestions.ts`, `ts/src/patterns/selection-history.ts`, `ts/src/runtime/ai.ts`, `ts/src/runtime/data.ts` | AI runtime and suggestion contracts |
-| Structured content | Nightfire document model, editor/runtime, markdown/media blocks, validation, migration pipeline | standalone `nightfire` (Rust and npm), `underlay_storage::media::nightfire`, `underlay_devtools::migration`, `ts/src/nightfire/**` (retained `editor` and `media` entry points only) | structured-content and migration contracts |
+| Structured content | Nightfire document model, editor/runtime, markdown/media blocks, validation, migration pipeline | standalone `nightfire` (Rust and npm; no Underlay dependency or wrapper), `underlay_devtools::migration` | structured-content and migration contracts |
 | TS client transport | HTTP client, query building, pagination, route protection, media, soft delete, SvelteKit hooks | `ts/src/client/**` | TS transport and client-surface contracts |
 | TS runtime controllers | auth, feedback, forms, navigation, relations, media, browser, data helpers | `ts/src/runtime/**` | browser/runtime orchestration contracts |
 | Shared workflow patterns | auth pages, form shells, relation selector, optimistic helpers, list/reorder/batch state, navigation state, upload flows, i18n helpers | `ts/src/patterns/**` | shared workflow and retained-pattern contracts |
@@ -75,7 +75,6 @@ The live Rust crate surface in the repo today is:
 The live TS/Svelte source domains in the repo today are:
 
 - `client`
-- `nightfire`
 - `patterns`
 - `runtime`
 - `server`

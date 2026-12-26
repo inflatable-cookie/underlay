@@ -21,7 +21,6 @@ full = [
   "chrono",
   "hex",
   "image",
-  "nightfire",
   "serde",
   "serde_json",
   "sha2",
@@ -45,18 +44,6 @@ local = [
   "url",
 ]
 media = ["async-trait", "chrono", "hex", "serde", "serde_json", "sha2", "thiserror", "url", "uuid"]
-nightfire = [
-  "async-trait",
-  "chrono",
-  "hex",
-  "nightfire",
-  "serde",
-  "serde_json",
-  "sha2",
-  "thiserror",
-  "url",
-  "uuid",
-]
 object-keys = [
   "async-trait",
   "chrono",

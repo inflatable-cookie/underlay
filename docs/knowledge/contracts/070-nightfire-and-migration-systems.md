@@ -25,8 +25,6 @@ Primary:
 
 - standalone repository `github.com/inflatable-cookie/nightfire`, root npm
   package `@inflatable-cookie/nightfire`, and Rust crate `nightfire`
-- [`ts/src/nightfire/`](../../../ts/src/nightfire/) for historical TypeScript
-  subpath facades and the Underlay-owned media-picker context/editor adapter
 - [`rust/crates/underlay-devtools/src/migration/mod.rs`](../../../rust/crates/underlay-devtools/src/migration/mod.rs)
 - [`rust/crates/underlay-devtools/src/migration/pipeline.rs`](../../../rust/crates/underlay-devtools/src/migration/pipeline.rs)
 - [`rust/crates/underlay-devtools/src/migration/plugin.rs`](../../../rust/crates/underlay-devtools/src/migration/plugin.rs)
@@ -141,26 +139,21 @@ Rules:
 
 ### Nightfire block media extraction seam
 
-Underlay should also own the generic media-extraction traversal contract for
-Nightfire values.
-
-Core pieces:
-
-- `NightfireBlockMediaUsageExtractor`
-- `NightfireBlockMediaHandler`
-- `NightfireBlockMediaHandlerRegistry`
-- `NightfireMediaVisitContext`
+Underlay no longer wraps Nightfire or ships a Nightfire-specific media walker.
+`underlay_storage::media::nightfire` and the `nightfire` feature on
+`underlay-storage` are removed.
 
 Rules:
 
-- the shared walker owns traversal through `NightfireValue`
-- block-local handlers own media-reference semantics for one block type
-- handlers may declare nested Nightfire child values when a block embeds inner
-  Nightfire documents
-- consumer apps should implement handlers beside block definitions instead of
-  scattering payload-specific JSON heuristics through API layers
-- older field-name matcher extraction may exist as a compatibility seam, but it
-  is not the preferred steady-state extension model
+- `underlay-storage` keeps the format-agnostic
+  `StructuredContentMediaExtractor`, `StructuredContentWalker`, and
+  `sync_media_usages_for_record(...)` seams
+- consumer apps using Nightfire 1.0 walk documents directly via
+  `Opened::walk` / `Checked::walk`, emit `MediaUsageEdgeInput` values, and
+  reconcile them through `sync_media_usages_for_record(...)`
+- consumer apps keep block-specific media extraction beside their block
+  definitions instead of scattering payload-specific JSON heuristics through API
+  layers
 
 ### Standalone Nightfire language tranches
 
@@ -219,14 +212,16 @@ Rules:
 
 ### Extraction and compatibility rules
 
-- move the implementation; do not maintain long-lived copies in both repos
-- Underlay depends on the released Nightfire tag, contains no generic Rust or
-  TS implementation copy, and retains the TypeScript compatibility subpaths
-- new consumers import `nightfire` and `@inflatable-cookie/nightfire/*`
-- a consumer that drops Underlay must first prove its installed and bundled
-  dependency graph contains no `@inflatable-cookie/underlay` edge
-- a consumer moves its generic Rust core dependency directly to `nightfire`; its
-  app-local blocks, registries, schemas, and media handlers remain local
+- Underlay has zero Nightfire dependency, peer dependency, Rust feature, or
+  TypeScript subpath export
+- `underlay-nightfire`, `underlay_storage::media::nightfire`,
+  `underlay_core::validation::nightfire_validation_to_app_error`, and all
+  `@inflatable-cookie/underlay/nightfire/*` subpaths (including `editor`,
+  `media`, and `content-card`) are retired
+- consumer apps depend on Nightfire 1.0 directly (`nightfire` and
+  `@inflatable-cookie/nightfire/*`), own their media-picker context, block
+  editor, `ContentCard`-style wrapper, error conversion, and `Opened::walk` /
+  `Checked::walk` media extraction
 
 ### Ownership split for content features
 
@@ -237,18 +232,20 @@ Nightfire owns:
 - schema/strategy/registry model
 - generic editor/renderer/validator registration seams
 - strategy-loading runtime shell
+- document walking (`Opened::walk` / `Checked::walk`)
 
-Underlay owns its media traversal integration, validation-to-HTTP adaptation,
-and temporary TypeScript compatibility facades. Those are consumers of Nightfire, not
-part of its generic core.
+Underlay owns only the format-agnostic media usage-edge sync contract
+(`underlay_storage::media`) and the deterministic migration pipeline
+(`underlay_devtools::migration`).
 
 Apps own:
 
-- schema inventory
-- block payload schemas
-- concrete block editors/renderers
-- slash-command sets and editorial workflow
-- publish rules, moderation rules, and product-specific validation
+- direct Nightfire 1.0 dependencies (`nightfire` and `@inflatable-cookie/nightfire/*`)
+- schema inventory and block payload schemas
+- concrete block editors/renderers, media-picker context, and display wrappers
+- error mapping from Nightfire validation errors to `AppError`
+- `Opened::walk` / `Checked::walk` extraction into `MediaUsageEdgeInput`
+- slash-command sets, editorial workflow, publish rules, and moderation rules
 
 ## Migration-core boundary
 
@@ -419,22 +416,24 @@ but the migration discipline itself is defined here.
 
 ## Known Drift To Assess Later
 
-- Generic protocol and runtime drift is assessed in the standalone Nightfire
-  repository. Underlay assessment stays limited to its media traversal,
-  validation-to-HTTP adapter, picker context, and compatibility facades.
+- Generic protocol and runtime drift is owned and assessed in the standalone
+  Nightfire repository. Underlay has no Nightfire dependency or wrapper surface
+  left to assess.
 
 Resolved assessment:
 
 - `g06.183` confirmed `050-media-library-and-usage.md` is now an active
   contract, so the media-linked content authority stack no longer has a stale
   proposed-contract label in active file state.
+- Format 5b removed Underlay's Nightfire dependency, Rust media walker,
+  validation error converter, and `@inflatable-cookie/underlay/nightfire/*`
+  exports once consumer apps adopted Nightfire 1.0 directly.
 
 ## Assessment Questions
 
-- do Underlay's TypeScript facades remain re-exports of the released Nightfire
-  package, apart from the explicit media-picker context/editor adapter
-- is the current split between Nightfire core and Underlay media-linked content
-  handling still the right ownership boundary
+- is the current format-agnostic media usage-edge sync boundary in
+  `underlay_storage::media` sufficient for Nightfire 1.0 consumers using
+  `Opened::walk` / `Checked::walk`
 - does migration-core still need every retained subsystem it exports, or has
   some of that surface become too broad for a shared foundation crate
 - do the decision-memory, audit, and replay artifacts actually fulfil the goal

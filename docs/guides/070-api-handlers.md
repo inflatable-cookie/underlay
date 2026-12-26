@@ -951,33 +951,11 @@ underlay-core = { path = "...", features = ["validation-validator"] }
 
 ### Nightfire Content Validation
 
-Convert Nightfire validation errors to HTTP error responses:
-
-```rust
-use underlay_core::validation::nightfire_validation_to_app_error;
-use underlay_http::{ApiError, ApiResult};
-use nightfire::{validate_nightfire_value_by_schema, NightfireValue};
-use axum::http::StatusCode;
-
-async fn create_content(body: NightfireValue) -> ApiResult<SingleResponse<ContentDto>> {
-    if let Err(validation_err) = validate_nightfire_value_by_schema(&body) {
-        let err = nightfire_validation_to_app_error(
-            validation_err,
-            "content.invalid",
-            "body",
-            "Content body failed schema validation.",
-        );
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, err));
-    }
-    // ... rest of handler
-}
-```
-
-Enable `validation-nightfire` on `underlay-core`.
-
-```toml
-underlay-core = { path = "...", features = ["validation-nightfire"] }
-```
+Underlay no longer wraps Nightfire or ships `validation-nightfire` /
+`nightfire_validation_to_app_error`. Consumer apps depend on Nightfire 1.0
+directly and map Nightfire validation errors into `AppError` / HTTP
+field-validation responses at their API boundary. See
+[076 - Nightfire Integration](./076-nightfire.md).
 
 ### Query Field Mapping
 

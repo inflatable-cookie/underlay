@@ -29,7 +29,7 @@ const svelteClientFiles = new Set([
 	"ts/src/client/sveltekit",
 	"ts/src/client/useAuth",
 ]);
-const svelteDirectories = ["nightfire", "patterns", "runtime", "styles", "templates"];
+const svelteDirectories = ["patterns", "runtime", "styles", "templates"];
 
 function layer(file: string): "core" | "Svelte" | undefined {
 	const module = file.replace(/\.(?:[cm]?[jt]sx?)$/, "");

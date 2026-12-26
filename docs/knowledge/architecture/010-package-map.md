@@ -73,7 +73,6 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 `ts/src/` is currently organized into these domains:
 
 - `client/`: HTTP, query, pagination, auth, navigation, media, and transport helpers
-- `nightfire/`: the two retained Underlay entry points, `editor` and `media`; the generic structured-content system lives in the standalone `nightfire` package (see below)
 - `patterns/`: retained workflow shells, auth flows, relation selector, optimistic/list/reorder/navigation helpers
 - `runtime/`: browser/runtime orchestration helpers and app-facing controllers
 - `server/`: CSP and security-header server helpers
@@ -85,24 +84,18 @@ Several crates use feature flags to keep optional dependencies out of the defaul
 
 ### Nightfire extraction boundary
 
-The generic structured-content system lives in Rust crate `nightfire` and
-TypeScript/Svelte package `@inflatable-cookie/nightfire` in
+The structured-content system lives entirely in the standalone Rust crate
+`nightfire` and TypeScript/Svelte package `@inflatable-cookie/nightfire` in
 `github.com/inflatable-cookie/nightfire`.
 
-The standalone package owns its own focused subpaths for protocol types,
-registries, validation, rendering, editing, markdown, strategies, and media
-helpers. It must not depend on Underlay, SvelteKit, Vite, Underlay templates,
-or Underlay client/runtime surfaces. Underlay's Rust workspace depends on a released `nightfire` Git tag in
-`Cargo.toml`, while its TypeScript package consumes
-`@inflatable-cookie/nightfire` from npm in `package.json` (see
-[076-nightfire.md](../../guides/076-nightfire.md) for the current pinned
-release). Only `@inflatable-cookie/underlay/nightfire/editor` and
-`@inflatable-cookie/underlay/nightfire/media` remain exported by Underlay; the
-14 pass-through `./nightfire/*` shims are retired.
-
-The standalone Nightfire repository owns both Rust crate `nightfire` and the
-TypeScript/Svelte package. The `underlay-nightfire` Rust facade is retired.
-Shared fixtures in the standalone repository keep both implementations aligned.
+Underlay carries no dependency, peer dependency, Rust feature, or TypeScript
+export for Nightfire. The `underlay-nightfire` Rust facade,
+`underlay_storage::media::nightfire`,
+`underlay_core::validation::nightfire_validation_to_app_error`, and all
+`@inflatable-cookie/underlay/nightfire/*` subpaths (including `editor`,
+`media`, and `content-card`) are retired. Consumer apps depend on Nightfire
+1.0 directly (using `Opened::walk` / `Checked::walk` for media extraction);
+see [076-nightfire.md](../../guides/076-nightfire.md).
 
 Public package guidance is documented in the repo root [README.md](../../../README.md)
 and the architecture overview rather than repeated here as an old namespace map.

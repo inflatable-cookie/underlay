@@ -92,7 +92,7 @@ consumer package declares the peers required by the Svelte subpaths it uses.
   the CLIs and the framework-free client subpaths, including `client/cache`,
   `client/query`, `client/transport`, and `tools/client-gen`.
 - **Svelte** covers `runtime` and `runtime/*`, `patterns`, `templates`,
-  `nightfire/*`, `styles`, and the client subpaths `client/navigation`,
+  `styles`, and the client subpaths `client/navigation`,
   `client/sveltekit` and `client/useAuth`. The `client` barrel also belongs
   to this layer because it re-exports Svelte-dependent modules.
 
@@ -137,8 +137,7 @@ nor `@sveltejs/kit` (including type-only imports):
   `./client/pagination`, `./client/query`, `./client/restore`,
   `./client/route-protection`, `./client/session`, `./client/suggestions`,
   `./client/transport`, `./client/types`, `./client/useAuth`
-- **Nightfire and styles (4):** `./nightfire/content-card`,
-  `./nightfire/editor`, `./nightfire/media`, `./styles`
+- **Styles (1):** `./styles`
 - **Testing and tools (8):** `./testing`, `./tools/client-gen`,
   `./tools/env-authority`, `./tools/guardrails`, `./tools/guardrails-config`,
   `./tools/templates/banned-apis`, `./tools/templates/sveltekit-ssr`,
@@ -148,9 +147,9 @@ nor `@sveltejs/kit` (including type-only imports):
 - **CSS (4):** `./styles/base.css`, `./styles/forms.css`,
   `./styles/optimistic.css`, `./styles/tokens.css`
 
-Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 56
+Apps on SvelteKit 2, or without SvelteKit at all, can import any of the 53
 TS/JS subpaths and 4 CSS subpaths above (subject to their other optional peers,
-such as Svelte 5, Zod, Poodle, or Nightfire). They cannot import `./client`,
+such as Svelte 5, Zod, or Poodle). They cannot import `./client`,
 `./client/navigation`, `./client/sveltekit`, `./patterns`, or `./templates`.
 
 ### Runtime subpath model

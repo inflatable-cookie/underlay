@@ -95,7 +95,6 @@ Use the package that actually owns the contract:
 - Underlay `runtime` for shared browser/app orchestration and controllers
 - Underlay `utils` for small standalone helpers
 - Underlay `client` for transport and SvelteKit-facing integration helpers
-- Underlay `nightfire` for structured content editing/runtime
 
 ### 4. No Forced Stack Choices
 

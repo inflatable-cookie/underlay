@@ -33,21 +33,17 @@ workflow shells, app/runtime orchestration, or retained specialized systems.
   - transport, SvelteKit integration, query parsing, and client-only
     navigation helpers via explicit feature subpaths
 - `@inflatable-cookie/nightfire/*`
-  - standalone structured-content protocol/editor/runtime package via focused
-    subpaths
-- `@inflatable-cookie/underlay/nightfire/*`
-  - temporary compatibility facade over a released Nightfire tag during the
-    `g12` consumer migration
+  - standalone structured-content protocol/editor/runtime package; consumer apps depend on Nightfire 1.0 directly, with no Underlay wrapper or peer dependency
 - `@inflatable-cookie/underlay/styles/base.css`
   - minimal CSS variables
 
 ## Nightfire namespace
 
-- `@inflatable-cookie/nightfire` is the primary TypeScript/Svelte structured
+- `@inflatable-cookie/nightfire` is the sole TypeScript/Svelte structured
   content package.
-- Underlay does not own Nightfire implementation after extraction. Historical
-  Underlay subpaths remain only long enough for existing consumers to adopt
-  the standalone package and must not gain new callers.
+- Underlay carries no Nightfire dependency, peer dependency, or
+  `@inflatable-cookie/underlay/nightfire/*` subpath export. Consumer apps use
+  Nightfire 1.0 directly.
 - The standalone package may peer on Svelte and consume the lowest required
   Poodle surface. It must not acquire SvelteKit, Vite, template, auth, client,
   or application-runtime dependencies merely because those exist in Underlay.

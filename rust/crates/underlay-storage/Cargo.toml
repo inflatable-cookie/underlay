@@ -35,8 +35,7 @@ config = ["s3", "dep:underlay-config"]
 media = ["blob", "dep:serde_json", "dep:uuid"]
 object-keys = ["media"]
 renditions = ["media", "dep:image", "dep:tokio", "dep:tracing", "tokio/rt"]
-nightfire = ["media", "dep:nightfire"]
-full = ["renditions", "nightfire"]
+full = ["renditions"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
@@ -45,7 +44,6 @@ aws-smithy-runtime-api = { version = "1", optional = true }
 chrono = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
-nightfire = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

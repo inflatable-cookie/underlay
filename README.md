@@ -8,7 +8,7 @@ It provides:
 
 - Rust backend primitives and crates
 - typed TypeScript client contracts
-- retained Svelte workflow/page shells and Nightfire editor/runtime surfaces
+- retained Svelte workflow/page shells
 - shared runtime and utility helpers
 - auth, observability, storage, and migration foundations
 - docs and guidance for integrating the library into real projects
@@ -36,8 +36,6 @@ Underlay’s current TypeScript/Svelte package boundary is explicit:
   - small standalone helpers via focused subpaths
 - `@inflatable-cookie/underlay/client/*`
   - transport and SvelteKit-facing client helpers via explicit feature subpaths (plus `./client`)
-- `@inflatable-cookie/underlay/nightfire/*`
-  - Underlay-retained Nightfire editor and media subpaths (`./nightfire/editor`, `./nightfire/media`)
 - `@inflatable-cookie/underlay/testing`
   - TypeScript/Svelte test helpers and mock HTTP client
 - `@inflatable-cookie/underlay/tools/*`

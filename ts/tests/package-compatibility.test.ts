@@ -18,10 +18,9 @@ import {
   checkWorkspaceShape,
   runWorkspaceShapeCli,
 } from "@inflatable-cookie/underlay/tools/workspace-shape";
-import { createNightfireMediaContext } from "@inflatable-cookie/underlay/nightfire/media";
 
 describe("package compatibility barrels", () => {
-  it("exposes retained client, runtime, and nightfire compatibility subpaths", () => {
+  it("exposes retained client and runtime compatibility subpaths", () => {
     const error = new UnderlayHttpError(500, "failed");
     const single: SingleResponse<User> = {
       data: {
@@ -48,7 +47,6 @@ describe("package compatibility barrels", () => {
       "/items?limit=10",
     );
     expect(response.data).toEqual(["item"]);
-    expect(typeof createNightfireMediaContext).toBe("function");
   });
 
   it("exposes retained runtime, testing, and tools public subpaths", () => {
