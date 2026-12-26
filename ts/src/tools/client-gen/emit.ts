@@ -136,26 +136,49 @@ function needsOptions(command: Command): boolean {
 	);
 }
 
-function emitOperations(commands: Command[]): string {
+function emitDescriptors(commands: Command[]): string {
+	return commands
+		.map(
+			({ id, descriptor }) =>
+				// Computed names preserve literal keys such as "__proto__".
+				`\t[${JSON.stringify(id)}]: ${JSON.stringify(descriptor)},`,
+		)
+		.join("\n");
+}
+
+function emitHelpers(commands: Command[]): string {
 	const paths = commands.some(needsPath);
 	const headers = commands.some(needsOptions);
-	const helpers = paths || headers ? parameterHelpers : "";
-	const descriptors = commands.map(
-		({ id, descriptor }) =>
-			// Computed names preserve literal keys such as "__proto__".
-			`\t[${JSON.stringify(id)}]: ${JSON.stringify(descriptor)},`,
+	const helpers: string[] = [];
+	if (headers) helpers.push(`import type { CallOptions } from "${transport}";`);
+	if (paths || headers) helpers.push(parameterHelpers);
+	if (paths) helpers.push(pathHelper);
+	if (headers) helpers.push(headerHelper);
+	return helpers.length ? `${helpers.join("\n\n")}\n` : "";
+}
+
+function domainOperationsAlias(commands: Command[]): string {
+	const { domainName } = commands[0];
+	return `${domainName[0].toLowerCase()}${domainName.slice(1)}Operations`;
+}
+
+function emitOperations(domains: ReadonlyMap<string, Command[]>): string {
+	const entries = [...domains.entries()].sort(([a], [b]) => (a < b ? -1 : a === b ? 0 : 1));
+	if (!entries.length) {
+		return `import type { OperationDescriptor } from "${transport}";\n\nexport const operations = {} as const satisfies Record<string, OperationDescriptor>;\n`;
+	}
+	const imports = entries.map(
+		([domain, members]) =>
+			`import { operations as ${domainOperationsAlias(members)} } from "./domains/${domain}.generated.js";`,
 	);
-	return (
-		[
-			`import type { ${headers ? "CallOptions, " : ""}OperationDescriptor } from "${transport}";`,
-			`\nexport const operations = {\n${descriptors.join("\n")}\n} as const satisfies Record<string, OperationDescriptor>;`,
-			helpers ? `\n${helpers}` : "",
-			paths ? `\n${pathHelper}` : "",
-			headers ? `\n${headerHelper}` : "",
-		]
-			.filter(Boolean)
-			.join("\n") + "\n"
-	);
+	const spreads = entries.map(([, members]) => `\t...${domainOperationsAlias(members)},`);
+	return `import type { OperationDescriptor } from "${transport}";
+${imports.join("\n")}
+
+export const operations = {
+${spreads.join("\n")}
+} as const satisfies Record<string, OperationDescriptor>;
+`;
 }
 
 function emitCommand(command: Command): string {
@@ -215,12 +238,18 @@ function emitCommand(command: Command): string {
 }
 
 function emitDomain(domainName: string, commands: Command[]): string {
-	const imports = ["operations"];
-	if (commands.some(needsPath)) imports.push("operationPath");
-	if (commands.some(needsOptions)) imports.push("operationOptions");
-	return `import type { CallOptions, createApiTransport } from "${transport}";
-import { ${imports.join(", ")} } from "../operations.generated.js";
-import type { Commands } from "../types.generated.js";
+	const helpers: string[] = [];
+	if (commands.some(needsPath)) helpers.push("operationPath");
+	if (commands.some(needsOptions)) helpers.push("operationOptions");
+	const helperImport = helpers.length
+		? `import { ${helpers.join(", ")} } from "../helpers.generated.js";\n`
+		: "";
+	return `import type { CallOptions, OperationDescriptor, createApiTransport } from "${transport}";
+${helperImport}import type { Commands } from "../types.generated.js";
+
+export const operations = {
+${emitDescriptors(commands)}
+} as const satisfies Record<string, OperationDescriptor>;
 
 export function create${domainName}Commands(transport: ReturnType<typeof createApiTransport>) {
 	return {
@@ -250,7 +279,8 @@ export async function emitClient(
 	}
 	const files = new Map([
 		["types.generated.ts", await emitTypes(document, commands)],
-		["operations.generated.ts", emitOperations(commands)],
+		["helpers.generated.ts", emitHelpers(commands)],
+		["operations.generated.ts", emitOperations(domains)],
 	]);
 	const exports = [
 		'export type { Commands, components } from "./types.generated.js";',

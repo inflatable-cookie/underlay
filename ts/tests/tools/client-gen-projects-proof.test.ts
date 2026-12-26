@@ -239,6 +239,29 @@ describe("projects/tasks representative domain proof slice", () => {
 		expect(result).toEqual({ changed: [], stale: [] });
 	});
 
+	it("keeps fixture operation descriptors domain-local and exports the full aggregate map", () => {
+		const expectedByDomain = {
+			projects: ["browseProjects", "createProject", "deleteProject", "getProject", "updateProject"],
+			public: ["listPublicProjects"],
+			tasks: ["createTask", "listTasks"],
+		} as const;
+		const all = Object.values(expectedByDomain).flat();
+		for (const [domain, ids] of Object.entries(expectedByDomain)) {
+			const source = readFileSync(
+				join(fixtureDir, `generated/domains/${domain}.generated.ts`),
+				"utf8",
+			);
+			expect(source, domain).not.toContain("operations.generated");
+			for (const id of ids) expect(source, domain).toContain(`[${JSON.stringify(id)}]`);
+			for (const other of all.filter((id) => !(ids as readonly string[]).includes(id))) {
+				expect(source, domain).not.toContain(other);
+			}
+		}
+		expect(Object.keys(operations).sort()).toEqual([...all].sort());
+		expect(operations.listPublicProjects.credentials).toBe("omit");
+		expect(operations.createTask.invalidatesTags).toEqual(["tasks"]);
+	});
+
 	it("exercises envelopes, QueryParams, public omit, caching, invalidation, session clear, CSRF, 401 refresh, 412, and 429", async () => {
 		let clock = 0;
 		const session = createSessionCoordinator({

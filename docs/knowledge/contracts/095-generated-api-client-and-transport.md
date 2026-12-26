@@ -84,9 +84,19 @@ Rules:
   references resolve
 - config requires `input` and `outputDir`; both resolve relative to the
   config file, not the process working directory
-- output is `types.generated.ts`, `operations.generated.ts`,
-  `domains/<domain>.generated.ts`, and `index.generated.ts`, each carrying
-  the generated-file header; commit the generated files
+- output is `types.generated.ts`, `helpers.generated.ts`,
+  `operations.generated.ts`, `domains/<domain>.generated.ts`, and
+  `index.generated.ts`, each carrying the generated-file header; commit the
+  generated files
+- each `domains/<domain>.generated.ts` owns its domain's operation
+  descriptors and imports shared parameter helpers from
+  `helpers.generated.ts`; it never imports the aggregate
+  `operations.generated.ts`, so importing one domain factory does not retain
+  another domain's descriptors
+- `helpers.generated.ts` holds the shared path and header helpers with no
+  operation-descriptor references; `operations.generated.ts` and
+  `index.generated.ts` compose and re-export the domain-local descriptors as
+  the backward-compatible aggregate `operations` map
 - `--check` is read-only: it reports missing, changed, and stale files,
   exits nonzero on any drift, and creates no files or directories
 - write mode removes stale domain files only when they carry the generated
