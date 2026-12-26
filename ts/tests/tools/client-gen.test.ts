@@ -113,6 +113,26 @@ describe("OpenAPI client generator", () => {
 		);
 	});
 
+	it("emits identifier-safe aggregate aliases for digit-leading domains", async () => {
+		const spec = parse(fixture);
+		spec.paths["/public/featured"].get.tags = ["2fa"];
+		const files = await generateClient(spec, config);
+		expect(files.has("domains/2fa.generated.ts")).toBe(true);
+		const aggregate = files.get("operations.generated.ts")!;
+		const aliases = [...aggregate.matchAll(/import \{ operations as (\S+) \}/g)].map(
+			(match) => match[1],
+		);
+		expect(aliases).toHaveLength(3);
+		for (const alias of aliases) {
+			expect(alias).toMatch(/^[A-Za-z_$][A-Za-z0-9_$]*$/);
+		}
+		expect(aliases).toContain("domain2faOperations");
+		expect(aggregate).toContain(
+			'import { operations as domain2faOperations } from "./domains/2fa.generated.js";',
+		);
+		expect(aggregate).toContain("...domain2faOperations,");
+	});
+
 	it("reports contract 032 errors, including untyped envelope payloads, with a per-operation escape", async () => {
 		const spec = parse(fixture);
 		await expect(generateClient(spec)).rejects.toThrow(

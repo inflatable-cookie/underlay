@@ -159,7 +159,7 @@ function emitHelpers(commands: Command[]): string {
 
 function domainOperationsAlias(commands: Command[]): string {
 	const { domainName } = commands[0];
-	return `${domainName[0].toLowerCase()}${domainName.slice(1)}Operations`;
+	return `domain${domainName}Operations`;
 }
 
 function emitOperations(domains: ReadonlyMap<string, Command[]>): string {
