@@ -63,6 +63,76 @@ describe("OpenAPI client generator", () => {
 		expect(await generateClient(spec, config)).toEqual(files);
 	});
 
+	it("emits domain-local operation descriptors and composes the aggregate map", async () => {
+		const files = await generateClient(parse(fixture), config);
+		const widgets = files.get("domains/widgets.generated.ts")!;
+		const publicCatalog = files.get("domains/public-catalog.generated.ts")!;
+		const publicDomain = files.get("domains/public.generated.ts")!;
+		for (const [name, source] of [
+			["widgets", widgets],
+			["public-catalog", publicCatalog],
+			["public", publicDomain],
+		] as const) {
+			expect(source, name).not.toContain("operations.generated");
+		}
+		for (const id of ["browseWidgets", "createWidget", "deleteWidget", "getWidget"]) {
+			expect(widgets).toContain(`[${JSON.stringify(id)}]`);
+		}
+		for (const other of ["featuredWidget", "listPublicWidgets"]) {
+			expect(widgets).not.toContain(other);
+		}
+		expect(publicCatalog).toContain('["listPublicWidgets"]');
+		expect(publicCatalog).not.toContain("browseWidgets");
+		expect(publicCatalog).not.toContain("featuredWidget");
+		expect(publicDomain).toContain('["featuredWidget"]');
+		expect(publicDomain).not.toContain("browseWidgets");
+		expect(publicDomain).not.toContain("listPublicWidgets");
+
+		const helpers = files.get("helpers.generated.ts")!;
+		expect(helpers).toContain("export function operationPath");
+		expect(helpers).toContain("export function operationOptions");
+		expect(helpers).not.toContain("OperationDescriptor");
+		for (const id of [
+			"browseWidgets",
+			"createWidget",
+			"deleteWidget",
+			"featuredWidget",
+			"getWidget",
+			"listPublicWidgets",
+		]) {
+			expect(helpers).not.toContain(id);
+		}
+
+		const aggregate = files.get("operations.generated.ts")!;
+		expect(aggregate).toContain("export const operations = {");
+		for (const domain of ["public", "public-catalog", "widgets"]) {
+			expect(aggregate).toContain(`./domains/${domain}.generated.js`);
+		}
+		expect(files.get("index.generated.ts")).toContain(
+			'export { operations } from "./operations.generated.js";',
+		);
+	});
+
+	it("emits identifier-safe aggregate aliases for digit-leading domains", async () => {
+		const spec = parse(fixture);
+		spec.paths["/public/featured"].get.tags = ["2fa"];
+		const files = await generateClient(spec, config);
+		expect(files.has("domains/2fa.generated.ts")).toBe(true);
+		const aggregate = files.get("operations.generated.ts")!;
+		const aliases = [...aggregate.matchAll(/import \{ operations as (\S+) \}/g)].map(
+			(match) => match[1],
+		);
+		expect(aliases).toHaveLength(3);
+		for (const alias of aliases) {
+			expect(alias).toMatch(/^[A-Za-z_$][A-Za-z0-9_$]*$/);
+		}
+		expect(aliases).toContain("domain2faOperations");
+		expect(aggregate).toContain(
+			'import { operations as domain2faOperations } from "./domains/2fa.generated.js";',
+		);
+		expect(aggregate).toContain("...domain2faOperations,");
+	});
+
 	it("reports contract 032 errors, including untyped envelope payloads, with a per-operation escape", async () => {
 		const spec = parse(fixture);
 		await expect(generateClient(spec)).rejects.toThrow(

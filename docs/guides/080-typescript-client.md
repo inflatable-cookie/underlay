@@ -142,11 +142,14 @@ schemaOverrides:
 underlay-generate-client --config client-gen.yaml
 ```
 
-Commit the generated files (`types.generated.ts`, `operations.generated.ts`,
-`domains/*.generated.ts`, `index.generated.ts`) and run the same command
-with `--check` in CI. Check mode is read-only and fails on missing, changed,
-or stale output, so drift between the document, config, and committed files
-cannot land silently. Never edit `*.generated.ts` files: fix the document
+Commit the generated files (`types.generated.ts`, `helpers.generated.ts`,
+`operations.generated.ts`, `domains/*.generated.ts`, `index.generated.ts`)
+and run the same command with `--check` in CI. Each domain module keeps its
+own operation descriptors and imports only the shared helpers, so importing
+one domain factory does not retain descriptors from other domains; the
+aggregate `operations` export still composes every domain. Check mode is
+read-only and fails on missing, changed, or stale output, so drift between
+the document, config, and committed files cannot land silently. Never edit `*.generated.ts` files: fix the document
 or the config and regenerate.
 
 ### Compose the transport
