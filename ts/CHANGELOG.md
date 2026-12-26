@@ -4,7 +4,32 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-26
+
+### Breaking
+
+- `ContentCard` and `@inflatable-cookie/underlay/nightfire/content-card` were removed. Own a `ContentCard`-style wrapper in app code; see the [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-nightfire-07-removed-from-underlay).
+
+- **Breaking:** Nightfire 0.7 integrations and wrappers were removed; use Nightfire 1.0 directly. See the [upgrade guide](../docs/guides/190-upgrade-compatibility.md).
+
+### Fixed
+
 - A refresh after revocation detects a replacement session, and password refusals do not start the resend timer.
+
+- **A used emailed-code note is cleared when the page closes the form on success.**
+  When the component that made a flow is destroyed while its request is in flight, a reply
+  that succeeds or a refusal that ends the attempt still removes the note its run started
+  with, including after the session was replaced or ended. A newer note saved in the tab for
+  a new code or another action survives, a torn-down reply reaching `SignIn`'s
+  `second_factor` keeps its note, and a request aborted with an unknown result keeps its
+  note. A torn-down flow changes no step, refusal, timer or note otherwise. Impact class:
+  `additive`. See
+  [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#web) and the
+  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).
+- The job runs page number on `SystemScheduledTaskDetailPage` now changes only
+  when that page's rows arrive. While a page was loading, or after it failed, the
+  old rows were shown under the new page number. Retry still asks for the page
+  that failed. Impact class: `additive`.
 
 ### Added
 
@@ -50,36 +75,19 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
   To adopt it in a consumer app that has its own copy:
 
-  1. Import `createSerializedAutosave` from
+  - Import `createSerializedAutosave` from
      `@inflatable-cookie/underlay/runtime/forms` and delete the local copy. Keep
      `isDefinitiveRefusal`, `provesNotCommitted` and `leavesDraftUnsettled`;
      they are now app rules.
-  2. Pass `provesNotCommitted` in the options of both callers. Without it, a
+  - Pass `provesNotCommitted` in the options of both callers. Without it, a
      refused invalid answer is retried.
-  3. Replace `resume(null)` with `drop()`. Where the argument may be `null`, call
+  - Replace `resume(null)` with `drop()`. Where the argument may be `null`, call
      `resume(value)` or `drop()` to match.
-  4. Read `held()?.value` where the code read `held()`.
-  5. Expect `resume(value)` after `stop()` to send once. It used to discard the
+  - Read `held()?.value` where the code read `held()`.
+  - Expect `resume(value)` after `stop()` to send once. It used to discard the
      value without an error.
-  6. Drop the tests that cover only the queue, and run the mock exam and
+  - Drop the tests that cover only the queue, and run the mock exam and
      spreadsheet draft suites.
-
-### Fixed
-
-- **A used emailed-code note is cleared when the page closes the form on success.**
-  When the component that made a flow is destroyed while its request is in flight, a reply
-  that succeeds or a refusal that ends the attempt still removes the note its run started
-  with, including after the session was replaced or ended. A newer note saved in the tab for
-  a new code or another action survives, a torn-down reply reaching `SignIn`'s
-  `second_factor` keeps its note, and a request aborted with an unknown result keeps its
-  note. A torn-down flow changes no step, refusal, timer or note otherwise. Impact class:
-  `additive`. See
-  [contract 030](../docs/knowledge/contracts/030-auth-and-session-systems.md#web) and the
-  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-shared-browser-code).
-- The job runs page number on `SystemScheduledTaskDetailPage` now changes only
-  when that page's rows arrive. While a page was loading, or after it failed, the
-  old rows were shown under the new page number. Retry still asks for the page
-  that failed. Impact class: `additive`.
 
 ### Changed
 
@@ -87,16 +95,6 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `origin-rewrite` config fixture changed; no config keys, bindings, or loader
   behaviour changed, and consumers need do nothing. Impact class: `additive`.
   See the [combined changelog](../CHANGELOG.md).
-- `ContentCard` is no longer exported from
-  `@inflatable-cookie/underlay/templates`. Import it from
-  `@inflatable-cookie/underlay/nightfire/content-card`; behaviour is unchanged
-  on Nightfire 0.7. The optional Nightfire peer range is now
-  `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`, so an app that uses none of
-  `underlay/nightfire/*` may install Nightfire `1.0.0-rc.1`.
-  `underlay/nightfire/*` still does not work on Nightfire 1.0. Impact class:
-  `breaking` for apps importing `ContentCard` from `templates`, `additive`
-  otherwise. See the
-  [upgrade guide](../docs/guides/190-upgrade-compatibility.md#unreleased-contentcard-moves-to-nightfirecontent-card).
 
 ## [0.21.5] - 2026-12-21
 

@@ -6,7 +6,36 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-26
+
+### Breaking
+
+- Impact class: `breaking`; affected consumers: apps using sign-in, messaging and consent, payment events, privacy, save queues, generated clients or Nightfire integrations.
+- Train pins: `rust-v0.22.0` and `ts-v0.22.0`; wire 1.1 provided by Rust, wire 1.0 required by TypeScript, and config 3.1.
+- Required actions: follow the [upgrade guide](docs/guides/190-upgrade-compatibility.md) for sign-in flows, messaging and consent migrations, payment events, privacy retention and deletion, and the save queue. Adopt the generated API client and transport incrementally under [contract 095](docs/knowledge/contracts/095-generated-api-client-and-transport.md). Remove retired `argon2_*` configuration keys and replace Nightfire 0.7 wrappers with direct Nightfire 1.0 use.
+- Validation: run consumer migrations, tests and installed contract compatibility checks described in [contract 023](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
+- Deprecation/removal date: 2026-12-26.
+
+- Remove superseded browser callback adapters and unused Argon2 configuration; expose the deletion warning request version and clarify sign-in and privacy contracts.
+- Removed Nightfire 0.7 from Underlay across Rust and TypeScript (**breaking** for any caller still importing Underlay's Nightfire wrappers or features): dropped the `@inflatable-cookie/nightfire` dependency/peer dependency and the `./nightfire/editor`, `./nightfire/media`, and `./nightfire/content-card` exports (`ts/src/nightfire/` and `check:nightfire-boundary`), removed `underlay_storage::media::nightfire` and the `nightfire` feature (`full` now enables only `renditions`), removed `underlay_core::validation::nightfire_validation_to_app_error` and the `validation-nightfire` feature, and removed the `nightfire` dependency from `Cargo.toml`, `Cargo.lock`, and `deny.toml`. Consumer apps now use Nightfire 1.0 directly (e.g. `Opened::walk` / `Checked::walk` for media extraction) and own a `ContentCard`-style wrapper in app code. See the [upgrade guide](docs/guides/190-upgrade-compatibility.md#unreleased-nightfire-07-removed-from-underlay).
+
+### Added
+
+- Added an instance-scoped API transport with CSRF and rate-limit handling, and exposed Retry-After through default CORS.
+- Added an opt-in session-scoped API response cache with single-flight GET deduplication, ETag 304 revalidation, TTL/stale-while-revalidate, and invalidation helpers.
+- Added a framework-free OpenAPI-to-TypeScript command generator and the `underlay-generate-client` CLI with read-only drift checks, wire schema overrides, and transport metadata.
+- Added Contract 095 for the generated API client and transport, with incremental domain-by-domain adoption and wire-parity verification guidance in the TypeScript client guide.
+- Added an optional `timeoutForMethod` policy to `createHttpClient` and `createApiTransport`: a numeric result sets that method's per-attempt timeout, `null` disables the client deadline for that method while caller `AbortSignal` cancellation still applies, and `undefined` falls back to `timeoutMs`.
+
+### Fixed
+
+- Guarded API transport retries against session revocation and replacement, refreshed CSRF before 401 replays, and preserved the API mount path in both TypeScript HTTP clients. Requests to another origin or mount require a client configured for that destination.
+
 ### Changed
+
+- Underlay Rust config loading now ignores and warns on the retired `[auth]` Argon2 tuning keys while continuing to reject other unknown keys.
+- Decoupled `credentials: "omit"` from anonymous auth in `createApiTransport`, keeping bearer auth, session renewal, CSRF, and session-scoped caching for cookie-isolated authenticated calls.
+- Generated API client domains now keep their operation descriptors domain-local and import shared helpers from `helpers.generated.ts`, while `operations.generated.ts` still composes the aggregate `operations` map, so importing one domain factory no longer retains unused domains' descriptors.
 
 - Consumers may pin an Underlay commit instead of waiting for a release per
   piece while the app-plumbing work lands (lane `app-plumbing-before-launch`).
@@ -21,18 +50,6 @@ release notes after 0.13.x.
   changed; no config keys, bindings, or loader behaviour changed. Consumers
   need do nothing and adopt 3.1 with their next train pins on both surfaces.
   Impact class: `additive`.
-- **ContentCard moved out of templates (breaking for its importers).**
-  Import it from `@inflatable-cookie/underlay/nightfire/content-card` instead
-  of `@inflatable-cookie/underlay/templates`; behaviour is unchanged on
-  Nightfire 0.7. Nothing outside `underlay/nightfire/*` imports Nightfire any
-  more (`effigy health` checks this), so an app that uses none of
-  `underlay/nightfire/*` may install Nightfire `1.0.0-rc.1`: the optional
-  Nightfire peer range is now `>=0.7.1 <0.8 || >=1.0.0-rc.1 <2`. That range
-  only lets installers resolve; `underlay/nightfire/*` still does not work on
-  Nightfire 1.0. See the
-  [upgrade guide](docs/guides/190-upgrade-compatibility.md#unreleased-contentcard-moves-to-nightfirecontent-card).
-  Impact class: `breaking` for apps importing `ContentCard` from `templates`,
-  `additive` otherwise.
 
 ## [0.21.0] - 2026-12-20
 

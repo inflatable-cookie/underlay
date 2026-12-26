@@ -4,9 +4,30 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
-- Body-mode account calls refuse a refresh cookie even when its value is empty.
+## [0.22.0] - 2026-12-26
+
+### Breaking
+
+- **Breaking:** Nightfire 0.7 integrations and wrappers were removed; use Nightfire 1.0 directly. See the [upgrade guide](../docs/guides/190-upgrade-compatibility.md).
+
+- **Delivery and payments drop the unreleased cutover APIs.** Remove the build and stage
+  settings and supply `PaymentSettings::product`. The original delivery and payment
+  migrations changed in place. Early commit-pin adopters replace those copies and rebuild
+  their disposable databases. See the adoption steps for
+  [delivery](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery) and
+  [payments](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events).
+
+- The compatibility preset constructor was renamed to
+  `RenditionConfig::square_thumbnails_128()` in `underlay-storage`, with no
+  alias for the previous name. The preset values are unchanged (128px square
+  thumbnails, quality 80, rendition name `thumb_128`, previews off). Callers
+  of the previous name must move to the new constructor; there is no behavior
+  change for other callers. Before 1.0 this takes the next minor version for
+  both trains at release time.
 
 ### Fixed
+
+- Body-mode account calls refuse a refresh cookie even when its value is empty.
 
 - `Privacy::plan` now counts unnamed rows (`PlannedClass::nameless`) under the account's
   present address in any spelling before approval, matching the plan read after approval,
@@ -31,6 +52,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `EmailAdapter::send`, `EmailManager::send`, `EmailManager::send_email` and
   `SendResult` were removed.
   [Upgrade steps](../docs/guides/190-upgrade-compatibility.md#messaging-clean-up)
+
+- `underlay-jobs` claims a job when it is due by the database's clock, and dates claims and
+  retries by it too. The scheduler decides by it as well. A worker whose clock ran behind used to leave due jobs waiting, and one
+  ahead ran them early.
+- `MailStreams::start` compares senders as they are sent, so two that differ only in
+  spaces or case count as one. The SES adapter blames the sender for "not verified" only
+  if SES names it. The Postmark adapter accepts a 404 or 422 only when it checks a stream.
+- The config contract moves from 3.0 to 3.1 because only sample values in the
+  `origin-rewrite` config fixture changed; no config keys, bindings, or loader
+  behaviour changed, and consumers need do nothing. Impact class: `additive`.
+  See the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
@@ -352,36 +384,6 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   `payment.link`, even for one person, pauses both. An app that has started `Privacy` must
   pass it, or the job fails with `privacy.not_asked`. See the
   [upgrade steps](../docs/guides/190-upgrade-compatibility.md#clean-up-step-5).
-
-### Breaking
-
-- **Delivery and payments drop the unreleased cutover APIs.** Remove the build and stage
-  settings and supply `PaymentSettings::product`. The original delivery and payment
-  migrations changed in place. Early commit-pin adopters replace those copies and rebuild
-  their disposable databases. See the adoption steps for
-  [delivery](../docs/guides/190-upgrade-compatibility.md#adopting-message-delivery) and
-  [payments](../docs/guides/190-upgrade-compatibility.md#adopting-payment-events).
-
-- The compatibility preset constructor was renamed to
-  `RenditionConfig::square_thumbnails_128()` in `underlay-storage`, with no
-  alias for the previous name. The preset values are unchanged (128px square
-  thumbnails, quality 80, rendition name `thumb_128`, previews off). Callers
-  of the previous name must move to the new constructor; there is no behavior
-  change for other callers. Before 1.0 this takes the next minor version for
-  both trains at release time.
-
-### Changed
-
-- `underlay-jobs` claims a job when it is due by the database's clock, and dates claims and
-  retries by it too. The scheduler decides by it as well. A worker whose clock ran behind used to leave due jobs waiting, and one
-  ahead ran them early.
-- `MailStreams::start` compares senders as they are sent, so two that differ only in
-  spaces or case count as one. The SES adapter blames the sender for "not verified" only
-  if SES names it. The Postmark adapter accepts a 404 or 422 only when it checks a stream.
-- The config contract moves from 3.0 to 3.1 because only sample values in the
-  `origin-rewrite` config fixture changed; no config keys, bindings, or loader
-  behaviour changed, and consumers need do nothing. Impact class: `additive`.
-  See the [combined changelog](../CHANGELOG.md).
 
 ## [0.21.5] - 2026-12-21
 
