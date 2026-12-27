@@ -169,6 +169,10 @@ const transport = createApiTransport({
   apiVersion,
   csrf: { mode: "cached-with-retry", getToken: readCsrfToken },
   cache: createResponseCache(), // optional; see below
+  // Optional: map errors once, for every domain, knowing which operation failed.
+  mapError: (error, operation) => toAppError(error, operation.method, operation.path),
+  // Optional: observe each settled mutation, e.g. for audit or failure reporting.
+  onWriteSettled: (event) => reportWrite(event.operation, event.ok ? "ok" : event.error),
 });
 const widgets = createWidgetsCommands(transport);
 
@@ -202,9 +206,41 @@ Behaviour to rely on (contract `095` has the full rules):
   session-scoped, single-flight deduplicated, ETag-revalidated, and never
   store `no-store` responses. Successful mutations invalidate their declared
   tags. Calls with an `AbortSignal` or explicit token bypass the cache.
+- **Transport-managed headers:** `X-Api-Version`, `X-Request-Id`, `If-Match`,
+  `If-None-Match`, `Idempotency-Key`, `x-csrf-token` and `Authorization` are
+  left out of generated `input.headers`. Set the API version once on the
+  transport and pass conditionals through `CallOptions` (`{ ifMatch }`), once.
+  If you need the generated input to keep one, list the headers you want
+  omitted in `transportManagedHeaders` in the generator config (`[]` keeps
+  them all).
+- **Errors and write hooks:** `mapError(error, operation)` receives the failing
+  operation's descriptor, so a single mapper turns `UnderlayHttpError` into
+  your app's error type for every domain. `onWriteSettled` fires once per
+  settled non-GET call, after internal retries, with the outcome or error. It
+  cannot change the call's result, and a failure inside the hook is ignored.
 - **Wire names:** generated types preserve the document's property names
   exactly (`has_more`, `created_at`, …). There is no camelCase conversion;
   see the `PagedListResponse` note above.
+
+### Expose domains as subpath exports
+
+When a package wraps generated clients for other packages or apps to import,
+publish each domain behind its own subpath export, not a root barrel:
+
+```json
+{
+  "exports": {
+    "./api/widgets": "./src/api/widgets.ts",
+    "./api/billing": "./src/api/billing.ts"
+  }
+}
+```
+
+Each of those modules re-exports one factory (`createWidgetsCommands`). Do
+not add an `index.ts` that re-exports every domain from the package root:
+bundlers then keep all of them, while with subpath exports an unused domain
+adds 0 B to the bundle. This works together with the domain-local descriptors
+in each `domains/*.generated.ts` file.
 
 ### Roll out domain by domain
 

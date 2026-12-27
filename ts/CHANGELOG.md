@@ -4,6 +4,17 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Added
+
+- `createApiTransport` accepts an optional `onWriteSettled` hook that observes each settled non-GET call once, after internal retries, with the operation and its outcome or (mapped) error. It cannot change the result, and costs nothing when unset.
+- `mapError` receives the failing operation descriptor as an optional second argument, so one mapper can cover every generated domain. Existing one-argument mappers keep working.
+- `underlay-generate-client` takes a `transportManagedHeaders` config key to replace the list of headers it leaves out of generated inputs; `defaultTransportManagedHeaders` is exported from `tools/client-gen`.
+
+### Changed
+
+- Generated operation inputs no longer include `X-Api-Version`, `X-Request-Id`, `If-Match`, `If-None-Match`, `Idempotency-Key`, `x-csrf-token` or `Authorization` header parameters, which the transport sets from `apiVersion` and `CallOptions`. An operation whose only headers were those has no `headers` field. After regenerating, remove these from `input.headers` and pass conditionals once through `CallOptions`, or set `transportManagedHeaders: []` to keep the old inputs. Impact class: `additive` to the transport, `behavioural` to regenerated types.
+- Documented subpath exports, not a root barrel, for generated domains in contract 095 and the TypeScript client guide.
+
 ## [0.22.0] - 2026-12-26
 
 ### Breaking

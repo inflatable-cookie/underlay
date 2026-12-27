@@ -507,6 +507,94 @@ describe("API transport", () => {
 		]).toEqual(["v1", "req", "a", "b", "key"]);
 	});
 
+	it("passes the operation to mapError as a second argument", async () => {
+		const fetch = vi
+			.fn()
+			.mockImplementation(async () => json(400, { error: { code: "bad", message: "bad" } }));
+		const mapError = vi.fn((error: unknown, operation: unknown) => ({ error, operation }));
+		const transport = createApiTransport({ baseUrl: "https://example.test", fetch, mapError });
+		const rejected = await transport.execute(mutation).catch((error: unknown) => error);
+		expect(mapError).toHaveBeenCalledTimes(1);
+		expect(mapError.mock.calls[0][0]).toBeInstanceOf(UnderlayHttpError);
+		expect(mapError.mock.calls[0][1]).toBe(mutation);
+		expect(rejected).toEqual({ error: mapError.mock.calls[0][0], operation: mutation });
+
+		// A single-argument mapper written before the operation parameter still works.
+		const legacy = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			mapError: (error) => ({ wrapped: error }),
+		});
+		await expect(legacy.execute(get)).rejects.toMatchObject({ wrapped: expect.anything() });
+	});
+
+	it("calls onWriteSettled once per settled mutation after internal retries", async () => {
+		const settled = vi.fn();
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(
+				json(403, { error: { code: "auth.csrf.invalid", message: "invalid" } }),
+			)
+			.mockResolvedValueOnce(json(200, { ok: 1 }))
+			.mockResolvedValueOnce(json(400, { error: { code: "bad", message: "bad" } }));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			csrf: { mode: "cached-with-retry", getToken: async () => "t" },
+			session: false,
+			onWriteSettled: settled,
+		});
+		await expect(transport.execute(mutation, { a: 1 })).resolves.toEqual({ ok: 1 });
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(settled).toHaveBeenCalledTimes(1);
+		expect(settled).toHaveBeenLastCalledWith({ operation: mutation, ok: true, value: { ok: 1 } });
+
+		const failure = await transport.execute(mutation).catch((error: unknown) => error);
+		expect(failure).toBeInstanceOf(UnderlayHttpError);
+		expect(settled).toHaveBeenCalledTimes(2);
+		expect(settled).toHaveBeenLastCalledWith({ operation: mutation, ok: false, error: failure });
+	});
+
+	it("reports the mapped error to onWriteSettled and skips reads", async () => {
+		const settled = vi.fn();
+		const mapped = new Error("mapped");
+		const fetch = vi
+			.fn()
+			.mockImplementation(async () => json(500, { error: { code: "x", message: "x" } }));
+		const transport = createApiTransport({
+			baseUrl: "https://example.test",
+			fetch,
+			session: false,
+			mapError: () => mapped,
+			onWriteSettled: settled,
+		});
+		await expect(transport.execute(get)).rejects.toBe(mapped);
+		expect(settled).not.toHaveBeenCalled();
+		await expect(transport.execute({ ...mutation, method: "DELETE" })).rejects.toBe(mapped);
+		expect(settled).toHaveBeenCalledTimes(1);
+		expect(settled.mock.calls[0][0]).toMatchObject({ ok: false, error: mapped });
+	});
+
+	it("does not let a throwing or rejecting onWriteSettled change the call outcome", async () => {
+		const fetch = vi.fn().mockImplementation(async () => json(200, { ok: 1 }));
+		for (const onWriteSettled of [
+			() => {
+				throw new Error("hook");
+			},
+			async () => {
+				throw new Error("hook");
+			},
+		]) {
+			const transport = createApiTransport({
+				baseUrl: "https://example.test",
+				fetch,
+				session: false,
+				onWriteSettled,
+			});
+			await expect(transport.execute(mutation)).resolves.toEqual({ ok: 1 });
+		}
+	});
+
 	it("applies timeoutForMethod: GET times out, a slow PUT settles, caller abort still cancels", async () => {
 		vi.useFakeTimers();
 		try {

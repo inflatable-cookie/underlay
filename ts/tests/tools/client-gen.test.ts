@@ -113,6 +113,63 @@ describe("OpenAPI client generator", () => {
 		);
 	});
 
+	it("omits transport-managed headers from generated inputs unless the config overrides the list", async () => {
+		const spec = parse(fixture);
+		const managed = [
+			{ name: "X-Api-Version", in: "header", schema: { type: "string" } },
+			{ name: "if-match", in: "header", schema: { type: "string" } },
+			{ name: "X-Request-Id", in: "header", schema: { type: "string" } },
+			{ name: "IF-NONE-MATCH", in: "header", schema: { type: "string" } },
+			{ name: "Idempotency-Key", in: "header", schema: { type: "string" } },
+			{ name: "X-CSRF-Token", in: "header", schema: { type: "string" } },
+		];
+		spec.paths["/widgets/{widget_id}"].get.parameters.push(...managed);
+		spec.paths["/widgets/{widget_id}"].delete.parameters = [
+			{ name: "If-Match", in: "header", required: true, schema: { type: "string" } },
+			{ name: "X-Api-Version", in: "header", schema: { type: "string" } },
+		];
+		const files = await generateClient(spec, config);
+		const types = files.get("types.generated.ts")!;
+		const widgets = files.get("domains/widgets.generated.ts")!;
+		const inputFor = (source: string, id: string) =>
+			source.slice(
+				source.indexOf(`${id}: {`),
+				source.indexOf("response:", source.indexOf(`${id}: {`)),
+			);
+		const getInput = inputFor(types, "getWidget");
+		expect(getInput).toContain('"X-Workspace"');
+		expect(getInput).toContain('"X-View"');
+		for (const header of managed)
+			expect(getInput.toLowerCase()).not.toContain(header.name.toLowerCase());
+		// Remaining headers are still serialised from input.headers.
+		expect(widgets).toContain('[["X-View",false],["X-Workspace",false]]');
+
+		// A delete whose only headers were transport-managed has no `headers` field or header helper call.
+		const deleteInput = inputFor(types, "deleteWidget");
+		expect(deleteInput).not.toContain("headers");
+		const deleteCommand = widgets.slice(widgets.indexOf('async ["deleteWidget"]'));
+		expect(deleteCommand.slice(0, deleteCommand.indexOf("},"))).not.toContain("operationOptions");
+
+		const kept = await generateClient(spec, { ...config, transportManagedHeaders: [] });
+		const keptTypes = kept.get("types.generated.ts")!;
+		expect(inputFor(keptTypes, "deleteWidget")).toContain("headers");
+		expect(inputFor(keptTypes, "deleteWidget")).toContain('"If-Match"');
+		expect(inputFor(keptTypes, "getWidget").toLowerCase()).toContain("x-api-version");
+
+		const custom = await generateClient(spec, {
+			...config,
+			transportManagedHeaders: ["x-workspace"],
+		});
+		const customInput = inputFor(custom.get("types.generated.ts")!, "getWidget");
+		expect(customInput).not.toContain('"X-Workspace"');
+		expect(customInput).toContain('"X-View"');
+		expect(customInput.toLowerCase()).toContain("if-match");
+
+		await expect(
+			generateClient(spec, { ...config, transportManagedHeaders: "If-Match" as never }),
+		).rejects.toThrow(/transportManagedHeaders must be an array/);
+	});
+
 	it("emits identifier-safe aggregate aliases for digit-leading domains", async () => {
 		const spec = parse(fixture);
 		spec.paths["/public/featured"].get.tags = ["2fa"];

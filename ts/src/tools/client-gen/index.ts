@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { type ClientGeneratorConfig, type GenerationOptions } from "./config.js";
+export { defaultTransportManagedHeaders } from "./config.js";
 import { emitClient, generatedHeader } from "./emit.js";
 import { readDocument, type Schema } from "./openapi.js";
 import { collectCommands } from "./operations.js";
