@@ -36,12 +36,27 @@ export interface CsrfProvider {
 	mode: "cached-with-retry" | "fresh" | "cookie";
 	getToken: () => string | null | Promise<string | null>;
 }
+/** A mutation that has settled, after any internal CSRF, 401 or rate-limit retry. */
+export type OperationSettledEvent =
+	| { operation: OperationDescriptor; ok: true; value: unknown }
+	/** `error` is what the caller receives, after `mapError`. */
+	| { operation: OperationDescriptor; ok: false; error: unknown };
 export interface ApiTransportOptions extends HttpClientOptions {
 	apiVersion?: string;
 	csrf?: CsrfProvider;
 	onRateLimit?: (event: { error: UnderlayHttpError; operation: OperationDescriptor }) => void;
 	rateLimitRetry?: { maxRetries: number; maxRetryAfterSeconds: number };
-	mapError?: (error: unknown) => unknown;
+	/**
+	 * Transforms every error leaving `execute`. `operation` is the descriptor of the failing
+	 * call (with its resolved path), so one mapper can serve every generated domain.
+	 */
+	mapError?: (error: unknown, operation: OperationDescriptor) => unknown;
+	/**
+	 * Observes each settled non-GET call once, whether it resolved or rejected. `value` is
+	 * the unwrapped result the caller receives. The hook cannot change the outcome: its own
+	 * throw or rejection is ignored.
+	 */
+	onWriteSettled?: (event: OperationSettledEvent) => void | Promise<void>;
 	/** Optional instance-scoped response cache; operations still opt in individually. */
 	cache?: ResponseCache;
 }
@@ -134,10 +149,10 @@ export function createApiTransport(options: ApiTransportOptions) {
 		}
 		return await inFlight;
 	}
-	async function execute<T>(
+	async function run<T>(
 		operation: OperationDescriptor,
-		body?: unknown,
-		call: CallOptions = {},
+		body: unknown,
+		call: CallOptions,
 	): Promise<T> {
 		const owner = syncCsrfOwner();
 		const path = resolveRequestUrl(operation.path, options.baseUrl).href;
@@ -328,8 +343,32 @@ export function createApiTransport(options: ApiTransportOptions) {
 			}
 			return response.body as T;
 		} catch (error) {
-			throw options.mapError ? options.mapError(error) : error;
+			throw options.mapError ? options.mapError(error, operation) : error;
 		}
+	}
+	function notifySettled(event: OperationSettledEvent): void {
+		try {
+			// A hook failure must not turn a settled write into a different outcome.
+			Promise.resolve(options.onWriteSettled?.(event)).catch(() => {});
+		} catch {
+			// Ignored for the same reason.
+		}
+	}
+	async function execute<T>(
+		operation: OperationDescriptor,
+		body?: unknown,
+		call: CallOptions = {},
+	): Promise<T> {
+		if (!options.onWriteSettled || operation.method === "GET") return run<T>(operation, body, call);
+		let value: T;
+		try {
+			value = await run<T>(operation, body, call);
+		} catch (error) {
+			notifySettled({ operation, ok: false, error });
+			throw error;
+		}
+		notifySettled({ operation, ok: true, value });
+		return value;
 	}
 	return { execute };
 }

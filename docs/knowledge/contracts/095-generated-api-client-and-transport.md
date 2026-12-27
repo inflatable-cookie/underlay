@@ -114,6 +114,7 @@ Config keys (all operation keys are OpenAPI `operationId` values):
 | `invalidates` | tags a successful mutation invalidates in the response cache |
 | `renames` | per-operation `{ name, domain }` override of the method name or tag domain |
 | `allowUntyped` | operation IDs temporarily exempt from the anonymous-schema rejection in `032` |
+| `transportManagedHeaders` | header names (case-insensitive) left out of generated `input.headers` because the transport sets them; replaces the default list, and `[]` keeps every declared header |
 | `schemaOverrides` | replacement schema for a named `components.schemas` entry (see schema override rule below) |
 
 Generation limits are deliberate failures, not silent skips:
@@ -143,6 +144,14 @@ Rules:
 - each command takes one input object with the declared `path`, `query`,
   `headers`, and `body` groups, plus optional transport `CallOptions`; pass
   `{}` when the operation declares no input fields
+- header parameters the transport manages are left out of `input.headers` by
+  default: `X-Api-Version` (the transport's `apiVersion`), `X-Request-Id`,
+  `If-Match`, `If-None-Match` and `Idempotency-Key` (the matching
+  `CallOptions` fields), `x-csrf-token` (the CSRF provider) and
+  `Authorization`. An operation whose only headers were transport-managed
+  has no `headers` field in its input. Set `transportManagedHeaders` in the
+  generator config to replace the list. Callers send a conditional header
+  once, through `CallOptions`, never in both places
 - `single` and `list` commands unwrap the required `data` field and return
   the payload; `page` and `raw` commands return the wire body unchanged;
   empty-success commands return `void`
@@ -270,8 +279,18 @@ Rules:
   can dispatch. The transport also checks the session after awaiting CSRF
 - the HTTP client and session coordinator from `020` own 401 renewal. The
   transport supplies fresh CSRF headers for the renewed attempt
-- `mapError`, when supplied, transforms every error leaving `execute`,
-  including rate-limit and CSRF errors
+- `mapError(error, operation)`, when supplied, transforms every error leaving
+  `execute`, including rate-limit and CSRF errors. `operation` is the
+  descriptor of the failing call (with its resolved path), so one mapper set
+  at transport creation can serve every generated domain. A mapper that
+  declares only `error` keeps working
+- `onWriteSettled(event)`, when supplied, observes each settled non-GET call
+  exactly once, after any internal CSRF, 401 or rate-limit retry, with
+  `{ operation, ok: true, value }` or `{ operation, ok: false, error }`.
+  `error` is the error the caller receives, after `mapError`. The hook cannot
+  change the outcome: the call still resolves or rejects as it would
+  without it, and a throw or rejection from the hook is ignored. With no hook
+  the transport does no extra work
 
 ### CSRF lifecycle
 
@@ -408,6 +427,13 @@ big-bang rewrite. The normative ownership split is:
 - during a domain's cutover, the handwritten commands remain the rollback
   path until parity checks pass (see guide `080`)
 
+Adopting packages expose each generated domain through a package subpath
+export (for example `./api/widgets` pointing at a module that re-exports
+`createWidgetsCommands`), not through a root barrel that re-exports every
+domain. A bundler then drops domains the app never imports, so they cost 0 B
+in its output. A root barrel pulls every domain into the closure and defeats
+the domain-local descriptors above.
+
 ## Invariants
 
 - generated output on disk always matches `--check`; hand-edits to
@@ -432,7 +458,7 @@ Allowed:
 - per-operation config: renames, envelope overrides, credential/CSRF/cache
   metadata, invalidation tags, and `schemaOverrides`
 - transport composition: `onRateLimit`, bounded GET `rateLimitRetry`,
-  `mapError`, per-call headers/conditionals/idempotency keys
+  `mapError`, `onWriteSettled`, per-call headers/conditionals/idempotency keys
 - cache policy tuning per operation or call, including explicit bypass
 - handwritten commands beside generated ones during incremental adoption
 

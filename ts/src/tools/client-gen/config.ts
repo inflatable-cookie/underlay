@@ -8,6 +8,22 @@ export interface OperationFilter {
 
 export type ResponseEnvelope = "single" | "list" | "page" | "raw";
 
+/**
+ * Headers `createApiTransport` sets itself (`X-Api-Version` from `apiVersion`,
+ * `X-Request-Id`, `If-Match`, `If-None-Match` and `Idempotency-Key` from
+ * `CallOptions`, `x-csrf-token` from the CSRF provider, `Authorization` from
+ * session or `accessToken`). Generated inputs omit them by default.
+ */
+export const defaultTransportManagedHeaders: readonly string[] = [
+	"X-Api-Version",
+	"X-Request-Id",
+	"If-Match",
+	"If-None-Match",
+	"Idempotency-Key",
+	"x-csrf-token",
+	"Authorization",
+];
+
 export interface ClientGeneratorConfig {
 	input: string;
 	outputDir: string;
@@ -22,6 +38,13 @@ export interface ClientGeneratorConfig {
 	renames?: Record<string, { name?: string; domain?: string }>;
 	/** Operation IDs temporarily allowed to use anonymous response schemas. */
 	allowUntyped?: readonly string[];
+	/**
+	 * Header parameter names (case-insensitive) left out of generated `input.headers`
+	 * because the transport manages them. Replaces the default list
+	 * ({@link defaultTransportManagedHeaders}); use `[]` to keep every declared header.
+	 * `Authorization`, `Accept` and `Content-Type` are never generated regardless.
+	 */
+	transportManagedHeaders?: readonly string[];
 	/** Replacement OpenAPI schemas keyed by their exact components.schemas name. */
 	schemaOverrides?: Record<string, Readonly<Record<string, unknown>> | boolean>;
 }

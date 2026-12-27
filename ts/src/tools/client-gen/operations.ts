@@ -8,7 +8,12 @@ import type {
 	ReferenceObject,
 } from "openapi-typescript";
 import type { OperationDescriptor } from "../../client/transport.js";
-import { entry, type GenerationOptions, type OperationFilter } from "./config.js";
+import {
+	defaultTransportManagedHeaders,
+	entry,
+	type GenerationOptions,
+	type OperationFilter,
+} from "./config.js";
 import {
 	isUntypedResponse,
 	jsonContent,
@@ -73,6 +78,7 @@ function parameters(
 	document: OpenAPI3,
 	references: (ParameterObject | ReferenceObject)[],
 	context: string,
+	transportManaged: ReadonlySet<string>,
 ): Parameter[] {
 	const byKey = new Map<string, ParameterObject>();
 	for (const ref of references) {
@@ -93,6 +99,8 @@ function parameters(
 		} = parameter;
 		// OpenAPI ignores these header parameters and controls cookies through security.
 		if (location === "header" && /^(accept|content-type|authorization)$/i.test(name)) return [];
+		// The transport sets these, so they stay out of the generated input.
+		if (location === "header" && transportManaged.has(name.toLowerCase())) return [];
 		if (location === "cookie" && !required) return [];
 		const supported =
 			location === "query"
@@ -180,6 +188,11 @@ export function collectCommands(document: OpenAPI3, config: GenerationOptions): 
 	const ids = new Set<string>();
 	const domainNames = new Map<string, string>();
 	const names = new Set<string>();
+	const managed = config.transportManagedHeaders ?? defaultTransportManagedHeaders;
+	if (!Array.isArray(managed) || managed.some((name) => typeof name !== "string")) {
+		throw new Error("transportManagedHeaders must be an array of header names.");
+	}
+	const transportManaged = new Set(managed.map((name) => name.toLowerCase()));
 	for (const path of Object.keys(document.paths ?? {}).sort()) {
 		const item = resolveReference<PathItemObject>(document, document.paths![path], path).value;
 		for (const method of methods) {
@@ -224,6 +237,7 @@ export function collectCommands(document: OpenAPI3, config: GenerationOptions): 
 				document,
 				[...(item.parameters ?? []), ...(operation.parameters ?? [])],
 				context,
+				transportManaged,
 			);
 			const placeholders = new Set([...path.matchAll(/\{([^{}]+)\}/g)].map((match) => match[1]));
 			const pathNames = params.filter((param) => param.in === "path").map((param) => param.name);
