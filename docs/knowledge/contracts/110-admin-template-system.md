@@ -817,6 +817,11 @@ Apps own:
 - list/detail templates may be nested, but forms stop at the wrapper boundary
 - templates stay declarative where the common page shape is real
 - rollout convenience hacks must not silently become permanent public API
+- `@inflatable-cookie/underlay/templates` stays the full barrel; every component it
+  exports as `default as Name` also has an additive `./templates/Name` subpath whose
+  default export is that component, and the two lists must match. Templates compose
+  each other by direct relative import and never import the barrel, so a subpath
+  pulls only that component's own dependencies
 
 ## Known Drift To Assess Later
 

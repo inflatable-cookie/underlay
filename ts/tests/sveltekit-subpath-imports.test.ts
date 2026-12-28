@@ -244,6 +244,15 @@ describe("SvelteKit boundary across public subpaths", () => {
 			}
 		}
 
+		// Per-template subpaths carve single components out of the templates barrel, so they may
+		// only use SvelteKit modules the barrel already declares.
+		const barrelSpecifiers = new Set(EXPECTED_SVELTEKIT_SUBPATHS["./templates"].specifiers);
+		for (const subpath of Object.keys(actualKit)) {
+			if (!subpath.startsWith("./templates/")) continue;
+			expect(actualKit[subpath].specifiers.every((s) => barrelSpecifiers.has(s))).toBe(true);
+			delete actualKit[subpath];
+		}
+
 		expect(unresolvedAll).toEqual([]);
 		expect(actualKit["./runtime/forms"]).toBeUndefined();
 		expect(actualKit).toEqual(EXPECTED_SVELTEKIT_SUBPATHS);
