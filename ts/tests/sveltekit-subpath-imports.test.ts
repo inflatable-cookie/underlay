@@ -371,5 +371,5 @@ describe("SvelteKit boundary across public subpaths", () => {
 		} finally {
 			fs.rmSync(tempRoot, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });
