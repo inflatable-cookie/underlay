@@ -35,6 +35,296 @@
 			"types": "./ts/src/templates/index.ts",
 			"default": "./ts/src/templates/index.ts"
 		},
+		"./templates/EntityListPage": {
+			"svelte": "./ts/src/templates/EntityListPage.svelte",
+			"types": "./ts/src/templates/EntityListPage.svelte",
+			"default": "./ts/src/templates/EntityListPage.svelte"
+		},
+		"./templates/EntityDetailPage": {
+			"svelte": "./ts/src/templates/EntityDetailPage.svelte",
+			"types": "./ts/src/templates/EntityDetailPage.svelte",
+			"default": "./ts/src/templates/EntityDetailPage.svelte"
+		},
+		"./templates/DetailDataTab": {
+			"svelte": "./ts/src/templates/DetailDataTab.svelte",
+			"types": "./ts/src/templates/DetailDataTab.svelte",
+			"default": "./ts/src/templates/DetailDataTab.svelte"
+		},
+		"./templates/EntityFormPage": {
+			"svelte": "./ts/src/templates/EntityFormPage.svelte",
+			"types": "./ts/src/templates/EntityFormPage.svelte",
+			"default": "./ts/src/templates/EntityFormPage.svelte"
+		},
+		"./templates/EntityFormActions": {
+			"svelte": "./ts/src/templates/EntityFormActions.svelte",
+			"types": "./ts/src/templates/EntityFormActions.svelte",
+			"default": "./ts/src/templates/EntityFormActions.svelte"
+		},
+		"./templates/EntityRelationField": {
+			"svelte": "./ts/src/templates/EntityRelationField.svelte",
+			"types": "./ts/src/templates/EntityRelationField.svelte",
+			"default": "./ts/src/templates/EntityRelationField.svelte"
+		},
+		"./templates/EntityMediaField": {
+			"svelte": "./ts/src/templates/EntityMediaField.svelte",
+			"types": "./ts/src/templates/EntityMediaField.svelte",
+			"default": "./ts/src/templates/EntityMediaField.svelte"
+		},
+		"./templates/UsersListPage": {
+			"svelte": "./ts/src/templates/UsersListPage.svelte",
+			"types": "./ts/src/templates/UsersListPage.svelte",
+			"default": "./ts/src/templates/UsersListPage.svelte"
+		},
+		"./templates/UserForm": {
+			"svelte": "./ts/src/templates/UserForm.svelte",
+			"types": "./ts/src/templates/UserForm.svelte",
+			"default": "./ts/src/templates/UserForm.svelte"
+		},
+		"./templates/EntityTrashPage": {
+			"svelte": "./ts/src/templates/EntityTrashPage.svelte",
+			"types": "./ts/src/templates/EntityTrashPage.svelte",
+			"default": "./ts/src/templates/EntityTrashPage.svelte"
+		},
+		"./templates/MediaUploadPage": {
+			"svelte": "./ts/src/templates/MediaUploadPage.svelte",
+			"types": "./ts/src/templates/MediaUploadPage.svelte",
+			"default": "./ts/src/templates/MediaUploadPage.svelte"
+		},
+		"./templates/MediaUploadWorkflowPage": {
+			"svelte": "./ts/src/templates/MediaUploadWorkflowPage.svelte",
+			"types": "./ts/src/templates/MediaUploadWorkflowPage.svelte",
+			"default": "./ts/src/templates/MediaUploadWorkflowPage.svelte"
+		},
+		"./templates/MediaUploadStatusPanel": {
+			"svelte": "./ts/src/templates/MediaUploadStatusPanel.svelte",
+			"types": "./ts/src/templates/MediaUploadStatusPanel.svelte",
+			"default": "./ts/src/templates/MediaUploadStatusPanel.svelte"
+		},
+		"./templates/MediaReplaceFileForm": {
+			"svelte": "./ts/src/templates/MediaReplaceFileForm.svelte",
+			"types": "./ts/src/templates/MediaReplaceFileForm.svelte",
+			"default": "./ts/src/templates/MediaReplaceFileForm.svelte"
+		},
+		"./templates/MediaBrowsePanel": {
+			"svelte": "./ts/src/templates/MediaBrowsePanel.svelte",
+			"types": "./ts/src/templates/MediaBrowsePanel.svelte",
+			"default": "./ts/src/templates/MediaBrowsePanel.svelte"
+		},
+		"./templates/MediaActionsMenu": {
+			"svelte": "./ts/src/templates/MediaActionsMenu.svelte",
+			"types": "./ts/src/templates/MediaActionsMenu.svelte",
+			"default": "./ts/src/templates/MediaActionsMenu.svelte"
+		},
+		"./templates/MediaListPage": {
+			"svelte": "./ts/src/templates/MediaListPage.svelte",
+			"types": "./ts/src/templates/MediaListPage.svelte",
+			"default": "./ts/src/templates/MediaListPage.svelte"
+		},
+		"./templates/MediaListCard": {
+			"svelte": "./ts/src/templates/MediaListCard.svelte",
+			"types": "./ts/src/templates/MediaListCard.svelte",
+			"default": "./ts/src/templates/MediaListCard.svelte"
+		},
+		"./templates/MediaFileDetailsCard": {
+			"svelte": "./ts/src/templates/MediaFileDetailsCard.svelte",
+			"types": "./ts/src/templates/MediaFileDetailsCard.svelte",
+			"default": "./ts/src/templates/MediaFileDetailsCard.svelte"
+		},
+		"./templates/MediaEditDialog": {
+			"svelte": "./ts/src/templates/MediaEditDialog.svelte",
+			"types": "./ts/src/templates/MediaEditDialog.svelte",
+			"default": "./ts/src/templates/MediaEditDialog.svelte"
+		},
+		"./templates/MediaPreviewTab": {
+			"svelte": "./ts/src/templates/MediaPreviewTab.svelte",
+			"types": "./ts/src/templates/MediaPreviewTab.svelte",
+			"default": "./ts/src/templates/MediaPreviewTab.svelte"
+		},
+		"./templates/MediaRenditionsSection": {
+			"svelte": "./ts/src/templates/MediaRenditionsSection.svelte",
+			"types": "./ts/src/templates/MediaRenditionsSection.svelte",
+			"default": "./ts/src/templates/MediaRenditionsSection.svelte"
+		},
+		"./templates/MediaVersionActionDialogs": {
+			"svelte": "./ts/src/templates/MediaVersionActionDialogs.svelte",
+			"types": "./ts/src/templates/MediaVersionActionDialogs.svelte",
+			"default": "./ts/src/templates/MediaVersionActionDialogs.svelte"
+		},
+		"./templates/MediaVersionPreviewDialog": {
+			"svelte": "./ts/src/templates/MediaVersionPreviewDialog.svelte",
+			"types": "./ts/src/templates/MediaVersionPreviewDialog.svelte",
+			"default": "./ts/src/templates/MediaVersionPreviewDialog.svelte"
+		},
+		"./templates/MediaVersionsList": {
+			"svelte": "./ts/src/templates/MediaVersionsList.svelte",
+			"types": "./ts/src/templates/MediaVersionsList.svelte",
+			"default": "./ts/src/templates/MediaVersionsList.svelte"
+		},
+		"./templates/MediaUsageList": {
+			"svelte": "./ts/src/templates/MediaUsageList.svelte",
+			"types": "./ts/src/templates/MediaUsageList.svelte",
+			"default": "./ts/src/templates/MediaUsageList.svelte"
+		},
+		"./templates/MediaPickerWorkflow": {
+			"svelte": "./ts/src/templates/MediaPickerWorkflow.svelte",
+			"types": "./ts/src/templates/MediaPickerWorkflow.svelte",
+			"default": "./ts/src/templates/MediaPickerWorkflow.svelte"
+		},
+		"./templates/MediaDetailWorkflowPage": {
+			"svelte": "./ts/src/templates/MediaDetailWorkflowPage.svelte",
+			"types": "./ts/src/templates/MediaDetailWorkflowPage.svelte",
+			"default": "./ts/src/templates/MediaDetailWorkflowPage.svelte"
+		},
+		"./templates/SystemIndexPage": {
+			"svelte": "./ts/src/templates/SystemIndexPage.svelte",
+			"types": "./ts/src/templates/SystemIndexPage.svelte",
+			"default": "./ts/src/templates/SystemIndexPage.svelte"
+		},
+		"./templates/SystemAuditLogListPage": {
+			"svelte": "./ts/src/templates/SystemAuditLogListPage.svelte",
+			"types": "./ts/src/templates/SystemAuditLogListPage.svelte",
+			"default": "./ts/src/templates/SystemAuditLogListPage.svelte"
+		},
+		"./templates/SystemJobDetailPage": {
+			"svelte": "./ts/src/templates/SystemJobDetailPage.svelte",
+			"types": "./ts/src/templates/SystemJobDetailPage.svelte",
+			"default": "./ts/src/templates/SystemJobDetailPage.svelte"
+		},
+		"./templates/SystemJobListPage": {
+			"svelte": "./ts/src/templates/SystemJobListPage.svelte",
+			"types": "./ts/src/templates/SystemJobListPage.svelte",
+			"default": "./ts/src/templates/SystemJobListPage.svelte"
+		},
+		"./templates/SystemMediaTrashListCard": {
+			"svelte": "./ts/src/templates/SystemMediaTrashListCard.svelte",
+			"types": "./ts/src/templates/SystemMediaTrashListCard.svelte",
+			"default": "./ts/src/templates/SystemMediaTrashListCard.svelte"
+		},
+		"./templates/SystemMediaTrashListPage": {
+			"svelte": "./ts/src/templates/SystemMediaTrashListPage.svelte",
+			"types": "./ts/src/templates/SystemMediaTrashListPage.svelte",
+			"default": "./ts/src/templates/SystemMediaTrashListPage.svelte"
+		},
+		"./templates/SystemScheduledTaskDetailPage": {
+			"svelte": "./ts/src/templates/SystemScheduledTaskDetailPage.svelte",
+			"types": "./ts/src/templates/SystemScheduledTaskDetailPage.svelte",
+			"default": "./ts/src/templates/SystemScheduledTaskDetailPage.svelte"
+		},
+		"./templates/SystemScheduledTaskListCard": {
+			"svelte": "./ts/src/templates/SystemScheduledTaskListCard.svelte",
+			"types": "./ts/src/templates/SystemScheduledTaskListCard.svelte",
+			"default": "./ts/src/templates/SystemScheduledTaskListCard.svelte"
+		},
+		"./templates/SystemScheduledTasksListPage": {
+			"svelte": "./ts/src/templates/SystemScheduledTasksListPage.svelte",
+			"types": "./ts/src/templates/SystemScheduledTasksListPage.svelte",
+			"default": "./ts/src/templates/SystemScheduledTasksListPage.svelte"
+		},
+		"./templates/AdminDashboardPage": {
+			"svelte": "./ts/src/templates/AdminDashboardPage.svelte",
+			"types": "./ts/src/templates/AdminDashboardPage.svelte",
+			"default": "./ts/src/templates/AdminDashboardPage.svelte"
+		},
+		"./templates/ErrorLogListPage": {
+			"svelte": "./ts/src/templates/ErrorLogListPage.svelte",
+			"types": "./ts/src/templates/ErrorLogListPage.svelte",
+			"default": "./ts/src/templates/ErrorLogListPage.svelte"
+		},
+		"./templates/ErrorLogDetailPage": {
+			"svelte": "./ts/src/templates/ErrorLogDetailPage.svelte",
+			"types": "./ts/src/templates/ErrorLogDetailPage.svelte",
+			"default": "./ts/src/templates/ErrorLogDetailPage.svelte"
+		},
+		"./templates/MetadataDialogTrigger": {
+			"svelte": "./ts/src/templates/MetadataDialogTrigger.svelte",
+			"types": "./ts/src/templates/MetadataDialogTrigger.svelte",
+			"default": "./ts/src/templates/MetadataDialogTrigger.svelte"
+		},
+		"./templates/ContextActionBar": {
+			"svelte": "./ts/src/templates/ContextActionBar.svelte",
+			"types": "./ts/src/templates/ContextActionBar.svelte",
+			"default": "./ts/src/templates/ContextActionBar.svelte"
+		},
+		"./templates/ContextActionDialog": {
+			"svelte": "./ts/src/templates/ContextActionDialog.svelte",
+			"types": "./ts/src/templates/ContextActionDialog.svelte",
+			"default": "./ts/src/templates/ContextActionDialog.svelte"
+		},
+		"./templates/ContextActionList": {
+			"svelte": "./ts/src/templates/ContextActionList.svelte",
+			"types": "./ts/src/templates/ContextActionList.svelte",
+			"default": "./ts/src/templates/ContextActionList.svelte"
+		},
+		"./templates/RelationLink": {
+			"svelte": "./ts/src/templates/RelationLink.svelte",
+			"types": "./ts/src/templates/RelationLink.svelte",
+			"default": "./ts/src/templates/RelationLink.svelte"
+		},
+		"./templates/AdminPill": {
+			"svelte": "./ts/src/templates/AdminPill.svelte",
+			"types": "./ts/src/templates/AdminPill.svelte",
+			"default": "./ts/src/templates/AdminPill.svelte"
+		},
+		"./templates/AdminNavList": {
+			"svelte": "./ts/src/templates/AdminNavList.svelte",
+			"types": "./ts/src/templates/AdminNavList.svelte",
+			"default": "./ts/src/templates/AdminNavList.svelte"
+		},
+		"./templates/AdminUserMenu": {
+			"svelte": "./ts/src/templates/AdminUserMenu.svelte",
+			"types": "./ts/src/templates/AdminUserMenu.svelte",
+			"default": "./ts/src/templates/AdminUserMenu.svelte"
+		},
+		"./templates/EntityList": {
+			"svelte": "./ts/src/templates/EntityList.svelte",
+			"types": "./ts/src/templates/EntityList.svelte",
+			"default": "./ts/src/templates/EntityList.svelte"
+		},
+		"./templates/EntityDetail": {
+			"svelte": "./ts/src/templates/EntityDetail.svelte",
+			"types": "./ts/src/templates/EntityDetail.svelte",
+			"default": "./ts/src/templates/EntityDetail.svelte"
+		},
+		"./templates/EntityDetailModule": {
+			"svelte": "./ts/src/templates/EntityDetailModule.svelte",
+			"types": "./ts/src/templates/EntityDetailModule.svelte",
+			"default": "./ts/src/templates/EntityDetailModule.svelte"
+		},
+		"./templates/EntityAttributeList": {
+			"svelte": "./ts/src/templates/EntityAttributeList.svelte",
+			"types": "./ts/src/templates/EntityAttributeList.svelte",
+			"default": "./ts/src/templates/EntityAttributeList.svelte"
+		},
+		"./templates/EntityInlineListModule": {
+			"svelte": "./ts/src/templates/EntityInlineListModule.svelte",
+			"types": "./ts/src/templates/EntityInlineListModule.svelte",
+			"default": "./ts/src/templates/EntityInlineListModule.svelte"
+		},
+		"./templates/UserSessionsList": {
+			"svelte": "./ts/src/templates/UserSessionsList.svelte",
+			"types": "./ts/src/templates/UserSessionsList.svelte",
+			"default": "./ts/src/templates/UserSessionsList.svelte"
+		},
+		"./templates/UserActivityList": {
+			"svelte": "./ts/src/templates/UserActivityList.svelte",
+			"types": "./ts/src/templates/UserActivityList.svelte",
+			"default": "./ts/src/templates/UserActivityList.svelte"
+		},
+		"./templates/EntityListCard": {
+			"svelte": "./ts/src/templates/EntityListCard.svelte",
+			"types": "./ts/src/templates/EntityListCard.svelte",
+			"default": "./ts/src/templates/EntityListCard.svelte"
+		},
+		"./templates/EntityReorderControls": {
+			"svelte": "./ts/src/templates/EntityReorderControls.svelte",
+			"types": "./ts/src/templates/EntityReorderControls.svelte",
+			"default": "./ts/src/templates/EntityReorderControls.svelte"
+		},
+		"./templates/EntityActionsMenu": {
+			"svelte": "./ts/src/templates/EntityActionsMenu.svelte",
+			"types": "./ts/src/templates/EntityActionsMenu.svelte",
+			"default": "./ts/src/templates/EntityActionsMenu.svelte"
+		},
 		"./runtime/auth": {
 			"svelte": "./ts/src/runtime/auth.ts",
 			"types": "./ts/src/runtime/auth.ts",

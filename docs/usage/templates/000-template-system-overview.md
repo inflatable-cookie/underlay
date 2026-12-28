@@ -183,6 +183,23 @@ Poodle owns the primitive layer:
 </script>
 ```
 
+### Importing One Template
+
+The barrel pulls every template into a bundler that cannot prove the modules are
+side-effect free. A route that uses one template can import it from its own
+subpath instead. Each component the barrel exports has one, named after the
+component:
+
+```svelte
+<script lang="ts">
+  import AdminDashboardPage from "@inflatable-cookie/underlay/templates/AdminDashboardPage";
+</script>
+```
+
+The subpath exports the component as its default export. Types, helpers and
+other non-component exports stay on the barrel, which remains supported and
+unchanged.
+
 See `contextual-action-templates.md` for the contextual action bar and
 execution dialog shell.
 
