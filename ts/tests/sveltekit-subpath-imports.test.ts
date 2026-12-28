@@ -62,7 +62,17 @@ function isSvelteKitSpecifier(specifier: string): boolean {
 	);
 }
 
+const specifierCache = new Map<string, SpecifierRef[]>();
+
 function extractSpecifiers(filePath: string): SpecifierRef[] {
+	const cached = specifierCache.get(filePath);
+	if (cached) return cached;
+	const refs = parseSpecifiers(filePath);
+	specifierCache.set(filePath, refs);
+	return refs;
+}
+
+function parseSpecifiers(filePath: string): SpecifierRef[] {
 	const code = fs.readFileSync(filePath, "utf8");
 	const blocks = filePath.endsWith(".svelte")
 		? [...code.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((match) => match[1])

@@ -1,0 +1,1 @@
+Added per-template subpath exports (`@inflatable-cookie/underlay/templates/<Name>`, default export) for every component the `templates` barrel exports, so a route that uses one template no longer pulls the whole barrel. The barrel export is unchanged, and a test keeps the subpaths in step with it and keeps templates from importing it.
