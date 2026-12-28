@@ -6,6 +6,7 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ### Added
 
+- `@inflatable-cookie/underlay/templates/<Name>` subpath exports give each template component its own entry point (default export), so a route that uses one template no longer pulls the whole `templates` barrel. The barrel export is unchanged, and a test keeps the subpaths in step with it and templates from importing it.
 - `createApiTransport` accepts an optional `onWriteSettled` hook that observes each settled non-GET call once, after internal retries, with the operation and its outcome or (mapped) error. It cannot change the result, and costs nothing when unset.
 - `mapError` receives the failing operation descriptor as an optional second argument, so one mapper can cover every generated domain. Existing one-argument mappers keep working.
 - `underlay-generate-client` takes a `transportManagedHeaders` config key to replace the list of headers it leaves out of generated inputs; `defaultTransportManagedHeaders` is exported from `tools/client-gen`.

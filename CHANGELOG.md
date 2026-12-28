@@ -8,6 +8,7 @@ release notes after 0.13.x.
 
 ### Added
 
+- Per-template subpath exports (`@inflatable-cookie/underlay/templates/<Name>`) alongside the unchanged `templates` barrel. See the [TypeScript changelog](ts/CHANGELOG.md).
 - Generated API clients leave transport-managed headers (`X-Api-Version`, `X-Request-Id`, `If-Match`, `If-None-Match`, `Idempotency-Key`, `x-csrf-token`, `Authorization`) out of operation inputs by default, configurable with `transportManagedHeaders`. `createApiTransport` gains `onWriteSettled` and passes the operation to `mapError` as a second argument. See [contract 095](docs/knowledge/contracts/095-generated-api-client-and-transport.md) and the [TypeScript changelog](ts/CHANGELOG.md).
 
 ## [0.22.0] - 2026-12-26
