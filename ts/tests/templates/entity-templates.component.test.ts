@@ -7,6 +7,7 @@ import { clearNavigationContext, pushNavigationContext } from "../../src/pattern
 import { MetadataDialogTrigger } from "../../src/templates";
 import FormShellHarness from "../fixtures/FormShellHarness.svelte";
 import EntityDetailPageHarness from "../fixtures/EntityDetailPageHarness.svelte";
+import EntityInlineListModuleFetchHarness from "../fixtures/EntityInlineListModuleFetchHarness.svelte";
 import EntityInlineListModuleHarness from "../fixtures/EntityInlineListModuleHarness.svelte";
 import EntityListCardHarness from "../fixtures/EntityListCardHarness.svelte";
 import EntityListControlledFilterHarness from "../fixtures/EntityListControlledFilterHarness.svelte";
@@ -321,5 +322,103 @@ describe("templates", () => {
 
     await fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     expect(await screen.findByText("Reflection")).toBeTruthy();
+  });
+
+  it("fetches an uncontrolled inline list once per subsystem with the pageSize limit on mount", async () => {
+    const calls: { page?: number; limit?: number }[] = [];
+    render(EntityInlineListModuleFetchHarness, {
+      pageSize: 10,
+      onLoad: (query: { page?: number; limit?: number }) => calls.push(query)
+    });
+
+    expect(await screen.findByText("Row 1")).toBeTruthy();
+
+    // Let any mount-time effect cycle settle, then confirm no further fetches.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const settledCount = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(calls.length).toBe(settledCount);
+    // Exactly one module-owned load and one managed-list load on mount.
+    expect(calls.length).toBe(2);
+    expect(calls.every((call) => call.limit === 10)).toBe(true);
+  });
+
+  it("fetches a controlled inline list with the caller query limit and no internal duplicate", async () => {
+    const calls: { page?: number; limit?: number }[] = [];
+    render(EntityInlineListModuleFetchHarness, {
+      pageSize: 5,
+      query: { page: 1, limit: 10 },
+      onQueryChange: vi.fn(),
+      onLoad: (query: { page?: number; limit?: number }) => calls.push(query)
+    });
+
+    expect(await screen.findByText("Row 1")).toBeTruthy();
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const settledCount = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(calls.length).toBe(settledCount);
+    // Exactly one module-owned load and one managed-list load on mount.
+    expect(calls.length).toBe(2);
+    expect(calls.every((call) => call.limit === 10)).toBe(true);
+  });
+
+  it("syncs the internal limit when control ends after pageSize changed underneath it", async () => {
+    const calls: { page?: number; limit?: number }[] = [];
+    const onLoad = (query: { page?: number; limit?: number }) => calls.push(query);
+    const { rerender } = render(EntityInlineListModuleFetchHarness, {
+      pageSize: 10,
+      query: { page: 1, limit: 10 },
+      onQueryChange: vi.fn(),
+      onLoad
+    });
+
+    expect(await screen.findByText("Row 1")).toBeTruthy();
+    expect(calls.every((call) => call.limit === 10)).toBe(true);
+
+    // pageSize moves while controlled: the caller query still wins.
+    await rerender({
+      pageSize: 5,
+      query: { page: 1, limit: 10 },
+      onQueryChange: vi.fn(),
+      onLoad
+    });
+    const callsBeforeRelease = calls.length;
+
+    // Control ends: the internal query must pick up the current pageSize,
+    // not the stale limit it held before control began.
+    await rerender({ pageSize: 5, query: undefined, onLoad });
+
+    await waitFor(() => {
+      expect(calls.length).toBeGreaterThan(callsBeforeRelease);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // One module-owned load and one managed-list load at the new limit.
+    expect(calls.slice(callsBeforeRelease).length).toBe(2);
+    expect(calls.slice(callsBeforeRelease).every((call) => call.limit === 5)).toBe(true);
+  });
+
+  it("applies a pageSize change after mount without a default-limit fetch", async () => {
+    const calls: { page?: number; limit?: number }[] = [];
+    const { rerender } = render(EntityInlineListModuleFetchHarness, {
+      pageSize: 10,
+      onLoad: (query: { page?: number; limit?: number }) => calls.push(query)
+    });
+
+    expect(await screen.findByText("Row 1")).toBeTruthy();
+    const callsBeforeChange = calls.length;
+
+    await rerender({ pageSize: 5 });
+
+    await waitFor(() => {
+      expect(calls.length).toBeGreaterThan(callsBeforeChange);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(calls.every((call) => call.limit === 10 || call.limit === 5)).toBe(true);
+    expect(calls.slice(callsBeforeChange).every((call) => call.limit === 5)).toBe(true);
   });
 });

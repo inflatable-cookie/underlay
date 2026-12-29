@@ -99,7 +99,8 @@
 
   let internalQuery = $state<QueryParams>({
     page: 1,
-    limit: DEFAULT_PAGE_SIZE
+    // svelte-ignore state_referenced_locally
+    limit: pageSize
   });
   let addDialogOpen = $state(false);
   let refreshVersion = $state(0);
@@ -112,15 +113,32 @@
   let reorderActionState = $state<ReorderActionState | null>(null);
   let previousQueryKey = $state<string | null>(null);
 
+  // Sync the uncontrolled limit when pageSize changes after mount, or
+  // when a controlled query is removed after pageSize moved underneath it
+  // (the internal limit is stale by then). The initial value already
+  // matches pageSize, so mount runs no mutation and fires no duplicate
+  // fetch; a controlled query is never touched.
+  // svelte-ignore state_referenced_locally
+  let previousPageSize = pageSize;
+  // svelte-ignore state_referenced_locally
+  let wasControlled = Boolean(query);
+
   $effect(() => {
-    if (query || internalQuery.limit !== DEFAULT_PAGE_SIZE || pageSize === DEFAULT_PAGE_SIZE) {
-      return;
+    const controlled = Boolean(query);
+    const pageSizeChanged = pageSize !== previousPageSize;
+    const controlEnded =
+      wasControlled && !controlled && internalQuery.limit !== pageSize;
+
+    if (!controlled && (pageSizeChanged || controlEnded)) {
+      internalQuery = {
+        ...internalQuery,
+        limit: pageSize,
+        page: 1
+      };
     }
 
-    internalQuery = {
-      ...internalQuery,
-      limit: pageSize
-    };
+    previousPageSize = pageSize;
+    wasControlled = controlled;
   });
 
   const usesLoader = $derived(Boolean(dataLoader));
