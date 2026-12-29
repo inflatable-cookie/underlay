@@ -8,16 +8,18 @@ release notes after 0.13.x.
 
 ## [0.23.0] - 2026-12-29
 
+### Breaking
+
+- Impact class: `breaking`; affected consumers: apps that regenerate their API client and pass transport-managed headers through generated operation inputs. The transport additions (`onWriteSettled`, the `mapError` operation argument) are `additive`.
+- Train pins: `rust-v0.23.0` and `ts-v0.23.0`; no wire or config contract change.
+- Required actions: after regenerating, remove `X-Api-Version`, `X-Request-Id`, `If-Match`, `If-None-Match`, `Idempotency-Key`, `x-csrf-token` and `Authorization` from `input.headers` and pass conditionals once through `CallOptions`, or set `transportManagedHeaders: []` to keep the old inputs.
+- Validation: regenerate the client, then run the consumer's type check and tests plus the installed contract compatibility checks in [contract 023](docs/knowledge/contracts/023-release-and-compatibility-rollout.md).
+- Deprecation/removal date: n/a.
+- Reference docs: [contract 095](docs/knowledge/contracts/095-generated-api-client-and-transport.md), the [TypeScript client guide](docs/guides/080-typescript-client.md) and the [TypeScript changelog](ts/CHANGELOG.md).
+
 ### Added
 
 - Generated API clients leave transport-managed headers (`X-Api-Version`, `X-Request-Id`, `If-Match`, `If-None-Match`, `Idempotency-Key`, `x-csrf-token`, `Authorization`) out of operation inputs by default, configurable with `transportManagedHeaders`. `createApiTransport` gains `onWriteSettled` and passes the operation to `mapError` as a second argument. See [contract 095](docs/knowledge/contracts/095-generated-api-client-and-transport.md) and the [TypeScript changelog](ts/CHANGELOG.md).
-
-### Changed
-
-- Impact class: `additive` to the transport, `behavioural` to regenerated client types; affected consumers: apps with generated API clients.
-- Train pins: `rust-v0.23.0` and `ts-v0.23.0`; no wire or config contract change.
-- Required actions: after regenerating, remove transport-managed headers from `input.headers` and pass conditionals once through `CallOptions`, or set `transportManagedHeaders: []` to keep the old inputs. See the [TypeScript changelog](ts/CHANGELOG.md).
-- Deprecation/removal date: n/a.
 
 ## [0.22.0] - 2026-12-26
 
