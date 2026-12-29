@@ -6,9 +6,18 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-29
+
 ### Added
 
 - Generated API clients leave transport-managed headers (`X-Api-Version`, `X-Request-Id`, `If-Match`, `If-None-Match`, `Idempotency-Key`, `x-csrf-token`, `Authorization`) out of operation inputs by default, configurable with `transportManagedHeaders`. `createApiTransport` gains `onWriteSettled` and passes the operation to `mapError` as a second argument. See [contract 095](docs/knowledge/contracts/095-generated-api-client-and-transport.md) and the [TypeScript changelog](ts/CHANGELOG.md).
+
+### Changed
+
+- Impact class: `additive` to the transport, `behavioural` to regenerated client types; affected consumers: apps with generated API clients.
+- Train pins: `rust-v0.23.0` and `ts-v0.23.0`; no wire or config contract change.
+- Required actions: after regenerating, remove transport-managed headers from `input.headers` and pass conditionals once through `CallOptions`, or set `transportManagedHeaders: []` to keep the old inputs. See the [TypeScript changelog](ts/CHANGELOG.md).
+- Deprecation/removal date: n/a.
 
 ## [0.22.0] - 2026-12-26
 

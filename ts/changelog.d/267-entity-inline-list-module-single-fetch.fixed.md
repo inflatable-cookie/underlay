@@ -1,1 +1,0 @@
-Fixed `EntityInlineListModule` double-fetching on mount: the uncontrolled internal query now initializes its `limit` from `pageSize` instead of the default page size, so mounting with a non-default `pageSize` performs a single fetch at that limit in each of the module and its managed list, with no mount-time mutation cycle.

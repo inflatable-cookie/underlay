@@ -4,11 +4,18 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-29
+
 ### Added
 
 - `createApiTransport` accepts an optional `onWriteSettled` hook that observes each settled non-GET call once, after internal retries, with the operation and its outcome or (mapped) error. It cannot change the result, and costs nothing when unset.
 - `mapError` receives the failing operation descriptor as an optional second argument, so one mapper can cover every generated domain. Existing one-argument mappers keep working.
 - `underlay-generate-client` takes a `transportManagedHeaders` config key to replace the list of headers it leaves out of generated inputs; `defaultTransportManagedHeaders` is exported from `tools/client-gen`.
+- Added per-template subpath exports (`@inflatable-cookie/underlay/templates/<Name>`, default export) for every component the `templates` barrel exports, so a route that uses one template no longer pulls the whole barrel. The barrel export is unchanged, and a test keeps the subpaths in step with it and keeps templates from importing it.
+
+### Fixed
+
+- Fixed `EntityInlineListModule` double-fetching on mount: the uncontrolled internal query now initializes its `limit` from `pageSize` instead of the default page size, so mounting with a non-default `pageSize` performs a single fetch at that limit in each of the module and its managed list, with no mount-time mutation cycle.
 
 ### Changed
 
