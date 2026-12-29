@@ -4,6 +4,12 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-29
+
+### Changed
+
+- No changes in this train; released in lockstep at 0.23.0.
+
 ## [0.22.0] - 2026-12-26
 
 ### Breaking
