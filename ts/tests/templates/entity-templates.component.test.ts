@@ -339,7 +339,8 @@ describe("templates", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(calls.length).toBe(settledCount);
-    expect(calls.length).toBeGreaterThan(0);
+    // Exactly one module-owned load and one managed-list load on mount.
+    expect(calls.length).toBe(2);
     expect(calls.every((call) => call.limit === 10)).toBe(true);
   });
 
@@ -359,8 +360,45 @@ describe("templates", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(calls.length).toBe(settledCount);
-    expect(calls.length).toBeGreaterThan(0);
+    // Exactly one module-owned load and one managed-list load on mount.
+    expect(calls.length).toBe(2);
     expect(calls.every((call) => call.limit === 10)).toBe(true);
+  });
+
+  it("syncs the internal limit when control ends after pageSize changed underneath it", async () => {
+    const calls: { page?: number; limit?: number }[] = [];
+    const onLoad = (query: { page?: number; limit?: number }) => calls.push(query);
+    const { rerender } = render(EntityInlineListModuleFetchHarness, {
+      pageSize: 10,
+      query: { page: 1, limit: 10 },
+      onQueryChange: vi.fn(),
+      onLoad
+    });
+
+    expect(await screen.findByText("Row 1")).toBeTruthy();
+    expect(calls.every((call) => call.limit === 10)).toBe(true);
+
+    // pageSize moves while controlled: the caller query still wins.
+    await rerender({
+      pageSize: 5,
+      query: { page: 1, limit: 10 },
+      onQueryChange: vi.fn(),
+      onLoad
+    });
+    const callsBeforeRelease = calls.length;
+
+    // Control ends: the internal query must pick up the current pageSize,
+    // not the stale limit it held before control began.
+    await rerender({ pageSize: 5, query: undefined, onLoad });
+
+    await waitFor(() => {
+      expect(calls.length).toBeGreaterThan(callsBeforeRelease);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // One module-owned load and one managed-list load at the new limit.
+    expect(calls.slice(callsBeforeRelease).length).toBe(2);
+    expect(calls.slice(callsBeforeRelease).every((call) => call.limit === 5)).toBe(true);
   });
 
   it("applies a pageSize change after mount without a default-limit fetch", async () => {
