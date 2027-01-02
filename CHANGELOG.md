@@ -6,6 +6,15 @@ release notes after 0.13.x.
 
 ## [Unreleased]
 
+### Breaking
+
+- Impact class: `breaking`; affected consumers: apps using `underlay_jobs::postgres` for jobs, scheduled tasks or the outbox.
+- Train pins: next minor on both trains; no wire or config contract change.
+- Required actions: apply the `underlay-jobs` migrations `0006` and, with `platform.domain_events`, `0007` before deploying, then show staff outbox events with `failed_at` set.
+- Validation: run the consumer's migrations and tests.
+- Deprecation/removal date: n/a.
+- Reference docs: [upgrade steps](docs/guides/190-upgrade-compatibility.md#unreleased-schedule-state-and-outbox-retries), [contract 060](docs/knowledge/contracts/060-jobs-events-and-operator-systems.md) and the [Rust changelog](rust/CHANGELOG.md).
+
 ## [0.23.0] - 2026-12-29
 
 ### Breaking

@@ -101,6 +101,8 @@ The tables identify previous crates by their Cargo package names.
   completed success updates/commits use a bounded primary attempt plus durable
   completion resolution when the primary stalls or errors. Existing untimed
   shutdown signatures and table name `platform.domain_events` stay unchanged.
+  `JOB_SCHEDULED_TASK_SQL` and `DOMAIN_EVENT_RETRIES_SQL` add columns the job
+  repository, scheduler and outbox processor require.
 - Devtools retains bundle refs, build/publish/pull/run options and reports, and
   serialized package shapes. Replay refs require a pinned SHA-256 digest.
   `MigrationOrchestrator`, plugin traits, verification rules, and persisted

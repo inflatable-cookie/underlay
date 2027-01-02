@@ -4,6 +4,29 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Breaking
+
+- **`underlay-jobs` needs two new migrations.** Apply `0006_add_job_scheduled_task.sql`
+  (`JOB_SCHEDULED_TASK_SQL`) before deploying, and `0007_add_domain_event_retries.sql`
+  (`DOMAIN_EVENT_RETRIES_SQL`) if you have `platform.domain_events`. See the
+  [upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-schedule-state-and-outbox-retries).
+- **Outbox events stop retrying after `OutboxConfig::max_attempts` failures (default 20).**
+  The event then gets `failed_at` and waits for staff.
+
+### Fixed
+
+- Registering scheduled tasks no longer turns a task staff disabled back on. A task that
+  was disabled only because the code dropped it is enabled again when the code brings it back.
+- `last_completed_at` is stamped only on the scheduled task that created the job, not on
+  every task with the same `job_type`.
+- Outbox attempts, backoff and the last error are saved on the event, so they survive
+  restarts and are shared between processors.
+
+### Changed
+
+- The `platform.events` privacy class deletes an event that ran out of attempts once its
+  period has passed since `failed_at`.
+
 ## [0.23.0] - 2026-12-29
 
 ### Changed

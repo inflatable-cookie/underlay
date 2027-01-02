@@ -19,6 +19,36 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Unreleased: schedule state and outbox retries
+
+Impact class: `breaking` for apps using `underlay_jobs::postgres`, because the new build
+needs new columns and an outbox event no longer retries forever.
+
+1. Before deploying the build, apply
+   [`0006_add_job_scheduled_task.sql`](../../rust/crates/underlay-jobs/migrations/0006_add_job_scheduled_task.sql).
+   If you have `platform.domain_events`, also apply
+   [`0007_add_domain_event_retries.sql`](../../rust/crates/underlay-jobs/migrations/0007_add_domain_event_retries.sql).
+   Each builds indexes, which blocks writes to its table while it runs.
+2. Decide how long an outbox event may keep failing. The default of 20 attempts spans a
+   little over an hour; change it with `OutboxConfig::with_max_attempts`.
+3. Show staff events with `failed_at` set, and
+   [let them requeue one](./055-background-jobs.md#error-handling).
+4. Check for schedules that are off. Deploys used to turn every registered task back on;
+   a disabled one now stays off until staff enable it. That includes a task dropped from
+   the code before `0006`, if the code later brings it back.
+5. If your own code creates jobs for a scheduled task with `enqueue_in_tx`, call
+   `ScheduledTaskRepository::mark_completed` when they finish. Only jobs `Scheduler`
+   creates stamp `last_completed_at` now. Jobs already queued when `0006` runs do not.
+6. With `underlay-privacy`, the register expects the new columns. `platform.events` now
+   deletes a failed event once its period has passed since `failed_at`.
+
+Way back: the previous build runs with both migrations in place. It ignores the retry
+columns, so it tries failed events again and turns disabled schedules back on.
+
+Validate with your migrations and tests. See
+[055 - Background Jobs](./055-background-jobs.md) and
+[contract 060](../knowledge/contracts/060-jobs-events-and-operator-systems.md).
+
 ## Unreleased: Nightfire 0.7 removed from Underlay
 
 Impact class: `breaking` for any caller still importing Underlay's retired

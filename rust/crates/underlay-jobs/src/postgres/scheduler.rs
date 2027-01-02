@@ -29,7 +29,8 @@ impl Scheduler {
     /// Register scheduled task definitions.
     ///
     /// This upserts the definitions into the database and disables any tasks
-    /// that are no longer in the provided list.
+    /// that are no longer in the provided list. A task that staff disabled
+    /// stays disabled.
     #[instrument(skip(self, tasks))]
     pub async fn register_tasks(&self, tasks: &[ScheduledTaskDefinition]) -> Result<()> {
         info!(count = tasks.len(), "Registering scheduled tasks");
@@ -136,9 +137,14 @@ impl Scheduler {
             .with_allow_overlap(task.allow_overlap)
             .with_priority(task.priority);
 
-        let job_id =
-            JobRepository::enqueue_in_tx(&mut tx, &task.job_type, &task.payload, &config, None)
-                .await?;
+        let job_id = JobRepository::enqueue_for_scheduled_task_in_tx(
+            &mut tx,
+            &task.job_type,
+            &task.payload,
+            &config,
+            task.id,
+        )
+        .await?;
 
         ScheduledTaskRepository::mark_scheduled_on(&mut *tx, task.id).await?;
         tx.commit().await?;

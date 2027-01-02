@@ -45,7 +45,13 @@ cp underlay/rust/crates/underlay-jobs/migrations/0002_add_job_notify.sql \
    your-api/migrations/XXXXXX_add_job_notify.sql
 cp underlay/rust/crates/underlay-jobs/migrations/0004_add_job_dead_letters.sql \
    your-api/migrations/XXXXXX_add_job_dead_letters.sql
+cp underlay/rust/crates/underlay-jobs/migrations/0006_add_job_scheduled_task.sql \
+   your-api/migrations/XXXXXX_add_job_scheduled_task.sql
 ```
+
+`0006` is required. Timed graceful shutdown also needs
+`0005_add_shutdown_resolution.sql`, and the
+[outbox](#outbox-pattern-for-domain-events) has its own files.
 
 ### 2. Run Migrations
 
@@ -69,6 +75,7 @@ Key features:
 - Jobs use `claimed_at` + `claimed_by` for distributed locking
 - `FOR UPDATE SKIP LOCKED` prevents contention when claiming jobs
 - Scheduled tasks track `last_scheduled_at` to prevent duplicate runs
+- A job's `scheduled_task_id` names the task that created it, and is null for other jobs
 - History table enables auditing without bloating the main job queue
 - **LISTEN/NOTIFY** trigger for efficient job wake-up (see below)
 
@@ -470,6 +477,14 @@ scheduler.register_tasks(&[
 ]).await?;
 ```
 
+Registration updates a task's definition but not whether it is on. A task staff
+disabled (`enabled = FALSE`) stays disabled across deploys. A task missing from the
+list is disabled and gets `retired_at`; it is enabled again if the code brings it back.
+
+`last_completed_at` moves only when a job the scheduler created for that task
+succeeds, including one retried from its dead letter. Other jobs of the same
+`job_type` do not change it.
+
 ### Running the Scheduler
 
 The scheduler checks for due tasks and creates jobs:
@@ -824,7 +839,8 @@ downstream systems are temporarily unavailable.
 1. **Write**: Application writes domain events to `platform.domain_events` within the same transaction as business data
 2. **Process**: Outbox processor claims unprocessed events and calls your handler
 3. **Mark**: Successfully processed events are marked with `processed_at` timestamp
-4. **Retry**: Failed events remain unprocessed for automatic retry
+4. **Retry**: A failed event is retried after a backoff saved on its row
+5. **Fail**: An event that runs out of attempts gets `failed_at` and waits for staff
 
 The outbox uses the `postgres` feature shown in [Dependencies](#dependencies).
 
@@ -837,6 +853,10 @@ Apply `underlay_jobs::events::DOMAIN_EVENTS_SQL` before
 The corresponding migration files are
 `rust/crates/underlay-jobs/sql/001-domain-events.sql` and
 `rust/crates/underlay-jobs/migrations/0003_add_domain_event_notify.sql`.
+
+A table created before `DOMAIN_EVENTS_SQL` had the retry columns also needs
+`underlay_jobs::postgres::DOMAIN_EVENT_RETRIES_SQL`
+(`0007_add_domain_event_retries.sql`). It is safe to run on a current table.
 
 ### Running the Outbox Processor
 
@@ -905,6 +925,10 @@ tx.commit().await?;
 |--------|---------|-------------|
 | `batch_size` | 100 | Max events processed before yielding |
 | `fallback_interval` | 30s | Poll interval when no notifications |
+| `handler_timeout` | 30s | Longest a handler may run; a timeout is a failed attempt |
+| `failure_backoff` | 5s | Wait after the first failure, doubling each time |
+| `max_failure_backoff` | 300s | Longest wait between attempts |
+| `max_attempts` | 20 | Failed attempts before `failed_at` is set (a little over an hour) |
 
 ### Error Handling
 
@@ -920,7 +944,26 @@ processor.run_with_notifier(&pool, &mut notifier, |event| async move {
 }).await?;
 ```
 
-Events are retried on the next processing cycle. For events that repeatedly fail, consider adding a retry count column and dead-letter logic in your handler.
+Each failure saves `attempts`, `last_error` and `next_attempt_at` on the event, so
+backoff holds across restarts and replicas. Retries run on the first poll after
+`next_attempt_at`. Success sets `processed_at` and clears `last_error` and
+`next_attempt_at`.
+
+After `max_attempts` failures the event gets `failed_at`, an error is logged, and it is
+not claimed again. List these for staff, and requeue one once its cause is fixed:
+
+```sql
+SELECT id, event_type, attempts, last_error, failed_at
+FROM platform.domain_events
+WHERE failed_at IS NOT NULL
+ORDER BY failed_at DESC;
+
+UPDATE platform.domain_events
+SET failed_at = NULL, attempts = 0
+WHERE id = $1;
+```
+
+An attempt cut short by shutdown or by the process dying is not counted.
 
 ### Polling Mode
 

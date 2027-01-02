@@ -106,6 +106,7 @@ async fn no_personal_or_card_data_reaches_a_table_log_alert_or_error() {
         include_str!("../../../underlay-jobs/migrations/0002_add_job_notify.sql"),
         include_str!("../../../underlay-jobs/migrations/0004_add_job_dead_letters.sql"),
         include_str!("../../../underlay-jobs/migrations/0005_add_shutdown_resolution.sql"),
+        include_str!("../../../underlay-jobs/migrations/0006_add_job_scheduled_task.sql"),
     ])
     .await;
     // So the job table is known to be in what is searched.

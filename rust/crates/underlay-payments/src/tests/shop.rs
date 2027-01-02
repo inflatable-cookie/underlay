@@ -38,11 +38,12 @@ const SHOP_TABLES: &str = "
         facts JSONB NOT NULL
     );";
 
-pub(super) const JOB_TABLES: [&str; 4] = [
+pub(super) const JOB_TABLES: [&str; 5] = [
     include_str!("../../../underlay-jobs/migrations/0001_create_job_tables.sql"),
     include_str!("../../../underlay-jobs/migrations/0002_add_job_notify.sql"),
     include_str!("../../../underlay-jobs/migrations/0004_add_job_dead_letters.sql"),
     include_str!("../../../underlay-jobs/migrations/0005_add_shutdown_resolution.sql"),
+    include_str!("../../../underlay-jobs/migrations/0006_add_job_scheduled_task.sql"),
 ];
 
 pub(super) const WORKS: u8 = 0;
