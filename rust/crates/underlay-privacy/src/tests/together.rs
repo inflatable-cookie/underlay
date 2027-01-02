@@ -477,19 +477,24 @@ async fn a_held_row_saved_while_a_batch_waits_is_never_deleted() {
         .execute(&mut *busy)
         .await
         .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *busy)
+        .await
+        .unwrap();
     let batch = {
         let privacy = bench.privacy.clone();
         tokio::spawn(async move { privacy.run_schedule().await })
     };
-    // Wait until the batch is actually blocked on the held stamp lock, rather
-    // than sleeping a fixed time that host load can overrun. Scoped to this
-    // test's database so a parallel test on the same cluster cannot satisfy it.
+    // Wait until the batch is actually blocked by the transaction holding the
+    // stamp lock, rather than sleeping a fixed time that host load can
+    // overrun. Waiting on this holder, not on any lock in the database, is
+    // what proves the batch has done its tag lookup and reached the stamp.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let blocked: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid))",
         )
+        .bind(holder)
         .fetch_one(bench.pool())
         .await
         .unwrap();
