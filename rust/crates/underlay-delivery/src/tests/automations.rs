@@ -42,12 +42,25 @@ fn group_offer() -> GroupMessage {
 }
 
 fn offer(who: Recipient) -> OptionalMessage {
+    offer_at(who, Utc::now())
+}
+
+fn offer_at(who: Recipient, happened_at: DateTime<Utc>) -> OptionalMessage {
     OptionalMessage::new(
         "offers",
         who,
-        Utc::now(),
+        happened_at,
         Template::new("receipt", "1", json!({})),
     )
+}
+
+/// The database's clock, which restores and expiry are judged by. A host clock that runs
+/// behind it would otherwise make a new message look older than the restore.
+async fn db_now(bench: &Bench) -> DateTime<Utc> {
+    sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(bench.pool())
+        .await
+        .unwrap()
 }
 
 async fn queue_by(
@@ -441,7 +454,10 @@ async fn a_restored_backup_does_not_send_once_ever_again() {
         assert_eq!(claim(&bench, id).await.unwrap(), "reserved");
     }
     for (key, who) in [("next", ann()), ("next, theirs", contact)] {
-        let next = queue_by(&bench, &restored, key, &offer(who)).await.unwrap();
+        let happened_at = db_now(&bench).await;
+        let next = queue_by(&bench, &restored, key, &offer_at(who, happened_at))
+            .await
+            .unwrap();
         bench.work_as(&restored).await;
         assert_eq!(row(&bench, next.id).await, skipped("throttled"));
     }
