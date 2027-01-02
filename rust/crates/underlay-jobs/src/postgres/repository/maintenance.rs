@@ -180,6 +180,29 @@ impl JobRepository {
                         .bind(effective_attempts)
                         .execute(&mut *tx)
                         .await?;
+                        // Mirror `mark_succeeded_attempt_in_tx`: stamp only the
+                        // task that created this job (NULL for ad-hoc jobs
+                        // matches no task), at the same recorded instant as
+                        // `finished_at` above. `GREATEST` keeps an older
+                        // recovered completion from moving the stamp
+                        // backwards when overlapping runs of the same task
+                        // finish out of order; it ignores NULL, so a first
+                        // completion still stamps.
+                        sqlx::query(
+                            r#"
+                            UPDATE platform.scheduled_task
+                            SET last_completed_at = GREATEST(last_completed_at, $2)
+                            WHERE id = (
+                                SELECT scheduled_task_id
+                                FROM platform.job
+                                WHERE id = $1
+                            )
+                            "#,
+                        )
+                        .bind(to_raw(job_id))
+                        .bind(resolution.recorded_at)
+                        .execute(&mut *tx)
+                        .await?;
                     } else {
                         let error_message = resolution.error.unwrap_or_default();
                         let mut history = error_history;
