@@ -2610,8 +2610,9 @@ async fn stalled_scheduled_job_recovered_as_succeeded_stamps_only_its_owning_tas
     scheduler.tick().await.unwrap();
     let first = task_job(&pool, "first").await;
 
-    // Claim both scheduled jobs, keeping only the one `first` created.
+    // Claim both scheduled jobs, keeping each task's job apart.
     let mut claimed_first = None;
+    let mut claimed_second = None;
     for _ in 0..2 {
         let job = repo
             .fetch_next_with_claim_id(&types, "worker-recovery-stamp")
@@ -2620,9 +2621,12 @@ async fn stalled_scheduled_job_recovered_as_succeeded_stamps_only_its_owning_tas
             .unwrap();
         if job.id.into_inner() == first {
             claimed_first = Some(job);
+        } else {
+            claimed_second = Some(job);
         }
     }
     let claimed_first = claimed_first.expect("first's job was claimed");
+    let claimed_second = claimed_second.expect("second's job was claimed");
 
     // The worker completed the job but only its durable outcome resolution
     // survived; recovery applies it to the stalled claim.
@@ -2653,6 +2657,105 @@ async fn stalled_scheduled_job_recovered_as_succeeded_stamps_only_its_owning_tas
     .unwrap();
     assert_eq!(completed_at, finished_at);
     assert!(completed_at.is_some());
+
+    // A recovered failure for the sibling leaves its stamp unset: the
+    // resolution applies as a retry, not a completion.
+    assert!(repo
+        .record_outcome_resolution(
+            &claimed_second,
+            &JobOutcomeResolution::Failed {
+                error: "no".to_string(),
+                is_permanent: false,
+                max_attempts: 3,
+                retry_delay: Duration::from_millis(10),
+            },
+        )
+        .await
+        .unwrap());
+    age_heartbeat(&pool, claimed_second.id).await;
+    repo.reset_stalled(claimed_second.id).await.unwrap();
+    let recovered_second = repo.get(claimed_second.id).await.unwrap().unwrap();
+    assert_eq!(recovered_second.status, JobStatus::Pending);
+    assert_eq!(completed(&pool).await, ["first"]);
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn recovered_older_success_does_not_move_last_completed_at_backwards() {
+    async fn stamp(pool: &PgPool, name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        sqlx::query_scalar("SELECT last_completed_at FROM platform.scheduled_task WHERE name = $1")
+            .bind(name)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    let (_db, pool) = setup().await;
+    let repo = JobRepository::new(pool.clone());
+    let scheduler = Scheduler::new(
+        JobRepository::new(pool.clone()),
+        ScheduledTaskRepository::new(pool.clone()),
+    );
+    let types = ["shared".to_string()];
+
+    // `daily` allows overlap, so a second run can complete while the first
+    // run's saved outcome is still waiting for recovery.
+    scheduler
+        .register_tasks(&[daily("overlap", "shared")])
+        .await
+        .unwrap();
+    scheduler.tick().await.unwrap();
+
+    // Job A completes in its worker, but only the durable resolution
+    // survives; backdate it as a long-delayed recovery would see it.
+    let claimed_a = repo
+        .fetch_next_with_claim_id(&types, "worker-overlap-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(repo
+        .record_outcome_resolution(&claimed_a, &JobOutcomeResolution::Succeeded)
+        .await
+        .unwrap());
+    sqlx::query(
+        "UPDATE platform.job_outcome_resolution
+         SET recorded_at = NOW() - INTERVAL '1 hour' WHERE job_id = $1",
+    )
+    .bind(claimed_a.id.into_inner())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Job B for the same task is enqueued and completes normally meanwhile.
+    let job_b_id = repo
+        .create("shared", json!({}), &JobConfig::new())
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE platform.job
+         SET scheduled_task_id = (SELECT id FROM platform.scheduled_task WHERE name = 'overlap')
+         WHERE id = $1",
+    )
+    .bind(job_b_id.into_inner())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let claimed_b = repo
+        .fetch_next_with_claim_id(&types, "worker-overlap-b")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed_b.id, job_b_id);
+    repo.mark_succeeded(&claimed_b).await.unwrap();
+    let stamp_b = stamp(&pool, "overlap").await.expect("B stamped the task");
+
+    // Recovering A now must not move the stamp back to A's older recorded
+    // completion.
+    age_heartbeat(&pool, claimed_a.id).await;
+    repo.reset_stalled(claimed_a.id).await.unwrap();
+    let recovered_a = repo.get(claimed_a.id).await.unwrap().unwrap();
+    assert_eq!(recovered_a.status, JobStatus::Succeeded);
+    assert_eq!(stamp(&pool, "overlap").await, Some(stamp_b));
 }
 
 #[derive(Debug, sqlx::FromRow)]

@@ -481,9 +481,10 @@ Registration updates a task's definition but not whether it is on. A task staff
 disabled (`enabled = FALSE`) stays disabled across deploys. A task missing from the
 list is disabled and gets `retired_at`; it is enabled again if the code brings it back.
 
-`last_completed_at` moves only when a job the scheduler created for that task
-succeeds, including one retried from its dead letter. Other jobs of the same
-`job_type` do not change it.
+`last_completed_at` advances only when a job the scheduler created for that task
+succeeds, including one retried from its dead letter or recovered from a saved
+succeeded outcome. It never moves backwards when overlapping runs finish out
+of order. Other jobs of the same `job_type` do not change it.
 
 ### Running the Scheduler
 
