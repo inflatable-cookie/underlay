@@ -642,6 +642,7 @@ fn job() -> Table {
             Plain,
         )
         .columns("heartbeat_at created_at updated_at", Plain)
+        .columns("scheduled_task_id", MayLose)
         .columns("payload progress last_error error_history", OthersText)
 }
 
@@ -704,7 +705,8 @@ pub fn jobs(kept: Period) -> Tables {
             .columns(
                 "last_scheduled_at last_completed_at created_at updated_at",
                 Plain,
-            )],
+            )
+            .columns("retired_at", Plain)],
         ..Tables::default()
     }
 }
@@ -714,7 +716,8 @@ pub fn events(kept: Period) -> Tables {
     let event = || {
         Table::new("platform.domain_events", LeadsTo::Nobody)
             .columns("id event_type occurred_at processed_at", Plain)
-            .columns("payload", OthersText)
+            .columns("attempts next_attempt_at failed_at", Plain)
+            .columns("payload last_error", OthersText)
     };
     Tables {
         part: "events",
@@ -726,7 +729,13 @@ pub fn events(kept: Period) -> Tables {
                     .condition("processed_at IS NOT NULL")
                     .counts_from("occurred_at"),
                 // One still to be handled is work, whatever its age.
-                event().condition("processed_at IS NULL").untimed(),
+                event()
+                    .condition("processed_at IS NULL AND failed_at IS NULL")
+                    .untimed(),
+                // One that ran out of attempts waits for staff for the same days.
+                event()
+                    .condition("processed_at IS NULL AND failed_at IS NOT NULL")
+                    .counts_from("failed_at"),
                 Table::new("platform.domain_event_completion", LeadsTo::Nobody)
                     .columns("event_id completed_at", Plain)
                     // It waits to be put on its event, which deletes it.

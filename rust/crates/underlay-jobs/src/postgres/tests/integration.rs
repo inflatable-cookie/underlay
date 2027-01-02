@@ -32,20 +32,22 @@ use crate::{
 };
 use underlay_testing::TestDb;
 
+use crate::events::DOMAIN_EVENTS_SQL;
 use crate::postgres::outbox::{OutboxConfig, OutboxProcessor, OutboxShutdownError};
 use crate::postgres::{
     JobRepository, PgDeadLetterRepository, PgJobNotifier, PostgresJobRunnerShutdownExt, RepoError,
     ScheduledTaskRepository, Scheduler,
 };
 
-// 0003 (domain-event notify) is intentionally omitted: it targets an app-owned
-// `platform.domain_events` table that this crate does not create and that the
-// job lifecycle does not touch.
+// 0003 (domain-event notify) and 0007 (domain-event retries) are intentionally
+// omitted: they target an app-owned `platform.domain_events` table that this
+// crate does not create and that the job lifecycle does not touch.
 const MIGRATIONS: &[&str] = &[
     super::JOB_TABLES_SQL,
     super::JOB_NOTIFY_SQL,
     super::JOB_DEAD_LETTERS_SQL,
     super::SHUTDOWN_RESOLUTION_SQL,
+    super::JOB_SCHEDULED_TASK_SQL,
 ];
 
 async fn setup() -> (TestDb, PgPool) {
@@ -414,19 +416,13 @@ async fn retries_heartbeats_and_schedules_use_it(pool: &PgPool, repo: &JobReposi
 }
 
 async fn outbox_timeout_leaves_event_available(pool: &PgPool) {
-    pool.execute(sqlx::raw_sql(
-        r#"
-        CREATE TABLE platform.domain_events (
-            id uuid PRIMARY KEY,
-            event_type text NOT NULL,
-            payload jsonb NOT NULL,
-            occurred_at timestamptz NOT NULL,
-            processed_at timestamptz
-        );
-        INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
-        VALUES (gen_random_uuid(), 'test.event', '{}', now());
-        "#,
-    ))
+    pool.execute(sqlx::raw_sql(DOMAIN_EVENTS_SQL))
+        .await
+        .unwrap();
+    pool.execute(
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), 'test.event', '{}', now())",
+    )
     .await
     .unwrap();
 
@@ -2444,4 +2440,243 @@ async fn scheduler_transactions(pool: &PgPool, repo: &JobRepository) {
             .count(),
         1
     );
+}
+
+fn daily(name: &'static str, job_type: &'static str) -> ScheduledTaskDefinition {
+    ScheduledTaskDefinition {
+        name,
+        job_type,
+        schedule: "0 0 0 * * *",
+        payload: json!({}),
+        config: JobConfig::new().with_allow_overlap(true),
+    }
+}
+
+async fn is_enabled(pool: &PgPool, name: &str) -> bool {
+    sqlx::query_scalar("SELECT enabled FROM platform.scheduled_task WHERE name = $1")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn registering_tasks_keeps_the_state_staff_chose() {
+    let (_db, pool) = setup().await;
+    let scheduler = Scheduler::new(
+        JobRepository::new(pool.clone()),
+        ScheduledTaskRepository::new(pool.clone()),
+    );
+    let both = [daily("staff", "a"), daily("other", "b")];
+    scheduler.register_tasks(&both).await.unwrap();
+    assert!(is_enabled(&pool, "staff").await);
+
+    pool.execute("UPDATE platform.scheduled_task SET enabled = FALSE WHERE name = 'staff'")
+        .await
+        .unwrap();
+    scheduler.register_tasks(&both).await.unwrap();
+    assert!(!is_enabled(&pool, "staff").await);
+    assert!(is_enabled(&pool, "other").await);
+
+    // A release without either task, then one that has them again.
+    scheduler.register_tasks(&[]).await.unwrap();
+    assert!(!is_enabled(&pool, "other").await);
+    scheduler.register_tasks(&both).await.unwrap();
+    assert!(!is_enabled(&pool, "staff").await, "staff disabled it");
+    assert!(is_enabled(&pool, "other").await, "only the code retired it");
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_finished_job_completes_only_the_task_that_created_it() {
+    async fn completed(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT name FROM platform.scheduled_task
+             WHERE last_completed_at IS NOT NULL ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    async fn task_job(pool: &PgPool, name: &str) -> uuid::Uuid {
+        sqlx::query_scalar(
+            "SELECT j.id FROM platform.job j
+             JOIN platform.scheduled_task t ON t.id = j.scheduled_task_id
+             WHERE t.name = $1 AND j.status = 'pending'",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    let (_db, pool) = setup().await;
+    let repo = JobRepository::new(pool.clone());
+    let scheduler = Scheduler::new(
+        JobRepository::new(pool.clone()),
+        ScheduledTaskRepository::new(pool.clone()),
+    );
+    let types = ["shared".to_string()];
+
+    // An ad-hoc job of the same type stamps neither task.
+    scheduler
+        .register_tasks(&[daily("first", "shared"), daily("second", "shared")])
+        .await
+        .unwrap();
+    repo.create("shared", json!({}), &JobConfig::new())
+        .await
+        .unwrap();
+    let ad_hoc = repo.fetch_next(&types).await.unwrap().unwrap();
+    repo.mark_succeeded(&ad_hoc).await.unwrap();
+    assert!(completed(&pool).await.is_empty());
+
+    scheduler.tick().await.unwrap();
+    let first = task_job(&pool, "first").await;
+    let second = task_job(&pool, "second").await;
+
+    // `second` fails and `first` succeeds.
+    for _ in 0..2 {
+        let job = repo.fetch_next(&types).await.unwrap().unwrap();
+        if job.id.into_inner() == first {
+            repo.mark_succeeded(&job).await.unwrap();
+        } else {
+            assert_eq!(job.id.into_inner(), second);
+            repo.mark_failed(&job, "no", &JobConfig::new(), true)
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(completed(&pool).await, ["first"]);
+
+    // Retrying the dead letter is still the task's work.
+    let dead_letters = PgDeadLetterRepository::new(pool.clone());
+    let dead = dead_letters
+        .list(DeadLetterFilters {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(dead.len(), 1);
+    dead_letters.retry(dead[0].id).await.unwrap();
+    let retried = repo.fetch_next(&types).await.unwrap().unwrap();
+    repo.mark_succeeded(&retried).await.unwrap();
+    assert_eq!(completed(&pool).await, ["first", "second"]);
+
+    // Deleting a task keeps its jobs.
+    pool.execute("DELETE FROM platform.scheduled_task WHERE name = 'first'")
+        .await
+        .unwrap();
+    assert!(repo.get(crate::JobId::from(first)).await.unwrap().is_some());
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct EventState {
+    attempts: i32,
+    last_error: Option<String>,
+    /// Seconds until the next attempt.
+    wait: Option<f64>,
+    failed: bool,
+    processed: bool,
+}
+
+async fn event_state(pool: &PgPool) -> EventState {
+    sqlx::query_as(
+        "SELECT attempts, last_error,
+                extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS wait,
+                failed_at IS NOT NULL AS failed, processed_at IS NOT NULL AS processed
+         FROM platform.domain_events",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn outbox_retries_survive_restarts_and_end_in_failure() {
+    const ADD_EVENT: &str =
+        "INSERT INTO platform.domain_events (id, event_type, payload, occurred_at)
+         VALUES (gen_random_uuid(), 'retry.event', '{}', now())";
+    const RETRY_NOW: &str = "UPDATE platform.domain_events SET next_attempt_at = clock_timestamp()";
+
+    // A new processor each time, as after a restart.
+    async fn run(pool: &PgPool, result: Result<(), &'static str>) -> (usize, usize) {
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let processor = OutboxProcessor::new(
+            OutboxConfig::default()
+                .with_failure_backoff(Duration::from_secs(60))
+                .with_max_attempts(3),
+        );
+        let processed = processor
+            .process_batch(pool, &|_| {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async move { result.map_err(Into::into) }
+            })
+            .await
+            .unwrap();
+        (processed, calls.into_inner())
+    }
+
+    let (_db, pool) = setup().await;
+    // The table as it was before the retry columns, with an event waiting. The
+    // migration can also follow the current template.
+    pool.execute(sqlx::raw_sql(
+        "CREATE TABLE platform.domain_events (
+             id uuid PRIMARY KEY,
+             event_type text NOT NULL,
+             payload jsonb NOT NULL,
+             occurred_at timestamptz NOT NULL,
+             processed_at timestamptz NULL
+         )",
+    ))
+    .await
+    .unwrap();
+    pool.execute(ADD_EVENT).await.unwrap();
+    for _ in 0..2 {
+        pool.execute(sqlx::raw_sql(super::DOMAIN_EVENT_RETRIES_SQL))
+            .await
+            .unwrap();
+    }
+
+    // Postgres text cannot hold the NUL.
+    assert_eq!(run(&pool, Err("down\0")).await, (0, 1));
+    let state = event_state(&pool).await;
+    assert_eq!(state.attempts, 1);
+    assert_eq!(state.last_error.as_deref(), Some("down\u{fffd}"));
+    assert!(state.wait.is_some_and(|wait| (30.0..=60.0).contains(&wait)));
+    assert!(!state.failed && !state.processed);
+
+    assert_eq!(run(&pool, Ok(())).await, (0, 0), "still backed off");
+
+    pool.execute(RETRY_NOW).await.unwrap();
+    assert_eq!(run(&pool, Err("down again")).await, (0, 1));
+    let state = event_state(&pool).await;
+    assert_eq!(state.attempts, 2);
+    assert!(state
+        .wait
+        .is_some_and(|wait| (90.0..=120.0).contains(&wait)));
+
+    // The last attempt is terminal, and later processors leave the event alone.
+    pool.execute(RETRY_NOW).await.unwrap();
+    assert_eq!(run(&pool, Err("gave up")).await, (0, 1));
+    let state = event_state(&pool).await;
+    assert_eq!(state.attempts, 3);
+    assert_eq!(state.last_error.as_deref(), Some("gave up"));
+    assert!(state.failed && !state.processed && state.wait.is_none());
+    assert_eq!(run(&pool, Ok(())).await, (0, 0), "failed for good");
+
+    // Staff requeue it, and it succeeds after one more failure.
+    pool.execute("UPDATE platform.domain_events SET failed_at = NULL, attempts = 0")
+        .await
+        .unwrap();
+    assert_eq!(run(&pool, Err("once more")).await, (0, 1));
+    pool.execute(RETRY_NOW).await.unwrap();
+    assert_eq!(run(&pool, Ok(())).await, (1, 1));
+    let state = event_state(&pool).await;
+    assert_eq!(state.attempts, 1);
+    assert!(state.processed && !state.failed);
+    assert!(state.last_error.is_none() && state.wait.is_none());
+    assert_eq!(run(&pool, Ok(())).await, (0, 0));
 }

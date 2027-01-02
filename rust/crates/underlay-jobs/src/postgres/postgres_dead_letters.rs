@@ -153,8 +153,13 @@ impl PgDeadLetterRepository {
         let new_job_id = Uuid::new_v7();
         sqlx::query(
             r#"
-            INSERT INTO platform.job (id, job_type, payload, max_attempts, priority)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO platform.job (
+                id, job_type, payload, max_attempts, priority, scheduled_task_id
+            )
+            VALUES (
+                $1, $2, $3, $4, $5,
+                (SELECT scheduled_task_id FROM platform.job WHERE id = $6)
+            )
             "#,
         )
         .bind(to_raw(new_job_id))
@@ -162,6 +167,7 @@ impl PgDeadLetterRepository {
         .bind(&row.payload)
         .bind(row.max_attempts)
         .bind(row.priority)
+        .bind(row.original_job_id)
         .execute(&mut *conn)
         .await?;
 

@@ -48,12 +48,44 @@ impl JobRepository {
         config: &JobConfig,
         scheduled_for: Option<DateTime<Utc>>,
     ) -> Result<Uuid> {
+        Self::insert_job(conn, job_type, payload, config, scheduled_for, None).await
+    }
+
+    /// Enqueue an immediate job whose success completes `scheduled_task_id`.
+    pub(crate) async fn enqueue_for_scheduled_task_in_tx(
+        conn: &mut PgConnection,
+        job_type: &str,
+        payload: &Value,
+        config: &JobConfig,
+        scheduled_task_id: Uuid,
+    ) -> Result<Uuid> {
+        Self::insert_job(
+            conn,
+            job_type,
+            payload,
+            config,
+            None,
+            Some(scheduled_task_id),
+        )
+        .await
+    }
+
+    async fn insert_job(
+        conn: &mut PgConnection,
+        job_type: &str,
+        payload: &Value,
+        config: &JobConfig,
+        scheduled_for: Option<DateTime<Utc>>,
+        scheduled_task_id: Option<Uuid>,
+    ) -> Result<Uuid> {
         let id = Uuid::new_v7();
 
         sqlx::query(
             r#"
-            INSERT INTO platform.job (id, job_type, payload, max_attempts, scheduled_for, priority)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO platform.job (
+                id, job_type, payload, max_attempts, scheduled_for, priority, scheduled_task_id
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
         .bind(to_raw(id))
@@ -62,6 +94,7 @@ impl JobRepository {
         .bind(config.max_attempts() as i32)
         .bind(scheduled_for)
         .bind(config.priority())
+        .bind(scheduled_task_id.map(to_raw))
         .execute(conn)
         .await?;
 

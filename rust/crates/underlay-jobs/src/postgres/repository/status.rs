@@ -72,7 +72,7 @@ impl JobRepository {
 
     /// Mark a claimed job as succeeded, fencing on its claimed attempt count.
     ///
-    /// Also updates `last_completed_at` on any scheduled task with a matching job_type.
+    /// Also updates `last_completed_at` on the scheduled task that created the job, if any.
     ///
     /// # Errors
     ///
@@ -88,8 +88,8 @@ impl JobRepository {
 
     /// Mark the claimed attempt as succeeded within an existing transaction.
     ///
-    /// Updates the matching scheduled task's completion time. Row locks last until
-    /// the caller's transaction ends.
+    /// Updates the completion time of the scheduled task that created the job, if
+    /// any. Row locks last until the caller's transaction ends.
     ///
     /// # Errors
     ///
@@ -100,7 +100,7 @@ impl JobRepository {
 
     /// Mark a job as succeeded only if it is currently running the expected attempt.
     ///
-    /// Also updates `last_completed_at` on any scheduled task with a matching job_type.
+    /// Also updates `last_completed_at` on the scheduled task that created the job, if any.
     ///
     /// # Errors
     ///
@@ -116,8 +116,8 @@ impl JobRepository {
 
     /// Mark the expected running attempt as succeeded within an existing transaction.
     ///
-    /// Updates the matching scheduled task's completion time. Row locks last until
-    /// the caller's transaction ends.
+    /// Updates the completion time of the scheduled task that created the job, if
+    /// any. Row locks last until the caller's transaction ends.
     ///
     /// # Errors
     ///
@@ -157,11 +157,11 @@ impl JobRepository {
                     finished_at = clock_timestamp(),
                     last_error = CASE WHEN last_error = $3 THEN NULL ELSE last_error END
                 WHERE id = $1 AND status = 'running' AND attempts = $2
-                RETURNING job_type
+                RETURNING scheduled_task_id
             )
             UPDATE platform.scheduled_task
             SET last_completed_at = clock_timestamp()
-            WHERE job_type = (SELECT job_type FROM updated_job)
+            WHERE id = (SELECT scheduled_task_id FROM updated_job)
             "#,
         )
         .bind(to_raw(job_id))

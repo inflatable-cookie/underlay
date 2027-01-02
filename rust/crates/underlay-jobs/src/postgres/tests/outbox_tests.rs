@@ -4,23 +4,34 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::{ShutdownController, ShutdownTiming};
 
+struct MemEvent {
+    event: OutboxEvent,
+    processed: bool,
+    attempts: u32,
+    /// `None` once the event has run out of attempts.
+    next_attempt: Option<Instant>,
+}
+
+/// Keeps the same retry state per event as the Postgres row.
 #[derive(Default)]
 struct MemOutbox {
-    events: Mutex<Vec<(OutboxEvent, bool)>>,
+    events: Mutex<Vec<MemEvent>>,
 }
 
 impl MemOutbox {
     fn push(&self, event_type: &str) -> uuid::Uuid {
         let id = uuid::Uuid::now_v7();
-        self.events.lock().unwrap().push((
-            OutboxEvent {
+        self.events.lock().unwrap().push(MemEvent {
+            event: OutboxEvent {
                 id,
                 event_type: event_type.to_string(),
                 payload: serde_json::json!({}),
                 occurred_at: Utc::now(),
             },
-            false,
-        ));
+            processed: false,
+            attempts: 0,
+            next_attempt: Some(Instant::now()),
+        });
         id
     }
 
@@ -29,7 +40,7 @@ impl MemOutbox {
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|(event, processed)| processed.then_some(event.id))
+            .filter_map(|entry| entry.processed.then_some(entry.event.id))
             .collect()
     }
 }
@@ -39,9 +50,8 @@ impl OutboxBackend for MemOutbox {
 
     async fn process_next<'a, F, Fut>(
         &'a self,
-        skip_ids: &'a [uuid::Uuid],
+        config: &'a OutboxConfig,
         after: Option<DrainCursor>,
-        timeout: Duration,
         drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
     ) -> Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>
@@ -57,14 +67,15 @@ impl OutboxBackend for MemOutbox {
             let guard = self.events.lock().unwrap();
             let mut candidates: Vec<OutboxEvent> = guard
                 .iter()
-                .filter(|(event, processed)| {
-                    !processed
-                        && !skip_ids.contains(&event.id)
+                .filter(|entry| {
+                    let event = &entry.event;
+                    !entry.processed
+                        && entry.next_attempt.is_some_and(|at| at <= Instant::now())
                         && after.is_none_or(|cursor| {
                             (event.occurred_at, event.id) > (cursor.occurred_at, cursor.id)
                         })
                 })
-                .map(|(event, _)| event.clone())
+                .map(|entry| entry.event.clone())
                 .collect();
             candidates.sort_by_key(|event| (event.occurred_at, event.id));
             candidates.into_iter().next()
@@ -81,20 +92,32 @@ impl OutboxBackend for MemOutbox {
         let event_id = event.id;
         let event_type = event.event_type.clone();
         let occurred_at = event.occurred_at;
-        match invoke_handler_with_shutdown(timeout, drain, handler, event).await {
+        match invoke_handler_with_shutdown(config.handler_timeout(), drain, handler, event).await {
             HandlerCallOutcome::Completed(Ok(())) => {
                 let mut guard = self.events.lock().unwrap();
-                if let Some((_, processed)) = guard.iter_mut().find(|(e, _)| e.id == event_id) {
-                    *processed = true;
+                if let Some(entry) = guard.iter_mut().find(|entry| entry.event.id == event_id) {
+                    entry.processed = true;
                 }
-                Ok(ProcessOneOutcome::Succeeded(event_id))
+                Ok(ProcessOneOutcome::Succeeded)
             }
-            HandlerCallOutcome::Completed(Err(error)) => Ok(ProcessOneOutcome::Failed {
-                event_id,
-                event_type,
-                occurred_at,
-                error,
-            }),
+            HandlerCallOutcome::Completed(Err(error)) => {
+                let mut guard = self.events.lock().unwrap();
+                let entry = guard
+                    .iter_mut()
+                    .find(|entry| entry.event.id == event_id)
+                    .expect("claimed event");
+                entry.attempts += 1;
+                let retry_delay = config.retry_delay(entry.attempts);
+                entry.next_attempt = retry_delay.map(|delay| Instant::now() + delay);
+                Ok(ProcessOneOutcome::Failed {
+                    event_id,
+                    event_type,
+                    occurred_at,
+                    error,
+                    attempts: entry.attempts,
+                    retry_delay,
+                })
+            }
             HandlerCallOutcome::Interrupted(_) => Ok(ProcessOneOutcome::Interrupted),
         }
     }
@@ -123,6 +146,22 @@ fn outbox_config_defaults() {
     assert_eq!(config.handler_timeout(), Duration::from_secs(30));
     assert_eq!(config.failure_backoff(), Duration::from_secs(5));
     assert_eq!(config.max_failure_backoff(), Duration::from_secs(300));
+    assert_eq!(config.max_attempts(), 20);
+}
+
+#[test]
+fn retry_delay_doubles_to_its_cap_then_stops() {
+    let config = OutboxConfig::default()
+        .with_failure_backoff(Duration::from_secs(5))
+        .with_max_failure_backoff(Duration::from_secs(12))
+        .with_max_attempts(4);
+    let delays: Vec<_> = (1..=5)
+        .map(|attempts| config.retry_delay(attempts).map(|delay| delay.as_secs()))
+        .collect();
+    assert_eq!(delays, [Some(5), Some(10), Some(12), None, None]);
+
+    let once = OutboxConfig::default().with_max_attempts(0);
+    assert_eq!(once.retry_delay(1), None);
 }
 
 #[test]
@@ -251,9 +290,9 @@ async fn poison_pill_event_does_not_starve_newer_events_and_recovers_after_backo
 }
 
 #[tokio::test(start_paused = true)]
-async fn drain_cursor_advances_past_more_failures_than_tracker_cap() {
+async fn drain_cursor_advances_past_many_failures() {
     let outbox = MemOutbox::default();
-    let failing_count = MAX_TRACKED_FAILURES + 5;
+    let failing_count = 1_000;
     for _ in 0..failing_count {
         outbox.push("poison.event");
     }
@@ -299,7 +338,7 @@ async fn drain_cursor_advances_past_more_failures_than_tracker_cap() {
         ),
     )
     .await
-    .expect("healthy event beyond MAX_TRACKED_FAILURES must still be reached")
+    .expect("healthy event behind many failures must still be reached")
     .unwrap();
 
     assert_eq!(poison_attempts.load(Ordering::SeqCst), failing_count);
@@ -598,7 +637,7 @@ async fn timed_shutdown_interrupts_hanging_handler_and_leaves_event_unprocessed(
 
     assert_eq!(started.elapsed(), Duration::from_secs(1));
     assert!(outbox.processed_ids().is_empty());
-    assert_eq!(outbox.events.lock().unwrap()[0].0.id, event_id);
+    assert_eq!(outbox.events.lock().unwrap()[0].event.id, event_id);
 }
 
 #[tokio::test(start_paused = true)]
