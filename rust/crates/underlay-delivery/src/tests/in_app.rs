@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -27,8 +27,12 @@ const OLD: &str = "old@example.com";
 const OFFERS: &str = "offers";
 
 pub(super) fn message(key: &str, purpose: &str, person: Uuid) -> InAppMessage {
+    message_at(key, purpose, person, Utc::now())
+}
+
+fn message_at(key: &str, purpose: &str, person: Uuid, at: DateTime<Utc>) -> InAppMessage {
     let template = Template::new("receipt", "1", json!({ "class": "pottery" }));
-    InAppMessage::new(key, purpose, person, Utc::now(), template)
+    InAppMessage::new(key, purpose, person, at, template)
 }
 
 async fn queue_by(
@@ -353,7 +357,8 @@ async fn a_no_or_a_deletion_that_meets_a_message_is_never_followed_by_it() {
         clear(&bench).await;
         bench.run(FORGET_CONSENT).await;
         agreed(&bench, Some(ANN), TO, OFFERS, None).await;
-        let id = queue(&bench, message("a", OFFERS, ANN)).await;
+        let queued_at = bench.now().await;
+        let id = queue(&bench, message_at("a", OFFERS, ANN, queued_at)).await;
         let no = async {
             tokio::time::sleep(Duration::from_millis(round % 10)).await;
             if round < 10 {
@@ -365,7 +370,7 @@ async fn a_no_or_a_deletion_that_meets_a_message_is_never_followed_by_it() {
                     .forget_person(conn, id, &who, None))
                 .unwrap();
             }
-            Utc::now()
+            bench.now().await
         };
         let ((), said) = tokio::join!(bench.work(), no);
         bench.work().await;

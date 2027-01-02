@@ -279,7 +279,12 @@ async fn fernmark_has_centre_lists_and_exam_rooms() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!(ends <= chrono::Utc::now() + Duration::from_secs(24 * 3600));
+    // The latest end is counted from the database clock, so the bound is too.
+    let db_now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(world.pool())
+        .await
+        .unwrap();
+    assert!(ends <= db_now + Duration::from_secs(24 * 3600));
 
     // An assessor never gets in by email alone.
     let phone = trusted(&world, "assessor").await;
