@@ -641,10 +641,8 @@ fn job() -> Table {
             "priority claimed_at claimed_by started_at finished_at",
             Plain,
         )
-        .columns(
-            "heartbeat_at created_at updated_at scheduled_task_id",
-            Plain,
-        )
+        .columns("heartbeat_at created_at updated_at", Plain)
+        .columns("scheduled_task_id", MayLose)
         .columns("payload progress last_error error_history", OthersText)
 }
 
