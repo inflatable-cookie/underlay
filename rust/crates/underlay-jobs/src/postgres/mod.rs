@@ -18,7 +18,7 @@ pub mod tasks;
 #[path = "tests/integration.rs"]
 mod integration;
 
-pub use outbox::DOMAIN_EVENT_NOTIFY_SQL;
+pub use outbox::{DOMAIN_EVENT_NOTIFY_SQL, DOMAIN_EVENT_RETRIES_SQL};
 pub use postgres_dead_letters::PgDeadLetterRepository;
 pub use postgres_scheduled::{PgJobNotifier, ScheduledTaskRepository, JOB_NOTIFY_CHANNEL};
 pub use repository::{JobRepository, RepoError};
@@ -48,3 +48,10 @@ pub const JOB_DEAD_LETTERS_SQL: &str =
 /// `platform.domain_event_completion` for bounded settlement fallback.
 pub const SHUTDOWN_RESOLUTION_SQL: &str =
     include_str!("../../migrations/0005_add_shutdown_resolution.sql");
+
+/// SQL linking jobs to the scheduled task that created them.
+///
+/// Required by [`JobRepository`] and [`Scheduler`]. Adds
+/// `platform.job.scheduled_task_id` and `platform.scheduled_task.retired_at`.
+pub const JOB_SCHEDULED_TASK_SQL: &str =
+    include_str!("../../migrations/0006_add_job_scheduled_task.sql");

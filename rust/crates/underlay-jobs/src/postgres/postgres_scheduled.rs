@@ -30,6 +30,10 @@ impl ScheduledTaskRepository {
     }
 
     /// Upsert a scheduled task definition.
+    ///
+    /// A new task starts enabled. An existing task keeps its `enabled` state, so
+    /// one that staff disabled stays disabled. A task that
+    /// [`Self::disable_stale`] retired is enabled again.
     #[tracing::instrument(skip(self, task))]
     pub async fn upsert(&self, task: &ScheduledTaskDefinition) -> Result<Uuid> {
         let row: (uuid::Uuid,) = sqlx::query_as(
@@ -44,7 +48,8 @@ impl ScheduledTaskRepository {
                 timeout_seconds = EXCLUDED.timeout_seconds,
                 allow_overlap = EXCLUDED.allow_overlap,
                 priority = EXCLUDED.priority,
-                enabled = TRUE,
+                enabled = scheduled_task.enabled OR scheduled_task.retired_at IS NOT NULL,
+                retired_at = NULL,
                 updated_at = NOW()
             RETURNING id
             "#,
@@ -177,14 +182,17 @@ impl ScheduledTaskRepository {
         Ok(running)
     }
 
-    /// Disable all tasks not in the provided list (cleanup stale tasks).
+    /// Retire enabled tasks not in the provided list (cleanup stale tasks).
+    ///
+    /// Returns how many tasks this call disabled. [`Self::upsert`] enables a
+    /// retired task again if the code brings it back.
     #[tracing::instrument(skip(self, active_names))]
     pub async fn disable_stale(&self, active_names: &[&str]) -> Result<u64> {
         let result = sqlx::query(
             r#"
             UPDATE platform.scheduled_task
-            SET enabled = FALSE
-            WHERE name != ALL($1)
+            SET enabled = FALSE, retired_at = NOW()
+            WHERE enabled = TRUE AND name != ALL($1)
             "#,
         )
         .bind(active_names)

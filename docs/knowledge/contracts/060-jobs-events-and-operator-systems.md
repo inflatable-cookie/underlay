@@ -263,6 +263,8 @@ Rules:
   `to_regclass` checks so existing callers can upgrade without applying
   `SHUTDOWN_RESOLUTION_SQL` first; adopting timed outcome resolution,
   pre-release, or the one-shot crash grace requires migration 0005
+- the repository and scheduler require migration 0006, which has no
+  `to_regclass` guard; apply it before deploying the build
 - LISTEN/NOTIFY is an optimization layer over a durable queue, not the source
   of truth
 
@@ -287,6 +289,12 @@ Rules:
 - scheduled tasks are code-registered definitions persisted into durable task
   rows
 - cron schedule parsing and due-task evaluation belong to the shared scheduler
+- registration never re-enables a task staff disabled. `disable_stale` sets
+  `retired_at` on the enabled tasks it disables, and only those are enabled again
+  when the code brings them back
+- the scheduler records `platform.job.scheduled_task_id` on each job it creates.
+  Success stamps `last_completed_at` on that task only, never by `job_type`. A
+  dead-letter retry keeps the link; ad-hoc jobs have none
 - overlap prevention is explicit per task
 - scheduled tasks create jobs; they are not a separate execution model
 - notification support improves responsiveness but must still tolerate missed
@@ -367,6 +375,15 @@ Rules:
   `OutboxNotifier` needs a session-mode connection, and transaction-pooled
   deployments run polling without it
 - outbox handlers mark events processed only after successful handling
+- a failed or timed-out attempt saves `attempts`, `last_error` and
+  `next_attempt_at` on the event row in the claim transaction. Backoff uses the
+  database's clock and holds across restarts and replicas
+- an event that fails `OutboxConfig::max_attempts` times (default 20) gets
+  `failed_at` and is not claimed again until staff clear it. Success clears
+  `last_error` and `next_attempt_at`
+- an attempt interrupted by shutdown or by the process dying is not counted
+- the processor requires the retry columns from `DOMAIN_EVENTS_SQL` or migration
+  0007
 - outbox loops expose timed graceful shutdown alongside the untimed shutdown
   future variants: the first signal stops new claims, an in-flight handler gets
   the full drain window and may commit before its deadline, and a deadline

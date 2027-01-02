@@ -28,11 +28,9 @@
 //! ```
 
 use std::any::Any;
-use std::collections::HashMap;
 use std::future::{self, Future};
 use std::panic::{self, AssertUnwindSafe};
 use std::pin::{pin, Pin};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -55,6 +53,13 @@ pub const DOMAIN_EVENT_NOTIFY_CHANNEL: &str = "underlay_domain_event_notify";
 /// Apply the event schema before installing this trigger.
 pub const DOMAIN_EVENT_NOTIFY_SQL: &str =
     include_str!("../../migrations/0003_add_domain_event_notify.sql");
+
+/// SQL adding durable retry and failure columns to `platform.domain_events`.
+///
+/// Required by [`OutboxProcessor`] for a table created before
+/// [`crate::events::DOMAIN_EVENTS_SQL`] included them.
+pub const DOMAIN_EVENT_RETRIES_SQL: &str =
+    include_str!("../../migrations/0007_add_domain_event_retries.sql");
 
 /// Append an event to `platform.domain_events` within an existing transaction.
 ///
@@ -83,9 +88,6 @@ pub async fn append_event_in_tx(
     Ok(id)
 }
 
-/// Maximum number of failing event IDs tracked in memory for poison-pill backoff.
-const MAX_TRACKED_FAILURES: usize = 1024;
-
 /// Configuration for the outbox processor.
 #[derive(Debug, Clone)]
 pub struct OutboxConfig {
@@ -101,6 +103,8 @@ pub struct OutboxConfig {
     failure_backoff: Duration,
     /// Upper bound for exponential per-event failure backoff.
     max_failure_backoff: Duration,
+    /// Failed attempts after which an event is marked failed.
+    max_attempts: u32,
 }
 
 impl Default for OutboxConfig {
@@ -111,6 +115,7 @@ impl Default for OutboxConfig {
             handler_timeout: Duration::from_secs(30),
             failure_backoff: Duration::from_secs(5),
             max_failure_backoff: Duration::from_secs(300),
+            max_attempts: 20,
         }
     }
 }
@@ -137,6 +142,11 @@ impl OutboxConfig {
     /// Return the maximum per-event failure backoff.
     pub fn max_failure_backoff(&self) -> Duration {
         self.max_failure_backoff
+    }
+
+    /// Return how many failed attempts an event gets before it is marked failed.
+    pub fn max_attempts(&self) -> u32 {
+        self.max_attempts
     }
 
     /// Create a new config with the specified batch size.
@@ -167,6 +177,29 @@ impl OutboxConfig {
     pub fn with_max_failure_backoff(mut self, max_backoff: Duration) -> Self {
         self.max_failure_backoff = max_backoff;
         self
+    }
+
+    /// Set how many failed attempts an event gets before it is marked failed.
+    ///
+    /// The default of 20 spans a little over an hour with the default backoff.
+    /// Zero counts as one.
+    pub fn with_max_attempts(mut self, max_attempts: u32) -> Self {
+        self.max_attempts = max_attempts.max(1);
+        self
+    }
+
+    /// The wait before the next attempt, or `None` once attempts have run out.
+    fn retry_delay(&self, failed_attempts: u32) -> Option<Duration> {
+        if failed_attempts >= self.max_attempts {
+            return None;
+        }
+        let max_backoff = self.max_failure_backoff.max(self.failure_backoff);
+        let shift = failed_attempts.saturating_sub(1).min(16);
+        Some(
+            self.failure_backoff
+                .saturating_mul(1u32 << shift)
+                .min(max_backoff),
+        )
     }
 }
 
@@ -223,80 +256,6 @@ impl OutboxNotifier {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FailedEventState {
-    attempts: u32,
-    retry_after: Instant,
-}
-
-#[derive(Debug, Default)]
-struct FailureTracker {
-    entries: HashMap<uuid::Uuid, FailedEventState>,
-}
-
-impl FailureTracker {
-    fn active_skip_ids(&self, now: Instant) -> Vec<uuid::Uuid> {
-        self.entries
-            .iter()
-            .filter_map(|(&id, state)| (state.retry_after > now).then_some(id))
-            .collect()
-    }
-
-    fn record_failure(
-        &mut self,
-        id: uuid::Uuid,
-        now: Instant,
-        base: Duration,
-        max_backoff: Duration,
-    ) -> (u32, Duration) {
-        let attempts = self
-            .entries
-            .get(&id)
-            .map_or(1, |state| state.attempts.saturating_add(1));
-
-        let max_backoff = max_backoff.max(base);
-        let shift = attempts.saturating_sub(1).min(16);
-        let factor = 1u32 << shift;
-        let delay = base.saturating_mul(factor).min(max_backoff);
-
-        if !self.entries.contains_key(&id) && self.entries.len() >= MAX_TRACKED_FAILURES {
-            self.evict_one(now);
-        }
-
-        self.entries.insert(
-            id,
-            FailedEventState {
-                attempts,
-                retry_after: now + delay,
-            },
-        );
-        (attempts, delay)
-    }
-
-    fn record_success(&mut self, id: uuid::Uuid) {
-        self.entries.remove(&id);
-    }
-
-    fn evict_one(&mut self, now: Instant) {
-        if let Some(expired_id) = self
-            .entries
-            .iter()
-            .find_map(|(&id, state)| (state.retry_after <= now).then_some(id))
-        {
-            self.entries.remove(&expired_id);
-            return;
-        }
-        if let Some(oldest_id) = self
-            .entries
-            .iter()
-            .min_by_key(|(_, state)| state.retry_after)
-            .map(|(&id, _)| id)
-        {
-            self.entries.remove(&oldest_id);
-        }
-    }
-}
-
 struct BatchReport {
     processed: usize,
     exhausted: bool,
@@ -311,12 +270,15 @@ struct DrainCursor {
 
 enum ProcessOneOutcome {
     Empty,
-    Succeeded(uuid::Uuid),
+    Succeeded,
     Failed {
         event_id: uuid::Uuid,
         event_type: String,
         occurred_at: chrono::DateTime<Utc>,
         error: String,
+        attempts: u32,
+        /// `None` once the event has run out of attempts.
+        retry_delay: Option<Duration>,
     },
     Interrupted,
 }
@@ -416,9 +378,8 @@ trait OutboxBackend: Sync {
 
     fn process_next<'a, F, Fut>(
         &'a self,
-        skip_ids: &'a [uuid::Uuid],
+        config: &'a OutboxConfig,
         after: Option<DrainCursor>,
-        timeout: Duration,
         drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
     ) -> impl Future<Output = Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>> + Send + 'a
@@ -432,9 +393,8 @@ impl OutboxBackend for PgPool {
 
     async fn process_next<'a, F, Fut>(
         &'a self,
-        skip_ids: &'a [uuid::Uuid],
+        config: &'a OutboxConfig,
         after: Option<DrainCursor>,
-        timeout: Duration,
         drain: Option<(&'a ShutdownReceiver, ShutdownTiming)>,
         handler: &'a F,
     ) -> Result<ProcessOneOutcome, OutboxProcessError<Self::Error>>
@@ -492,7 +452,10 @@ impl OutboxBackend for PgPool {
                             RETURNING event_id, completed_at
                         ), applied AS (
                             UPDATE platform.domain_events e
-                            SET processed_at = COALESCE(e.processed_at, c.completed_at)
+                            SET processed_at = COALESCE(e.processed_at, c.completed_at),
+                                next_attempt_at = NULL,
+                                last_error = NULL,
+                                failed_at = NULL
                             FROM consumed c
                             WHERE e.id = c.event_id
                             RETURNING 1
@@ -514,17 +477,19 @@ impl OutboxBackend for PgPool {
             false
         };
 
-        // Claim the next unprocessed event that is not currently skipped/backed off
-        // and lies strictly after the current drain-pass cursor.
+        // Claim the next unprocessed event that has not run out of attempts, is
+        // not backed off by the database's clock, and lies strictly after the
+        // current drain-pass cursor.
         let after_occurred_at = after.map(|cursor| cursor.occurred_at);
         let after_id = after.map(|cursor| cursor.id);
         let claim_sql = if has_completion_table {
             r#"
-            SELECT id, event_type, payload, occurred_at
+            SELECT id, event_type, payload, occurred_at, attempts
             FROM platform.domain_events e
             WHERE processed_at IS NULL
-              AND NOT (id = ANY($1))
-              AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
+              AND failed_at IS NULL
+              AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
+              AND ($1::timestamptz IS NULL OR (occurred_at, id) > ($1, $2))
               AND NOT EXISTS (
                   SELECT 1 FROM platform.domain_event_completion c
                   WHERE c.event_id = e.id
@@ -535,11 +500,12 @@ impl OutboxBackend for PgPool {
             "#
         } else {
             r#"
-            SELECT id, event_type, payload, occurred_at
+            SELECT id, event_type, payload, occurred_at, attempts
             FROM platform.domain_events
             WHERE processed_at IS NULL
-              AND NOT (id = ANY($1))
-              AND ($2::timestamptz IS NULL OR (occurred_at, id) > ($2, $3))
+              AND failed_at IS NULL
+              AND (next_attempt_at IS NULL OR next_attempt_at <= statement_timestamp())
+              AND ($1::timestamptz IS NULL OR (occurred_at, id) > ($1, $2))
             ORDER BY occurred_at ASC, id ASC
             LIMIT 1
             FOR UPDATE SKIP LOCKED
@@ -547,7 +513,6 @@ impl OutboxBackend for PgPool {
         };
         let row = await_stage(
             sqlx::query(claim_sql)
-                .bind(skip_ids)
                 .bind(after_occurred_at)
                 .bind(after_id)
                 .fetch_optional(&mut *tx),
@@ -615,6 +580,7 @@ impl OutboxBackend for PgPool {
             return Ok(ProcessOneOutcome::Interrupted);
         }
 
+        let prior_attempts: i32 = row.get("attempts");
         let event = OutboxEvent {
             id: row.get("id"),
             event_type: row.get("event_type"),
@@ -631,7 +597,7 @@ impl OutboxBackend for PgPool {
         let event_id = event.id;
         let event_type = event.event_type.clone();
         let occurred_at = event.occurred_at;
-        match invoke_handler_with_shutdown(timeout, drain, handler, event).await {
+        match invoke_handler_with_shutdown(config.handler_timeout(), drain, handler, event).await {
             HandlerCallOutcome::Completed(Ok(())) => {
                 // Once the handler has completed its side effect, the normal
                 // processed update+commit is bounded by the primary settlement
@@ -642,7 +608,7 @@ impl OutboxBackend for PgPool {
                     sqlx::query(
                         r#"
                         UPDATE platform.domain_events
-                        SET processed_at = $1
+                        SET processed_at = $1, next_attempt_at = NULL, last_error = NULL
                         WHERE id = $2
                         "#,
                     )
@@ -689,7 +655,7 @@ impl OutboxBackend for PgPool {
                             %event_type,
                             "Outbox event processed successfully"
                         );
-                        Ok(ProcessOneOutcome::Succeeded(event_id))
+                        Ok(ProcessOneOutcome::Succeeded)
                     }
                     PersistWait::Finished(Err(error)) => {
                         if let Some((shutdown, timing)) = drain {
@@ -702,7 +668,7 @@ impl OutboxBackend for PgPool {
                                     %event_type,
                                     "Recorded outbox completion resolution after outcome write error"
                                 );
-                                Ok(ProcessOneOutcome::Succeeded(event_id))
+                                Ok(ProcessOneOutcome::Succeeded)
                             } else if signal_at.is_some() {
                                 drop(persistence);
                                 Err(OutboxProcessError::UnresolvedDisposition {
@@ -732,7 +698,7 @@ impl OutboxBackend for PgPool {
                                 %event_type,
                                 "Recorded outbox completion resolution at settlement cutoff"
                             );
-                            Ok(ProcessOneOutcome::Succeeded(event_id))
+                            Ok(ProcessOneOutcome::Succeeded)
                         } else {
                             Err(OutboxProcessError::UnresolvedDisposition {
                                 stage: "persist completed event resolution",
@@ -742,11 +708,23 @@ impl OutboxBackend for PgPool {
                 }
             }
             HandlerCallOutcome::Completed(Err(error)) => {
+                let attempts = prior_attempts.saturating_add(1);
+                let failed_attempts = u32::try_from(attempts).unwrap_or(1);
+                let retry_delay = config.retry_delay(failed_attempts);
+                // The claim transaction still holds the row lock, so the
+                // attempt is recorded before another processor can claim.
                 await_stage(
-                    tx.rollback(),
+                    record_event_failure(&mut tx, event_id, attempts, &error, retry_delay),
                     drain,
                     StageDeadline::Settlement,
-                    "rollback failed event",
+                    "record failed event",
+                )
+                .await?;
+                await_stage(
+                    tx.commit(),
+                    drain,
+                    StageDeadline::Settlement,
+                    "commit failed event",
                 )
                 .await?;
                 Ok(ProcessOneOutcome::Failed {
@@ -754,6 +732,8 @@ impl OutboxBackend for PgPool {
                     event_type,
                     occurred_at,
                     error,
+                    attempts: failed_attempts,
+                    retry_delay,
                 })
             }
             HandlerCallOutcome::Interrupted(_signal_at) => {
@@ -796,34 +776,28 @@ impl OutboxWakeup for OutboxNotifier {
 /// safe concurrent processing, and marks them as processed after
 /// the handler completes successfully.
 ///
-/// The outbox schema has no persistent claim fields. Each in-flight event
+/// Needs the retry columns from [`DOMAIN_EVENT_RETRIES_SQL`]. The outbox schema
+/// has no persistent claim fields. Each in-flight event
 /// holds one row lock and pool connection through its handler, with a
 /// 30-second default handler deadline. Reserve other pool connections if
 /// handlers also use the pool. Handlers must yield to Tokio for the deadline
 /// to take effect and be idempotent because a retry may repeat a side effect.
 ///
-/// Failing events are tracked in memory with exponential backoff and skipped
-/// during subsequent claims within the backoff window so a single poison-pill
-/// event cannot starve newer events.
-#[derive(Debug, Clone)]
+/// A failed attempt is saved on the event row with its error and next retry
+/// time, so backoff holds across restarts and replicas and a poison-pill event
+/// cannot starve newer ones. An event that fails
+/// [`OutboxConfig::max_attempts`] times gets `failed_at` and is not claimed
+/// again until that is cleared. An attempt cut short by shutdown, or by the
+/// process dying, is not counted.
+#[derive(Debug, Clone, Default)]
 pub struct OutboxProcessor {
     config: OutboxConfig,
-    failures: Arc<Mutex<FailureTracker>>,
-}
-
-impl Default for OutboxProcessor {
-    fn default() -> Self {
-        Self::new(OutboxConfig::default())
-    }
 }
 
 impl OutboxProcessor {
     /// Create a new processor with the given configuration.
     pub fn new(config: OutboxConfig) -> Self {
-        Self {
-            config,
-            failures: Arc::new(Mutex::new(FailureTracker::default())),
-        }
+        Self { config }
     }
 
     /// Process all pending events, then wait for notifications.
@@ -834,8 +808,8 @@ impl OutboxProcessor {
     /// The handler function is called for each event. If it returns `Ok(())`,
     /// the event is marked as processed. If it returns an error, the event
     /// remains unprocessed, is backed off so newer events are not starved,
-    /// and will be retried after its backoff elapses. A timed-out handler
-    /// future is dropped and its event is also backed off and retried later.
+    /// and is retried after its backoff elapses until its attempts run out. A
+    /// timed-out handler future is dropped and counts as a failed attempt.
     pub async fn run_with_notifier<F, Fut>(
         &self,
         pool: &PgPool,
@@ -1140,14 +1114,6 @@ impl OutboxProcessor {
             });
         }
 
-        let skip_ids = {
-            let tracker = self
-                .failures
-                .lock()
-                .expect("outbox failure tracker lock poisoned");
-            tracker.active_skip_ids(Instant::now())
-        };
-
         let mut processed = 0usize;
         let mut attempted = 0usize;
         let mut exhausted = false;
@@ -1174,13 +1140,7 @@ impl OutboxProcessor {
             }
 
             let outcome = backend
-                .process_next(
-                    &skip_ids,
-                    *drain_cursor,
-                    self.config.handler_timeout(),
-                    drain,
-                    handler,
-                )
+                .process_next(&self.config, *drain_cursor, drain, handler)
                 .await?;
 
             match outcome {
@@ -1195,11 +1155,7 @@ impl OutboxProcessor {
                         shutdown_requested: true,
                     });
                 }
-                ProcessOneOutcome::Succeeded(event_id) => {
-                    self.failures
-                        .lock()
-                        .expect("outbox failure tracker lock poisoned")
-                        .record_success(event_id);
+                ProcessOneOutcome::Succeeded => {
                     processed += 1;
                     attempted += 1;
                 }
@@ -1208,25 +1164,27 @@ impl OutboxProcessor {
                     event_type,
                     occurred_at,
                     error,
+                    attempts,
+                    retry_delay,
                 } => {
-                    let (attempts, delay) = self
-                        .failures
-                        .lock()
-                        .expect("outbox failure tracker lock poisoned")
-                        .record_failure(
-                            event_id,
-                            Instant::now(),
-                            self.config.failure_backoff(),
-                            self.config.max_failure_backoff(),
+                    if let Some(delay) = retry_delay {
+                        warn!(
+                            %event_id,
+                            %event_type,
+                            attempts,
+                            retry_backoff_ms = delay.as_millis(),
+                            error = %error,
+                            "Outbox event handler failed, backing off and continuing batch"
                         );
-                    warn!(
-                        %event_id,
-                        %event_type,
-                        attempts,
-                        retry_backoff_ms = delay.as_millis(),
-                        error = %error,
-                        "Outbox event handler failed, backing off and continuing batch"
-                    );
+                    } else {
+                        error!(
+                            %event_id,
+                            %event_type,
+                            attempts,
+                            error = %error,
+                            "Outbox event ran out of attempts and was marked failed"
+                        );
+                    }
                     *drain_cursor = Some(DrainCursor {
                         occurred_at,
                         id: event_id,
@@ -1484,9 +1442,12 @@ pub(super) async fn reconcile_locked_completion(
         r#"
         UPDATE platform.domain_events e
         SET processed_at = COALESCE(
-            e.processed_at,
-            (SELECT c.completed_at FROM platform.domain_event_completion c WHERE c.event_id = e.id)
-        )
+                e.processed_at,
+                (SELECT c.completed_at FROM platform.domain_event_completion c WHERE c.event_id = e.id)
+            ),
+            next_attempt_at = NULL,
+            last_error = NULL,
+            failed_at = NULL
         WHERE e.id = $1
         "#,
     )
@@ -1498,6 +1459,34 @@ pub(super) async fn reconcile_locked_completion(
         .execute(&mut *conn)
         .await?;
     Ok(true)
+}
+
+/// Save a failed attempt. Without a `retry_delay`, the event is marked failed.
+async fn record_event_failure(
+    conn: &mut PgConnection,
+    event_id: uuid::Uuid,
+    attempts: i32,
+    error: &str,
+    retry_delay: Option<Duration>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"
+        UPDATE platform.domain_events
+        SET attempts = $2,
+            last_error = $3,
+            next_attempt_at = clock_timestamp() + make_interval(secs => $4::double precision),
+            failed_at = CASE WHEN $4 IS NULL THEN clock_timestamp() END
+        WHERE id = $1
+        "#,
+    )
+    .bind(event_id)
+    .bind(attempts)
+    // Postgres text cannot hold NUL, and a rejected write would stop the processor.
+    .bind(error.replace('\0', "\u{fffd}"))
+    .bind(retry_delay.map(|delay| delay.as_secs_f64()))
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn record_event_completion_resolution(

@@ -10,7 +10,7 @@ use super::{count, database, migrator, TABLES};
 use crate::{check_schema, SchemaCheckError};
 
 /// The migrations a product already has from the previous build.
-const PREVIOUS: [&str; 8] = [
+const PREVIOUS: [&str; 9] = [
     include_str!("../../../underlay-auth/migrations/0001_create_auth_tables.sql"),
     include_str!("../../../underlay-auth/migrations/0002_create_account_user_profile.sql"),
     include_str!("../../../underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql"),
@@ -18,6 +18,7 @@ const PREVIOUS: [&str; 8] = [
     include_str!("../../../underlay-jobs/migrations/0002_add_job_notify.sql"),
     include_str!("../../../underlay-jobs/migrations/0004_add_job_dead_letters.sql"),
     include_str!("../../../underlay-jobs/migrations/0005_add_shutdown_resolution.sql"),
+    include_str!("../../../underlay-jobs/migrations/0006_add_job_scheduled_task.sql"),
     include_str!("../../../underlay-delivery/migrations/0001_create_delivery_tables.sql"),
 ];
 

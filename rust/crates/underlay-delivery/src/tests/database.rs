@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// The migrations a product already has from the previous build.
-pub(super) const PREVIOUS: [&str; 7] = [
+pub(super) const PREVIOUS: [&str; 8] = [
     include_str!("../../../underlay-auth/migrations/0001_create_auth_tables.sql"),
     include_str!("../../../underlay-auth/migrations/0002_create_account_user_profile.sql"),
     include_str!("../../../underlay-auth/migrations/0003_repair_passkey_credential_id_unique.sql"),
@@ -31,6 +31,7 @@ pub(super) const PREVIOUS: [&str; 7] = [
     include_str!("../../../underlay-jobs/migrations/0002_add_job_notify.sql"),
     include_str!("../../../underlay-jobs/migrations/0004_add_job_dead_letters.sql"),
     include_str!("../../../underlay-jobs/migrations/0005_add_shutdown_resolution.sql"),
+    include_str!("../../../underlay-jobs/migrations/0006_add_job_scheduled_task.sql"),
 ];
 
 fn migrator(files: &[&'static str]) -> Migrator {
