@@ -481,7 +481,31 @@ async fn a_held_row_saved_while_a_batch_waits_is_never_deleted() {
         let privacy = bench.privacy.clone();
         tokio::spawn(async move { privacy.run_schedule().await })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    // Wait until the batch is actually blocked on the held stamp lock, rather
+    // than sleeping a fixed time that host load can overrun. Scoped to this
+    // test's database so a parallel test on the same cluster cannot satisfy it.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let blocked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(bench.pool())
+        .await
+        .unwrap();
+        if blocked > 0 {
+            break;
+        }
+        assert!(
+            !batch.is_finished(),
+            "batch finished before blocking on the held stamp lock"
+        );
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "batch did not block on the held stamp lock within 30s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert!(!batch.is_finished());
     bench
         .run(format!("INSERT INTO acme.tag VALUES ('{BOB}', '{ANN}')"))
