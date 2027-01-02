@@ -19,6 +19,43 @@ Reusable templates:
 - [feature-upgrade-note-template.md](./code/190-upgrade-compatibility/feature-upgrade-note-template.md)
 - [release-log-upgrade-block-template.md](./code/190-upgrade-compatibility/release-log-upgrade-block-template.md)
 
+## Unreleased: last use, session states, message sources and list indexes
+
+Impact class: `breaking` until the new migrations are applied. `check_schema` in
+`underlay-auth`, `underlay-delivery` and `underlay-payments` asks for them, so the new build
+does not start without them. The previous build runs on the new schema once step 1 is done.
+
+1. Find your own SQL that changes `is_active` or `status` on `auth.session`, and make each
+   write set both: `is_active = FALSE` with `revoked` or `expired`. Deploy that first. After
+   `0008`, a write that sets only one is refused and the session stays live.
+2. Copy and apply the ones for the crates you use, before the new build:
+   - `underlay-auth`: [`0007_add_user_last_active_at.sql`](../../rust/crates/underlay-auth/migrations/0007_add_user_last_active_at.sql)
+     and [`0008_session_active_matches_status.sql`](../../rust/crates/underlay-auth/migrations/0008_session_active_matches_status.sql),
+     after `0004`. If you ever run `0004` again, run `0008` again after it. `0008` locks
+     `auth.session` while it checks every row, and ends sessions whose two columns disagree.
+     Those were not live.
+   - `underlay-delivery`: [`0006_add_message_source.sql`](../../rust/crates/underlay-delivery/migrations/0006_add_message_source.sql).
+   - `underlay-payments`: [`0004_add_list_indexes.sql`](../../rust/crates/underlay-payments/migrations/0004_add_list_indexes.sql), and with
+     `subscriptions` [`0005_add_subscription_payment_index.sql`](../../rust/crates/underlay-payments/migrations/0005_add_subscription_payment_index.sql).
+3. The new indexes block writes to their table while they build. On a large table, first
+   create them yourself with the same names and `CREATE INDEX CONCURRENTLY`, outside a
+   transaction. The migration then skips them.
+4. Nothing else has to change. To use what is new:
+   - `Accounts::last_active_at` says when an account was last used, to the hour. It starts
+     empty. Fill it from your own records if you have them. Forgetting an account clears it.
+   - `from_source` on `ServiceMessage`, `OptionalMessage`, `GroupMessage` and `InAppMessage`
+     stores your campaign or automation ID in `delivery.message.source_id`. It stays when a
+     person is forgotten, so never put anything about a person in it.
+
+If you keep your own privacy register for these tables, add both new columns. `parts`
+already has them.
+
+Check with `effigy rust:test:db -- -p underlay-auth -p underlay-delivery -p underlay-payments`,
+and by starting your app on a migrated copy of your data.
+Contracts [030](../knowledge/contracts/030-auth-and-session-systems.md#when-an-account-was-last-used),
+[061](../knowledge/contracts/061-message-delivery-and-consent.md) and
+[062](../knowledge/contracts/062-payment-event-intake.md) own the shapes.
+
 ## Unreleased: schedule state and outbox retries
 
 Impact class: `breaking` for apps using `underlay_jobs::postgres`, because the new build
@@ -85,8 +122,9 @@ Start with an empty database. Copy
 [`0001_create_delivery_tables.sql`](../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [`0002_allow_unusable_entries.sql`](../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql),
 [`0003_record_lifted_stops.sql`](../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql) and
-[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql) and
-[`0005_keep_group_totals.sql`](../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql)
+[`0004_record_click_expiry.sql`](../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql),
+[`0005_keep_group_totals.sql`](../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql) and
+[`0006_add_message_source.sql`](../../rust/crates/underlay-delivery/migrations/0006_add_message_source.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original `0001`
 was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -318,9 +356,9 @@ Check with `effigy rust:test:db -- -p underlay-delivery`.
 ## Adopting payment events
 
 Start with an empty database. Copy
-[`0001_create_payment_tables.sql`](../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql)
-and
+[`0001_create_payment_tables.sql`](../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql),
 [`0003_add_payment_uncollectible.sql`](../../rust/crates/underlay-payments/migrations/0003_add_payment_uncollectible.sql)
+and [`0004_add_list_indexes.sql`](../../rust/crates/underlay-payments/migrations/0004_add_list_indexes.sql)
 into your migrations and apply the `underlay-jobs` migrations. The original payment
 migration was edited before release. If you applied an earlier unreleased copy, replace it
 and rebuild your disposable database. A live-system move needs its own design.
@@ -435,6 +473,7 @@ then recorded as unmatched. Before the first sale:
 
 1. Enable `subscriptions` and copy
    [`0002_create_subscription_tables.sql`](../../rust/crates/underlay-payments/migrations/0002_create_subscription_tables.sql)
+   and [`0005_add_subscription_payment_index.sql`](../../rust/crates/underlay-payments/migrations/0005_add_subscription_payment_index.sql)
    into your migrations. Give a restricted key `subscription_read`.
 2. Implement `subscription_changed`. Call `expect_subscription` and
    `may_ask_subscription` as you would for a payment. Put the ID under

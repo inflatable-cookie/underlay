@@ -113,6 +113,8 @@ const TABLES: &[Table] = &[
             optional("lockout_until", TIME),
             optional("factor_setup_until", TIME),
             defaulted("security_version", INTEGER, "0"),
+            // From migration `0007`.
+            optional("last_active_at", TIME),
             defaulted("created_at", TIME, "now()"),
             defaulted("updated_at", TIME, "now()"),
         ],
@@ -337,7 +339,14 @@ const TABLES: &[Table] = &[
             defaulted("updated_at", TIME, "now()"),
             defaulted("last_used_at", TIME, "now()"),
         ],
-        checks: &[Check::Allows("status", &["active", "revoked", "expired"])],
+        checks: &[
+            Check::Allows("status", &["active", "revoked", "expired"]),
+            // From migration `0008`.
+            Check::Exact(
+                "is_active",
+                "CHECK ((is_active = (status = 'active'::text)))",
+            ),
+        ],
         indexes: &[
             index("user_id", "btree (user_id)"),
             index("is_active", "btree (user_id, is_active)"),
@@ -409,7 +418,8 @@ const fn open(table: &'static str, column: &'static str, alone: bool) -> OpenCol
     }
 }
 
-/// The same list as section 7 of migration `0004`.
+/// The same list as section 7 of migration `0004`, without `session.is_active`, which
+/// `0008` ties to the status.
 const OPEN_COLUMNS: &[OpenColumn] = &[
     open("verification_session", "purpose", false),
     open("verification_session", "method", false),
@@ -418,7 +428,6 @@ const OPEN_COLUMNS: &[OpenColumn] = &[
     open("state", "state_type", true),
     open("users", "suspension_reason", true),
     open("session", "revocation_reason", true),
-    open("session", "is_active", false),
     open("login_attempt", "failure_reason", true),
     open("security_alert_event", "alert_type", true),
 ];

@@ -386,6 +386,16 @@ impl World {
         .await;
     }
 
+    /// End a session as older code may: in both columns, with nothing else said.
+    pub async fn sign_out(&self, session: Uuid) {
+        self.set(session, "is_active = FALSE, status = 'revoked'")
+            .await;
+    }
+
+    pub async fn last_active(&self, account: Uuid) -> Option<DateTime<Utc>> {
+        self.accounts.last_active_at(account).await.unwrap()
+    }
+
     pub async fn live(&self, account: Uuid) -> Vec<Uuid> {
         let sessions = self.accounts.sessions(account).await.unwrap();
         sessions.into_iter().map(|s| s.session).collect()
@@ -1014,8 +1024,8 @@ async fn the_limit_ends_only_the_oldest_live_sessions() {
     let mut sessions = Vec::new();
     // Six that take no place: each is over in its own way.
     for change in [
-        "is_active = FALSE",
-        "status = 'revoked'",
+        "is_active = FALSE, status = 'revoked'",
+        "is_active = FALSE, status = 'expired'",
         "refresh_token_expires_at = now()",
         "absolute_expires_at = now()",
         "absolute_expires_at = NULL, created_at = now() - interval '30 days'",
@@ -1075,10 +1085,11 @@ async fn a_session_that_is_not_live_is_refused_everywhere() {
     let who = world.person("robin", &[]).await;
     world.add_method(who.id, "totp").await;
     for (change, expected, settled) in [
-        // Either column ends it.
-        ("is_active = FALSE", "auth.session_revoked", "revoked"),
-        ("status = 'revoked'", "auth.session_revoked", "revoked"),
-        ("status = 'expired'", "auth.session_expired", "expired"),
+        (
+            "is_active = FALSE, status = 'expired'",
+            "auth.session_expired",
+            "expired",
+        ),
         (
             "is_active = FALSE, status = 'revoked'",
             "auth.session_revoked",
@@ -1181,13 +1192,9 @@ async fn ended_sessions_are_settled_and_live_ones_left() {
             "expired",
             json!("idle_timeout"),
         ),
+        // Ended already, so there is nothing to settle.
         (
-            "is_active = FALSE",
-            "revoked",
-            json!("session_state_mismatch"),
-        ),
-        (
-            "status = 'revoked', revocation_reason = 'password_changed'",
+            "is_active = FALSE, status = 'revoked', revocation_reason = 'password_changed'",
             "revoked",
             json!("password_changed"),
         ),
@@ -1204,9 +1211,10 @@ async fn ended_sessions_are_settled_and_live_ones_left() {
         .execute(&mut *flow)
         .await
         .unwrap();
-    let settle = || settle_ended_sessions(world.pool(), latest_end, 3);
-    assert_eq!(settle().await, Ok(3));
+    let settle = || settle_ended_sessions(world.pool(), latest_end, 1);
     assert_eq!(settle().await, Ok(1));
+    assert_eq!(settle().await, Ok(1));
+    assert_eq!(settle().await, Ok(0));
     flow.rollback().await.unwrap();
     assert_eq!(settle().await, Ok(1));
     assert_eq!(settle().await, Ok(0));
@@ -1328,6 +1336,97 @@ async fn a_refresh_rotates_the_tokens_and_nothing_about_the_sign_in() {
         "auth.token_invalid"
     );
     assert_eq!(world.live(who.id).await, [session.session]);
+    world.done().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn using_an_account_is_noted_once_an_hour_and_outlives_its_sessions() {
+    let world = World::new().await;
+    let (accounts, pool) = (&world.accounts, world.pool());
+    let who = world.person("robin", &["member"]).await;
+    world.add_method(who.id, "totp").await;
+    let other = world.person("sam", &["member"]).await;
+    let ago = |minutes: i64| {
+        let (world, id) = (&world, who.id);
+        async move {
+            exec(
+                pool,
+                format!(
+                    "UPDATE auth.users SET last_active_at = now() - interval '{minutes} minutes' \
+                     WHERE id = '{id}'"
+                ),
+            )
+            .await;
+            world.last_active(id).await
+        }
+    };
+    assert_eq!(world.last_active(who.id).await, None);
+
+    // The same moment as the session it starts.
+    let first = world.sign_in(&who).await;
+    let noted = world.last_active(who.id).await;
+    let row = world.row(first.session).await;
+    assert_eq!(noted, Some(time(&row, "created_at")));
+    assert_eq!(world.last_active(other.id).await, None);
+
+    // Inside the hour neither another sign-in, a refresh nor a raise moves it.
+    let recent = ago(59).await;
+    let second = world.sign_in(&who).await;
+    let token = &second.tokens.refresh_token;
+    let second = accounts.refresh(&caller(), token).await.unwrap();
+    world
+        .raise(who.id, second.session, AUTHENTICATOR)
+        .await
+        .unwrap();
+    assert_eq!(world.last_active(who.id).await, recent);
+
+    // After it, each does.
+    ago(60).await;
+    let token = &first.tokens.refresh_token;
+    let first = accounts.refresh(&caller(), token).await.unwrap();
+    let row = world.row(first.session).await;
+    let noted = world.last_active(who.id).await;
+    assert_eq!(noted, Some(time(&row, "last_used_at")));
+    let old = ago(61).await;
+    world
+        .raise(who.id, second.session, AUTHENTICATOR)
+        .await
+        .unwrap();
+    assert!(world.last_active(who.id).await > old);
+    let old = ago(61).await;
+    let third = world.sign_in(&who).await;
+    assert!(world.last_active(who.id).await > old);
+
+    // A refused refresh notes nothing.
+    let old = ago(120).await;
+    let access = &first.tokens.access_token;
+    assert!(accounts.refresh(&caller(), access).await.is_err());
+    assert_eq!(world.last_active(who.id).await, old);
+
+    // Nothing that ends or deletes a session clears it.
+    let token = &first.tokens.refresh_token;
+    accounts.sign_out(&caller(), token).await.unwrap();
+    assert_eq!(world.last_active(who.id).await, old);
+    accounts
+        .end_session(&caller(), who.id, third.session)
+        .await
+        .unwrap();
+    assert_eq!(world.last_active(who.id).await, old);
+    accounts
+        .sign_out_everywhere(&caller(), who.id, None)
+        .await
+        .unwrap();
+    assert!(world.live(who.id).await.is_empty());
+    assert_eq!(world.last_active(who.id).await, old);
+    settle_ended_sessions(pool, Duration::from_secs(1800), 10)
+        .await
+        .unwrap();
+    exec(pool, "DELETE FROM auth.session".into()).await;
+    assert_eq!(world.last_active(who.id).await, old);
+
+    let missing = accounts.last_active_at(Uuid::new_v7()).await;
+    assert_eq!(code(&missing), "auth.user_not_found");
     world.done().await;
 }
 

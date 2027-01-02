@@ -24,6 +24,21 @@ pub const SUBSCRIPTION_TABLES_SQL: &str =
 pub const PAYMENT_UNCOLLECTIBLE_SQL: &str =
     include_str!("../migrations/0003_add_payment_uncollectible.sql");
 
+/// Migration 0004: indexes for the staff lists.
+///
+/// Copy it into the application's migration folder, after 0001. It may run
+/// twice.
+pub const PAYMENT_LIST_INDEXES_SQL: &str = include_str!("../migrations/0004_add_list_indexes.sql");
+
+/// Migration 0005: finds the subscription of a payment, for the products that have
+/// them.
+///
+/// Copy it into the application's migration folder, after 0002. It may run
+/// twice.
+#[cfg(feature = "subscriptions")]
+pub const SUBSCRIPTION_PAYMENT_INDEX_SQL: &str =
+    include_str!("../migrations/0005_add_subscription_payment_index.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 #[cfg(not(feature = "subscriptions"))]

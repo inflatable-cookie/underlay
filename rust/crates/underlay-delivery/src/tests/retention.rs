@@ -531,8 +531,8 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
     use underlay_storage::blob::{BlobAdapter, LocalAdapter, LocalConfig};
 
     use crate::{
-        DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL, DELIVERY_TABLES_SQL,
-        DELIVERY_TOTALS_SQL,
+        DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL, DELIVERY_SOURCE_SQL,
+        DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
     };
 
     struct Product;
@@ -552,7 +552,7 @@ async fn the_shared_schedule_waits_for_confirmation_and_leaves_a_held_message_un
 
     let db = super::database::database(&[
         DELIVERY_TABLES_SQL, DELIVERY_LIST_SQL, DELIVERY_LIFT_SQL, DELIVERY_RETENTION_SQL,
-        DELIVERY_TOTALS_SQL, PRIVACY_TABLES_SQL, PRIVACY_DOOR_SQL,
+        DELIVERY_TOTALS_SQL, DELIVERY_SOURCE_SQL, PRIVACY_TABLES_SQL, PRIVACY_DOOR_SQL,
         "CREATE TABLE public.audit_log (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             occurred_at TIMESTAMPTZ NOT NULL DEFAULT now(),

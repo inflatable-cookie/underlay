@@ -26,6 +26,7 @@ use underlay_testing::TestDbServer;
 const STORED_SHAPES: &str = include_str!("../migrations/0004_account_stored_shapes.sql");
 const PASSWORD_COST: &str = include_str!("../migrations/0005_password_cost_index.sql");
 const REMOVED: &str = include_str!("../migrations/0006_create_removed_credential.sql");
+const LAST_ACTIVE: &str = include_str!("../migrations/0007_add_user_last_active_at.sql");
 const REDIRECT: &str = "https://acme.example/google";
 const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
 
@@ -119,7 +120,7 @@ fn code<T>(result: &Result<T, FlowError>) -> &str {
 }
 
 async fn database() -> underlay_testing::TestDatabase {
-    let migrations = [STORED_SHAPES, PASSWORD_COST, REMOVED]
+    let migrations = [STORED_SHAPES, PASSWORD_COST, REMOVED, LAST_ACTIVE]
         .into_iter()
         .enumerate()
         .map(|(n, sql)| {

@@ -8,6 +8,12 @@ release notes after 0.13.x.
 
 ### Breaking
 
+- Impact class: `breaking` until migrations are applied; affected consumers: apps using `underlay-auth` accounts, `underlay-delivery` or `underlay-payments`, and apps with their own SQL that ends sessions.
+- Required actions: make every write to `auth.session` set `is_active` and `status` together, then apply the new auth, delivery and payments migrations before the new build. Follow the [upgrade guide](docs/guides/190-upgrade-compatibility.md#unreleased-last-use-session-states-message-sources-and-list-indexes).
+- Validation: run the consumer's migrations and tests, and start the app on a migrated copy of its data.
+- Deprecation/removal date: n/a.
+- Reference docs: contracts [030](docs/knowledge/contracts/030-auth-and-session-systems.md), [061](docs/knowledge/contracts/061-message-delivery-and-consent.md) and [062](docs/knowledge/contracts/062-payment-event-intake.md), and the [Rust changelog](rust/CHANGELOG.md).
+
 - Impact class: `breaking`; affected consumers: apps using `underlay_jobs::postgres` for jobs, scheduled tasks or the outbox.
 - Train pins: next minor on both trains; no wire or config contract change.
 - Required actions: apply the `underlay-jobs` migrations `0006` and, with `platform.domain_events`, `0007` before deploying, then show staff outbox events with `failed_at` set.

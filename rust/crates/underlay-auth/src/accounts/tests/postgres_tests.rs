@@ -27,6 +27,17 @@ const SINGULAR_SHAPE: &str = include_str!("fixtures/singular_shape.sql");
 const STORED_SHAPES: &str = include_str!("../../../migrations/0004_account_stored_shapes.sql");
 const PASSWORD_COST: &str = include_str!("../../../migrations/0005_password_cost_index.sql");
 const REMOVED: &str = include_str!("../../../migrations/0006_create_removed_credential.sql");
+const LAST_ACTIVE: &str = include_str!("../../../migrations/0007_add_user_last_active_at.sql");
+const ACTIVE_MATCHES: &str =
+    include_str!("../../../migrations/0008_session_active_matches_status.sql");
+/// Every migration from step 1 on.
+const STEPS: [&str; 5] = [
+    STORED_SHAPES,
+    PASSWORD_COST,
+    REMOVED,
+    LAST_ACTIVE,
+    ACTIVE_MATCHES,
+];
 
 /// Everything a migration could change, as text to compare.
 const SNAPSHOT: &str = r#"
@@ -73,7 +84,7 @@ async fn database(shape: &[&'static str]) -> TestDatabase {
 }
 
 pub(super) async fn migrated() -> TestDatabase {
-    database(&[STORED_SHAPES, PASSWORD_COST, REMOVED]).await
+    database(&STEPS).await
 }
 
 async fn run(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
@@ -85,9 +96,10 @@ async fn run(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
 }
 
 async fn migrate(pool: &PgPool) -> Result<(), sqlx::Error> {
-    run(pool, STORED_SHAPES).await?;
-    run(pool, PASSWORD_COST).await?;
-    run(pool, REMOVED).await
+    for step in STEPS {
+        run(pool, step).await?;
+    }
+    Ok(())
 }
 
 async fn snapshot(pool: &PgPool) -> String {
@@ -353,8 +365,8 @@ pub(super) async fn exec(pool: &PgPool, sql: String) {
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn an_empty_database_gets_the_stored_shapes_with_or_without_the_history() {
     let mut history = PLURAL_SHAPE.to_vec();
-    history.extend([STORED_SHAPES, PASSWORD_COST, REMOVED]);
-    for shape in [vec![STORED_SHAPES, PASSWORD_COST, REMOVED], history] {
+    history.extend(STEPS);
+    for shape in [STEPS.to_vec(), history] {
         let db = database(&shape).await;
         assert_schema(db.pool()).await;
         assert_second_run_changes_nothing(db.pool()).await;
@@ -908,6 +920,98 @@ async fn stored_rules_hold() {
 
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_sessions_two_columns_cannot_disagree() {
+    let db = database(&[STORED_SHAPES]).await;
+    let pool = db.pool();
+    let user = add_user(pool, "robin@acme.example").await;
+    let insert = |active: bool, status: &str, reason: &str| {
+        let id = Uuid::new_v7();
+        let sql = format!(
+            "INSERT INTO auth.session (id, user_id, roles, is_active, status, revocation_reason, \
+             access_token_fingerprint, refresh_token_fingerprint, refresh_token_id, \
+             refresh_token_version, access_token_expires_at, refresh_token_expires_at) \
+             VALUES ('{id}', '{user}', '[]', {active}, '{status}', {reason}, 'a', 'r', '{id}', 1, \
+             now(), now())"
+        );
+        (id, sql)
+    };
+    // What an older build may have left, and what it becomes.
+    let mut rows = Vec::new();
+    for (active, status, reason, becomes) in [
+        (true, "active", "NULL", "true active - false"),
+        (false, "revoked", "'logout'", "false revoked logout false"),
+        (
+            false,
+            "active",
+            "NULL",
+            "false revoked session_state_mismatch true",
+        ),
+        (true, "revoked", "'logout'", "false revoked logout true"),
+        (
+            true,
+            "expired",
+            "NULL",
+            "false expired session_state_mismatch true",
+        ),
+    ] {
+        let (id, sql) = insert(active, status, reason);
+        exec(pool, sql).await;
+        rows.push((id, becomes));
+    }
+    // A rule that was never checked against the rows is not enough.
+    exec(
+        pool,
+        "ALTER TABLE auth.session ADD CONSTRAINT session_is_active_matches_status \
+         CHECK (is_active = (status = 'active')) NOT VALID"
+            .into(),
+    )
+    .await;
+    run(pool, ACTIVE_MATCHES).await.expect("migration");
+    for (id, becomes) in rows {
+        let row: String = sqlx::query_scalar(
+            "SELECT concat_ws(' ', is_active::text, status, COALESCE(revocation_reason, '-'), \
+             (revoked_at IS NOT NULL)::text) FROM auth.session WHERE id = $1",
+        )
+        .bind(id.into_inner())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(row, becomes);
+    }
+    let after = snapshot(pool).await;
+    run(pool, ACTIVE_MATCHES).await.expect("second run");
+    assert_eq!(snapshot(pool).await, after);
+
+    for (active, status, allowed) in [
+        (true, "active", true),
+        (false, "revoked", true),
+        (false, "expired", true),
+        (false, "active", false),
+        (true, "revoked", false),
+        (true, "expired", false),
+    ] {
+        let inserted = run(pool, &insert(active, status, "NULL").1).await;
+        let update = format!("UPDATE auth.session SET is_active = {active}, status = '{status}'");
+        for result in [inserted, run(pool, &update).await] {
+            let broken = result.err().map(|error| {
+                let error = error.into_database_error().unwrap();
+                error.constraint().unwrap().to_string()
+            });
+            let rule = (!allowed).then(|| "session_is_active_matches_status".to_string());
+            assert_eq!(broken, rule, "{active} {status}");
+        }
+    }
+    db.cleanup().await.unwrap();
+
+    // Before 0004 the table has its old name.
+    let db = database(PLURAL_SHAPE).await;
+    let error = run(db.pool(), ACTIVE_MATCHES).await.unwrap_err();
+    assert!(error.to_string().contains("apply migration 0004 first"));
+    db.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn the_schema_check_names_what_is_wrong() {
     let db = migrated().await;
     for (change, expected) in [
@@ -989,9 +1093,12 @@ async fn the_schema_check_names_what_is_wrong() {
             "auth.state.user_id: needs a foreign key to auth.users with ON DELETE CASCADE",
         ),
         (
-            "ALTER TABLE auth.session ADD CHECK (is_active = (status = 'active'))",
-            "auth.session.is_active: values are checked in Rust; drop CHECK ((is_active = (status \
-             = 'active'::text)))",
+            "ALTER TABLE auth.session DROP CONSTRAINT session_is_active_matches_status",
+            "auth.session.is_active: needs CHECK ((is_active = (status = 'active'::text)))",
+        ),
+        (
+            "ALTER TABLE auth.users DROP COLUMN last_active_at",
+            "auth.users.last_active_at: column is missing",
         ),
         (
             "ALTER TABLE auth.state ADD FOREIGN KEY (session_id) REFERENCES auth.session (id)",
@@ -1150,12 +1257,7 @@ async fn a_security_change_puts_earlier_proofs_out_of_date() {
     assert_eq!(change.security_version, 2);
     assert_eq!(change.sessions_ended, [first]);
 
-    // Half-ended sessions are ended in both columns.
-    exec(
-        pool,
-        format!("UPDATE auth.session SET is_active = FALSE WHERE id = '{second}'"),
-    )
-    .await;
+    // The one that is left.
     let change = security_changed(
         &mut conn,
         robin,

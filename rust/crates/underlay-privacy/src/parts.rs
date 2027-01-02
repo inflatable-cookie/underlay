@@ -187,6 +187,7 @@ pub fn sign_in(records: Period) -> Tables {
                     )
                     .columns("failed_login_count lockout_until", Personal.blanked())
                     .columns("factor_setup_until", Personal.blanked())
+                    .columns("last_active_at", Personal.exported().blanked())
                     .columns("suspension_reason", OthersText.blanked())],
                 on_delete: OnDelete::Blank,
                 limit: Limit::None {
@@ -240,7 +241,7 @@ fn message() -> Table {
         Plain,
     )
     .columns(
-        "address_key_id group_id not_before expires_at reason",
+        "address_key_id group_id source_id not_before expires_at reason",
         Plain,
     )
     .columns("status_at", Plain)

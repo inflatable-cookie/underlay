@@ -30,6 +30,7 @@ pub(crate) const EXPORTED: &[(&str, &[&str])] = &[
             "person_id",
             "address",
             "group_id",
+            "source_id",
             "not_before",
             "expires_at",
             "status",

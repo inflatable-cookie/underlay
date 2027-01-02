@@ -1,7 +1,7 @@
 //! Payment events from Stripe: checked, stored once, and handed to the product.
 //!
-//! Applications copy [`PAYMENT_TABLES_SQL`] and [`PAYMENT_UNCOLLECTIBLE_SQL`]
-//! into their own migrations and call [`Payments::start`] before any worker
+//! Applications copy [`PAYMENT_TABLES_SQL`], [`PAYMENT_UNCOLLECTIBLE_SQL`] and
+//! [`PAYMENT_LIST_INDEXES_SQL`] into their own migrations and call [`Payments::start`] before any worker
 //! runs or request is served. It checks the schema, every key and every
 //! account, and is the only way to get a [`Payments`].
 //!
@@ -12,7 +12,7 @@
 //! true, so late, repeated and reordered events end the same way.
 //!
 //! The `subscriptions` feature adds subscriptions, and needs
-//! `SUBSCRIPTION_TABLES_SQL` copied too.
+//! `SUBSCRIPTION_TABLES_SQL` and `SUBSCRIPTION_PAYMENT_INDEX_SQL` copied too.
 //!
 //! Every hour, and at each start, the same jobs ask Stripe for anything that
 //! never arrived. Nobody is asked to pay while something may be missing, so
@@ -73,9 +73,12 @@ pub use event::MAX_EVENT_BYTES;
 pub use jobs::sweep_task;
 pub use people::{BeforeForgetting, ErasureId, ErasureReceipt, PersonPayments};
 pub use receive::EventId;
+pub use schema::{
+    check_schema, SchemaCheckError, PAYMENT_LIST_INDEXES_SQL, PAYMENT_TABLES_SQL,
+    PAYMENT_UNCOLLECTIBLE_SQL,
+};
 #[cfg(feature = "subscriptions")]
-pub use schema::SUBSCRIPTION_TABLES_SQL;
-pub use schema::{check_schema, SchemaCheckError, PAYMENT_TABLES_SQL, PAYMENT_UNCOLLECTIBLE_SQL};
+pub use schema::{SUBSCRIPTION_PAYMENT_INDEX_SQL, SUBSCRIPTION_TABLES_SQL};
 pub use settings::{
     AccountMustBe, AccountName, AccountSettings, KeepSettings, PaymentSettings, UnknownMustBe,
     DEFAULT_APPLIED_EVENT_DAYS, DEFAULT_IGNORED_EVENT_DAYS, MIN_EVENT_HISTORY_DAYS,

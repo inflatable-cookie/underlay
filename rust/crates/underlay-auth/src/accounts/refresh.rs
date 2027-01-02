@@ -8,7 +8,7 @@ use super::ending::end_one;
 use super::live::{Enrolled, StoredSession};
 use super::product::AccountProduct;
 use super::refusal::{refused, with_retry, Stop};
-use super::service::{account_status, refuse_status, Accounts};
+use super::service::{account_status, note_active, refuse_status, Accounts};
 use super::start::Issued;
 use super::types::{
     AccountEmail, Caller, DeviceKind, FlowError, SecondFactorState, SessionProof, SignInPolicy,
@@ -43,7 +43,7 @@ enum Refreshed {
 impl<P: AccountProduct> Accounts<P> {
     /// Exchange a refresh token for new tokens.
     ///
-    /// It locks only that session. Inside the replay window, the previous token
+    /// It waits only for that session. Inside the replay window, the previous token
     /// gets the current one back and nothing is written. An older token ends the
     /// session. A refresh never changes when the session was raised, or its
     /// latest end.
@@ -258,6 +258,7 @@ impl<P: AccountProduct> Accounts<P> {
         .bind(session.now)
         .execute(&mut *conn)
         .await?;
+        note_active(conn, session.account(), session.now).await?;
         self.renewed(conn, &session, issued, roles, policy, proofs)
             .await
     }

@@ -165,7 +165,7 @@ async fn email_entry_refresh_and_sign_out() {
     browser.get("/csrf").await;
     exec(
         world.pool(),
-        "UPDATE auth.session SET is_active = FALSE".into(),
+        "UPDATE auth.session SET is_active = FALSE, status = 'revoked'".into(),
     )
     .await;
     let no = browser.post("/refresh", json!({})).await;

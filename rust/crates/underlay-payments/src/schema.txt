@@ -128,6 +128,7 @@ foreign key refund (account_id, payment_id) to payment.payment (account_id, id) 
 index dispute (account_id) partial
 index dispute (payment_id)
 index payment (account_id, status) partial
+index payment (created_at, id)
 index payment (erasure_id)
 index payment (id) partial
 index payment (merged_into)
@@ -136,6 +137,7 @@ index payment (record_kind, record_id, purpose)
 index payment (updated_at) partial
 index payment_object (payment_id)
 index provider_event (account_id, object_id)
+index provider_event (account_id, received_at, id)
 index provider_event (next_attempt_at) partial
 index provider_event (payment_id)
 index provider_event (status, received_at)

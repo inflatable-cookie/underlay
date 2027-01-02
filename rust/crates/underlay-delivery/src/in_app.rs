@@ -51,6 +51,14 @@ impl InAppMessage {
         self.sent.expires_at = Some(expires_at);
         self
     }
+
+    /// The product's own ID for what this is sent for, such as a campaign or an automation.
+    /// It is stored as `delivery.message.source_id`, which is indexed. It stays when a
+    /// person is deleted, so never put anything about a person in it.
+    pub fn from_source(mut self, source: impl Into<String>) -> Self {
+        self.sent.source_id = Some(source.into());
+        self
+    }
 }
 
 impl fmt::Debug for InAppMessage {

@@ -346,6 +346,37 @@ async fn a_refresh_in_progress_and_whatever_comes_next() {
     world.done().await;
 }
 
+/// Waiting for the account with the session locked could deadlock.
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn a_refresh_never_waits_for_the_account_to_note_that_it_was_used() {
+    let world = World::new().await;
+    let who = world.person("robin", &["member"]).await;
+    let start = world.sign_in(&who).await;
+    exec(
+        world.pool(),
+        "UPDATE auth.users SET last_active_at = now() - interval '2 hours'".into(),
+    )
+    .await;
+    let old = world.last_active(who.id).await;
+
+    let mut tx = world.pool().begin().await.unwrap();
+    lock_accounts(&mut tx, &[who.id]).await.unwrap();
+    let token = &start.tokens.refresh_token;
+    let me = caller();
+    let refresh = world.accounts.refresh(&me, token);
+    let refreshed = tokio::time::timeout(Duration::from_secs(10), refresh).await;
+    let refreshed = refreshed.expect("it waited").unwrap();
+    assert_eq!(world.last_active(who.id).await, old);
+    tx.commit().await.unwrap();
+
+    // The next one notes it.
+    let token = &refreshed.tokens.refresh_token;
+    world.accounts.refresh(&me, token).await.unwrap();
+    assert!(world.last_active(who.id).await > old);
+    world.done().await;
+}
+
 #[tokio::test]
 #[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
 async fn a_refresh_that_comes_second() {

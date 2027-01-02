@@ -12,6 +12,8 @@ The canonical source of truth is the auth migration set:
 - [rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [rust/crates/underlay-auth/migrations/0005_password_cost_index.sql](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 - [rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql](../../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql)
+- [rust/crates/underlay-auth/migrations/0007_add_user_last_active_at.sql](../../../rust/crates/underlay-auth/migrations/0007_add_user_last_active_at.sql)
+- [rust/crates/underlay-auth/migrations/0008_session_active_matches_status.sql](../../../rust/crates/underlay-auth/migrations/0008_session_active_matches_status.sql)
 
 The shared Rust type surface in
 [rust/crates/underlay-auth/src/types.rs](../../../rust/crates/underlay-auth/src/types.rs)
@@ -63,6 +65,7 @@ use.
 
 - **`auth.users`** has no `display_name`. Profile and naming data belongs in
   `account.user_profile`. `role` may be there, but the product owns it.
+  `last_active_at` outlives the account's sessions.
 - **`auth.credential`** allows one password, authenticator and Google link per
   account, and any number of passkeys. Passkey and Google IDs are unique across
   accounts. `metadata` uses the snake_case `CredentialMetadata` keys.
@@ -70,6 +73,7 @@ use.
   is absent, stops if duplicate passkey IDs remain, and rebuilds the unique index. It
   never deletes or merges rows.
 - **`auth.session`** is live only if `is_active` is true and `status` is `active`.
+  Migration `0008` adds a `CHECK` that the two agree.
   Access checks read roles from this row. The previous refresh version is accepted
   for the replay window (default 10s). `access_token_fingerprint` is still written
   for rollback safety, but access checks do not require the newest one.

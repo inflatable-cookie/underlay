@@ -23,6 +23,10 @@ pub const DELIVERY_RETENTION_SQL: &str = include_str!("../migrations/0004_record
 /// too.
 pub const DELIVERY_TOTALS_SQL: &str = include_str!("../migrations/0005_keep_group_totals.sql");
 
+/// Migration 0006: what a message was sent for, and an index for listing provider events.
+/// Copy it too.
+pub const DELIVERY_SOURCE_SQL: &str = include_str!("../migrations/0006_add_message_source.sql");
+
 /// What the migrations leave behind, as [`underlay_db::describe_schema`] prints it.
 /// A database test keeps the two the same.
 const EXPECTED: &str = include_str!("schema.txt");

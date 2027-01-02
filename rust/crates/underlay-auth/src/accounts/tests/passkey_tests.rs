@@ -538,7 +538,7 @@ async fn adding_needs_what_the_contract_asks_and_only_its_starter_finishes() {
                 USED
             }
             "signed out" => {
-                world.set(session, "is_active = FALSE").await;
+                world.sign_out(session).await;
                 "auth.session_revoked"
             }
             _ => {
@@ -1272,7 +1272,7 @@ async fn a_passkey_confirms_one_action_or_raises_one_session() {
                 NOT_FOUND
             }
             _ => {
-                world.set(session, "is_active = FALSE").await;
+                world.sign_out(session).await;
                 "auth.session_revoked"
             }
         };
