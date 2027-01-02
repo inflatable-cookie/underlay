@@ -63,10 +63,14 @@ The tag makes the workspace build without a sibling checkout. Keep the Cargo
 workspace inside `apps/api`; do not hoist it to the repository root and do not
 add `path` dependencies that reach outside the repository.
 
-For live Underlay co-development, run `effigy deps link cargo ../underlay`,
-which writes a machine-local `[patch]` into an untracked `.cargo/config.toml`.
-Never commit that file — the link is a local tooling affordance, not the
-committed dependency shape.
+Develop Underlay in its own checkout with its own independent harness — its
+own `effigy.toml`, lockfiles, and checks. Consumer projects do not link to
+that checkout: they reference a released git tag, or, while the temporary
+commit-pin exception in
+[contract 023](../knowledge/contracts/023-release-and-compatibility-rollout.md#temporary-commit-pin)
+applies, a commit on `main`. Pick up co-development changes by moving that
+pin and refreshing the lockfile, never by committing a `path` dependency or
+a machine-local patch.
 
 ## TypeScript Integration
 

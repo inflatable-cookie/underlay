@@ -372,9 +372,9 @@ Rules:
   the temporary commit-pin window, it means returning to the previous pin
 - committed Cargo `path` and JavaScript `file:` edges to Underlay are
   unsupported
-- sibling Underlay checkouts remain read-only QA or tooling inputs, or
-  untracked local Cargo `[patch]` links. They must never become the committed
-  dependency shape
+- sibling Underlay checkouts remain read-only QA or tooling inputs. They must
+  never become the committed dependency shape; consumers reference released
+  git tags instead of linking to a sibling checkout
 - standalone Nightfire consumers pin a validated Nightfire 1.0 release directly,
   npm version for TypeScript and Git tag for Rust; Underlay carries no
   Nightfire dependency, peer dependency, feature, or wrapper

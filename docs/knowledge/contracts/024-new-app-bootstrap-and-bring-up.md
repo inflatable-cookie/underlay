@@ -177,10 +177,12 @@ Rules:
   `packages/*`;
 - do not use `file:` dependencies for Underlay, Poodle, or internal packages;
 - sibling Underlay/Poodle checkouts are a QA and tooling convenience only —
-  they may back conformance scripts, dev mounts, and machine-local Cargo
-  `[patch]` links written by `effigy deps link`, but they must never be the
-  committed application dependency shape, and the generated `.cargo/config.toml`
-  must stay untracked;
+  they may back conformance scripts and dev mounts, but they must never be
+  the committed application dependency shape. Each package is built with its
+  own independent harness, and consumers reference released git tags (or a
+  temporary commit pin under
+  [contract 023](023-release-and-compatibility-rollout.md#temporary-commit-pin))
+  instead of linking to a sibling checkout;
 - pin Underlay everywhere it is declared — the release tag, or a temporary
   commit pin under [contract 023](023-release-and-compatibility-rollout.md#temporary-commit-pin) —
   so `bun.lock` and `Cargo.lock` stay reproducible.
@@ -268,8 +270,8 @@ children.
 
 Allowed non-workspace inputs:
 
-- a sibling Underlay or Poodle checkout used for QA, conformance scripts, dev
-  mounts, or untracked Cargo `[patch]` links written by `effigy deps link`
+- a sibling Underlay or Poodle checkout used for QA, conformance scripts, or
+  dev mounts
 - an explicit read-only content or data input, such as a sibling corpus mounted
   for import, generation, or review
 
