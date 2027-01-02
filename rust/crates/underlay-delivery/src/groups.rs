@@ -79,6 +79,14 @@ impl OptionalMessage {
         self.sent.expires_at = Some(expires_at);
         self
     }
+
+    /// The product's own ID for what this is sent for, such as a campaign or an automation.
+    /// It is stored as `delivery.message.source_id`, which is indexed. It stays when a
+    /// person is deleted, so never put anything about a person in it.
+    pub fn from_source(mut self, source: impl Into<String>) -> Self {
+        self.sent.source_id = Some(source.into());
+        self
+    }
 }
 
 impl fmt::Debug for OptionalMessage {
@@ -108,6 +116,7 @@ pub struct GroupMessage {
     purpose: String,
     started_at: DateTime<Utc>,
     expires_at: Option<DateTime<Utc>>,
+    source_id: Option<String>,
     template: Template,
 }
 
@@ -119,6 +128,7 @@ impl GroupMessage {
             purpose: purpose.into(),
             started_at,
             expires_at: None,
+            source_id: None,
             template,
         }
     }
@@ -127,6 +137,14 @@ impl GroupMessage {
     /// and never more than 14 days.
     pub fn until(mut self, expires_at: DateTime<Utc>) -> Self {
         self.expires_at = Some(expires_at);
+        self
+    }
+
+    /// The product's own ID for what this is sent for, such as a campaign or an automation.
+    /// It is stored as `delivery.message.source_id`, which is indexed. It stays when a
+    /// person is deleted, so never put anything about a person in it.
+    pub fn from_source(mut self, source: impl Into<String>) -> Self {
+        self.source_id = Some(source.into());
         self
     }
 }
@@ -376,11 +394,12 @@ impl Delivery {
                 "INSERT INTO delivery.message
                      (id, dedupe_hash, dedupe_key_id, channel, kind, purpose, template_key,
                       template_version, inputs, person_id, address, address_hash,
-                      address_key_id, expires_at, status, reason, status_at, group_id)
+                      address_key_id, expires_at, status, reason, status_at, group_id,
+                      source_id)
                  SELECT id, dedupe, $7, 'email', 'optional', $9, $10, $11, $12, person, address,
                      hash, CASE WHEN hash IS NOT NULL THEN $8 END, $13,
                      CASE WHEN unusable THEN 'skipped' ELSE 'listed' END,
-                     CASE WHEN unusable THEN $14 END, clock_timestamp(), $15
+                     CASE WHEN unusable THEN $14 END, clock_timestamp(), $15, $16
                  FROM unnest($1::uuid[], $2::bytea[], $3::uuid[], $4::text[], $5::bytea[],
                      $6::bool[]) AS e (id, dedupe, person, address, hash, unusable)",
             )
@@ -399,6 +418,7 @@ impl Delivery {
             .bind(expires_at)
             .bind(UNUSABLE)
             .bind(group)
+            .bind(&message.source_id)
             .execute(&mut *conn)
             .await?;
         }

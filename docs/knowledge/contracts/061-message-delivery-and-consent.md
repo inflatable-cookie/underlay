@@ -92,8 +92,9 @@ The tables, checks and triggers are in
 [0001](../../../rust/crates/underlay-delivery/migrations/0001_create_delivery_tables.sql),
 [0002](../../../rust/crates/underlay-delivery/migrations/0002_allow_unusable_entries.sql) and
 [0003](../../../rust/crates/underlay-delivery/migrations/0003_record_lifted_stops.sql),
-[0004](../../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql) and
-[0005](../../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql).
+[0004](../../../rust/crates/underlay-delivery/migrations/0004_record_click_expiry.sql),
+[0005](../../../rust/crates/underlay-delivery/migrations/0005_keep_group_totals.sql) and
+[0006](../../../rust/crates/underlay-delivery/migrations/0006_add_message_source.sql).
 `check_schema` compares a database with them at start-up and names what is missing. It
 allows extras, so an older build runs against a newer schema.
 
@@ -226,6 +227,7 @@ messages.
 | `person_id` | `UUID` | Yes | Null for a contact. For a code, see [Code messages](#code-messages) |
 | `address`, hash pair | `TEXT` | Yes | Filled only when fixed at queueing. Otherwise looked up when sending |
 | `group_id` | `UUID` | Yes | Foreign key. Set only by `queue_group` |
+| `source_id` | `TEXT` | Yes | The product's own ID for what it was sent for, such as a campaign or an automation. Set by `from_source`, and never read by Underlay. It must say nothing about a person, because forgetting one keeps it |
 | `not_before`, `expires_at` | time | Yes; no | When it may go, and when it is no longer worth sending |
 | `status`, `reason`, `status_at` | `TEXT`, `TEXT`, time | No; yes; no | See below. `reason` is a short fixed word |
 | `read_at` | time | Yes | In-app only |
@@ -234,7 +236,7 @@ messages.
 | `erasure_id`, `forgotten_at` | | Yes | `forgotten_at` is set when the row is cleared. Nothing may put an address back |
 
 Unique: `(dedupe_key_id, dedupe_hash)`. Other indexes: `(not_before)` where `queued`;
-`(status_at)` where `sending`; `(group_id, status)`.
+`(status_at)` where `sending`; `(group_id, status)`; `(source_id)` where not null.
 
 | `CHECK` | Stops |
 | --- | --- |
@@ -290,8 +292,8 @@ Grows by: nullable columns, such as cost or a provider region.
 | `occurred_at`, `received_at`, `applied_at` | time | Yes; no; yes | |
 | `erasure_id` | `UUID` | Yes | |
 
-Unique: `(provider, event_key_id, event_hash)`. Other index: `(provider,
-provider_message_id)` where `message_id` is null.
+Unique: `(provider, event_key_id, event_hash)`. Other indexes: `(provider,
+provider_message_id)` where `message_id` is null; `(received_at DESC, id DESC)`.
 
 Grows by: a new kind is text. An unknown kind is acknowledged and dropped.
 
@@ -1391,7 +1393,8 @@ pub struct SendSettings { /* restore: RestoreNumber,
 pub struct PurposeRule { /* key, kind, rule, channels, wording key, replaces,
     retired, loosened_from: exactly what it was before */ }
 
-/// Separate types. Neither converts into the other.
+/// Separate types. Neither converts into the other. These two, `GroupMessage` and
+/// `InAppMessage` take a `source_id` through `from_source`.
 pub struct ServiceMessage { /* service purpose, person or fixed address,
     dedupe key, happened_at, ... */ }
 pub struct OptionalMessage { /* the same without a key, for an optional purpose */ }

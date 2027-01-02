@@ -27,7 +27,7 @@ use crate::{
     DeliveryResult, EventKind, HashKeys, MessageChange, MessageLinks, MessageRef, Purpose,
     PurposeList, PurposeRule, PurposeShape, QuietHours, RestoreNumber, SendSettings, StopCheck,
     Template, Throttle, UnsubscribeSettings, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL,
-    DELIVERY_RETENTION_SQL, DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
+    DELIVERY_RETENTION_SQL, DELIVERY_SOURCE_SQL, DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
 };
 
 /// Accounts for the delivery fixtures.
@@ -408,6 +408,7 @@ pub(super) async fn fresh(acme: Acme, how: SendSettings) -> Bench {
             DELIVERY_LIFT_SQL,
             DELIVERY_RETENTION_SQL,
             DELIVERY_TOTALS_SQL,
+            DELIVERY_SOURCE_SQL,
         ])
         .collect();
     let db = database(&files).await;

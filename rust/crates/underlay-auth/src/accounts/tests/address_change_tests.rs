@@ -320,8 +320,8 @@ async fn a_change_without_everything_it_needs_sends_and_uses_nothing() {
             "auth.account_suspended",
         ),
         (
-            "UPDATE auth.session SET is_active = FALSE",
-            "UPDATE auth.session SET is_active = TRUE",
+            "UPDATE auth.session SET is_active = FALSE, status = 'revoked'",
+            "UPDATE auth.session SET is_active = TRUE, status = 'active'",
             "auth.session_revoked",
         ),
         // The policy of staff lets nobody move their own account.

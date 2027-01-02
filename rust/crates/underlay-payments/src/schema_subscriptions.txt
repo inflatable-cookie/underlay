@@ -53,6 +53,7 @@ index subscription (latest_payment_id)
 index subscription (person_id)
 index subscription (record_kind, record_id, purpose)
 index subscription (updated_at) partial
+index subscription_payment (payment_id)
 index subscription_payment (subscription_id)
 primary key subscription (id)
 primary key subscription_payment (account_id, payment_id)

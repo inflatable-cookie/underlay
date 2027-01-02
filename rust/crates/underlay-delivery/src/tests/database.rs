@@ -18,8 +18,8 @@ use super::{held, settings};
 use crate::keys::stored_row;
 use crate::{
     check_keys, check_schema, HashKey, HashKeys, KeyCheckError, KeyUse, SchemaCheckError,
-    DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL, DELIVERY_TABLES_SQL,
-    DELIVERY_TOTALS_SQL,
+    DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL, DELIVERY_SOURCE_SQL,
+    DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
 };
 
 /// The migrations a product already has from the previous build.
@@ -66,6 +66,7 @@ pub(super) async fn delivery_database() -> TestDatabase {
         DELIVERY_LIFT_SQL,
         DELIVERY_RETENTION_SQL,
         DELIVERY_TOTALS_SQL,
+        DELIVERY_SOURCE_SQL,
     ])
     .await
 }
@@ -171,6 +172,7 @@ async fn the_migration_builds_the_expected_schema_from_empty_and_may_run_twice()
     run(db.pool(), DELIVERY_LIFT_SQL).await;
     run(db.pool(), DELIVERY_RETENTION_SQL).await;
     run(db.pool(), DELIVERY_TOTALS_SQL).await;
+    run(db.pool(), DELIVERY_SOURCE_SQL).await;
     let built = catalog(db.pool()).await;
     let mut expected: Vec<_> = include_str!("../schema.txt").lines().collect();
     expected.sort_unstable();
@@ -183,6 +185,7 @@ async fn the_migration_builds_the_expected_schema_from_empty_and_may_run_twice()
     run(db.pool(), DELIVERY_LIFT_SQL).await;
     run(db.pool(), DELIVERY_RETENTION_SQL).await;
     run(db.pool(), DELIVERY_TOTALS_SQL).await;
+    run(db.pool(), DELIVERY_SOURCE_SQL).await;
     assert_eq!(catalog(db.pool()).await, built);
     let keys: i64 = sqlx::query_scalar("SELECT count(*) FROM delivery.hash_key")
         .fetch_one(db.pool())
@@ -248,6 +251,7 @@ async fn the_migration_leaves_existing_data_and_the_previous_build_alone() {
             DELIVERY_LIFT_SQL,
             DELIVERY_RETENTION_SQL,
             DELIVERY_TOTALS_SQL,
+            DELIVERY_SOURCE_SQL,
         ])
         .collect();
     migrator(&next).run(db.pool()).await.unwrap();

@@ -94,7 +94,11 @@ products copy numbered migrations.
 The tables are in
 [the base migration](../../../rust/crates/underlay-payments/migrations/0001_create_payment_tables.sql),
 with the additive `uncollectible` column in
-[migration 0003](../../../rust/crates/underlay-payments/migrations/0003_add_payment_uncollectible.sql).
+[migration 0003](../../../rust/crates/underlay-payments/migrations/0003_add_payment_uncollectible.sql)
+and indexes for the staff lists in
+[migration 0004](../../../rust/crates/underlay-payments/migrations/0004_add_list_indexes.sql).
+With subscriptions, [migration 0005](../../../rust/crates/underlay-payments/migrations/0005_add_subscription_payment_index.sql)
+adds one more.
 `check_schema` compares a database with them at start-up and names what is missing. It
 allows extras, so an older build runs against a newer schema.
 
@@ -162,7 +166,8 @@ Grows by: another account is another row.
 | `occurred_at`, `received_at` | time | No | Stripe's time; the database's (now) |
 
 Unique: `(account_id, event_id)`. Other indexes: `(account_id, object_id)`;
-`(payment_id)`; `(next_attempt_at)` where `received`; `(status, received_at)`.
+`(payment_id)`; `(next_attempt_at)` where `received`; `(status, received_at)`;
+`(account_id, received_at DESC, id DESC)`.
 
 | `CHECK` | Stops |
 | --- | --- |
@@ -205,7 +210,8 @@ Grows by: a new kind is text.
 Unique: `(record_kind, record_id, purpose)` where `source` is `expected` and `status` is
 not `paid` or `ended`. Other indexes: `(record_kind, record_id, purpose)`; `(person_id)`;
 `(erasure_id)`; `(merged_into)`; `(account_id, status)` where not `paid` or `ended`;
-`(id)` where `told_version < version`; `(updated_at)` where `attention` is not empty.
+`(id)` where `told_version < version`; `(updated_at)` where `attention` is not empty;
+`(created_at DESC, id DESC)`.
 
 | `CHECK` | Stops |
 | --- | --- |
@@ -362,7 +368,7 @@ it. `items` can gain optional fields.
 `ON DELETE CASCADE`), `subscription_id` (foreign key with `account_id`, `ON DELETE
 RESTRICT`), `period_start`, `period_end` and `reason` (`first`, `renewal`, `change` or
 `manual`). The period is that of the plan on the invoice, not of a part-period charge beside it.
-Index: `(subscription_id)`. The same migration adds `subscription_id` to
+Indexes: `(subscription_id)`; `(payment_id)`. The migration that makes the table also adds `subscription_id` to
 `provider_event`, shaped like its `payment_id`.
 
 Grows by: a new reason is text.

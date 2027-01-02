@@ -37,7 +37,7 @@ async fn fill(pool: &PgPool, id: Uuid) {
     let sql = "
         UPDATE auth.users SET email_verified_at = now(), provider_verified_email = email,
             suspension_reason = 'words', failed_login_count = 2, lockout_until = now(),
-            factor_setup_until = now() WHERE id = ID;
+            factor_setup_until = now(), last_active_at = now() WHERE id = ID;
         INSERT INTO auth.session (id, user_id, roles, is_active, access_token_fingerprint,
             refresh_token_fingerprint, refresh_token_id, refresh_token_version,
             access_token_expires_at, refresh_token_expires_at)

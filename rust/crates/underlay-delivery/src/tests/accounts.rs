@@ -27,6 +27,8 @@ const SHAPES: &str =
     include_str!("../../../underlay-auth/migrations/0004_account_stored_shapes.sql");
 const LIMITS: &str =
     include_str!("../../../underlay-auth/migrations/ratelimit/0001__rate_limit_counters.sql");
+const LAST_ACTIVE: &str =
+    include_str!("../../../underlay-auth/migrations/0007_add_user_last_active_at.sql");
 
 struct Members;
 
@@ -136,6 +138,7 @@ fn mailer(delivery: &crate::Delivery) -> impl AccountMailer {
 async fn with_accounts(bench: Bench) -> Bench {
     bench.run(SHAPES).await;
     bench.run(LIMITS).await;
+    bench.run(LAST_ACTIVE).await;
     bench
 }
 

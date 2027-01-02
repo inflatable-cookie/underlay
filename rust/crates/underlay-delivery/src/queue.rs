@@ -47,6 +47,8 @@ pub(crate) struct Sent {
     pub(crate) happened_at: DateTime<Utc>,
     /// `None` is the usual time from when it is queued, by the database's clock.
     pub(crate) expires_at: Option<DateTime<Utc>>,
+    /// The product's ID for what it is sent for. Never about a person.
+    pub(crate) source_id: Option<String>,
 }
 
 impl Sent {
@@ -60,6 +62,7 @@ impl Sent {
             who,
             happened_at,
             expires_at: None,
+            source_id: None,
         }
     }
 }
@@ -90,6 +93,14 @@ impl ServiceMessage {
     /// When it is no longer worth sending. Without this, 24 hours after it is queued.
     pub fn until(mut self, expires_at: DateTime<Utc>) -> Self {
         self.sent.expires_at = Some(expires_at);
+        self
+    }
+
+    /// The product's own ID for what this is sent for, such as a campaign or an automation.
+    /// It is stored as `delivery.message.source_id`, which is indexed. It stays when a
+    /// person is deleted, so never put anything about a person in it.
+    pub fn from_source(mut self, source: impl Into<String>) -> Self {
+        self.sent.source_id = Some(source.into());
         self
     }
 }
@@ -356,9 +367,10 @@ impl NewMessage<'_> {
             "INSERT INTO delivery.message
                  (id, dedupe_hash, dedupe_key_id, channel, kind, purpose, template_key,
                   template_version, inputs, is_code, person_id, address, address_hash,
-                  address_key_id, expires_at, status, reason, status_at, erasure_id)
+                  address_key_id, expires_at, status, reason, status_at, erasure_id,
+                  source_id)
              VALUES ($1, $2, $3, $17, $16, $4, $5, $6, $7, $2 IS NULL, $8, $9, $10, $11,
-                 $12, $13, $14, clock_timestamp(), $15)
+                 $12, $13, $14, clock_timestamp(), $15, $18)
              ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(Uuid::now_v7())
@@ -378,6 +390,7 @@ impl NewMessage<'_> {
         .bind(self.erasure)
         .bind(self.kind.as_str())
         .bind(self.channel.as_str())
+        .bind(&sent.source_id)
         .fetch_optional(conn)
         .await?)
     }

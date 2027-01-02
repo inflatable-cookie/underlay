@@ -10,7 +10,7 @@ use super::live::{live, Enrolled};
 use super::product::AccountProduct;
 use super::proofs::SignInProofs;
 use super::refusal::Stop;
-use super::service::{AccountTx, Accounts, LockedAccount};
+use super::service::{note_active, AccountTx, Accounts, LockedAccount};
 use super::types::{
     AccountEmail, AuthOutcome, Caller, FlowError, SessionProof, SignedIn, SignedInEvent,
 };
@@ -175,6 +175,8 @@ impl<P: AccountProduct> Accounts<P> {
         .bind(caller.device.as_str())
         .execute(&mut *tx)
         .await?;
+
+        note_active(tx, account, now).await?;
 
         let email = AccountEmail::read(tx, account).await?;
         let email_code = proofs.email_code();

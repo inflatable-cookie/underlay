@@ -15,8 +15,9 @@ const ID: &str = "'00000000-0000-0000-0000-0000000000a1'";
 /// message's `erasure_id`, are already set, because the start sets them.
 const ROWS: &str = "
     INSERT INTO auth.users (id, email, status, email_verified_at, provider_verified_email,
-        failed_login_count, lockout_until, factor_setup_until, suspension_reason)
-    VALUES (ID, 'a@example.com', 'deleted', now(), 'a@example.com', 3, now(), now(), 'words');
+        failed_login_count, lockout_until, factor_setup_until, suspension_reason, last_active_at)
+    VALUES (ID, 'a@example.com', 'deleted', now(), 'a@example.com', 3, now(), now(), 'words',
+        now());
 
     INSERT INTO delivery.hash_key (id, use, method, check_value) VALUES ('k', 'address', 'm', 'v');
     INSERT INTO delivery.purpose (key, kind, channels) VALUES ('p', 'service', '{email}');

@@ -4,6 +4,24 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
 
 ## [Unreleased]
 
+### Breaking
+
+- **New migrations for auth, delivery and payments.** `check_schema` in each crate asks for
+  them at start-up. `auth.session` now refuses a row whose `is_active` and `status`
+  disagree, so first make your own writes set both.
+  [Upgrade steps](../docs/guides/190-upgrade-compatibility.md#unreleased-last-use-session-states-message-sources-and-list-indexes)
+
+### Added
+
+- `auth.users.last_active_at` and `Accounts::last_active_at`: when an account was last used,
+  noted at most once an hour when a session starts, refreshes or is raised. It outlives the
+  account's sessions.
+- `from_source` on `ServiceMessage`, `OptionalMessage`, `GroupMessage` and `InAppMessage`
+  stores the product's campaign or automation ID in `delivery.message.source_id`, which is
+  indexed and stays when a person is forgotten.
+- Indexes for listing payments, payment events and delivery events newest first, and for
+  finding a payment's subscription.
+
 ## [0.23.0] - 2026-12-29
 
 ### Changed

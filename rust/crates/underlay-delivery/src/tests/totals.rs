@@ -11,7 +11,8 @@ use super::erasure::{erase, start};
 use super::product::{bench, committed, Bench, ANN, BO};
 use crate::{
     check_schema, DeliveryError, EraseKind, GroupCounts, MessageStatus, Subject, DELIVERY_LIFT_SQL,
-    DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL, DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
+    DELIVERY_LIST_SQL, DELIVERY_RETENTION_SQL, DELIVERY_SOURCE_SQL, DELIVERY_TABLES_SQL,
+    DELIVERY_TOTALS_SQL,
 };
 
 const GROUP: Uuid = Uuid::from_u128(0x91);
@@ -600,6 +601,10 @@ async fn the_migration_marks_old_clicks_and_keeps_what_is_there() {
             .unwrap();
         assert_eq!(kept, 0);
     }
+    sqlx::raw_sql(DELIVERY_SOURCE_SQL)
+        .execute(pool)
+        .await
+        .unwrap();
     let mut conn = pool.acquire().await.unwrap();
     check_schema(&mut conn).await.unwrap();
     drop(conn);

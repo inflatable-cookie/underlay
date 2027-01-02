@@ -56,6 +56,8 @@ Primary:
 - [`rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql`](../../../rust/crates/underlay-auth/migrations/0004_account_stored_shapes.sql)
 - [`rust/crates/underlay-auth/migrations/0005_password_cost_index.sql`](../../../rust/crates/underlay-auth/migrations/0005_password_cost_index.sql)
 - [`rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql`](../../../rust/crates/underlay-auth/migrations/0006_create_removed_credential.sql)
+- [`rust/crates/underlay-auth/migrations/0007_add_user_last_active_at.sql`](../../../rust/crates/underlay-auth/migrations/0007_add_user_last_active_at.sql)
+- [`rust/crates/underlay-auth/migrations/0008_session_active_matches_status.sql`](../../../rust/crates/underlay-auth/migrations/0008_session_active_matches_status.sql)
 - [`rust/crates/underlay-auth/src/oauth/mod.rs`](../../../rust/crates/underlay-auth/src/oauth/mod.rs)
 - [`ts/src/client/auth.ts`](../../../ts/src/client/auth.ts)
 - [`ts/src/client/session.ts`](../../../ts/src/client/session.ts)
@@ -718,7 +720,9 @@ same transaction. It keeps doing so until the shared flow replaces that code.
   row pointing at an account can then still take it in turn, without a deadlock.
 - Password hashing and calls to other services happen before the lock.
 - Starting a public code locks the folded address and nothing else in this list.
-- Refresh and signing out one session lock only that session.
+- Refresh and signing out one session wait only for that session. A refresh also
+  [notes that the account was used](#when-an-account-was-last-used), but skips that if
+  another flow has the account.
 - Clean-up skips locked rows.
 - A product's admin transaction calls `lock_accounts` before it touches its own
   rows, because product steps write those rows with the account already locked.
@@ -1669,7 +1673,18 @@ States: `live` → `expired` or `ended` (with a reason). Neither comes back.
   replies and enforces them. Changing a limit is a role change too.
 - Suspending or deleting an account ends its sessions in the same transaction.
 - Clean-up marks sessions that are over as ended in both columns. Nothing here depends
-  on it. It keeps code that reads only one of them right.
+  on it. It keeps code that reads only the columns right.
+
+#### When an account was last used
+
+`auth.users.last_active_at` is set in the transaction that starts a session, or refreshes
+or raises one. It moves at most once an hour. Nothing that ends, revokes or cleans up a
+session clears it, so it outlives them. Only
+[forgetting the account](#forgetting-and-exporting-an-account) does.
+`Accounts::last_active_at` reads it.
+
+A refresh holds its session's lock, so it never waits for the account. If another flow
+has the account, the next refresh notes it.
 
 | Refusal | When |
 | --- | --- |
@@ -1812,7 +1827,8 @@ the SQL can be fixed and tested once.
 - Report how many accounts have no verified address, and how many of those have a
   passkey as their only second factor. They keep it, and must sign in with it.
 - Turn `VARCHAR` columns into `TEXT`, and drop rules that list the values of a growing
-  column, tie `is_active` to `status`, or point `session_id` at a session.
+  column, tie `is_active` to `status`, or point `session_id` at a session. Migration
+  `0008` then adds the one rule that ties them.
 
 A product's own values in the `status` and `type` lists stay allowed, because an unknown
 one cannot sign in. A list that lacks one of Underlay's values is widened. Where there is
@@ -1845,6 +1861,7 @@ these rows.
 | `lockout_until` | `TIMESTAMPTZ` | Yes | None | |
 | `factor_setup_until` | `TIMESTAMPTZ` | Yes | None | New. The [set-up window](#flow-first-enrolment-from-an-emailed-code) is open until then. Null means never opened. Closing it, or a two-factor reset, sets the time to now |
 | `security_version` | `INTEGER` | No | `0` | New. See [When a proof stops counting](#when-a-proof-stops-counting) |
+| `last_active_at` | `TIMESTAMPTZ` | Yes | None | Migration `0007`. [When the account was last used](#when-an-account-was-last-used), to the hour. Null means not since that migration |
 | `created_at`, `updated_at` | `TIMESTAMPTZ` | No | now | |
 
 Unique index: `lower(email COLLATE "C")`. It is the only uniqueness rule on the
@@ -2058,10 +2075,10 @@ minutes, so a later redesign loses only those in flight.
 Indexes: `user_id`; `(user_id, is_active)`; `refresh_token_id`;
 `refresh_token_expires_at`.
 
-There is no `CHECK` that `is_active` and `status` agree. A writer that sets only one of
-them would then fail, and the session it meant to end would stay live. Instead a
-session is live only if both say so, so setting either one ends it. Shared code sets
-both.
+`CHECK (is_active = (status = 'active'))`, from migration `0008`, so the two columns always
+agree. It first ends, in both columns, any session where they do not. A write that sets
+only one of them is refused and the session stays live, so a product changes its own such
+writes before it applies `0008`. Shared code sets both.
 
 Grows by: further nullable columns. Employer or centre choice inside a session is
 product state keyed by session ID.
@@ -2753,7 +2770,9 @@ New tests, in Underlay, on real Postgres:
 - the four apps above as test products, with their policies and creation rules
 - schema check: missing column, missing index, plural names, a leftover uniqueness rule
   on the address
-- a session ended by writing only `is_active` or only `status` is not live
+- the database refuses a session whose `is_active` and `status` disagree
+- `last_active_at` is set at a start, moves at most once an hour, and stays after sign-out
+  and clean-up
 - a browser test of each flow with a virtual passkey device (`effigy test:browser`): the
   real handlers, a scripted Google, two tabs, and no secret left in storage, the URL,
   readable cookies or the console

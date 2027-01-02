@@ -11,7 +11,7 @@ use underlay_delivery::{
     Channel, Check, Delivery, DeliveryError, DeliveryProduct, DeliveryResult, HashKey, HashKeys,
     KeyUse, MessageLinks, MessageRef, Purpose, PurposeList, PurposeShape, Recipient, RestoreNumber,
     SendSettings, ServiceMessage, Subject, Template, DELIVERY_LIFT_SQL, DELIVERY_LIST_SQL,
-    DELIVERY_RETENTION_SQL, DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
+    DELIVERY_RETENTION_SQL, DELIVERY_SOURCE_SQL, DELIVERY_TABLES_SQL, DELIVERY_TOTALS_SQL,
 };
 use underlay_email::{
     AccountCheck, EmailAddress, EmailContent, MailStream, MailStreams, NoopAdapter,
@@ -61,6 +61,7 @@ impl Post {
             DELIVERY_LIFT_SQL,
             DELIVERY_RETENTION_SQL,
             DELIVERY_TOTALS_SQL,
+            DELIVERY_SOURCE_SQL,
         ] {
             sqlx::raw_sql(sql).execute(pool).await.unwrap();
         }

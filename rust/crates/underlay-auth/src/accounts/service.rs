@@ -163,6 +163,30 @@ pub(super) async fn lock_rows(
     Ok(locked.into_iter().map(Uuid::from).collect())
 }
 
+/// Note that an account was used at `now`, at most once an hour. Call it in the
+/// transaction that starts or renews a session.
+///
+/// A refresh has locked the session and not the account, so this must not wait for the
+/// account: that is the wrong [lock order](https://github.com/inflatable-cookie/underlay/blob/main/docs/knowledge/contracts/030-auth-and-session-systems.md#lock-order).
+/// If another flow has it, the next refresh notes it instead.
+pub(super) async fn note_active(
+    conn: &mut PgConnection,
+    account: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE auth.users SET last_active_at = $2 WHERE id = ( \
+             SELECT id FROM auth.users WHERE id = $1 \
+                 AND (last_active_at IS NULL OR last_active_at <= $2 - interval '1 hour') \
+             FOR NO KEY UPDATE SKIP LOCKED)",
+    )
+    .bind(account.into_inner())
+    .bind(now)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 impl<P: AccountProduct> Accounts<P> {
     /// # Errors
     ///
@@ -239,6 +263,24 @@ impl<P: AccountProduct> Accounts<P> {
             authenticated_at: session.authenticated_at,
             roles: session.roles.0,
         })
+    }
+
+    /// When somebody last used an account: started a session, or refreshed or raised one.
+    ///
+    /// It is noted at most once an hour, and stays when sessions end or are cleaned up.
+    /// `None` means not since migration `0007`.
+    ///
+    /// # Errors
+    ///
+    /// `auth.user_not_found`, or [`FlowError::Unavailable`].
+    pub async fn last_active_at(&self, account: Uuid) -> Result<Option<DateTime<Utc>>, FlowError> {
+        let found: Option<Option<DateTime<Utc>>> =
+            sqlx::query_scalar("SELECT last_active_at FROM auth.users WHERE id = $1")
+                .bind(account.into_inner())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(Stop::from)?;
+        found.ok_or_else(|| refused("auth.user_not_found", "account_missing"))
     }
 
     /// The product's roles for an account, and the policy they combine to.

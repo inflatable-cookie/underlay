@@ -60,7 +60,9 @@ use crate::{
 const TABLES: &str = concat!(
     include_str!("../../migrations/0001_create_payment_tables.sql"),
     "\n",
-    include_str!("../../migrations/0003_add_payment_uncollectible.sql")
+    include_str!("../../migrations/0003_add_payment_uncollectible.sql"),
+    "\n",
+    include_str!("../../migrations/0004_add_list_indexes.sql")
 );
 #[cfg(feature = "subscriptions")]
 const TABLES: &str = concat!(
@@ -68,7 +70,11 @@ const TABLES: &str = concat!(
     "\n",
     include_str!("../../migrations/0002_create_subscription_tables.sql"),
     "\n",
-    include_str!("../../migrations/0003_add_payment_uncollectible.sql")
+    include_str!("../../migrations/0003_add_payment_uncollectible.sql"),
+    "\n",
+    include_str!("../../migrations/0004_add_list_indexes.sql"),
+    "\n",
+    include_str!("../../migrations/0005_add_subscription_payment_index.sql")
 );
 
 /// What a product already has: an audit table, and somewhere to note its work.

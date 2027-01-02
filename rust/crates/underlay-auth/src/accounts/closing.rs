@@ -133,11 +133,11 @@ pub async fn forget_account(
             "UPDATE auth.users SET email = 'deleted-' || id || '@deleted.invalid',
                  suspension_reason = NULL, email_verified_at = NULL,
                  provider_verified_email = NULL, failed_login_count = 0, lockout_until = NULL,
-                 factor_setup_until = NULL, updated_at = now()
+                 factor_setup_until = NULL, last_active_at = NULL, updated_at = now()
              WHERE id = $1 AND (email <> 'deleted-' || id || '@deleted.invalid'
                  OR failed_login_count <> 0
                  OR num_nonnulls(suspension_reason, email_verified_at, provider_verified_email,
-                     lockout_until, factor_setup_until) > 0)",
+                     lockout_until, factor_setup_until, last_active_at) > 0)",
         )],
     };
     let mut changed = BTreeMap::new();

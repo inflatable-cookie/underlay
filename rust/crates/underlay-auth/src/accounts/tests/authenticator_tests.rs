@@ -195,7 +195,7 @@ async fn a_set_up_checks_the_account_again_before_it_finishes() {
                 security_changed(&mut tx, who.id, keep).await.unwrap();
                 tx.commit().await.unwrap();
             }
-            "signed out" => world.set(session, "is_active = FALSE").await,
+            "signed out" => world.sign_out(session).await,
             "expired" => exec(pool, "UPDATE auth.state SET expires_at = now()".into()).await,
             "passkey" => drop(world.add_method(who.id, "passkey").await),
             _ => {

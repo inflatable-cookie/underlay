@@ -126,6 +126,7 @@ column message.person_id uuid
 column message.purpose text not null
 column message.read_at timestamp with time zone
 column message.reason text
+column message.source_id text
 column message.status text not null
 column message.status_at timestamp with time zone not null
 column message.template_key text
@@ -238,11 +239,13 @@ index message (erasure_id) partial
 index message (group_id, status)
 index message (not_before) partial
 index message (person_id) partial
+index message (source_id) partial
 index message (status_at) partial
 index provider_event (address_key_id, address_hash) partial
 index provider_event (erasure_id) partial
 index provider_event (message_id) partial
 index provider_event (provider, provider_message_id) partial
+index provider_event (received_at, id)
 index suppression (address_key_id, address_hash)
 index suppression (erasure_id) partial
 index suppression (message_id) partial
