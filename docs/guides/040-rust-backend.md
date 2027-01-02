@@ -108,9 +108,11 @@ underlay-auth = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", t
 underlay-db = { git = "ssh://git@github.com/inflatable-cookie/underlay.git", tag = "rust-vX.Y.Z", features = ["soft-delete"] }
 ```
 
-For live Underlay co-development, use the machine-local Cargo patch flow from
-[`030-underlay-integration`](./030-underlay-integration.md). Do not commit a
-source checkout or path dependency as the app's dependency shape.
+Develop Underlay in its own checkout with its own independent harness, and
+consume it by released git tag as above (see
+[`030-underlay-integration`](./030-underlay-integration.md)). Do not commit a
+source checkout, a path dependency, or a machine-local patch as the app's
+dependency shape.
 
 ## Step 2: Create Core Crate
 
