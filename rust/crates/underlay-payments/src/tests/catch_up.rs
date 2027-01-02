@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use super::objects::{dispute, intent, refund, session, with};
@@ -13,7 +14,7 @@ use super::{count, main_account};
 use crate::catch_up::{CatchUpJob, SLICE};
 use crate::{
     Asked, LeftOver, ObjectKind, PaymentError, PaymentId, PaymentResult, PaymentStatus,
-    PaymentView, StripeObject,
+    PaymentView, Payments, StripeObject,
 };
 
 const DAY: i64 = 86_400;
@@ -740,4 +741,62 @@ async fn a_checkout_that_was_never_attached_is_linked() {
     shop.run_jobs().await;
     assert_eq!(shop.view(id).await.objects.len(), 1);
     shop.close().await;
+}
+
+/// `is_held_on` answers like `is_held` in each hold state, and does it on a
+/// one-connection pool whose only connection the caller already has. A second
+/// acquire would wait out the pool timeout and fail.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn is_held_on_matches_is_held_in_every_hold_state() {
+    let account = main_account();
+    for case in ["clear", "catch_up_hold", "restore_hold"] {
+        let mut shop = Shop::open_long().await;
+        let id = shop.checkout("o1", "cs_1").await;
+        match case {
+            "clear" => shop.catch_up().await,
+            "catch_up_hold" => {
+                shop.sql("UPDATE payment.account SET caught_up_to = now() - interval '90 minutes'")
+                    .await;
+                shop.miss_payment(id, "1", 5400);
+                shop.look().await;
+            }
+            _ => {
+                shop.restart_with(restored(shop.settings())).await;
+                shop.run_jobs().await;
+            }
+        }
+        let want = case != "clear";
+        assert_eq!(
+            shop.payments.is_held(&account).await.unwrap(),
+            want,
+            "{case}"
+        );
+
+        let solo_pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_lazy_with((*shop.pool().connect_options()).clone());
+        let settings = if case == "restore_hold" {
+            restored(shop.settings())
+        } else {
+            shop.settings()
+        };
+        let mut solo = Payments::start(solo_pool.clone(), settings, shop.alerts.clone())
+            .await
+            .unwrap();
+        // Same process start as the shop, so only the data decides the hold.
+        Arc::get_mut(&mut solo.inner).unwrap().started = shop.payments.inner.started;
+        let mut conn = solo_pool.begin().await.unwrap();
+        let on_caller = solo.is_held_on(&mut conn, &account).await.unwrap();
+        conn.rollback().await.unwrap();
+        assert_eq!(on_caller, want, "{case}: is_held_on");
+        assert_eq!(
+            solo.is_held(&account).await.unwrap(),
+            want,
+            "{case}: is_held"
+        );
+        drop(solo);
+        solo_pool.close().await;
+        shop.close().await;
+    }
 }

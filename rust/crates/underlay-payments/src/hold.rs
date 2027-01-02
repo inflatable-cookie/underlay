@@ -74,6 +74,22 @@ impl Payments {
         Ok(self.hold(&mut conn, live.id).await?.is_on())
     }
 
+    /// [`is_held`](Self::is_held) on a connection the caller already has, such as
+    /// one inside an open transaction. It takes no second connection from the pool,
+    /// so it is safe to call while the caller holds one.
+    ///
+    /// # Errors
+    ///
+    /// Settings do not name the account, or the database did not answer.
+    pub async fn is_held_on(
+        &self,
+        conn: &mut PgConnection,
+        account: &AccountName,
+    ) -> PaymentResult<bool> {
+        let live = self.account(account)?;
+        Ok(self.hold(conn, live.id).await?.is_on())
+    }
+
     /// Let the account ask for money again.
     ///
     /// After a restore, first let catch-up finish, run the deletions made since
