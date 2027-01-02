@@ -27,6 +27,8 @@ Earlier releases are in the [combined changelog](../CHANGELOG.md).
   indexed and stays when a person is forgotten.
 - Indexes for listing payments, payment events and delivery events newest first, and for
   finding a payment's subscription.
+- `Payments::is_held_on` takes the caller's `PgConnection` and answers like `is_held`, without
+  taking a second connection from the pool. Use it inside a transaction you already have open.
 
 ### Fixed
 

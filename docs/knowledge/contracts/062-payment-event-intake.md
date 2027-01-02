@@ -1224,6 +1224,8 @@ impl Payments {
         -> PaymentResult<()>;
 
     pub async fn is_held(&self, account: &AccountName) -> PaymentResult<bool>;
+    pub async fn is_held_on(&self, conn: &mut PgConnection, account: &AccountName)
+        -> PaymentResult<bool>;
     /// Lifts the hold early.
     pub async fn lift_hold(&self, account: &AccountName, by: Actor, reason: &str)
         -> PaymentResult<()>;
