@@ -2571,6 +2571,90 @@ async fn a_finished_job_completes_only_the_task_that_created_it() {
     assert!(repo.get(crate::JobId::from(first)).await.unwrap().is_some());
 }
 
+#[tokio::test]
+#[ignore = "requires a Postgres test database (UNDERLAY_TEST_DATABASE_URL or Docker)"]
+async fn stalled_scheduled_job_recovered_as_succeeded_stamps_only_its_owning_task() {
+    async fn completed(pool: &PgPool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT name FROM platform.scheduled_task
+             WHERE last_completed_at IS NOT NULL ORDER BY name",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+    async fn task_job(pool: &PgPool, name: &str) -> uuid::Uuid {
+        sqlx::query_scalar(
+            "SELECT j.id FROM platform.job j
+             JOIN platform.scheduled_task t ON t.id = j.scheduled_task_id
+             WHERE t.name = $1 AND j.status = 'pending'",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    let (_db, pool) = setup().await;
+    let repo = JobRepository::new(pool.clone());
+    let scheduler = Scheduler::new(
+        JobRepository::new(pool.clone()),
+        ScheduledTaskRepository::new(pool.clone()),
+    );
+    let types = ["shared".to_string()];
+
+    scheduler
+        .register_tasks(&[daily("first", "shared"), daily("second", "shared")])
+        .await
+        .unwrap();
+    scheduler.tick().await.unwrap();
+    let first = task_job(&pool, "first").await;
+
+    // Claim both scheduled jobs, keeping only the one `first` created.
+    let mut claimed_first = None;
+    for _ in 0..2 {
+        let job = repo
+            .fetch_next_with_claim_id(&types, "worker-recovery-stamp")
+            .await
+            .unwrap()
+            .unwrap();
+        if job.id.into_inner() == first {
+            claimed_first = Some(job);
+        }
+    }
+    let claimed_first = claimed_first.expect("first's job was claimed");
+
+    // The worker completed the job but only its durable outcome resolution
+    // survived; recovery applies it to the stalled claim.
+    assert!(repo
+        .record_outcome_resolution(&claimed_first, &JobOutcomeResolution::Succeeded)
+        .await
+        .unwrap());
+    age_heartbeat(&pool, claimed_first.id).await;
+    repo.reset_stalled(claimed_first.id).await.unwrap();
+
+    let recovered = repo.get(claimed_first.id).await.unwrap().unwrap();
+    assert_eq!(recovered.status, JobStatus::Succeeded);
+    assert_eq!(completed(&pool).await, ["first"]);
+
+    // The stamp is the recorded completion instant, matching `finished_at`.
+    let (completed_at, finished_at): (
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT t.last_completed_at, j.finished_at
+         FROM platform.scheduled_task t
+         JOIN platform.job j ON j.scheduled_task_id = t.id
+         WHERE j.id = $1",
+    )
+    .bind(first)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(completed_at, finished_at);
+    assert!(completed_at.is_some());
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct EventState {
     attempts: i32,
